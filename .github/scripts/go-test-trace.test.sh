@@ -25,6 +25,14 @@
 #     alike, and runs nothing;
 #   - a line of a trace no path can be read from is counted and named in the record, and the
 #     check prints the count;
+#   - the reads that are not the test's (ci_filter_coverage.py's trace_left_out) are left out of
+#     the record and counted, each beside a copy of the engine without its rule that keeps them:
+#     git's reads, where a file git stat-ed and the test then read is the test's (and beside a
+#     copy that keeps each path's first read alone, which loses it); a fixture trace's go command
+#     reading another package's _test.go file, where its read of that package's non-test .go file
+#     and of the binary's own package's test file are the test's; and an -exec program of the
+#     repository the wrapper starts the binary through, whose own file is left out and whose read
+#     of the file it is handed is the test's;
 #   - filters that fell open, no ci-filters artifact, no package map, an unfinished record and a
 #     package that ran tests with no record each fail the check by name.
 #
@@ -52,14 +60,22 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 repo="$work/repo"
 scripts="$repo/.github/scripts"
-mkdir -p "$scripts" "$repo/pkg/a/sub" "$repo/pkg/b" "$repo/data" "$repo/node_modules/x"
+mkdir -p "$scripts" "$repo/pkg/a/sub" "$repo/pkg/b" "$repo/data" "$repo/node_modules/x" "$repo/tools"
 cp "$script_dir/go-test-trace.sh" "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" \
   "$script_dir/go_test_steps.py" "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$script_dir/go-test.sh" \
   "$script_dir/go-test.jq" "$scripts/"
 printf 'module example.com/fixture\n\ngo 1.22\n' >"$repo/go.mod"
-for name in declared undeclared relative written closure; do echo "$name" >"$repo/data/$name.txt"; done
+for name in declared undeclared relative written closure gitonly aftergit exec-config; do echo "$name" >"$repo/data/$name.txt"; done
 echo a >"$repo/pkg/a/a.go"
+echo a >"$repo/pkg/a/a_test.go"
 echo b >"$repo/pkg/b/b.go"
+echo b >"$repo/pkg/b/b_test.go"
+# An -exec program of the repository: it reads the file its first argument names, then runs the
+# rest of its command in its place, as GOFLAGS' go-cpu-exec.py runs the test binary; its `#!` line
+# has env run its interpreter, as go-cpu-exec.py's does.
+# shellcheck disable=SC2016 # $1 and $@ are the program's own
+printf '#!/usr/bin/env bash\n: <"$1"\nshift\nexec "$@"\n' >"$repo/tools/exec.sh"
+chmod +x "$repo/tools/exec.sh"
 echo node_modules/ >"$repo/.gitignore"
 git_() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$repo" "$@"; }
 git_ init -q
@@ -89,15 +105,54 @@ BINARY
 } >"$work/a.test"
 chmod +x "$work/a.test"
 
+# A second stand-in: a test that runs git over the repository, which stats every tracked file,
+# and then reads one of those files itself.
+{
+  echo "#!$(type -P bash)"
+  cat <<'BINARY'
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C ../.. status --porcelain >/dev/null
+: <../../data/aftergit.txt
+BINARY
+} >"$work/status.test"
+chmod +x "$work/status.test"
+
 # trace <case> <BINARY_END> [PROGRAM...]: the wrapper over the stand-in (or PROGRAM) from pkg/a,
 # its records under $work/events/<case>/reads, its output in $out and its status in $status.
-trace() {
-  local name=$1 end=$2
-  shift 2
+trace() { trace_with "$wrapper" "$@"; }
+
+# trace_with <wrapper> <case> <BINARY_END> [PROGRAM...]: trace with another copy of the wrapper.
+trace_with() {
+  local tracer=$1 name=$2 end=$3
+  shift 3
   [ $# -gt 0 ] || set -- "$work/a.test" -test.v=test2json
   mkdir -p "$work/events/$name"
   status=0
-  out=$(cd "$repo/pkg/a" && env BINARY_END="$end" GO_TEST_READS_DIR="$work/events/$name/reads" "$wrapper" "$@" 2>&1) || status=$?
+  out=$(cd "$repo/pkg/a" && env BINARY_END="$end" GO_TEST_READS_DIR="$work/events/$name/reads" "$tracer" "$@" 2>&1) || status=$?
+}
+
+# engine_without <name> <sed program> <what the copy lacks>: the wrapper, the engine's modules and
+# a copy of the engine with the sed program applied, under $repo/.github/without-<name>, so the
+# wrapper's root is the fixture's still; the copy of the wrapper's path in $without, the engine's
+# in $without_engine. It checks the copy differs from the engine, so a control whose program no
+# longer matches the engine fails here rather than passing on an unchanged copy.
+engine_without() {
+  local dir="$repo/.github/without-$1"
+  mkdir -p "$dir"
+  cp "$wrapper" "$scripts/audited_scripts.py" "$scripts/go_test_steps.py" "$scripts/go_build_tags.py" \
+    "$scripts/workflow_paths.py" "$dir/"
+  sed -E "$2" "$engine" >"$dir/ci_filter_coverage.py"
+  check "the copy of the engine $3 differs from it" "$(cmp -s "$dir/ci_filter_coverage.py" "$engine" && echo false || echo true)"
+  without="$dir/go-test-trace.sh"
+  without_engine="$dir/ci_filter_coverage.py"
+}
+
+# parse_fixture <engine> <case> <trace>: reads-parse of the engine over a fixture trace of pkg/a's
+# binary, a.test, whose pid file names pid 100, into the case's first record.
+parse_fixture() {
+  mkdir -p "$work/events/$2/reads/pkg/a"
+  status=0
+  PYTHONDONTWRITEBYTECODE=1 python3 "$1" reads-parse --root "$root" --package pkg/a --attempt 1 --program a.test \
+    --pid-file "$work/pid" --end "$work/end-$2" -- a.test <"$3" >"$work/events/$2/reads/pkg/a/1.json" || status=$?
 }
 
 # record <case> <query>: jq's answer about the case's first record of pkg/a.
@@ -264,6 +319,79 @@ check "the check passes the record's reads" "$(is "$status" 0)"
 check "and prints the lines it could not resolve, counted" \
   "$(contains "$out" 'pkg/a: 2 line(s) of its trace named no path this check could read')"
 check "and its count of them" "$(contains "$out" '15 line(s), 13 resolved and 2 unresolved')"
+
+echo "case: a read by git is not the test's, and the test's own read of a file git read is"
+# git stats every work-tree file to compare it with the index, and what the test uses is git's
+# output (trace_left_out). The stand-in runs git status over the fixture, which stats
+# data/gitonly.txt and data/aftergit.txt among the rest, then reads data/aftergit.txt itself.
+trace git 'exit 0' "$work/status.test" -test.v=test2json
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the record keeps no file git alone read" "$(is "$(record git '.reads | has("data/gitonly.txt")')" false)"
+check "nor any read named git" "$(is "$(record git '[.reads[] | select(. == "git")] | length')" 0)"
+check "and counts the files git alone read" "$(record git '.left_out.git > 1')"
+check "keeps the stand-in's own read of data/aftergit.txt, which git stat-ed first, named by the stand-in" \
+  "$(is "$(record git '.reads["data/aftergit.txt"]')" status.test)"
+engine_without git 's/^    if program == "git":$/    if False:/' "that counts git's reads"
+trace_with "$without" git-counted 'exit 0' "$work/status.test" -test.v=test2json
+check "a copy that counts git's reads keeps data/gitonly.txt, named git" \
+  "$(is "$(record git-counted '.reads["data/gitonly.txt"]')" git)"
+engine_without first-read 's/^(            readers\.setdefault\()/            readers or \1/' "that keeps each path's first read alone"
+trace_with "$without" git-first-read 'exit 0' "$work/status.test" -test.v=test2json
+check "a copy that keeps each path's first read alone leaves the stand-in's read of data/aftergit.txt out" \
+  "$(is "$(record git-first-read '.reads | has("data/aftergit.txt")')" false)"
+
+echo "case: a _test.go file of another package read by go is not the test's, and go's other reads are"
+# go/build opens every .go file of each directory it loads, for its build constraints and imports,
+# and a build of non-test packages compiles none of the test files (trace_left_out). A fixture
+# trace of a go command the binary starts, which opens another package's test file and its
+# non-test file, and the test file of the binary's own package.
+sed "s|ROOT|$root|g" >"$work/go.trace" <<'TRACE'
+100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f0a) = 200
+200 execve("/usr/local/go/bin/go", ["go", "list", "./..."], 0x55d0 /* 12 vars */) = 0
+200 openat(AT_FDCWD<ROOT/pkg/a>, "../b/b_test.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/b/b_test.go>
+200 openat(AT_FDCWD<ROOT/pkg/a>, "../b/b.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/b/b.go>
+200 openat(AT_FDCWD<ROOT/pkg/a>, "a_test.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/a/a_test.go>
+200 +++ exited with 0 +++
+100 +++ exited with 0 +++
+TRACE
+parse_fixture "$engine" go "$work/go.trace"
+check "reads-parse exits 0" "$(is "$status" 0)"
+check "the record keeps no _test.go file of another package that go alone read" \
+  "$(is "$(record go '.reads | has("pkg/b/b_test.go")')" false)"
+check "and counts it" "$(is "$(record go .left_out.go_test_files)" 1)"
+check "keeps go's read of that package's non-test .go file, named go" "$(is "$(record go '.reads["pkg/b/b.go"]')" go)"
+check "and go's read of the test file of the binary's own package" "$(is "$(record go '.reads["pkg/a/a_test.go"]')" go)"
+events go example.com/fixture/pkg/a
+map go-reads '[["pkg/b/b.go", []]]'
+check_reads go go-reads
+check "the check passes the record's reads" "$(is "$status" 0)"
+check "and prints what the records left out, by kind" \
+  "$(contains "$out" "left out of the records as no test's: 0 path(s) read by git alone, 1 other packages' _test.go file(s) read by the go command alone and 0 -exec program file(s)")"
+engine_without go 's/^    if program == "go" and /    if False and /' "that counts go's reads of other packages' test files"
+parse_fixture "$without_engine" go-counted "$work/go.trace"
+check "a copy that counts them keeps pkg/b/b_test.go, named go" "$(is "$(record go-counted '.reads["pkg/b/b_test.go"]')" go)"
+
+echo "case: an -exec program's own file is not the test's, and a file it reads besides is"
+# The wrapper starts the binary through an -exec program of the repository, as go-test.sh has it
+# start each test binary through GOFLAGS' go-cpu-exec.py in envoy-go's jobs: the program's file,
+# which its execve reads and then the interpreter its `#!` line has env run, is not the test's
+# (trace_left_out), and the file it is handed and reads is.
+trace exec-program 'exit 0' "$repo/tools/exec.sh" ../../data/exec-config.txt "$work/a.test" -test.v=test2json
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the record names the program the wrapper ran" "$(is "$(record exec-program '.command[0]')" exec.sh)"
+check "and as the -exec programs' files the one word before the test binary that names a file a process executed" \
+  "$(is "$(record exec-program '.through | join(" ")')" "tools/exec.sh")"
+check "keeps no read of the program's own file" "$(is "$(record exec-program '.reads | has("tools/exec.sh")')" false)"
+check "and counts it" "$(is "$(record exec-program .left_out.exec_programs)" 1)"
+check "keeps the file the program is handed and reads, named by its interpreter" \
+  "$(is "$(record exec-program '.reads["data/exec-config.txt"]')" bash)"
+check "and the binary's own reads, named by the binary" "$(is "$(record exec-program '.reads["data/declared.txt"]')" a.test)"
+git_ checkout -q -- data/written.txt
+engine_without exec 's/^    if path in through:$/    if False:/' "that counts an -exec program's own file"
+trace_with "$without" exec-counted 'exit 0' "$repo/tools/exec.sh" ../../data/exec-config.txt "$work/a.test" -test.v=test2json
+check "a copy that counts it keeps tools/exec.sh, named by the program" \
+  "$(is "$(record exec-counted '.reads["tools/exec.sh"]')" exec.sh)"
+git_ checkout -q -- data/written.txt
 
 echo "case: what the check fails by name, never passing in silence"
 check_reads reads missing

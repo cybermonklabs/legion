@@ -1805,14 +1805,15 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 ## The CPU time of each test binary
 
 Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
-The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+A `go test` that `.github/scripts/go-test.sh` runs on a runner also runs each test binary under the trace (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary), whose `-exec` on the command line go takes over GOFLAGS', so go-test.sh puts go-cpu-exec.py behind the trace's wrapper in that one value: go runs `go-test-trace.sh`, which runs go-cpu-exec.py under strace, which runs the test binary, and the row is the test binary's, in the class `test` below.
+go-cpu-exec.py runs the binary unchanged and exits as it did, and then writes one JSON row for it.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
 `self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
-`go_pid` names the `go` process that started the wrapper, so the rows of one `go test` call share it.
+`go_pid` names the process that started the wrapper: the `go` process, so the rows of one `go test` call share it, or, under the trace, the strace that `go-test-trace.sh` starts for that one binary.
 A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
 
 A row is in one class, tested in this order:

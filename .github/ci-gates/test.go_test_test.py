@@ -9,6 +9,8 @@ GATE = harness("go_test_test", "Test the Go test runner, its retry and its trace
     (f"{SCRIPTS}/go_test_steps.py", "`.github/scripts/ci_filter_coverage.py#script_lines` is imported with it, copied beside it"),
     (f"{SCRIPTS}/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it, copied beside it"),
     (f"{SCRIPTS}/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` is imported with it, copied beside it"),
+    (f"{SCRIPTS}/go-cpu-exec.py", "GOFLAGS' -exec program, as envoy-go's jobs name it, which go-test.test.sh copies into "
+                                  "its fixture repository and runs behind the trace's wrapper"),
     ("packages/envoy/scripts/database-skips.sh", "the skip counter two cases run under the runner, copied into the fixture module"),
     ("packages/envoy/scripts/backend-count.sh", "the store counter two cases run under the runner, copied into the fixture module"),
     (f"{SCRIPTS}/race_memory.py", "the sampler go-test.sh --race-memory runs gotestsum under, copied beside it"),

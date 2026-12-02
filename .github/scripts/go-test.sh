@@ -91,7 +91,12 @@
 #
 # Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs under strace, through go test's
 # -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
-# -exec program already, that program behind the wrapper in the same value, at its place. The
+# -exec program already, that program behind the wrapper in the same value, at its place. go takes
+# a command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS
+# does, FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec):
+# envoy-go's jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the
+# wrapper starts go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a
+# row of the class `test` (docs/testing.md, "The CPU time of each test binary"), as untraced. The
 # wrapper records what the binary and every process under it read of the repository in the `reads`
 # directory beside the jsonfile (GO_TEST_READS_DIR), which the job's artifact uploads and
 # .github/actions/go-test-events-upload holds to the filters
@@ -124,6 +129,29 @@ GO_VALUE_FLAGS=${GO_VALUE_FLAGS//$'\n'/ }
 usage() {
   echo "go-test.sh: $1 (usage: go-test.sh [--race-memory] go [-C DIR] test [GO TEST ARGUMENT]...)" >&2
   exit 2
+}
+
+# goflags_exec: the -exec value GOFLAGS gives go test, which a command-line -exec replaces: the
+# text after the `=` of its last `-exec=` or `--exec=` word, GOFLAGS split into words as go splits
+# it (cmd/go/internal/base.InitGOFLAGS, through cmd/internal/quoted.Split): at spaces, tabs, CRs
+# and newlines, a word that opens with a quote running to the next same quote, which neither word
+# keeps. Status 1 where no word is one, or a quote is not closed, where go refuses GOFLAGS itself.
+goflags_exec() {
+  local rest=${GOFLAGS:-} blank=$' \t\r\n' word quote value="" found=false
+  while rest=${rest#"${rest%%[!$blank]*}"} && [ -n "$rest" ]; do
+    quote=${rest:0:1}
+    if [ "$quote" = "'" ] || [ "$quote" = '"' ]; then
+      rest=${rest:1}
+      [[ "$rest" == *"$quote"* ]] || return 1
+      word=${rest%%"$quote"*}
+      rest=${rest#*"$quote"}
+    else
+      word=${rest%%[$blank]*}
+      rest=${rest:${#word}}
+    fi
+    case "$word" in -exec=* | --exec=*) value=${word#*=} found=true ;; esac
+  done
+  [ "$found" = true ] && printf '%s' "$value"
 }
 
 # go-test.sh --as-go GO ARGUMENT...: the go gotestsum runs where the retry is on (the header says
@@ -231,12 +259,16 @@ if [ "$trace" = true ]; then
   # go splits -exec's value at blanks outside quotes (cmd/internal/quoted.Split), and keeps what
   # a quote holds as it stands.
   wrapper="'$here/go-test-trace.sh'"
-  if [ -z "$exec_at" ]; then
-    flags=(-exec "$wrapper" "${flags[@]}")
-  elif [[ "${flags[$exec_at]}" == -*=* ]]; then
-    flags[exec_at]="${flags[$exec_at]%%=*}=$wrapper ${flags[$exec_at]#*=}"
+  if [ -n "$exec_at" ]; then
+    if [[ "${flags[$exec_at]}" == -*=* ]]; then
+      flags[exec_at]="${flags[$exec_at]%%=*}=$wrapper ${flags[$exec_at]#*=}"
+    else
+      flags[exec_at]="$wrapper ${flags[$exec_at]}"
+    fi
+  elif inherited=$(goflags_exec); then
+    flags=(-exec "$wrapper $inherited" "${flags[@]}")
   else
-    flags[exec_at]="$wrapper ${flags[$exec_at]}"
+    flags=(-exec "$wrapper" "${flags[@]}")
   fi
 fi
 

@@ -247,7 +247,11 @@ nor a walk whose file filter runs at run time.
 Each Go job's own run sees those.
 On a runner, .github/scripts/go-test.sh hands go test `-exec go-test-trace.sh`,
 which runs the test binary under strace
-and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed.
+and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed,
+but for the reads that are not the test's (below).
+Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary:
+envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, so each of their test binaries runs under the trace and writes its CPU row
+([below](#the-cpu-time-of-each-envoy-go-test-binary)).
 The record is `reads/<package directory>/<n>.json` beside the run's jsonfile,
 one per attempt, in the job's `go-test-events-<check run id>` artifact.
 The wrapper's header says which calls it traces and why,
@@ -278,6 +282,35 @@ a file the test wrote before reading it;
 an untracked or ignored file, and anything under `.git`;
 a read in a test that this run skipped, or that only another tag, platform or job runs;
 and a line of the trace that names no path it can resolve, which the record counts and names and the check prints.
+
+What the trace sees and the record leaves out, as no read of the test's
+(`.github/scripts/ci_filter_coverage.py#trace_left_out`).
+The record counts each kind (`left_out`), and the check prints the counts.
+A path that a read of none of these kinds read too is the test's,
+named by the program of that read.
+
+- A read by git.
+  git reads its index and objects, and stats or hashes each work-tree file to compare it with the index.
+  What the test uses is git's output, and the test's own reads of the files git names are counted.
+  `packages/daemon/internal/textcheck/credential_argument_test.go` declares `//ci:reads ** !docs/plans/** !docs/superpowers/**`
+  and reads no file of docs/plans, but the git ls-files it runs stats those files.
+- A read by the go command of a `_test.go` file outside the test's own package.
+  go/build opens every `.go` file of each directory it loads, to read the file's build constraints and imports,
+  and a build of non-test packages compiles none of those files.
+  The go command's other reads count: non-test `.go` files, module files and embedded files.
+  So does a compiler's read of a test file, where a test runs `go test` or `go vet` of another package
+  and the build cache does not hold that compile.
+- A read of the file of an -exec program the wrapper starts the binary through:
+  the execve of go-cpu-exec.py reads it, and then python3, which its `#!` line has env run.
+  The programs (the record's `through`) are the tracked files that the words of the wrapper's command before the test binary name
+  and a process of the trace executed.
+  Every other read the program makes counts, the files it is handed among them.
+
+The wrapper's reader applies these rules as it writes the record, and the check does not.
+The reader sees every read of a path with the program that made it, where the record keeps one program for each path,
+so a path git stat-ed before the test opened it stays the test's.
+The reader alone has what names an -exec program: the command's words, and the directory and the PATH they are read against.
+And a record of a test whose git stats the whole tree holds the test's own reads alone.
 
 strace comes with GitHub's runner images, 6.8 on ubuntu-24.04-arm
 (.github/scripts/dispatch-browser-run-reads.test.sh says where that was read)
@@ -3981,6 +4014,14 @@ pins of `.github/ci-gates/envoy-go.py` and the hashes
 `.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
 the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
 exits as the binary did; its header says what it passes on and what a row holds.
+On a runner a go test that `.github/scripts/go-test.sh` runs also runs its binaries under the trace
+([the trace of each Go test binary](#the-trace-of-each-go-test-binary)), whose `-exec` goes on the
+command line, and go takes a command-line `-exec` over the one GOFLAGS gives it. So go-test.sh puts
+GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test: go runs
+`go-test-trace.sh`, which runs `go-cpu-exec.py` under strace, which runs the test binary. The
+row is the test binary's, of the class `test` (docs/testing.md, "The CPU time of each test
+binary"), as it is untraced; its `go_pid` is the strace the wrapper starts rather than go.
+`.github/scripts/go-test.test.sh` holds go-test.sh to that, with a copy that drops GOFLAGS' program.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
 (control 1's loop over four packages runs two of them four times each, and the loop over the two
 variables, each unset and then empty, runs one four times), each replacing the job's, so it puts

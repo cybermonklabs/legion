@@ -5592,6 +5592,36 @@ TRACE_ESCAPES = {"n": b"\n", "t": b"\t", "r": b"\r", "v": b"\v", "f": b"\f", "a"
                  "\\": b"\\", '"': b'"', "'": b"'"}
 # How many unresolved lines a record names, and how many misses per package the check names.
 TRACE_SAMPLES = 20
+# The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
+# kind (trace_left_out says which a read is, and why each is not the test's).
+TRACE_LEFT_OUT = ("git", "go_test_files", "exec_programs")
+
+
+def trace_left_out(package: str, path: str, program: str, through: frozenset) -> str | None:
+    """The kind of TRACE_LEFT_OUT a read of the repository file `path` by `program`, in the trace
+    of the test binary of `package` (its directory), is; or None for a read the record keeps:
+      git            a read by git. git reads its index and objects, and stats or hashes each
+                     work-tree file to compare it with the index: what the test uses is git's
+                     output, and the test's own reads of the files git names count as any read.
+      go_test_files  a `_test.go` file outside the package's directory, read by the go command:
+                     go/build opens every .go file of each directory it loads, for its build
+                     constraints and imports, and a build of non-test packages compiles none of
+                     them. The go command's other reads count: non-test .go files, module files,
+                     embedded files, and the package's own test files.
+      exec_programs  a read of the file of an -exec program the wrapper starts the binary through
+                     (`through`, from Trace.result: a tracked file that a word of the wrapper's
+                     command before the binary names and a process of the trace executed), such as
+                     GOFLAGS' go-cpu-exec.py, which its execve reads, and then its interpreter
+                     (python3, which its `#!` line has env run). It is the program's own file
+                     whoever reads it; every other read of the program's process counts, the files
+                     it is handed among them."""
+    if program == "git":
+        return "git"
+    if program == "go" and path.endswith(TEST_SUFFIX) and (posixpath.dirname(path) or ".") != package:
+        return "go_test_files"
+    if path in through:
+        return "exec_programs"
+    return None
 
 
 def trace_unescape(text: str) -> str:
@@ -5681,21 +5711,62 @@ class Trace:
     open's returned descriptor, which -y decodes as the file the kernel opened, is read too. The
     program a read is named by is the last execve of its process before it, else its parent's at
     the clone, else `program`. A line that names no path this reads is counted and kept (up to
-    TRACE_SAMPLES of them), never dropped."""
+    TRACE_SAMPLES of them), never dropped.
 
-    def __init__(self, root: str, tracked: set, program: str):
+    Every process's read of a path is kept until the end, each by the program it ran then, so a
+    path is the test's where any of its reads is (trace_left_out): one git stat-ed before the
+    binary opened it is the binary's. `package` is the binary's directory, relative to `root`, and
+    `command` the wrapper's command, whose -exec programs are the files Trace.named names that a
+    process of the trace executed."""
+
+    def __init__(self, root: str, tracked: set, program: str, package: str, command: list):
         self.roots = tuple(dict.fromkeys((root.rstrip("/"), os.path.realpath(root))))
         self.tracked = tracked
         self.program = program
+        self.package = package
         self.lines = self.resolved = self.unresolved = 0
         self.samples: list = []
         self.exits: dict = {}  # pid -> "exited N" or "killed SIGNAME", from its `+++` line
         self.fs: dict = {}  # tid -> [its working directory, or None], one list per CLONE_FS group
         self.parent: dict = {}  # tid -> (the tid that cloned it, the line of that clone)
         self.execs = defaultdict(list)  # tid -> [(line, program)] of each execve it made
-        self.reads: dict = {}  # repository path -> (tid, line) of its first read
+        # repository path -> {(tid, how many execves that tid had made): the line of its first read
+        # then}, one entry for each program that read the path
+        self.reads: dict = {}
         self.written: set = set()
         self.pending: dict = {}  # tid -> the first half of a call strace split around another's
+        self.executed: set = set()  # the tracked files a process of the trace executed
+        self.candidates = self.named(command)
+
+    def relative(self, path: str) -> str | None:
+        """An absolute path as relative to the repository's root, or None outside it."""
+        for root in self.roots:
+            if path.startswith(root + "/"):
+                return path[len(root) + 1:]
+        return None
+
+    def tracked_at(self, name: str) -> str | None:
+        """The tracked file an absolute path names, read as it stands or with its links resolved,
+        or None."""
+        for path in (posixpath.normpath(name), os.path.realpath(name)):
+            relative = self.relative(path)
+            if relative in self.tracked:
+                return relative
+        return None
+
+    def named(self, command: list) -> frozenset:
+        """The tracked files the words of the wrapper's command before the test binary name: the
+        -exec programs the wrapper starts the binary through, and their arguments. go runs
+        `<wrapper> <-exec's other words> <test binary> <flags>`, and names a test binary for its
+        package with `.test` at its end, so the binary is the first word whose base name ends so;
+        a command with none has no program before it. A word is read against this process's
+        directory, the binary's, and one with no `/` through PATH as well, as exec reads it."""
+        end = next((i for i, word in enumerate(command) if posixpath.basename(word).endswith(".test")), 0)
+        here, found = os.getcwd(), set()
+        for word in command[:end]:
+            names = [os.path.join(here, word)] + ([shutil.which(word) or ""] if "/" not in word else [])
+            found.update(filter(None, (self.tracked_at(name) for name in names if name)))
+        return frozenset(found)
 
     def feed(self, raw: str) -> None:
         self.lines += 1
@@ -5796,6 +5867,9 @@ class Trace:
             if path is None:
                 return False
             self.execs[tid].append((self.lines, posixpath.basename(path)))
+            executed = self.tracked_at(path)
+            if executed is not None:
+                self.executed.add(executed)
             return self.touched(tid, path, False)
         if name in ("chdir", "fchdir"):
             path = self.resolve(tid, None, a[0]) if name == "chdir" else self.descriptor_path(tid, a[0])
@@ -5897,18 +5971,16 @@ class Trace:
         return path[1:] if path.startswith("//") else path
 
     def note(self, tid: int, path: str, write: bool) -> None:
-        for root in self.roots:
-            if path.startswith(root + "/"):
-                relative = path[len(root) + 1:]
-                break
-        else:
-            return
-        if relative == ".git" or relative.startswith(".git/"):
+        relative = self.relative(path)
+        if relative is None or relative == ".git" or relative.startswith(".git/"):
             return
         if write:
             self.written.add(relative)
-        elif relative in self.tracked and relative not in self.reads:
-            self.reads[relative] = (tid, self.lines)
+        elif relative in self.tracked:
+            readers = self.reads.get(relative)
+            if readers is None:
+                readers = self.reads[relative] = {}
+            readers.setdefault((tid, len(self.execs.get(tid, ()))), self.lines)
 
     def program_at(self, tid: int, line: int, depth: int = 0) -> str:
         """The program a process ran when it made the call on `line`."""
@@ -5922,16 +5994,33 @@ class Trace:
 
     def result(self) -> dict:
         """The record: the counts of lines, the unresolved ones (a first half of a call whose
-        second half never came among them), each read with its program, and the tracked paths
+        second half never came among them), each path a read of the test's read, with the program
+        of the first such read (trace_left_out says which reads are not the test's), the count of
+        the other paths read, by the kind of their first read (left_out), the -exec programs'
+        files (through: those Trace.named names that a process executed), and the tracked paths
         written."""
         for half in self.pending.values():
             self.miss(f"{half}{TRACE_UNFINISHED}")
         self.pending = {}
-        reads = {path: self.program_at(tid, line) for path, (tid, line) in sorted(self.reads.items())
-                 if path not in self.written}
+        through = self.candidates & self.executed
+        reads: dict = {}
+        left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+        for path, readers in sorted(self.reads.items()):
+            if path in self.written:
+                continue
+            kinds = []
+            for (tid, _), line in sorted(readers.items(), key=lambda reader: reader[1]):
+                program = self.program_at(tid, line)
+                kind = trace_left_out(self.package, path, program, through)
+                if kind is None:
+                    reads[path] = program
+                    break
+                kinds.append(kind)
+            else:
+                left_out[kinds[0]] += 1
         return {"lines": self.lines, "resolved": self.resolved, "unresolved": self.unresolved,
-                "unresolved_lines": self.samples, "reads": reads,
-                "written": sorted(p for p in self.written if p in self.tracked)}
+                "unresolved_lines": self.samples, "reads": reads, "left_out": left_out,
+                "through": sorted(through), "written": sorted(p for p in self.written if p in self.tracked)}
 
 
 def trace_tracked(root: str) -> set:
@@ -5947,10 +6036,13 @@ def trace_tracked(root: str) -> set:
 def reads_parse(argv: list) -> int:
     """`reads-parse --root ROOT --package DIR --attempt N --program NAME --pid-file FILE --end FILE
     -- COMMAND...`: reads one run's strace log on standard input, as strace writes it, and prints
-    the run's record as JSON: the package, the attempt, the command, the counts of lines, the
-    unresolved lines, each read with the program that made it, and the tracked paths written. It
-    writes to --end how the process --pid-file names ended, `exited N` or `killed SIGNAME`, which
-    go-test-trace.sh passes on as the test binary's own end."""
+    the run's record as JSON: the package, the attempt, the command (its first word's base name
+    and the rest), the counts of lines, the unresolved lines, each read of the test's with the
+    program that made it, the reads left out as no test's, counted by kind (trace_left_out), and
+    the tracked paths written. COMMAND is the wrapper's own, run from the package's directory, as
+    this reader is: Trace.named reads the -exec programs in it. It writes to --end how the
+    process --pid-file names ended, `exited N` or `killed SIGNAME`, which go-test-trace.sh passes
+    on as the test binary's own end."""
     options: dict = {}
     rest = list(argv)
     while rest and rest[0] != "--":
@@ -5963,7 +6055,8 @@ def reads_parse(argv: list) -> int:
         print("ci_filter_coverage.py: usage: reads-parse --root ROOT --package DIR --attempt N --program NAME "
               "--pid-file FILE --end FILE -- COMMAND...", file=sys.stderr)
         return 2
-    trace = Trace(options["root"], trace_tracked(options["root"]), options["program"])
+    command = rest[1:]
+    trace = Trace(options["root"], trace_tracked(options["root"]), options["program"], options["package"], command)
     for raw in sys.stdin.buffer:
         trace.feed(raw.decode("utf-8", "surrogateescape"))
     try:
@@ -5973,7 +6066,8 @@ def reads_parse(argv: list) -> int:
     end = trace.exits.get(pid) if pid is not None else None
     if end:
         Path(options["end"]).write_text(end + "\n")
-    print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": rest[1:],
+    shown = [posixpath.basename(command[0]), *command[1:]] if command else []
+    print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": shown,
                       "complete": True, "end": end, **trace.result()}, indent=1, sort_keys=True))
     return 0
 
@@ -6075,7 +6169,8 @@ def reads_check(argv: list) -> int:
     binary made it, the package, the path, the program that read it and the //ci:reads line to add;
     and fails by name where the map cannot be read, a record is unfinished or unreadable, a
     package ran tests (by the jsonfiles) with no record, or no test run of the table tests a
-    traced package. It prints how many packages, reads and lines it read, resolved and not."""
+    traced package. It prints how many packages, reads and lines it read, resolved and not, and how
+    many reads the records left out as no test's (trace_left_out), by kind."""
     if len(argv) != 2:
         print("ci_filter_coverage.py: usage: reads-check EVENTS FILTERS", file=sys.stderr)
         return 2
@@ -6100,6 +6195,10 @@ def reads_check(argv: list) -> int:
         errors.append(f"{name} ran tests in this job and no record of its test binary's trace is under {events}: "
                       f"go-test.sh traces every go test on a runner, so this one ran untraced or lost its record")
     lines = resolved = unresolved = reads = misses = 0
+    left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+    for content in (r for attempts in records.values() for r in attempts):
+        for kind, count in (content.get("left_out") or {}).items():
+            left_out[kind] = left_out.get(kind, 0) + count
     for package in sorted(records):
         attempts = records[package]
         lines += sum(r.get("lines", 0) for r in attempts)
@@ -6135,7 +6234,10 @@ def reads_check(argv: list) -> int:
                           f"test of the package, {missed[TRACE_SAMPLES][0]} the first of them")
     print(f"reads-check: {sum(len(r) for r in records.values())} trace(s) of {len(records)} package(s), {reads} "
           f"read(s) of tracked files, {misses} attributed to no test of the package that made it; {lines} line(s), "
-          f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles")
+          f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles; "
+          f"left out of the records as no test's: {left_out['git']} path(s) read by git alone, "
+          f"{left_out['go_test_files']} other packages' _test.go file(s) read by the go command alone and "
+          f"{left_out['exec_programs']} -exec program file(s) read by that program alone")
     for message in errors:
         print(annotation_line(error(None, message)))
     if errors:

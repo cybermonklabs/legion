@@ -3,20 +3,22 @@
 #
 # go test's -exec program on a runner: it runs one test binary under strace and keeps a record of
 # every tracked file of the repository the binary, or any process under it (bash, bun, `go run`,
-# git), read. .github/actions/go-test-events-upload holds the records to the files the changes
-# job's filters attribute to each package's tests (`ci_filter_coverage.py reads-check`), so a read
-# that no //ci:reads line of the test file declares fails the job by name
+# git), read, but for the reads that are not the test's (below).
+# .github/actions/go-test-events-upload holds the records to the files the changes job's filters
+# attribute to each package's tests (`ci_filter_coverage.py reads-check`), so a read that no
+# //ci:reads line of the test file declares fails the job by name
 # (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
 #
 #   go-test-trace.sh PROGRAM [ARGUMENT]...
 #   go-test-trace.sh --preflight
 #
 # .github/scripts/go-test.sh hands it to every go test it runs on a runner, as `-exec
-# go-test-trace.sh`, or in front of the -exec program a step names already, and runs
-# --preflight first. go test runs it as `go-test-trace.sh <test binary> <flags>` from the
-# package's directory (cmd/go/internal/test/test.go, runTestActor), so it traces the test binary
-# and every process under it, and never the go command or the compiler. go test caches no result
-# of a run with -exec, so every package's tests run and are traced.
+# go-test-trace.sh`, or in front of the -exec program the step's command or GOFLAGS names already,
+# and runs --preflight first. go test runs it as `go-test-trace.sh [that program...] <test binary>
+# <flags>` from the package's directory (cmd/go/internal/test/test.go, runTestActor), so it traces
+# the test binary, the program in front of it and every process under them, and never the go
+# command or the compiler. go test caches no result of a run with -exec, so every package's tests
+# run and are traced.
 #
 # THE RECORD is GO_TEST_READS_DIR/<the package's directory>/<n>.json, its directory relative to
 # the checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so a
@@ -25,9 +27,29 @@
 # ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events/reads. The file is claimed empty before the binary
 # starts and holds the record once the trace has ended: ci_filter_coverage.py reads-parse reads
 # strace's log from a FIFO as strace writes it, so no log is kept, and writes the record (the
-# repository files read, each with the program that read it, the counts of lines, resolved and
-# not, and the lines it could not resolve). An empty record is a run whose trace never ended,
-# which the check names.
+# repository files the test read, each with the program that read it, the counts of lines,
+# resolved and not, the lines it could not resolve, and the count of the reads that were not the
+# test's, by kind). An empty record is a run whose trace never ended, which the check names.
+#
+# THE READS THAT ARE NOT THE TEST'S, which the record leaves out and counts by kind
+# (ci_filter_coverage.py's trace_left_out; .github/ci-notes/ci.md#the-trace-of-each-go-test-binary
+# says why this reader applies them, not the check). A path that a read of none of these kinds read
+# too is the test's, named by the program of that read:
+#   - a read by git. git reads its index and objects, and stats or hashes each work-tree file to
+#     compare it with the index: what the test uses is git's output, and its own reads of the files
+#     git names are counted as any read is. packages/daemon/internal/textcheck's
+#     credential_argument_test.go declares `//ci:reads ** !docs/plans/** !docs/superpowers/**` and
+#     reads no file of docs/plans, but the git ls-files it runs stats those files.
+#   - a read by the go command of a `_test.go` file outside the package's own directory. go/build
+#     opens every .go file of each directory it loads, to read the file's build constraints and
+#     imports, and a build of non-test packages compiles none of them. The go command's other
+#     reads are counted: non-test .go files, module files, embedded files.
+#   - a read of the file of an -exec program this script starts the binary through, such as
+#     GOFLAGS' go-cpu-exec.py, which go-test.sh puts behind this script: its execve reads the
+#     file, and then the interpreter its `#!` line names opens it. The programs are the tracked
+#     files that the words of this script's command before the test binary (the first word whose
+#     base name ends in `.test`) name and a process of the trace executed. Every other read the
+#     program makes is counted, the files it is handed among them.
 #
 # THE CALLS TRACED, and why each is in. strace stops the tracee on these alone (--seccomp-bpf), so
 # the trace costs a stop per listed call and nothing for any other:
@@ -165,7 +187,7 @@ exec {tick}<>"$scratch/tick" {stderr}>&2
 # kills, and this script waits for it.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/ci_filter_coverage.py" reads-parse --root "$root" \
   --package "$package" --attempt "$attempt" --program "${1##*/}" --pid-file "$pidfile" \
-  --end "$scratch/end" -- "${1##*/}" "${@:2}" <"$fifo" >"$record" {tick}<&- {stderr}>&- &
+  --end "$scratch/end" -- "$@" <"$fifo" >"$record" {tick}<&- {stderr}>&- &
 reader=$!
 
 pending=()

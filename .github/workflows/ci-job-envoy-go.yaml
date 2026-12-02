@@ -36,7 +36,10 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
-  # wrapper, which records its CPU time; go vet, list and build ignore -exec.
+  # wrapper, which records its CPU time; go vet, list and build ignore -exec. A go test that
+  # .github/scripts/go-test.sh runs gives go the trace's -exec, which go takes over this one, so
+  # go-test.sh puts this wrapper behind go-test-trace.sh in it, and the wrapper still starts the
+  # test binary.
   # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 

@@ -25,11 +25,13 @@
 # that directory, and what the script refuses.
 # Then the trace (GO_TEST_TRACE=on; every other case runs with it off, as a harness whose fixture
 # repository is no checkout of this one does): the test that fails once, the step's own -exec
-# program and the -timeout panic, each run under go-test-trace.sh, read by gotestsum, the retry
-# and the jsonfile as they read it untraced, each attempt leaving a finished record of its own.
+# program, GOFLAGS' -exec program (go-cpu-exec.py, as envoy-go's jobs name it there) and the
+# -timeout panic, each run under go-test-trace.sh, read by gotestsum, the retry and the jsonfile as
+# they read it untraced, each attempt leaving a finished record of its own. Beside GOFLAGS' case, a
+# copy of go-test.sh that hands go test the wrapper alone runs it and must fail it.
 # The fixture repository is a git repository for these, since the wrapper's reader lists its
-# tracked files, and holds go-test-trace.sh and the engine module whose reads-parse mode reads
-# the trace.
+# tracked files, and holds go-test-trace.sh, go-cpu-exec.py and the engine module whose
+# reads-parse mode reads the trace.
 #
 # With GO_TEST_CAPTURE set to a directory, it copies the jsonfiles and rerun reports of the
 # once-then-pass, the twice and the TestMain cases there: .github/scripts/testdata/ci-ok-retries/
@@ -67,7 +69,7 @@ module="$repo/packages/envoy"
 mkdir -p "$repo/.github/scripts" "$module/scripts"
 cp "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$script_dir/race_memory.py" "$script_dir/go-test-trace.sh" \
   "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" "$script_dir/go_test_steps.py" \
-  "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$repo/.github/scripts/"
+  "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$script_dir/go-cpu-exec.py" "$repo/.github/scripts/"
 cp -R "$script_dir/testdata/go-test/." "$module/"
 cp "$script_dir/../../packages/envoy/scripts/database-skips.sh" "$script_dir/../../packages/envoy/scripts/backend-count.sh" "$module/scripts/"
 # The traced cases' reader lists the repository's tracked files: the fixture is a git repository
@@ -437,6 +439,46 @@ check "hands go test the wrapper and the step's program in one -exec value, at i
   "$(contains "$out" "--packages ./once/ -- -count=1 -exec $wrapper env GODEBUG=checkfinalizers=1\$")"
 check "gotestsum's summary has no === Errors section" "$(is "$(contains "$out" '^=== Errors')" false)"
 check "the record names env, the program the wrapper ran" "$(is "$(record exec-trace once 1 | jq -r '.command[0]')" env)"
+
+echo "case: GOFLAGS' -exec program runs behind the wrapper, and writes the test binary's CPU row"
+# envoy-go's jobs set GOFLAGS to -exec=<workspace>/.github/scripts/go-cpu-exec.py, and go takes a
+# command-line -exec over GOFLAGS', so go-test.sh hands go test one -exec: the wrapper, then that
+# program. The wrapper starts go-cpu-exec.py, which starts the test binary and writes its row: no
+# parent, its directory inside the workspace, no -test.list and a binary ending in .test, so a
+# row of the class test, which a job's and a package's CPU seconds count (docs/testing.md).
+cpu_exec="$repo/.github/scripts/go-cpu-exec.py"
+# cpu_rows <case> <jq filter>: the filter over the case's CPU rows, read into one array ([] where
+# no row was written).
+cpu_rows() {
+  local rows=("$work/cpu/$1"/*.json)
+  [ -e "${rows[0]}" ] || rows=()
+  jq -s -c "$2" "${rows[@]}" </dev/null 2>/dev/null || echo "no row read"
+}
+run_case goflags-trace pull_request env GO_TEST_TRACE=on GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/goflags-trace" GITHUB_WORKSPACE="$repo" "$go_test" go test -count=1 -run TestPassesEveryTime ./once/
+check "passes its step" "$(is "$status" 0)"
+check "hands go test one -exec, the wrapper and then GOFLAGS' program, before the step's own flags" \
+  "$(contains "$out" "--packages ./once/ -- -exec $wrapper $cpu_exec -count=1 -run TestPassesEveryTime\$")"
+check "the record names go-cpu-exec.py, the program the wrapper ran" \
+  "$(is "$(record goflags-trace once 1 | jq -r '.command[0]')" go-cpu-exec.py)"
+check "and leaves out go-cpu-exec.py's own file, which only that program read, counting it" \
+  "$(is "$(record goflags-trace once 1 | jq -c '[(.reads | has(".github/scripts/go-cpu-exec.py")), .left_out.exec_programs, .through]')" \
+    '[false,1,[".github/scripts/go-cpu-exec.py"]]')"
+check "go-cpu-exec.py wrote one row, the test binary's, of the class test" \
+  "$(is "$(cpu_rows goflags-trace 'map([.binary, .cwd, .parent, any(.args[]; startswith("-test.list"))])')" \
+    '[["once.test","packages/envoy/once",null,false]]')"
+sed -E 's/^  elif inherited=\$\(goflags_exec\); then$/  elif false; then/' "$go_test" >"$repo/.github/scripts/go-test-alone.sh"
+chmod +x "$repo/.github/scripts/go-test-alone.sh"
+check "the copy of go-test.sh that hands go test the wrapper alone differs from it" \
+  "$(cmp -s "$repo/.github/scripts/go-test-alone.sh" "$go_test" && echo false || echo true)"
+run_case goflags-alone pull_request env GO_TEST_TRACE=on GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/goflags-alone" GITHUB_WORKSPACE="$repo" "$repo/.github/scripts/go-test-alone.sh" go test -count=1 -run TestPassesEveryTime ./once/
+check "a copy that hands go test the wrapper alone passes its step" "$(is "$status" 0)"
+check "and hands go test the wrapper alone, which go takes over GOFLAGS' -exec" \
+  "$(contains "$out" "--packages ./once/ -- -exec $wrapper -count=1 -run TestPassesEveryTime\$")"
+check "its record names the test binary, which the wrapper ran itself" \
+  "$(is "$(record goflags-alone once 1 | jq -r '.command[0]')" once.test)"
+check "and go-cpu-exec.py wrote no row" "$(is "$(cpu_rows goflags-alone 'length')" 0)"
 
 echo "case: a traced test that passes its -timeout still panics, and is not run again"
 run_case timeout-trace merge_group env GO_TEST_TRACE=on "$go_test" go test -count=1 -timeout 5s ./timeout/
