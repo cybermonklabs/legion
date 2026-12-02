@@ -380,58 +380,47 @@ func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 	kinds := policytest.KindsFileOf(faultKinds)
 	for _, c := range []struct {
 		name string
-		// The other fields are a loadRow's.
-		file, against           string
-		store                   []memory.Secret
-		profile, secret, reason string
+		loadRow
 	}{
-		{
-			"a stored secret in another person's namespace",
+		{"a stored secret in another person's namespace", loadRow{
 			policytest.ProfilesFile(), "",
 			[]memory.Secret{policytest.Secret("github.alice", "bob@example.com", policy.TierAgent, "value")},
-			"", "github.alice", policy.ReasonNamespaceOwnerMismatch,
-		},
-		{
-			"a shared secret in a namespace the file does not declare",
+			"", "github.alice", policy.ReasonNamespaceOwnerMismatch, nil,
+		}},
+		{"a shared secret in a namespace the file does not declare", loadRow{
 			policytest.ProfilesFile(), "",
 			[]memory.Secret{policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "value")},
-			"", "slack.spend", policy.ReasonNamespaceUndeclared,
-		},
-		{
-			"a stored secret named as an access word of an App that is not stored",
+			"", "slack.spend", policy.ReasonNamespaceUndeclared, nil,
+		}},
+		{"a stored secret named as an access word of an App that is not stored", loadRow{
 			policytest.ProfilesFile(), "",
 			[]memory.Secret{policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "value")},
-			"", "github.carol.read", policy.ReasonNameIsAccessWord,
-		},
-		{
-			"a dotted secret whose first label is not the kind its proxy tag names",
+			"", "github.carol.read", policy.ReasonNameIsAccessWord, nil,
+		}},
+		{"a dotted secret whose first label is not the kind its proxy tag names", loadRow{
 			policytest.Declaring(kinds, "legion"), "",
 			[]memory.Secret{policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
-			"", "slack.legion", policy.ReasonNameKindMismatch,
-		},
-		{
-			"a change that removes the namespace a shared secret stands in",
+			"", "slack.legion", policy.ReasonNameKindMismatch, nil,
+		}},
+		{"a change that removes the namespace a shared secret stands in", loadRow{
 			policytest.ProfilesFile(), policytest.Declaring(policytest.ProfilesFile(), "acme"),
 			[]memory.Secret{policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "value")},
-			"", "typesafe.acme", policy.ReasonNamespaceUndeclared,
-		},
-		{
-			"a profile in a namespace its source's owner does not hold",
+			"", "typesafe.acme", policy.ReasonNamespaceUndeclared, nil,
+		}},
+		{"a profile in a namespace its source's owner does not hold", loadRow{
 			policytest.ProfilesFile(`{"name": "github.bob.read-all", "source": "github.alice", ` + appBlock + `}`), "",
 			[]memory.Secret{policytest.TypeSecret("github.alice", "alice@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))},
-			"github.bob.read-all", "", policy.ReasonNamespaceOwnerMismatch,
-		},
-		{
-			"a shared secret scheduled for deletion in a namespace the file does not declare",
+			"github.bob.read-all", "", policy.ReasonNamespaceOwnerMismatch, nil,
+		}},
+		{"a shared secret scheduled for deletion in a namespace the file does not declare", loadRow{
 			policytest.ProfilesFile(), policytest.Declaring(policytest.ProfilesFile(), "acme"),
 			[]memory.Secret{
 				policytest.Secret("github.alice", "alice@example.com", policy.TierAgent, "value"),
 				deleted(policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "value")),
 			},
-			"", "", "",
-		},
-		{
-			"the control: each secret in a namespace that fits its owner",
+			"", "", "", nil,
+		}},
+		{"the control: each secret in a namespace that fits its owner", loadRow{
 			policytest.Declaring(kinds, "acme", "engineering", "legion", "spend"), policytest.Declaring(kinds, "legion"),
 			[]memory.Secret{
 				policytest.Secret("github.alice", "alice@example.com", policy.TierAgent, "value"),
@@ -440,11 +429,11 @@ func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 				policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "slack"),
 				policytest.Secret("group.engineering", "group:engineering@example.com", policy.TierAgent, "value"),
 			},
-			"", "", "",
-		},
+			"", "", "", nil,
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			loadRow{file: c.file, against: c.against, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason}.holds(t)
+			c.holds(t)
 		})
 	}
 }

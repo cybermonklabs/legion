@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 // The sources of the profile tests: secrets in the store, each owned by appOwner.
@@ -778,21 +779,6 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	}
 }
 
-// describeFailing is a memory store whose Describe of one secret, the id, fails with err, as a
-// store does that denies the read of that one secret; every other call is the store's own.
-type describeFailing struct {
-	*memory.Store
-	id  string
-	err error
-}
-
-func (d *describeFailing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
-	if id == d.id {
-		return secretstore.Listing{}, d.err
-	}
-	return d.Store.Describe(ctx, id, opts)
-}
-
 // TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp: a reread of a name of a word's shape whose
 // App gets no words reads the App first and the name itself after it. When the read of the name
 // fails, the App's reread has already merged and published, so the error says so
@@ -800,8 +786,9 @@ func (d *describeFailing) Describe(ctx context.Context, id string, opts secretst
 // store's failure, and Lookup.Moved holds the App's names and the name.
 func TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp(t *testing.T) {
 	denied := errors.New("AccessDeniedException: no describe")
-	store := &describeFailing{Store: memory.New(policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1")), id: policytest.ID("github.alice.read"), err: denied}
-	cur := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(), daemonService)
+	store := memory.New(policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1"))
+	failing := secretstoretest.Failing{Store: store, DescribeErr: denied, DescribeID: policytest.ID("github.alice.read")}
+	cur := policytest.ProfiledCurrent(t, failing, policytest.ProfilesFile(), daemonService)
 	if _, served := cur.Get().Secrets["github.alice.read"]; served {
 		t.Fatalf("the load serves github.alice.read; this test needs an App that gets no words")
 	}

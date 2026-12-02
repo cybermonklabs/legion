@@ -1470,9 +1470,12 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 // version alone gives no reason to mint again, and anyone may ask for a reread. A reread whose
 // context ended during its value read alone (policy.ErrValueUnchecked) has merged the tags it
 // read, which this pod now serves, so it is a reread that ran: it answers nil, and the next load
-// reads the value again. Any other error is a reread that did not run, which the listener logs:
-// it moved no type secret's value version, so it drops none of a type secret's names, and it
-// drops a stored value's as every reread of one does.
+// reads the value again. A reread of an access word's name whose App it merged and whose own read
+// of the word's name then failed (policy.ErrWordNameUnread) is a reread that ran as well: the
+// App's value version may have moved, so it drops the names Moved lists, the App's names and the
+// word's name, before it answers the error, which the listener logs. Any other error is a reread
+// that did not run, which the listener logs: it moved no type secret's value version, so it drops
+// none of a type secret's names, and it drops a stored value's as every reread of one does.
 func peerReread(current *policy.Current, dropAirlockName func(string)) func(context.Context, string) error {
 	return func(ctx context.Context, name string) error {
 		lk, err := current.RefreshOne(ctx, name)
