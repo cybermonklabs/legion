@@ -7,10 +7,40 @@ import (
 	"strings"
 )
 
+// EditRule is what CheckEdits holds a store's landed migrations to, the forward migrations its base
+// commit holds, when the head changes one.
+type EditRule int
+
+const (
+	// ReplacesRule is the chain of replaces lines alone: a head file that differs from the base's
+	// begins its replaces lines with the base's chain, so every database the base accepts boots on
+	// the head. The broker's store keeps it.
+	ReplacesRule EditRule = iota
+	// StatementRule holds the statements and the directive lines of a landed migration as the base
+	// has them, then the chain: a database that applied the base's text keeps what that text made,
+	// while a fresh database applies the head's, so a head that changes a statement or a directive
+	// line makes the two differ, which no replaces line mends. An edit of any other comment, or of
+	// the space between tokens, passes with its replaces lines. Dispatch's store takes it.
+	StatementRule
+)
+
+// String names the rule as Write prints it.
+func (r EditRule) String() string {
+	switch r {
+	case ReplacesRule:
+		return "replaces rule"
+	case StatementRule:
+		return "statement rule"
+	}
+	return fmt.Sprintf("EditRule(%d)", int(r))
+}
+
 // EditCheck is CheckEdits' answer for one store's set: how many files the base holds were compared
-// with the head's file of the same version, and how each compared.
+// with the head's file of the same version, under which rule, and how each compared.
 type EditCheck struct {
 	Store string
+	// Rule is the rule the store's files were held to.
+	Rule EditRule
 	// Compared is the number of the base's forward migration files.
 	Compared int
 	// Unchanged is the number whose head file has the base file's identity.
@@ -19,9 +49,10 @@ type EditCheck struct {
 	// records of it: the head's replaces lines begin with the base's chain (chainLine), every
 	// identity and text the base's file is or names.
 	Declared int
-	// Refusals name each base file whose head file a database the base accepts refuses, or that
-	// does not keep a line of the base's chain at its place in it, and each the head no longer has
-	// a file of the version for.
+	// Refusals name each base file whose head file changes a statement or a directive line of it,
+	// under StatementRule; each whose head file a database the base accepts refuses, or that does
+	// not keep a line of the base's chain at its place in it; and each the head no longer has a
+	// file of the version for.
 	Refusals []error
 }
 
@@ -39,16 +70,30 @@ type EditCheck struct {
 // place, a comment included, is caught here, before any database boots it. A base file whose
 // version the head has no file for is refused as well: every database that ran it keeps a version
 // no file of the head names.
-func CheckEdits(store string, base, head []Migration) *EditCheck {
+//
+// rule is the store's (EditRule). Under ReplacesRule the chain is all CheckEdits holds. Under
+// StatementRule a head file that differs from the base's must also hold the base's statements,
+// token for token as Postgres reads them, and its -- pgmigrate: directive lines, each on the same
+// line (landedDifference), or it is refused before the chain is read, naming the file, the line and
+// the two tokens or directive lines, and asking for a new migration: no replaces line is offered as
+// the remedy, since a database that applied the base's text would keep what that text made.
+func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
 		byVersion[migration.Version] = migration
 	}
-	check := &EditCheck{Store: store, Compared: len(base)}
+	check := &EditCheck{Store: store, Rule: rule, Compared: len(base)}
 	for _, file := range base {
 		first := file.RecordedIdentity()
 		migration, ok := byVersion[file.Version]
 		chain := brokenChain(file, migration)
+		// Only a head file whose text differs from the base's can differ in a token or a directive
+		// line, so a file the head keeps is not scanned.
+		var landed string
+		changed := false
+		if rule == StatementRule && ok && migration.Checksum != file.Checksum {
+			landed, changed = landedDifference(file, migration)
+		}
 		switch {
 		case !ok:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
@@ -56,6 +101,10 @@ func CheckEdits(store string, base, head []Migration) *EditCheck {
 				file.Identity(), file.Version))
 		case migration.Identity() == file.Identity():
 			check.Unchanged++
+		case changed:
+			check.Refusals = append(check.Refusals, fmt.Errorf(
+				"%s; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration",
+				landed))
 		case migration.RecordedIdentity() != first:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
 				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next boot; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
@@ -133,16 +182,16 @@ func keptLines(base Migration) string {
 	return strings.Join(lines, ", ") + " and -- replaces: " + base.Identity().String()
 }
 
-// Write prints the check, one fact to a line. A check that compared no file says so: it saw
-// nothing, which is no pass.
+// Write prints the check, one fact to a line, each naming the store and its rule. A check that
+// compared no file says so: it saw nothing, which is no pass.
 func (c *EditCheck) Write(w io.Writer) {
 	if c.Compared == 0 {
-		fmt.Fprintf(w, "edited-migrations: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store)
+		fmt.Fprintf(w, "edited-migrations: %s: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store, c.Rule)
 		return
 	}
-	fmt.Fprintf(w, "edited-migrations: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
-		c.Store, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
+	fmt.Fprintf(w, "edited-migrations: %s: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
+		c.Store, c.Rule, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
 	for _, refusal := range c.Refusals {
-		fmt.Fprintf(w, "edited-migrations: %s: REFUSED %v\n", c.Store, refusal)
+		fmt.Fprintf(w, "edited-migrations: %s: %s: REFUSED %v\n", c.Store, c.Rule, refusal)
 	}
 }

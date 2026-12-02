@@ -213,7 +213,13 @@ jobs:
       # order, then one naming the base's file itself:
       # each runner refuses a database whose version table records what its file does not accept
       # (internal/pgmigrate, Reconcile), so an edit of an applied file, a comment included, is
-      # caught here, before any database boots it. The base is what this run's tree lands onto,
+      # caught here, before any database boots it. Dispatch's store is held to the statement rule
+      # besides (pgmigrate.StatementRule): a head file that changes a statement of a landed
+      # migration, a forward migration the base holds, token for token as Postgres reads it, or one
+      # of its -- pgmigrate: directive lines or the line it stands on, is refused whatever replaces
+      # lines it holds, since a database that applied the base's text keeps what that text made
+      # while a fresh database applies the head's: such a change is written as a new migration. The
+      # broker's store keeps the replaces rule alone. The base is what this run's tree lands onto,
       # and .github/scripts/edited-migrations-base.sh picks it, fetches it into this checkout, which
       # is one commit deep, and prints it. On a pull request and in the merge queue it is the first
       # parent of the commit the run checked out: of the pull request's merge commit, and of a
@@ -231,7 +237,7 @@ jobs:
       # base is a line of its own, so under bash -e the script's exit, 2 included, is the step's.
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
-      - name: Check that no migration a database may have run is edited without its replaces line
+      - name: Check that no landed migration changes a statement and none is edited without its replaces line
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |

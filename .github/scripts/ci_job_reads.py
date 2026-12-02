@@ -2765,11 +2765,14 @@ def go_cpu_reads(job, workflow=""):
     )
 
 
-# The check that no migration a database may have run is edited without its replaces line: a
-# script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
-# stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
-# base and starts no go command.
-EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
+# The check that no landed migration, a forward migration the base holds, changes a statement and
+# none is edited without its replaces line: Dispatch's store takes the statement rule, which
+# refuses a head file that changes a statement of the base's file, token for token, or one of its
+# -- pgmigrate: directive lines, whatever replaces lines it holds, so such a change is a new
+# migration; both stores take the replaces rule. A script that builds the command with `go build`
+# and runs the binary, so pinned whole, and the Run stands for the command it compiles.
+# EDITED_MIGRATIONS_BASE, which the step runs first, picks the base and starts no go command.
+EDITED_MIGRATIONS_STEP = "Check that no landed migration changes a statement and none is edited without its replaces line"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
