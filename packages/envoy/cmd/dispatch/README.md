@@ -9001,7 +9001,7 @@ Each item below names a status and code, then its meaning.
 
 ## Session errors
 
-Each item below names a status and code, then its meaning.
+Each item below names an answer a write or a read about a session can get, then its meaning.
 
 - `403 SESSION_OUTSIDE_PROJECT`
 

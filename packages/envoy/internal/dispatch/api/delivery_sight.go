@@ -155,14 +155,18 @@ func pointersOf[T any](items []T) []*T {
 // viewer does not see as the receipt of a session id that does not exist
 // (deliverymask.MaskPayload), each mention row and attempt a comment or message event carries of
 // one masked as the post's own read masks it, and no message.accepted of one, in events' own order.
-// Every payload that names a delivery session is answered in jsonb's key order
-// (deliverymask.Canonical), rewritten or not: a relayed event's payload is a typed value in its
-// struct's order and a stored one is in jsonb's, so the order of its keys would otherwise tell a
-// hidden session's receipt from a missing id's. changed reports, for each event answered, whether
-// its payload was rewritten or put in that order, so a caller holding an encoding of the event (the
-// live events socket) encodes that one again. With no viewer, or one that sees every project, it
-// answers events as they are and reads nothing. A stored event is never rewritten: the log is the
-// record of what happened, and only what is read is masked.
+// The payload of every comment, suggestion and message event (eventTypeHoldsBody), the only events
+// whose payload names a delivery session (deliverymask.ReadPosted), is answered in jsonb's key
+// order (deliverymask.Canonical), rewritten or not, and whether it names a session or not. A stored
+// payload is in jsonb's order, and so is one the mask rewrites, but attachPostMarks encodes each
+// event of an edited or a deleted post again through a map, which lists its keys in alphabetical
+// order: the order of its keys would otherwise tell a post that names a hidden session, or a role
+// whose holder is hidden, which the mask rewrites, from one that names a session id that does not
+// exist or a role nobody holds, which it leaves as it is. changed reports, for each event answered,
+// whether its payload was rewritten or put in that order, so a caller holding an encoding of the
+// event (the live events socket) encodes that one again. With no viewer, or one that sees every
+// project, it answers events as they are and reads nothing. A stored event is never rewritten: the
+// log is the record of what happened, and only what is read is masked.
 func (s *server) maskDeliveryEvents(ctx context.Context, q queryer, events []model.Event) ([]model.Event, []bool, error) {
 	viewer, ok := store.ViewerFrom(ctx)
 	if !ok || viewer.SeesEveryProject() {
@@ -175,9 +179,8 @@ func (s *server) maskDeliveryEvents(ctx context.Context, q queryer, events []mod
 	for index, event := range events {
 		payloads[index] = eventPayloadJSON(event)
 		found[index] = deliverymask.ReadPosted(event.Type, payloads[index])
-		sessions := found[index].Sessions()
-		named[index] = len(sessions) > 0
-		ids = append(ids, sessions...)
+		ids = append(ids, found[index].Sessions()...)
+		named[index] = eventTypeHoldsBody(event.Type)
 	}
 	hidden, err := hiddenDeliverySessions(ctx, q, ids)
 	if err != nil {
