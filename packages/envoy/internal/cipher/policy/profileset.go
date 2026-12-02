@@ -187,46 +187,59 @@ type rejectedFileProfile struct {
 	detail  string
 }
 
+// ProfileNameFault is the fault for which the policy load refuses a file profile by its name
+// alone, before it holds the profile to its source (withWords), and the zero ProfileFault for a
+// name it does not refuse: a name of an access word's shape (WordName) is ReasonNameIsAccessWord,
+// whether or not an App of that name is stored, and the own name of a dotted github-app secret
+// that stored answers is ReasonGitHubAppByName, which names the App's five access words where it
+// gets them (hasAccessWords). stored answers the stored secret of a name and whether there is one:
+// the load asks the secrets it serves, and `envoy-broker profiles check` the secrets its store
+// list reads (Profiles.SecretOfTags), so a lookup that finds nothing leaves the word's shape alone
+// to decide. The load and the check both refuse through it, so they refuse the same names in the
+// same words.
+func ProfileNameFault(name string, stored func(name string) (Secret, bool)) ProfileFault {
+	if _, word, isWord := WordName(name); isWord {
+		return ProfileFault{Reason: ReasonNameIsAccessWord, Detail: wordNameDetail(word)}
+	}
+	if !isDotted(name) {
+		return ProfileFault{}
+	}
+	app, held := stored(name)
+	if !held || app.Type() != TypeGitHubApp {
+		return ProfileFault{}
+	}
+	detail := "a dotted github-app secret is never served by its own name"
+	if hasAccessWords(app) {
+		detail = appWordsDetail(name)
+	}
+	return ProfileFault{Reason: ReasonGitHubAppByName, Detail: detail}
+}
+
 // withWords returns a derived Profiles over set: p's file entries without any whose name is a
-// reserved access word (WordName) or a served dotted github-app secret's own name, followed by
-// five word entries (AccessWords) for each served secret that gets words (hasAccessWords).
-// wordStart is the index in the derived list where the generated words begin, and rejected holds
-// each withheld file entry for apply to refuse under profileKey. When no served secret gets words
-// and p holds no entry to withhold, p is returned as it is.
+// reserved access word (WordName) or a served dotted github-app secret's own name
+// (ProfileNameFault), followed by five word entries (AccessWords) for each served secret that
+// gets words (hasAccessWords). wordStart is the index in the derived list where the generated
+// words begin, and rejected holds each withheld file entry for apply to refuse under profileKey.
+// When no served secret gets words and p holds no entry to withhold, p is returned as it is.
 func (p Profiles) withWords(set *Set) (derived Profiles, wordStart int, rejected []rejectedFileProfile) {
-	var dottedApps map[string]Secret
 	var wordApps []string
 	for name, secret := range set.Secrets {
-		if secret.Type() != TypeGitHubApp || !isDotted(name) {
-			continue
-		}
-		if dottedApps == nil {
-			dottedApps = map[string]Secret{}
-		}
-		dottedApps[name] = secret
 		if hasAccessWords(secret) {
 			wordApps = append(wordApps, name)
 		}
 	}
+	served := func(name string) (Secret, bool) {
+		secret, ok := set.Secrets[name]
+		return secret, ok
+	}
 	var skip []bool
 	for i, profile := range p.list {
-		var reason, detail string
-		if _, word, isWord := WordName(profile.Name); isWord {
-			reason, detail = ReasonNameIsAccessWord, wordNameDetail(word)
-		} else if app, isApp := dottedApps[profile.Name]; isApp {
-			reason = ReasonGitHubAppByName
-			if hasAccessWords(app) {
-				detail = appWordsDetail(profile.Name)
-			} else {
-				detail = "a dotted github-app secret is never served by its own name"
-			}
-		}
-		if reason != "" {
+		if fault := ProfileNameFault(profile.Name, served); fault.Reason != "" {
 			if skip == nil {
 				skip = make([]bool, len(p.list))
 			}
 			skip[i] = true
-			rejected = append(rejected, rejectedFileProfile{profile: profile, reason: reason, detail: detail})
+			rejected = append(rejected, rejectedFileProfile{profile: profile, reason: fault.Reason, detail: fault.Detail})
 		}
 	}
 	if len(wordApps) == 0 && len(rejected) == 0 {
@@ -257,7 +270,7 @@ func (p Profiles) withWords(set *Set) (derived Profiles, wordStart int, rejected
 	}
 	wordStart = len(derived.list)
 	for _, appName := range wordApps {
-		accounts := dottedApps[appName].GitHubOwnerLogins()
+		accounts := set.Secrets[appName].GitHubOwnerLogins()
 		for _, word := range accessWordOrder {
 			perms, _ := AccessWord(word)
 			entry := Profile{
@@ -503,8 +516,9 @@ func ProfileKind(p *Profile, sourceTag string) string {
 // tags were not read: then each fault a tag decides is left out, and a profile with no proxy
 // string, whose kind is its source's tag, is held to no kind at all. The faults:
 //
-//   - its github or google block does not fit its source's type (ReasonProfileBlockMismatch),
-//     which the load checks before its rules at the proxy (blockMismatch);
+//   - its github or google block does not fit its source's type, or its github block has the
+//     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
+//     checks before its rules at the proxy (blockMismatch);
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
@@ -698,12 +712,15 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 }
 
 // blockTypeMismatch says why a service block does not fit the source's type, or returns "".
-// A github block needs a source that serves GitHub tokens, and a google block needs a
+// A github block needs a source that serves GitHub tokens, and its value app needs a github-app
+// source, since only an App's key signs the App's JSON Web Token; a google block needs a
 // google-service-account source. Both the load and profiles check can decide this from the type.
 func blockTypeMismatch(profile *Profile, sourceType string) string {
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
 		return "a github block on a " + kindOf(sourceType) + " source"
+	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
+		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
 	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
 		return "a google block on a " + kindOf(sourceType) + " source"
 	}
@@ -712,18 +729,16 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 
 // blockMismatch says how profile's github or google block does not fit source, and is "" when
 // it fits: a github block is the block of a source released as GitHub installation tokens
-// (ServesGitHubTokens), which must have one, on accounts the source's github-owners names, and its
-// value app is a github-app source's alone, since only an App's key signs the App's JSON Web
-// Token; a google block is a google-service-account source's, on scopes the source's scopes tag
-// names, so a profile narrows the account's scopes and never widens them.
+// (ServesGitHubTokens), which must have one, and whose value app is a github-app source's alone
+// (blockTypeMismatch), on accounts the source's github-owners names; a google block is a
+// google-service-account source's, on scopes the source's scopes tag names, so a profile narrows
+// the account's scopes and never widens them.
 func blockMismatch(profile *Profile, source Secret) string {
 	sourceType := source.Type()
 	if why := blockTypeMismatch(profile, sourceType); why != "" {
 		return why
 	}
 	switch {
-	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
-		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
 	case profile.GitHub != nil:
 		owners := source.GitHubOwnerLogins()
 		for _, account := range profile.GitHub.Accounts {

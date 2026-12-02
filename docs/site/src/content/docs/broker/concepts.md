@@ -1953,8 +1953,9 @@ hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and o
 the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their
 own, apart from the `allow` of the kind, and it refuses, as the load does, a block on a profile
 whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),
-a `github` block on a source that serves no GitHub token and a `google` block on a source that is
-no `google-service-account`, a `google-login` one among them.
+a `github` block on a source that serves no GitHub token, a `github` block whose `value` is `app`
+on a source that is no `github-app` secret, and a `google` block on a source that is no
+`google-service-account`, a `google-login` one among them.
 Given the broker's values of `BROKER_PROXY_PRIVATE_UPSTREAM` and `BROKER_AIRLOCK_CLUSTER_RANGES`,
 it also holds each dpop block to those destinations and each destination's address to the rule the
 broker holds it to at start; without `--cluster-ranges` it says which address it did not judge
@@ -1965,15 +1966,20 @@ With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotat
 the agent secrets) it reads each secret's `proxy` and `proxy-narrowed` tags and refuses what the
 policy load would refuse, in the load's words (`profile "<NAME>": <reason>: <detail>`): a secret
 whose `proxy` tag names no kind of the file, a way or `max-grant` its kind does not take, a
-profile's row outside its kind; and it exits 1 when a name behind the proxy under the old file is
-behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without it, a profile with
-no `proxy` string in a file that declares a kind takes its kind from its source's tag, which the
-file does not hold, so the check writes an `UNKNOWN:` line for it; and with `--against`, a secret
-behind a kind by its own tag is no name the check can see, so it compares each kind both files
-declare instead (`widens kind "<kind>": <row>`, `hosts kind "<kind>": <host> added`) and counts
-each such kind as not read. A run that refuses nothing it read but left something unread exits 3,
-never 0. Exit 1 says the broker would refuse the file; 3 says the check could not read all it
-needed, so a job with no access to the store can tell the two apart by the number.
+profile's row outside its kind, a profile that takes the own name of a dotted `github-app` secret
+the list holds (`github-app-by-name`), and a profile named as one of a GitHub App's
+[access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
+the check refuses it without the list too); the load refuses these two for the profile's name
+before it reads the profile's source, so the check reports one of them alone for that profile,
+whatever its source and kind. It exits 1 when a name behind the proxy under the old file is
+behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a profile
+with no `proxy` string in a file that declares a kind takes its kind from its source's tag,
+which the file does not hold, so the check writes an `UNKNOWN:` line for it; and with `--against`,
+a secret behind a kind by its own tag is no name the check can see, so it compares each kind both
+files declare instead (`widens kind "<kind>": <row>`, `hosts kind "<kind>": <host> added`) and
+counts each such kind as not read. A run that refuses nothing it read but left something unread
+exits 3, never 0. Exit 1 says the broker would refuse the file; 3 says the check could not read all
+it needed, so a job with no access to the store can tell the two apart by the number.
 
 A command that works as `agent-secrets NAME -- command` works unchanged while its grant lives when
 `NAME` is behind the airlock, except in these named cases: Bun's `node:https`; the AWS uploads and

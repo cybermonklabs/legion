@@ -100,20 +100,25 @@ func readStoreTags(path string) (*storeTags, error) {
 // (`secret "<name>"`) or a profile (`profile "<name>"`). It holds each listed secret's tags, and
 // the first label of its name, to the file's kinds as the load reads them (Profiles.SecretOfTags),
 // each secret they tag proxy-narrowed to the narrowed rule (Profiles.NarrowedFaults), and then
-// each profile, in the file's order, to the load's rules for it (Profiles.ProxyFaults) under its
-// source as those tags read it, after any fault the narrowed rule finds in it, which the load
-// refuses it for first. A profile whose source the list does not hold, or holds and the load
-// refuses, is refused in the load's words for that state (Profiles.SourceMissingFault): the
-// source's refusal, a profile, which is never the source of another, or absent. A source waiting
-// for its value is a state the list cannot show, since it names no version: such a source reads as
-// a served one. A dpop profile is the boot's to hold (config.MintedEntryRules): the load serves no
-// secret through it.
+// each profile, in the file's order. A profile is held first to its name alone, as the load holds
+// it before it reads the profile's source (policy.ProfileNameFault): a name of an access word's
+// shape, or the own name of a listed dotted github-app secret, is refused in the load's words and
+// reported alone, whatever its source or kind, a dpop profile too. Any other profile is held to
+// the load's rules for it (Profiles.ProxyFaults) under its source as those tags read it, after
+// any fault the narrowed rule finds in it, which the load refuses it for first. A profile whose
+// source the list does not hold, or holds and the load refuses, is refused in the load's words
+// for that state (Profiles.SourceMissingFault): the source's refusal, a profile, which is never
+// the source of another, or absent. A source waiting for its value is a state the list cannot
+// show, since it names no version: such a source reads as a served one. A dpop profile is the
+// boot's to hold (config.MintedEntryRules): the load serves no secret through it, so this holds
+// it to its name alone.
 //
 // With no tags read (tags nil), it holds a profile with a proxy string to every fault the file
 // decides of it, and answers, as unknown, one text for each profile with none in a file that
 // declares a kind, whose kind only its source's tag gives, and which it therefore holds to nothing.
 // In a file that declares no kind no tag can name one: a tag naming none refuses its secret, a
-// fault of the store this reads only with the tags.
+// fault of the store this reads only with the tags. With no tags no secret is listed, so a
+// profile is refused for its name only where it has an access word's shape.
 func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
@@ -146,7 +151,15 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 			maps.Copy(narrowed, ofProfiles)
 		}
 	}
+	stored := func(name string) (policy.Secret, bool) {
+		secret, listed := sources[name]
+		return secret, listed
+	}
 	for _, name := range now.Names() {
+		if f := policy.ProfileNameFault(name, stored); f.Reason != "" {
+			fault("profile", name, f)
+			continue
+		}
 		p := now.Lookup(name)
 		if p.Proxy != nil {
 			continue
