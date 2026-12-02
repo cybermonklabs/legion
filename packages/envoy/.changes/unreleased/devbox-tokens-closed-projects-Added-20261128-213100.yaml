@@ -2,12 +2,12 @@ kind: Added
 body: |-
   The broker refuses developer-box token trades and renewals that list a closing or private
   project. Because the broker caches membership answers, refusal starts within 30 seconds
-  (`projectaccess.CacheTTL`) after the closing state begins. It continues while the project is
-  private. The broker returns `invalid_target` naming the project if the token's person can see
-  it, and `invalid_request` if they cannot, as before. The rule covers tokens that act
-  as a person from a machine login or a sign-in on a machine, including a Dispatch sign-in. A
-  limited member's machine login and Dispatch sign-in follow the same rule. An operator entry's
-  `named` token does not.
+  (`projectaccess.CacheTTL`) after Dispatch's closing commit becomes visible. It continues
+  while the project is private. The broker returns `invalid_target` naming the project if the
+  token's person can see it, and `invalid_request` if they cannot, as before. The rule covers
+  tokens that act as a person from a machine login or a sign-in on a machine, including a
+  Dispatch sign-in. A limited member's machine login and Dispatch sign-in follow the same rule.
+  An operator entry's `named` token does not.
   The broker uses Dispatch's `closed_to_developer_boxes` membership answer, and reads an absent
   key, as an earlier Dispatch sends, as false. Before checking the age of its membership answers,
   a store takes a shared lock for every listed project and holds it until the transaction ends.
@@ -24,11 +24,12 @@ body: |-
   exclusive lock, waits for stores holding its shared lock to finish, and counts their live
   tokens even if they committed late. Only the caller name `dispatch` may read the count.
   Dispatch's switch of a project to private first puts the project in a closing state
-  (`projects.closing_since`), and its membership answer then says the project is closed to
-  developer boxes. The switch completes only once the broker counts no such token and the
-  closing state is 60 seconds old: before that it is refused `409 DEVELOPER_BOX_TOKENS_LIVE`,
-  or `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE` while the broker does not answer. A switch back to
-  public ends the closing state.
+  (`projects.closing_since`). After that write commits, Dispatch stamps its visibility
+  (`projects.closing_seen_at`). The switch returns `409 DEVELOPER_BOX_TOKENS_LIVE` until the
+  stamp is 60 seconds old. It then asks the broker for the count: a positive count returns the
+  same 409, and a failed count returns `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE`. A zero count holds
+  even if a broker store or Dispatch's closing transaction commits late. Completing the switch
+  or switching back to public clears both timestamps.
   No route mounts the switch yet: the project-access route calls it once that route takes
   `private`, so no project's visibility changes through it in this release.
   **At deploy:** a project whose stored visibility is already private (`projects.visibility =

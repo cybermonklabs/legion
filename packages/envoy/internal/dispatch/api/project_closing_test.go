@@ -55,8 +55,11 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 			return
 		}
 		if project == key && restartClosing.Swap(false) {
-			// Replace the closing time during the count, keeping the new state old enough for the retry.
-			if _, err := database.Pool.Exec(r.Context(), `update projects set closing_since = closing_since + interval '1 second' where key = $1`, project); err != nil {
+			// Replace both timestamps during the count, keeping the new state old enough for the retry.
+			if _, err := database.Pool.Exec(r.Context(), `
+				update projects set closing_since = closing_since + interval '1 second',
+					closing_seen_at = closing_seen_at + interval '1 second' where key = $1
+			`, project); err != nil {
 				t.Errorf("restart closing %s during its broker count: %v", project, err)
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -125,7 +128,10 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		t.Fatal("the first switch did not commit the closing start time")
 	}
 	checkMembership(key, by.ID, true)
-	if _, err := database.Pool.Exec(ctx, `update projects set closing_since = statement_timestamp() - interval '61 seconds' where key = $1`, key); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		update projects set closing_since = statement_timestamp() - interval '62 seconds',
+			closing_seen_at = statement_timestamp() - interval '61 seconds' where key = $1
+	`, key); err != nil {
 		t.Fatalf("age the closing state: %v", err)
 	}
 	live.Store(1)

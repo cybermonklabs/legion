@@ -13,44 +13,40 @@ import (
 
 // closedToDeveloperBoxesSQL is the one rule of a project closed to developer boxes, over its
 // projects row p: in its closing state (closing_since, the start of its owner's switch to private)
-// or private. The membership answer carries it (Answer), and from at most projectaccess.CacheTTL
-// (30 s, the secrets broker's answer cache) after the closing state begins, the broker mints and
-// renews no developer-box token that lists such a project.
+// or private. The membership answer carries it (Answer). The broker may still accept an open
+// answer for projectaccess.CacheTTL after the closing commit becomes visible.
 func closedToDeveloperBoxesSQL(p string) string {
 	return `(` + p + `.closing_since is not null or ` + p + `.visibility = 'private')`
 }
 
-// Closing is a project's access as a switch to private reads it under the project's owner lock,
-// its closing state among it (Access.ClosingSince, nil while it is in none), and Now, the
-// database's time at the read, which the switch ages that state against.
-type Closing struct {
-	Access model.ProjectAccess
-	Now    time.Time
-}
-
-// ReadClosing reads project key's access as its owner's write reads it (readProjectWritten), and
-// then the database's time, in tx. Its caller holds the project's owner lock
-// (LockForAccessWrite), which every write of closing_since takes first, so both reads see one
-// closing state. An unknown project is ErrProjectNotFound.
-func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (Closing, error) {
-	written, err := readProjectWritten(ctx, tx, key)
-	if err != nil {
-		return Closing{}, err
-	}
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&now); err != nil {
-		return Closing{}, fmt.Errorf("read the database's time for the closing state of project %s: %w", key, err)
-	}
-	return Closing{Access: written, Now: now}, nil
+// ReadClosing reads project key's access as its owner's write reads it (readProjectWritten),
+// including its closing state. Its caller holds the project's owner lock (LockForAccessWrite).
+func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, error) {
+	return readProjectWritten(ctx, tx, key)
 }
 
 // StartClosing records the start of the switch to private under the project's owner lock.
-// It returns the updated access and appends project.access_changed in tx. The membership
-// answer tells the broker to refuse developer-box tokens that list the project. The switch
-// completes only after 60 seconds of closing and a broker count of zero live tokens.
+// It clears any previous visibility stamp so the new closing state cannot inherit one.
+// It returns the updated access and appends project.access_changed in tx. Once tx commits,
+// the membership answer tells the broker to refuse developer-box tokens that list the project.
 func StartClosing(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if err := updateProject(ctx, tx, key, "update projects set closing_since = statement_timestamp() where key = $1"); err != nil {
+	if err := updateProject(ctx, tx, key, `update projects set closing_since = statement_timestamp(), closing_seen_at = null where key = $1`); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
+}
+
+// StampClosingSeen records when the switch first observes the closing state after it commits,
+// and returns that stamp and the time of this statement, both on the database clock. The caller
+// holds the project's owner lock (LockForAccessWrite). If closing ended, it returns pgx.ErrNoRows.
+func StampClosingSeen(ctx context.Context, tx pgx.Tx, key string) (seen, now time.Time, err error) {
+	err = tx.QueryRow(ctx, `
+		update projects set closing_seen_at = coalesce(closing_seen_at, statement_timestamp())
+		where key = $1 and closing_since is not null
+		returning closing_seen_at, statement_timestamp()
+	`, key).Scan(&seen, &now)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("stamp when the closing state of project %s became visible: %w", key, err)
+	}
+	return seen, now, nil
 }

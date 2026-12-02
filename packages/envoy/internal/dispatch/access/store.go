@@ -562,7 +562,7 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
-	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null where key = $1`, visibility); err != nil {
+	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null, closing_seen_at = null where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
