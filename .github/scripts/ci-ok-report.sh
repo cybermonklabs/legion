@@ -111,9 +111,9 @@
 #                      needs both, and every other run reads neither.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, as Actions sets them.
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
-#                      by default (the copy of the commit the run checked out). CI_OK_SELECTED_BY,
-#                      CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN are read from it and handed
-#                      to ci-ok.sh, which judges a job by the class its name is in.
+#                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
+#                      reads each job's class off its `if:` there, and the classes are handed to
+#                      ci-ok.sh, which judges a job by the class its name is in.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -226,15 +226,14 @@ if [ -z "$decided_by" ]; then
   exit 0
 fi
 
-selected_by=$(yq -r '.env.CI_OK_SELECTED_BY // ""' "$workflow")
-pull_request_only=$(yq -r '.env.CI_OK_PULL_REQUEST_ONLY // ""' "$workflow")
-always_run=$(yq -r '.env.CI_OK_ALWAYS_RUN // ""' "$workflow")
-if ! jq -e 'type == "object"' <<<"$selected_by" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$pull_request_only" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$always_run" >/dev/null 2>&1; then
-  echo "::error::$workflow's env holds no JSON CI_OK_SELECTED_BY object and CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN arrays"
+# ci-ok-classes.sh writes its own reason on stderr, which reaches the log above this line.
+if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
+  echo "::error::ci-ok-report.sh could not read ci-ok's classes off $workflow"
   exit 1
 fi
+selected_by=$(jq -c .selected_by <<<"$classes")
+pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+always_run=$(jq -c .always_run <<<"$classes")
 
 read -r -d '' program <<'JQ' || true
 def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];

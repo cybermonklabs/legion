@@ -1,0 +1,101 @@
+// Command models validates and lists the repository's formal models and installs their pinned tools.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/modeltools"
+)
+
+func main() { os.Exit(execute("", os.Args[1:], os.Stdout, os.Stderr)) }
+
+type usageError struct{ error }
+
+func execute(dir string, args []string, stdout, stderr io.Writer) int {
+	root := newRoot(dir, stdout, stderr)
+	root.SetArgs(args)
+	err := root.Execute()
+	var manifestErr *manifest.Error
+	var usage usageError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &manifestErr):
+		fmt.Fprintln(stderr, err)
+		return 2
+	case errors.As(err, &usage):
+		fmt.Fprintf(stderr, "models: %v\n", err)
+		return 2
+	default:
+		fmt.Fprintf(stderr, "models: %v\n", err)
+		return 1
+	}
+}
+
+func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
+	root := &cobra.Command{Use: "models", Short: "Check the repository's formal models with pinned tools", SilenceUsage: true, SilenceErrors: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return usageError{err}
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return usageError{errors.New("the following arguments are required: command")}
+		},
+	}
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.CompletionOptions.DisableDefaultCmd = true
+	var asJSON, java bool
+	command := func(name, description string, run func(*cobra.Command, string) error) *cobra.Command {
+		return &cobra.Command{Use: name, Short: description, Args: root.Args, RunE: func(cmd *cobra.Command, _ []string) error {
+			repo := dir
+			if repo == "" {
+				var err error
+				repo, err = manifest.Root(".")
+				if err != nil {
+					return err
+				}
+			}
+			return run(cmd, repo)
+		}}
+	}
+	validate := command("validate", "Validate the model manifest", func(cmd *cobra.Command, repo string) error {
+		m, err := manifest.Load(cmd.Context(), repo)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "manifest: valid (%d models)\n", m.Len())
+		return err
+	})
+	list := command("list", "List models and their settings", func(cmd *cobra.Command, repo string) error {
+		m, err := manifest.Load(cmd.Context(), repo)
+		if err != nil {
+			return err
+		}
+		return m.List(stdout, asJSON)
+	})
+	list.Flags().BoolVar(&asJSON, "json", false, "print the manifest data as JSON")
+	tools := command("tools", "Install the pinned Quint tools", func(cmd *cobra.Command, repo string) error {
+		return modeltools.Install(cmd.Context(), repo, java, stdout, stderr)
+	})
+	tools.Flags().BoolVar(&java, "java", false, "also install the pinned Java runtime and Apalache")
+	reads := command("reads", "Print the manifest's CI read paths", func(_ *cobra.Command, repo string) error {
+		data, err := manifest.DerivedReads(repo)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(stdout, data)
+		return err
+	})
+	root.AddCommand(validate, list, tools, reads)
+	return root
+}

@@ -852,20 +852,6 @@ type PriorityIssue struct {
 	MovedBy   *Actor         `json:"moved_by"`
 }
 
-// RepoProject is one row of repo_projects. GET /api/v1/settings/repo-projects answers the rows
-// as the last release left them, and nothing writes them now. Default marks the row that was its
-// project's default repository. This release's migration copied it to the project's
-// default_repo. RenamedTo is the full `owner/name` this repository is called today, null for one
-// that was never renamed: the boot reads these pairs once (store.ReadRepoRenames).
-type RepoProject struct {
-	Repo      string    `json:"repo"`
-	Project   string    `json:"project"`
-	Default   bool      `json:"default"`
-	RenamedTo *string   `json:"renamed_to"`
-	CreatedBy Actor     `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
 // ArchitectureSource names a repository and branch a project's architecture
 // documents are imported from; a project has one per repository, and its
 // component model is every source's components together. ID names the source
@@ -3475,7 +3461,15 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
+
+// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
+// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
+// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
+// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
+func DeliveryClaimFreeAfterSQL(lapse string) string {
+	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
+}
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
@@ -4814,9 +4808,27 @@ type ReferenceTarget struct {
 	// the mark says why. They mark a member naming a document its delete marked too, which is not
 	// gone and keeps its name; a member naming a block of such a document is gone, with no mark.
 	// Both are absent on a post that stands, on a live document and on every other kind.
-	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
-	DeletedBy *Actor      `json:"deleted_by,omitempty"`
-	TextTree  DisplayTree `json:"text_tree,omitempty"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// Author is the actor that made the target, on a member naming a comment, a message or an
+	// ask, a block of a comment or a message, or a part of an ask, as the target's graph node
+	// carries its first maker (GraphNode.MadeBy): a comment's or a message's author, and so a
+	// block of one's, an ask's asker, and for a part of an ask the one that made that part, the
+	// asker for the question and an option and the answerer for the answer. A deleted post's
+	// member carries it, since the post keeps its place. Absent on a member of any other kind,
+	// on a gone member, a block of a deleted post among them, and where no maker is recorded.
+	Author *Actor `json:"author,omitempty"`
+	// AskPart is the type of a part of an ask, on a member naming that part: question, option
+	// or answer (refs.AskParts). Absent on a gone member and on every other kind, a block of a
+	// comment or a message included.
+	AskPart string `json:"ask_part,omitempty" enum:"question,option,answer"`
+	// DocumentName is the name of the project document an ask or a comment is written on, as
+	// every read of that document names it (Artifact.Name), on a member naming the ask or the
+	// comment, a part of the ask or a block of the comment: the owner such a reference names
+	// in place of an issue. Absent on a member naming an item of an issue, an item of that
+	// issue's documents included, on a gone member and on every other kind.
+	DocumentName string      `json:"document_name,omitempty"`
+	TextTree     DisplayTree `json:"text_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in
