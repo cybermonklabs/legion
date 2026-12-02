@@ -127,7 +127,7 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 	for parent := root.Parent; parent != nil && *parent != "" && !seen[*parent]; {
 		key := *parent
 		seen[key] = true
-		above, err := s.dispatch.GetIssue(ctx, key)
+		above, err := s.dispatch.IssueRow(ctx, key)
 		if err != nil {
 			return &readFailure{what: key, err: err}
 		}
