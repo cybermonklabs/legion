@@ -151,6 +151,7 @@ type Input struct {
 
 type Depth struct {
 	Simulate, Exhaustive *Search
+	Faults               *FaultModule
 	Seeds                []string // Go test seeds in decimal.
 	Cases                json.Number
 	Fuzz, Limit          string
@@ -178,6 +179,13 @@ type Search struct {
 	Samples, Steps, Workers                               json.Number
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
+}
+
+// FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
+// decides each planted fault by its FaultWitness, with the depth's simulate seed.
+type FaultModule struct {
+	Main, Module   string
+	Samples, Steps json.Number // The depth's simulate bounds where the manifest omits them.
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
@@ -244,11 +252,16 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
+	var faults *FaultModule
+	if o.has("faults") {
+		f := effectiveFaults(o)
+		faults = &FaultModule{Main: f.text("main"), Module: f.text("module"), Samples: number(f, "samples"), Steps: number(f, "steps")}
+	}
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

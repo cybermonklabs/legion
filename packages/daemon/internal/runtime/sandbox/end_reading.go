@@ -33,8 +33,8 @@ import (
 // as one the daemon read neither way.
 //
 // It is long enough that every claim of the pod reaches its verdict while the reading stands once
-// the pod has left the store: the six roles of an issue pod share one pod and are evaluated one at
-// a time, each marked for the running Observe by the informer event that delivered the pod's
+// the pod has left the store: every role of an issue pod shares the one pod and is evaluated one
+// at a time, each marked for the running Observe by the informer event that delivered the pod's
 // delete or its successor, and the slowest of them waits a probe interval (30 seconds in the
 // deployment's configuration) and the API reads one evaluation makes. Ten minutes is twenty such
 // intervals.
@@ -485,7 +485,7 @@ func (r *Runtime) pruneEndReadings() {
 // on can be read once the end is final: a pod being deleted carries its deletion timestamp while
 // it still runs, which the mapping reads as a live pod (verdict), and by the time a claim of that
 // pod is evaluated for the end the object has left the store. One reading answers every claim of
-// the pod — the six roles of an issue pod share one — so it is kept by the pod's uid, which no
+// the pod — every role of an issue pod shares it — so it is kept by the pod's uid, which no
 // other pod ever holds, beside the Sandbox-name record that stands in for an annotation
 // (stranded).
 //
@@ -625,12 +625,12 @@ func podEnding(pod *corev1.Pod, gone bool) bool {
 // The line names what ended and nothing of what any claim got for it. The supervisor reads nothing
 // of the reading but the words it adds to each claim's detail, and decides each claim on its own,
 // so each claim's own supervise line says what that claim got.
-// One line per pod end and not one per role: a pod's six roles end together, and the runtime knows
-// every watched claim whose locator names the pod. A restart an eviction from outside the pod
-// caused has this line, and one an out-of-memory kill caused has none, which is how a reader tells
-// the two apart. An eviction for the pod's own use (evictedForItsOwnUse, evictedOverRequest) is
-// read neither way and has no line either, as such a kill has none, so the line tells no such
-// eviction from that kill.
+// One line per pod end and not one per role: every role of an issue pod ends with it, and the
+// runtime knows every watched claim whose locator names the pod. A restart an eviction from outside
+// the pod caused has this line, and one an out-of-memory kill caused has none, which is how a
+// reader tells the two apart. An eviction for the pod's own use (evictedForItsOwnUse,
+// evictedOverRequest) is read neither way and has no line either, as such a kill has none, so the
+// line tells no such eviction from that kill.
 const endReadingLine = "sandbox runtime: read what ended a watched pod"
 
 // logEndReading writes that line for end, the reading made of the end of the pod uid, where that
