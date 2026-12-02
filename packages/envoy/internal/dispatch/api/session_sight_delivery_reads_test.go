@@ -254,7 +254,8 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // writer lists the session as left out, as it lists an id no store holds, sends it nothing as it
 // sends such an id nothing, and stays readable to its writer (M6), and the answers route answers its
 // id as it answers an id that does not exist (M7). A live socket's events view, subscribed again
-// after the access change that ended it, reads the delivery as a missing one (M8); a kept list
+// after the access change that ended it, reads the delivery as a missing one, in its replay and
+// as it is relayed live (M8); a kept list
 // answer is served only to a viewer of the same sight (M9); and a mention of a role whose holder
 // the reader does not see reads as a mention of a role nobody holds (M10).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
@@ -510,6 +511,13 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		requireMarker(t, "mo's feed after the resubscribe", again)
 		shape := func(payload map[string]any, session string) string { return receiptShape(t, payload, session) }
 		sameReads(t, "the comment.delivery receipt on the live socket after the resubscribe", socketReceipts(t, again, hidden), socketReceipts(t, again, missing), shape)
+		// A delivery written while the view is open reaches it live, through the relay
+		// (maskRelayedEvents) rather than the replay, and reads the same way.
+		liveHidden := w.mentionOn(t, rlsOwner, rlsOpen, sendsHidden, "btw")
+		liveMissing := w.mentionOn(t, rlsOwner, rlsOpen, sendsUnknown, "btw")
+		live := feedUntil(t, client, "e", w.retitle(t, rlsOpen, "M8: OPEN retitled after the live mentions"))
+		requireMarker(t, "mo's feed after the live mentions", live)
+		sameReads(t, "the comment.delivery receipt relayed live", socketReceipts(t, live, liveHidden), socketReceipts(t, live, liveMissing), shape)
 	})
 	t.Run("M9_a_kept_list_answer_is_kept_per_viewer", func(t *testing.T) {
 		t.Parallel()
