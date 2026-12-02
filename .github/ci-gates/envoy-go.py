@@ -4,6 +4,13 @@
 # envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive; the job envoy-go itself only
 # restates their result. So each citation names one of those jobs.
 POSTGRES_JOBS = (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
+LOOPBACK_SCRIPT = ".github/scripts/postgres-service-loopback.sh"
+LOOPBACK_STEP = "Reach the service through the kernel at 127.0.0.1:5432"
+PG_STAT_STATEMENTS_START = at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)
+LOOPBACK_STEPS = ", ".join([
+    *(at(job, LOOPBACK_STEP, ENVOY_GO_FILE) for job in POSTGRES_JOBS),
+    PG_STAT_STATEMENTS_START,
+])
 ROUNDTRIPS_SCRIPT = ".github/scripts/postgres-roundtrips.sh"
 ROUNDTRIPS_START = "Time round trips to the idle service and start the round-trip probe"
 ROUNDTRIPS_REPORT = "Report the round trips"
@@ -36,15 +43,15 @@ GATE = gate("envoy_go", "envoy-go", runs=[
 ], exact=[
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that measure no time here, and
-    # those that do alone, in envoy-go-alone. A package's tests that run on the Postgres the step
-    # before this one starts (PG_STAT_STATEMENTS_TESTS) are a go test of their own, as
+    # those that do alone, in envoy-go-alone. A package's PG_STAT_STATEMENTS_TESTS run on the Postgres
+    # PG_STAT_STATEMENTS_STEP starts and routes. They are a go test of their own, as
     # race_impossible_script writes them, so a package all of whose rows run there has only that one.
     pinned_step(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY, RACE_IMPOSSIBLE_SCRIPT, [
         (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {})
         for under, names in RACE_IMPOSSIBLE_PACKAGES.items() if names - pg_stat_statements_packages().get(under, set())
     ] + [
         (ENVOY, [f"./{under}"], f"go test -run of the tests of ./{under} that run on the Postgres "
-                                f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)} starts", {})
+                                f"{PG_STAT_STATEMENTS_START} starts and routes", {})
         for under in pg_stat_statements_packages()
     ], workflow=ENVOY_GO_FILE),
     pinned_step(ENVOY_ALONE_JOB, RACE_IMPOSSIBLE_ALONE_STEP, ENVOY, RACE_IMPOSSIBLE_ALONE_SCRIPT, [
@@ -120,7 +127,9 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
-    (".github/scripts/postgres-service-address.sh", f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}"),
+    (LOOPBACK_SCRIPT, f"run by {LOOPBACK_STEPS}"),
+    (".github/scripts/postgres-service-address.sh",
+     f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}; {LOOPBACK_SCRIPT} runs it in {LOOPBACK_STEPS}"),
     (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
                             f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),

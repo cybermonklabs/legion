@@ -350,6 +350,7 @@ SETUP_STEPS = (
     "Read the service's settings back",
     "Check the service allows",
     "Postgres service version",
+    "Reach the service through the kernel",
     "Pull test container images",
     "Record the runner's facts",
     "Sample the service's connections",
