@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // downDispatch is a Dispatch stand-in that fails every question, as one the broker cannot reach.
@@ -26,12 +26,26 @@ func downDispatch(t *testing.T) *projectaccesstest.Server {
 	return down
 }
 
-// TestAnUnansweredProjectNamesNoProjectToTheSession: while Dispatch is down, a request for
-// PRIV_KEY, tagged with the private project PRIV, and a release of a grant of PUB_KEY, tagged with
-// the public project PUB, each answer 503 PROJECT_ACCESS_UNAVAILABLE with the same fixed sentence,
-// which names neither project; what Dispatch answered goes to the broker's log.
+// projectsDownDispatch is a Dispatch stand-in that fails every question about a project while its
+// person route answers, every person a full member's "none": the outage of a project read for a
+// session whose person's member kind is known. While the person route fails too, every request
+// and release of a person's session is refused 503 MEMBER_KIND_UNCHECKABLE before any project is
+// read (requests.Machine.restrictedOperator).
+func projectsDownDispatch(t *testing.T) *projectaccesstest.Server {
+	t.Helper()
+	down := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
+	down.SetProjectsDown(true)
+	return down
+}
+
+// TestAnUnansweredProjectNamesNoProjectToTheSession: while Dispatch cannot answer for a project,
+// a request for PRIV_KEY, tagged with the private project PRIV, and a release of a grant of
+// PUB_KEY, tagged with the public project PUB, each answer 503 PROJECT_ACCESS_UNAVAILABLE with the
+// same fixed sentence, which names neither project; what Dispatch answered goes to the broker's
+// log.
 func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
-	tagged := func(name, project string) secrets.LocalSecret {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	tagged := func(name, project string) memory.Secret {
 		s := policytest.Secret(name, policy.OwnerShared, policy.TierAgent, strings.ToLower(name)+"-v1")
 		s.Tags[policy.TagProject] = project
 		return s
@@ -42,14 +56,14 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 		"PUB":  {Visibility: "public", Owner: testApprover},
 	}, nil))
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		local := secrets.NewLocal(tagged("PRIV_KEY", "PRIV"), tagged("PUB_KEY", "PUB"))
+		local := memory.New(tagged("PRIV_KEY", "PRIV"), tagged("PUB_KEY", "PUB"))
 		loader := policytest.Loader(local)
 		loader.ProjectChecks = true
 		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("policy.NewCurrent: %v", err)
 		}
-		d.Machine.Policy, d.Machine.Secrets, d.Machine.Projects = current, policytest.Store(local), access
+		d.Machine.Policy, d.Machine.Secrets, d.Machine.Projects = current, local, access
 	})
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
@@ -59,7 +73,7 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 		t.Fatalf("POST /v1/requests for PUB_KEY while Dispatch answers = %d %s; want a grant at once", status, body)
 	}
 
-	down := downDispatch(t)
+	down := projectsDownDispatch(t)
 	access.Serve(down)
 	logged := policytest.CaptureLog(t)
 	var sentences []string
@@ -92,11 +106,12 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 }
 
 // TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor: nothing is tagged and
-// Dispatch is down. GET /v1/pending answers 200 and lists the shared secret's request whose reason
-// names no issue; the one whose reason names INFRA-12, whose project Dispatch could not be asked
-// about, is left out of that list alone rather than failing it.
+// Dispatch cannot answer for a project. GET /v1/pending answers 200 and lists the shared secret's
+// request whose reason names no issue; the one whose reason names INFRA-12, whose project Dispatch
+// could not be asked about, is left out of that list alone rather than failing it.
 func TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor(t *testing.T) {
-	down := downDispatch(t)
+	t.Parallel()
+	down := projectsDownDispatch(t)
 	access := &projectaccesstest.Swappable{}
 	access.Serve(down)
 	ts := newTestServerWith(t, func(d *api.Deps) { d.Machine.Projects = access })

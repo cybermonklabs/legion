@@ -16,12 +16,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -33,7 +36,7 @@ const (
 	TypePrompt                 = "prompt"
 	TypeResponse               = "response"
 	TypeGetState               = "get_state"
-	TypeCompact                = "compact"
+	TypeHandoff                = "handoff"
 	TypeAgentStart             = "agent_start"
 	TypeAgentEnd               = "agent_end"
 	TypeToolExecutionStart     = "tool_execution_start"
@@ -59,21 +62,20 @@ const (
 	TypeLauncherStartResult          = "launcher_start_result"
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
-	// The workspace bundle's two directions: the daemon asking one role's shim for the unpushed
-	// work of the workspace every role of its issue shares, and the daemon handing that bundle to
-	// the launcher of the pod that replaces the released one, in slices under the frame limit.
-	// The launcher reports what became of it once it has run the restore (launcher_restored),
-	// which is the confirmation the daemon drops its saved copy on.
-	TypeBundleWorkspace       = "bundle-workspace"
-	TypeBundleWorkspaceResult = "bundle-workspace-result"
-	TypeLauncherBundle        = "launcher_bundle"
-	TypeLauncherBundleResult  = "launcher_bundle_result"
-	TypeLauncherRestored      = "launcher_restored"
+	// The report an earlier launcher sends, unasked, after it restored a released pod's saved work
+	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
+	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
+	TypeLauncherRestored = "launcher_restored"
 	// The workspace read: the daemon asking one role's shim whether the workspace every role of
 	// its issue shares holds work that no branch or tag on origin holds, and the shim's answer.
-	// It is a jj query and not a bundle, so the answer is small and crosses on one line.
+	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
+	// The start of a next change's working copy: the daemon asking a role's shim to start its
+	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
+	TypeStartAtBranch       = "start-at-branch"
+	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -141,10 +143,12 @@ type AgentSecretsHello struct {
 
 // Hello2 authenticates a reverse-dialed shim: its first line, carrying the boot token the daemon
 // minted for the pane or pod, and the pod's identity when the shim was started with
-// --agent-secrets-key-dir (a tmux pane never is, and sends none).
+// --agent-secrets-key-dir (a tmux pane never is, and sends none). ModelTotals says that the shim
+// counts its launch's calls by model and answers ModelTotals. An older shim leaves it out.
 type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ModelTotals  bool               `json:"modelTotals,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the
@@ -180,8 +184,10 @@ type AgentSecretsTokenResult struct {
 }
 
 // LauncherHello authenticates a role launcher independently from its child shim. The daemon
-// minted Token belongs to exactly this pod UID, role and Secret epoch; LauncherID changes each
-// time Kubernetes restarts the launcher container.
+// minted Token for one role and Secret epoch, and accepts it only from the pod UID its Secret
+// binds: the pod a launch made, or a pod Agent Sandbox made again from the same Sandbox outside a
+// launch, which the daemon binds at its launchers' first hello. LauncherID changes each time
+// Kubernetes restarts the launcher container.
 //
 // LeakCheckTag is the launcher's own pin of the shared public leak check (its environment's
 // LEGION_LEAK_CHECK_TAG), empty when its environment names none: a hello that names a tag is a
@@ -196,6 +202,12 @@ type AgentSecretsTokenResult struct {
 // it finds (LauncherStart.ResumeSession). A launcher built before the member sends none, and the
 // daemon names a session only to a launcher that said resumesBySession: to any other it names no
 // session, and the agent's own command carries `--resume=<session id>` instead.
+//
+// ReadsWorkspace is this launcher saying it answers WorkspaceWork on its own connection: it reads
+// the issue workspace of its pod, which the pod sets as its working directory, whether or not a
+// role process runs there (R6 of #5285). A launcher's command loop closes its
+// connection on a frame it does not know, so the daemon asks only a launcher whose hello said
+// readsWorkspace, and a pod with no such launcher is one whose workspace the daemon cannot read.
 type LauncherHello struct {
 	Token              string `json:"token"`
 	Sandbox            string `json:"sandbox"`
@@ -205,6 +217,11 @@ type LauncherHello struct {
 	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
+	// CredentialWait says this launcher starts a child only once its role's gh files hold the
+	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
+	// that wait sends no member.
+	CredentialWait bool `json:"credentialWait,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
@@ -227,20 +244,31 @@ type LauncherHelloAck struct {
 	VolumeTrim *LauncherVolumeTrim `json:"volumeTrim,omitempty"`
 	// KernelKills says the daemon reads a launcher_memory_kill whose cause is
 	// MemoryKillCauseKernel or MemoryKillCauseKernelProtected as the kernel's kill and tells its
-	// role so. The daemon sets it on every issue pod's acknowledgement, whether or not it sends
-	// MemoryGuard, and never on the controller's pod's. A microVM pod's launcher sends its kill
-	// reports only on a connection whose acknowledgement carries it, whatever MemoryGuard says, so
-	// a daemon built before it, which sends no member, never reads a kernel's kill with the guard's
-	// words. It is left out when false, so such an acknowledgement is the bytes an older daemon
-	// writes.
+	// role so, or the project's controller where the report is of the controller's pod. The
+	// daemon sets it on every launcher's acknowledgement, an issue pod's and the controller's pod's
+	// alike, whether or not it sends MemoryGuard, since the controller's pod runs in a microVM where
+	// the project's sandbox is one (INFRA-4567); a daemon of an earlier release sets it on the issue
+	// pods' alone. A microVM pod's launcher sends its kill reports only on a connection whose
+	// acknowledgement carries it, whatever MemoryGuard says, so a daemon built before it, which
+	// sends no member, never reads a kernel's kill with the guard's words; a gVisor pod's launcher
+	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
+	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
 }
 
 // LauncherMemoryGuard is what a launcher's memory guard runs by: it reads the pod's anonymous
-// memory every IntervalMilliseconds, and at ActPercent of the container's limit it ends the
-// largest process it may end, where those processes hold at least FloorPercent of the limit
-// between them; after a kill it waits up to WaitSeconds for the reading to fall before it ends
-// another.
+// memory every IntervalMilliseconds, and at ActPercent of the container's limit it ends, of the
+// processes it may end, the process that grew the most over its last few reads, else the largest
+// one it has read at most once in its last two readings near the limit, else the one that grew the
+// most since the guard's first kill while the reading stays near the limit, else the largest, a
+// fork that still runs its parent's program counted by what it holds over its parent, where those
+// processes hold at least FloorPercent of the limit between them, and at or above the urgent
+// share, halfway from ActPercent to the limit, every other process that grew over its last few
+// reads at the same reading and, where a process it may end is not new to its stay near the
+// limit, every other one new to it that holds memory of its own; after the kills of a reading it
+// ends no other until every killed process has exited or WaitSeconds has passed, and it gives the
+// rise up once WaitSeconds has passed with the reading not fallen and nothing it may end grown
+// since the kills.
 //
 // It holds no `enabled` member: a deployment that turns the guard off sends no member at all,
 // which is the same absence a daemon that does not know the guard sends, so one rule in the
@@ -263,6 +291,22 @@ type LauncherMemoryGuard struct {
 // acknowledgement reaches it, and the daemon's configuration defaults, so a change to one moves
 // both. The act share's default is the one a measurement may move. Every minimum is above zero
 // because a guard cannot be armed with a zero interval or wait.
+//
+// MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
+// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its guard's start
+// (memoryguard.ControllerDefaults) and the daemon's default for
+// `runtime.kubernetes.memory_guard.controller_pod`. It is below the 3.4 seconds this issue's tester
+// measured from a kill that freed nothing to the host's kill of a 4 GiB pod, so the controller's
+// guard decides on the next process before that kill comes.
+//
+// MemoryGuardConfigActMax is the highest act share the daemon's loader takes for either pod kind,
+// `runtime.kubernetes.memory_guard.issue_pods.act_percent` and `controller_pod.act_percent`
+// (INFRA-3531 R4 of spec version 43): the urgent share, the mark plus half the distance from the
+// mark to the limit, is then at most 95% of the limit and stays below the lowest kill point this
+// issue's tester measured at 4 GiB, 96.88% on 2026-11-18; at an act share of 95 the urgent share
+// would be 97.5%, at or above that kill point. Both kinds run the guard's one core, so both take
+// the same bound. The wire keeps MemoryGuardActMax, and Validate with it, so a launcher of this
+// release still takes the settings a daemon of an earlier release sends, which may name 91 to 95.
 const (
 	MemoryGuardActMin      = 50
 	MemoryGuardActMax      = 95
@@ -277,6 +321,9 @@ const (
 	MemoryGuardFloorDefault    = 10
 	MemoryGuardWaitDefault     = 5
 	MemoryGuardIntervalDefault = 100
+
+	MemoryGuardControllerWaitDefault = 1
+	MemoryGuardConfigActMax          = 90
 )
 
 // LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:
@@ -550,7 +597,7 @@ const (
 	VolumeReportSizesMissing = 50
 	// VolumeReportRefusedReads is how many refused /proc reads a report names (RefusedReads): one
 	// per process of the pod the kernel refused a read of, or one for /proc itself. A pod runs
-	// six roles and their children, and an operator who must go and look needs a handful of pids
+	// its roles and their children, and an operator who must go and look needs a handful of pids
 	// rather than one per process.
 	VolumeReportRefusedReads = 25
 	// VolumeReportFaults is how many recovered panics a report carries (Faults), the newest ones.
@@ -598,9 +645,10 @@ type LauncherState struct {
 // repeated request is idempotent only when its payload, Files included, is unchanged. Files are
 // the generation's credentials, the boot token among them: the launcher writes each, owner-only
 // and exclusively, into a fresh directory for this generation in its own memory-backed storage
-// before the child starts, and removes the directory when the child ends — so a role started in a
-// running pod never waits on the kubelet to propagate a Secret. Argv and Env name those files by
-// path; no credential is ever in Argv, Env, or an error.
+// before the child starts, and removes the directory when the child ends — so these credentials
+// never wait on the kubelet to propagate a Secret. Only the role's gh files can: a start that
+// names in GitHubCredential what they must hold starts its child only once they hold it. Argv and
+// Env name those files by path; no credential is ever in Argv, Env, or an error.
 //
 // ResumeFile is the session file the child resumes. ResumeSession is the id of a session the
 // child resumes where the daemon knows no file of it: the launcher looks the id up in the session
@@ -623,12 +671,42 @@ type LauncherStart struct {
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
 	// Claude Code launch, whose agent writes no session itself.
 	AgentExecutable string `json:"agentExecutable,omitempty"`
+	// GitHubCredential is what the role's gh files must hold before the child starts, set by a
+	// launch into a pod the daemon keeps, which writes the role's credential just before: the
+	// kubelet then projects the role's Secret anew within its sync period, and a child started
+	// before that would act as the App the files held. Absent for a launch that built its pod,
+	// whose Secret was written before the pod started, and from a daemon that writes no
+	// credential into a pod it keeps, as this release's daemon writes none; the child then starts
+	// at once.
+	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+}
+
+// LauncherGitHubCredential names the credential the gh files of a start's role must hold:
+// HostsFile is the default owner's hosts.yml, relative to the role's gh directory, with `/`
+// between its elements, and TokenDigest the hex SHA-256 of the token the sender wrote into it,
+// which the sender names with GitHubTokenDigest. WaitMs bounds the launcher's wait for the files to
+// hold it, counted from the moment the launcher reads the start: the sender must set it to end
+// before its own wait on the start does (for the daemon, what remains of that wait before the stop
+// grace), so the launcher answers its refusal while the sender still waits. Validate refuses a
+// credential with no bound, and one whose HostsFile is no hosts.yml under the role's gh directory.
+type LauncherGitHubCredential struct {
+	HostsFile   string `json:"hostsFile"`
+	TokenDigest string `json:"tokenDigest"`
+	WaitMs      int    `json:"waitMs"`
 }
 
 // GenerationDir is the directory under a launcher's private directory that holds one generation's
 // Files. Both ends name it: the daemon in the Argv and Env that point at a file, the launcher when
 // it writes them.
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
+
+// DispatchTokenBrokerVariable is the daemon's word, in a role's environment (LauncherStart's Env),
+// that its Dispatch credential is a token its Dispatch client trades its pod's exchange identity
+// for at the secrets broker, and nothing else: under it the client reads no bearer from any source
+// (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
+// refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
+// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
 // one kind with two values rather than a flag for each, because a start meets at most one of them:
@@ -706,12 +784,12 @@ type Prompt struct {
 // Response is OMP's answer to a request, carrying the request's own id. Data is the answer's
 // payload, left raw because its shape belongs to the command (worker-rpc.ts:369-377).
 //
-// Code is Oh My Pi's class of a refusal: a refused request's error response carries it at the
-// top level, right after Error (`RpcResponse` in packages/coding-agent/src/modes/rpc/rpc-types.ts
-// of cybermonklabs/oh-my-pi at the pinned tag). For a `prompt` or `abort_and_prompt` its one value
-// is `session_busy`: the prompt was refused, or failed, because the agent was busy (docs/rpc.md
-// there). Nothing in the daemon reads it; it is modelled so the frame survives this package
-// whole, as PromptError.Code is.
+// Code is Oh My Pi's class of a refusal, where it gives one, and "" where it gives none: a refused
+// request's error response carries it at the top level, right after Error (`RpcResponse` in
+// packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag).
+// For a `prompt` or `abort_and_prompt` its one value is `session_busy`: the prompt was refused, or
+// failed, because the agent was busy (docs/rpc.md there). It is what the daemon decides on; Error
+// is words for a person (CodeSessionBusy).
 type Response struct {
 	ID      string          `json:"id"`
 	Command string          `json:"command"`
@@ -720,6 +798,15 @@ type Response struct {
 	Code    string          `json:"code,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
+
+// CodeSessionBusy is the code of a refusal or a failure the agent gives because it is busy: Oh My
+// Pi's word for it on every RPC command that can meet it, and the code the Claude Code bridge
+// gives its own. At the pinned tag one code covers three refusals (rpc-busy-code.ts there): a
+// prompt sent while a turn streams, a session busy with maintenance or user work, and a prompt
+// that waited 30 s while another run held the agent. The daemon reads each as the agent's busy
+// answer, and it is the only way the daemon reads a busy agent; a refusal that says so in words
+// alone is not one (internal/stream's PromptRefusalOutcome).
+const CodeSessionBusy = "session_busy"
 
 // StateData is the get_state answer's payload. IsStreaming is absent rather than false when the
 // worker does not report it, which is the difference between "idle" and "unknown"
@@ -733,18 +820,26 @@ type GetState struct {
 	ID string `json:"id"`
 }
 
-// Compact asks Oh My Pi to compact the session's context: `{id?, type: "compact",
-// customInstructions?: string}` (omp://rpc.md, "Compaction"). The shim answers none of it — it
-// forwards it to Oh My Pi as it forwards a prompt — and Oh My Pi answers a `response` of the
-// same command, carrying its CompactionResult on success and `success: false` with the reason
-// when the compaction was refused or skipped.
+// Handoff asks Oh My Pi to shorten the session's context with a handoff: `{id?, type:
+// "handoff", customInstructions?: string}` (`RpcCommand` in
+// packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag).
+// Oh My Pi has the session's own model write a handoff document over the live system prompt,
+// tools and turns, with no tool to call, and commits that document as the session's compaction
+// entry, method `handoff`, on the same session. The shim answers none of it — it forwards it to
+// Oh My Pi as it forwards a prompt — and Oh My Pi answers a `response` of the same command:
+// `success: true` with the handoff's result in `data` for a session shortened, `success: true`
+// with `data: null` for a handoff that made no document, and `success: false` with the reason
+// for one it refused, a turn in progress among them.
 //
-// CustomInstructions is what the summary is written to, and the daemon always sends one: Oh My
-// Pi runs the image-based snapcompact method only for a compaction with no instructions and no
-// internal guidance (`runsManually`, packages/coding-agent/src/session/session-maintenance.ts at
-// the pinned tag), so instructions are what make the summary text the resumed session can read
-// back without a vision model. A frame with none is refused here rather than sent.
-type Compact struct {
+// The daemon sends it where it sent `compact` before dispatch://INFRA-5798, and never `compact`:
+// `compact` writes its summary from the history quoted as text in one message, which
+// Anthropic's classifier refuses for a long Claude session.
+//
+// CustomInstructions is the focus the handoff document is written to, and the daemon always
+// sends one: the instructions keep the reviewer's entry in the document (api's
+// compactInstructions), and a document that dropped it leaves the reviewer no entry to write. A
+// frame with none is refused here rather than sent.
+type Handoff struct {
 	ID                 string `json:"id"`
 	CustomInstructions string `json:"customInstructions"`
 }
@@ -778,20 +873,27 @@ type PromptResult struct {
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
-// provider?, model?, httpStatus?, retryable, code?}`, the "failure detail of a `prompt_result`
-// with `status: \"error\"`" (`RpcPromptError` in packages/coding-agent/src/modes/rpc/rpc-types.ts,
-// and docs/rpc.md, of cybermonklabs/oh-my-pi at the pinned tag). Oh My Pi writes it for a prompt
+// provider?, model?, httpStatus?, retryable, code?}`, the "Failure detail for a `prompt_result`
+// with `status: \"error\"`" (`RpcPromptError` in packages/coding-agent/src/modes/rpc/rpc-types.ts
+// of cybermonklabs/oh-my-pi at the pinned tag). Oh My Pi writes it for a prompt
 // whose last assistant message ended with stopReason "error" — a provider request its own retries
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares two values there:
-// `cost_cap`, the session reached `session.maxCost`, and `session_busy`, the agent was busy: the
-// prompt was refused, or it waited at least 30 s and another run still held the agent.
+// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
+// `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
+// the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
+// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
+// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
+// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
+// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
-// Message is the reason a failed prompt is recorded with (PromptResult.Reason), and
-// internal/stream carries Retryable, HTTPStatus, Provider and Model onto its own PromptResult
-// event. Nothing in the daemon reads Code: it is modelled, as the other members are, so the frame
+// Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
+// read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
+// PromptResult event. The daemon distinguishes failures by Code, not Message:
+// CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
+// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status
 // behind a failure from anything that re-encodes it.
@@ -850,13 +952,20 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption in its own workspace under the
-// given jj identity. The daemon names the identity and the budget, never a command or a path.
+// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
+// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
+// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
+// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
+// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
+// working copy of a task, whose branch is adopted from a later release on (internal/shim's
+// adoptsBranch). This release's daemon sends no branch.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
 	JJEmail   string `json:"jjEmail"`
 	TimeoutMs int    `json:"timeoutMs"`
+	Branch    string `json:"branch,omitempty"`
 }
 
 // AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
@@ -866,44 +975,22 @@ type AdoptWorkingCopyResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// BundleWorkspace asks the shim to bundle the unpushed work of the workspace it runs in, so the
-// daemon can keep it while the released pod, its disk and that workspace go. The daemon names the
-// issue, the largest bundle it will take and the budget, never a command or a path: the shim
-// builds the bundle with the jj and git of the workspace it already works in.
-type BundleWorkspace struct {
-	ID        string `json:"id"`
-	Issue     string `json:"issue"`
-	MaxBytes  int    `json:"maxBytes"`
-	TimeoutMs int    `json:"timeoutMs"`
-}
-
-// BundleWorkspaceResult answers BundleWorkspace with the bundle and the three facts a restore
-// needs beside it: the commit the working copy sat on, the heads the bundle carries, and each
-// local bookmark that pointed into the saved set. A bundle larger than the request's MaxBytes is
-// refused rather than sent, with SizeBytes naming what it would have been, so the caller can stop
-// the release and record why. The result crosses the shim's lane as an rpc_chunk sequence when it
-// is larger than one line.
-type BundleWorkspaceResult struct {
-	ID        string            `json:"id"`
-	OK        bool              `json:"ok"`
-	Error     string            `json:"error,omitempty"`
-	SizeBytes int               `json:"sizeBytes"`
-	Bundle    []byte            `json:"bundle,omitempty"`
-	Head      string            `json:"head,omitempty"`
-	Tips      []string          `json:"tips,omitempty"`
-	Bookmarks map[string]string `json:"bookmarks,omitempty"`
-	At        time.Time         `json:"at"`
-}
-
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
 // working copy. The daemon names the issue whose workspace it asks about and the budget, never a
 // command or a path: the shim reads the one workspace its environment names, which is that
-// issue's, with the jj it already works with.
+// issue's, with the jj it already works with. The daemon sends the same frame to an issue pod's
+// launcher whose hello said readsWorkspace (LauncherHello.ReadsWorkspace), where no role process
+// runs to read through, and that launcher answers WorkspaceWorkResult on its own connection with
+// the same count (internal/launcher's readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
+	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
+	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
@@ -913,60 +1000,66 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
+// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
+// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
+// that could not be made. It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID       string   `json:"id"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+	Head     string   `json:"head,omitempty"`
+	Changed  bool     `json:"changed"`
+	Commits  []string `json:"commits,omitempty"`
+	Count    int      `json:"count"`
+	AllHeads bool     `json:"allHeads,omitempty"`
 }
 
-// LauncherBundle is one slice of a saved workspace bundle on its way to the launcher of the pod
-// that replaces a released one. The launcher has no rpc_chunk lane of its own, so the slicing is
-// the frame's: Payload is the Index-th LauncherBundlePayloadBytes of the whole body
-// (SplitWorkspaceBundle), Count how many slices there are, and SHA256 the digest of the body the
-// slices rebuild, which the launcher checks before it writes anything. ID names the sequence, so a
-// repeated slice is recognised as a repeated launcher_start id is.
-//
-// Release is the id of the release that saved the body, which the launcher echoes in its
-// launcher_restored: the daemon deletes the bundle that report names and no other, so a report
-// that reaches it after a later release has saved again deletes nothing (internal/runtime/sandbox's
-// restoreReported). It travels beside the body rather than in it so that a report still names its
-// release when the body could not be read.
-type LauncherBundle struct {
-	ID      string `json:"id"`
-	Index   int    `json:"index"`
-	Count   int    `json:"count"`
-	Release int64  `json:"release"`
-	Payload []byte `json:"payload"`
-	SHA256  string `json:"sha256"`
+// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
+// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
+// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+type StartAtBranch struct {
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
 }
 
-// LauncherBundleResult answers one LauncherBundle. Held is the launcher holding the whole,
-// digest-checked body, which it answers the last slice of the sequence with: the sequence is
-// over and the daemon sends no more of it. It is not the restore — that runs in the roles
-// container before the first role of the pod starts, and the launcher reports its outcome in a
-// launcher_restored of its own, which is what the daemon drops its saved copy on.
-type LauncherBundleResult struct {
-	ID    string `json:"id"`
-	Index int    `json:"index"`
-	OK    bool   `json:"ok"`
-	Held  bool   `json:"held,omitempty"`
-	Error string `json:"error,omitempty"`
+// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
+// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
+// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
+type StartAtBranchResult struct {
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Moved      bool   `json:"moved"`
+	From       string `json:"from,omitempty"`
+	At         string `json:"at,omitempty"`
+	BehindBase bool   `json:"behindBase"`
 }
 
-// LauncherRestored is the launcher's own report of what became of the bundle it held: the
-// launcher sends it, unasked, as soon as the start that applied the bundle has run the restore,
-// and again on each later connection until one carries it: this report is the one thing the
-// daemon drops its own copy of the work on, so a restore it never hears of leaves in its
-// database work the pod's workspace already holds. ID is the slice sequence the bundle arrived
-// under and Release the release whose save that sequence carried. OK is the restore that put the
-// work back; a restore that failed carries the reason the launcher wrote the agent, and the
-// daemon keeps its copy, which it sends to no pod again (store.TakeWorkspaceBundleForRestore).
+// LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
+// released pod's saved work into the pod that replaced it, and again on each later connection
+// until one carries it. Earlier daemons saved a released pod's unpushed work and sent it to the
+// replacement's launcher to restore; this daemon releases no pod whose workspace holds unpushed
+// work, so it saves nothing and sends nothing. A pod an earlier daemon started still runs that
+// earlier launcher after the upgrade, though, and a frame type the daemon's launcher loop does not
+// know closes the connection, so the daemon decodes this one, logs it, and drops it
+// (internal/runtime/sandbox's ServeLauncher). ID is the slice sequence the work arrived under,
+// Release the release whose save it was, OK whether the restore put the work back, and Error why
+// it did not.
 type LauncherRestored struct {
 	ID      string `json:"id"`
 	Release int64  `json:"release,omitempty"`
@@ -978,12 +1071,12 @@ type LauncherRestored struct {
 // the daemon reads the check's directory at the tag the launcher's hello named
 // (LauncherHello.LeakCheckTag), packs it, and pushes it before it starts a role of that launcher,
 // so no role of the pod reads GitHub for it. The launcher has no rpc_chunk lane of its own, so
-// the slicing is the frame's, as LauncherBundle's is: Payload is the Index-th
-// LauncherBundlePayloadBytes of the packed directory (SplitLeakCheck), Count how many slices there
-// are, and SHA256 the digest of the body the slices rebuild, which the launcher checks before it
-// installs anything. Tag is the tag the body was read at, which the launcher refuses unless it is
-// its own pin. ID names the sequence, `leak-check-<tag>-<first 12 hex of the digest>`, so a
-// repeated slice is recognised as a repeated launcher_bundle slice is.
+// the slicing is the frame's: Payload is the Index-th LauncherSlicePayloadBytes of the packed
+// directory (SplitLeakCheck), Count how many slices there are, and SHA256 the digest of the body
+// the slices rebuild, which the launcher checks before it installs anything. Tag is the tag the
+// body was read at, which the launcher refuses unless it is its own pin. ID names the sequence,
+// `leak-check-<tag>-<first 12 hex of the digest>`, so a repeated slice is recognised as a
+// repeated launcher_start id is.
 type LauncherLeakCheck struct {
 	ID      string `json:"id"`
 	Index   int    `json:"index"`
@@ -1005,17 +1098,6 @@ type LauncherLeakCheckResult struct {
 	OK        bool   `json:"ok"`
 	Installed bool   `json:"installed,omitempty"`
 	Error     string `json:"error,omitempty"`
-}
-
-// WorkspaceBundle is the saved work the LauncherBundle slices carry: the git bundle's own bytes,
-// the commit the working copy sat on, the heads the bundle carries and each local bookmark that
-// pointed into the saved set. It is no frame of its own — it is the body a sequence rebuilds.
-type WorkspaceBundle struct {
-	Bundle    []byte            `json:"-"`
-	Head      string            `json:"head"`
-	Tips      []string          `json:"tips,omitempty"`
-	Bookmarks map[string]string `json:"bookmarks,omitempty"`
-	At        time.Time         `json:"at"`
 }
 
 // RPCChunk is one slice of a logical frame too large for a single line. Data is base64 of the
@@ -1042,7 +1124,7 @@ func (NegotiateProtocol) FrameType() string            { return TypeNegotiatePro
 func (Prompt) FrameType() string                       { return TypePrompt }
 func (Response) FrameType() string                     { return TypeResponse }
 func (GetState) FrameType() string                     { return TypeGetState }
-func (Compact) FrameType() string                      { return TypeCompact }
+func (Handoff) FrameType() string                      { return TypeHandoff }
 func (AgentStart) FrameType() string                   { return TypeAgentStart }
 func (AgentEnd) FrameType() string                     { return TypeAgentEnd }
 func (ToolExecutionStart) FrameType() string           { return TypeToolExecutionStart }
@@ -1065,17 +1147,19 @@ func (LauncherStart) FrameType() string                { return TypeLauncherStar
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
-func (BundleWorkspace) FrameType() string              { return TypeBundleWorkspace }
-func (BundleWorkspaceResult) FrameType() string        { return TypeBundleWorkspaceResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
-func (LauncherBundle) FrameType() string               { return TypeLauncherBundle }
-func (LauncherBundleResult) FrameType() string         { return TypeLauncherBundleResult }
+func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
+func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
+func (ModelTotals) FrameType() string                  { return TypeModelTotals }
+func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
+func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
+func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
@@ -1104,9 +1188,9 @@ func (f GetState) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeGetState, plain(f))
 }
 
-func (f Compact) MarshalJSON() ([]byte, error) {
-	type plain Compact
-	return marshalFrame(TypeCompact, plain(f))
+func (f Handoff) MarshalJSON() ([]byte, error) {
+	type plain Handoff
+	return marshalFrame(TypeHandoff, plain(f))
 }
 
 func (f AgentStart) MarshalJSON() ([]byte, error) {
@@ -1210,16 +1294,6 @@ func (f LauncherStopResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherStopResult, plain(f))
 }
 
-func (f BundleWorkspace) MarshalJSON() ([]byte, error) {
-	type plain BundleWorkspace
-	return marshalFrame(TypeBundleWorkspace, plain(f))
-}
-
-func (f BundleWorkspaceResult) MarshalJSON() ([]byte, error) {
-	type plain BundleWorkspaceResult
-	return marshalFrame(TypeBundleWorkspaceResult, plain(f))
-}
-
 func (f WorkspaceWork) MarshalJSON() ([]byte, error) {
 	type plain WorkspaceWork
 	return marshalFrame(TypeWorkspaceWork, plain(f))
@@ -1230,14 +1304,14 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
-func (f LauncherBundle) MarshalJSON() ([]byte, error) {
-	type plain LauncherBundle
-	return marshalFrame(TypeLauncherBundle, plain(f))
+func (f StartAtBranch) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranch
+	return marshalFrame(TypeStartAtBranch, plain(f))
 }
 
-func (f LauncherBundleResult) MarshalJSON() ([]byte, error) {
-	type plain LauncherBundleResult
-	return marshalFrame(TypeLauncherBundleResult, plain(f))
+func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranchResult
+	return marshalFrame(TypeStartAtBranchResult, plain(f))
 }
 
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
@@ -1282,7 +1356,8 @@ func (f Hello) Validate() error {
 
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180).
+// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
+// since the shim decides from it which working copy the adoption is of.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1292,59 +1367,31 @@ func (f AdoptWorkingCopy) Validate() error {
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}
+	if f.Branch != "" {
+		if _, _, ok := claim.BranchTask(f.Branch); !ok {
+			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
+	}
 	return nil
 }
 
-// Validate refuses a compaction request Oh My Pi could not answer for this daemon: one with no
-// request id to correlate its response by, and one with no instructions, which is the frame that
-// would let Oh My Pi archive the history onto snapcompact's images instead of writing a text
-// summary (Compact).
-func (f Compact) Validate() error {
+// Validate refuses a handoff request Oh My Pi could not answer for this daemon: one with no
+// request id to correlate its response by, and one with no instructions, whose document would
+// not keep the reviewer's entry (Handoff).
+func (f Handoff) Validate() error {
 	switch {
 	case f.ID == "":
-		return fmt.Errorf("%w: compact carries no id", ErrMalformedFrame)
+		return fmt.Errorf("%w: handoff carries no id", ErrMalformedFrame)
 	case f.CustomInstructions == "":
-		return fmt.Errorf("%w: compact carries no customInstructions", ErrMalformedFrame)
+		return fmt.Errorf("%w: handoff carries no customInstructions", ErrMalformedFrame)
 	}
 	return nil
 }
 
-// issueKeyShape is a Dispatch issue key, the one shape an issue has. The shim puts a bundle's
-// issue into a revset (`remote_bookmarks(exact:"legion/<issue>")`), so a frame whose issue is not
-// one is refused here rather than quoted into a command; a workspace read's issue is held to the
-// same shape, since it names the issue whose workspace is read.
+// issueKeyShape is a Dispatch issue key, the one shape an issue has. A workspace read names the
+// issue whose workspace the shim reads, so a frame whose issue is not one is refused here rather
+// than acted on.
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
-
-// Validate refuses a bundle request the shim would refuse. The daemon is its only sender.
-func (f BundleWorkspace) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: bundle-workspace carries no id", ErrMalformedFrame)
-	case !issueKeyShape.MatchString(f.Issue):
-		return fmt.Errorf("%w: bundle-workspace issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.MaxBytes <= 0:
-		return fmt.Errorf("%w: bundle-workspace maxBytes is %d", ErrMalformedFrame, f.MaxBytes)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: bundle-workspace timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return nil
-}
-
-// Validate refuses a bundle result the daemon could not act on: one answering no request, a
-// refusal with no reason, or a bundle whose bytes and declared size disagree.
-func (f BundleWorkspaceResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: bundle-workspace-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: bundle-workspace-result refuses without a reason", ErrMalformedFrame)
-	case f.OK && f.Head == "":
-		return fmt.Errorf("%w: bundle-workspace-result carries no head", ErrMalformedFrame)
-	case f.OK && f.SizeBytes != len(f.Bundle):
-		return fmt.Errorf("%w: bundle-workspace-result says %d bytes and carries %d", ErrMalformedFrame, f.SizeBytes, len(f.Bundle))
-	}
-	return nil
-}
 
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender.
 func (f WorkspaceWork) Validate() error {
@@ -1361,7 +1408,14 @@ func (f WorkspaceWork) Validate() error {
 
 // Validate refuses a workspace read's answer the daemon could not act on: one answering no
 // request, a refusal with no reason, a reading with no working-copy commit, more commits than
-// MaxWorkspaceWorkCommits, or a count below the commits it lists.
+// MaxWorkspaceWorkCommits, a count below the commits it lists, or a head or a commit that is not a
+// commit id.
+//
+// A commit id is 40 lowercase hexadecimal digits (commitIDShape), the ids jj prints for a git
+// repository, and the daemon reads no other: the head and the commits come from the jj of the pod,
+// which the pod's agent controls, and the daemon writes them into a hold record that every issue
+// pod's agent reads (read_release_records) and into the message it sends the role (ASVS
+// v5.0.0-2.2.1). A refusal's head and commits are read as nothing, and are checked all the same.
 func (f WorkspaceWorkResult) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1370,53 +1424,88 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
+	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
 	case f.Count < len(f.Commits):
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
+	for i, commit := range f.Commits {
+		if !commitIDShape.MatchString(commit) {
+			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
+		}
+	}
 	return nil
 }
 
-// Validate refuses a bundle slice the launcher could not place in its sequence.
-func (f LauncherBundle) Validate() error {
+// commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
+// digits.
+var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
+func (f StartAtBranch) Validate() error {
 	switch {
 	case f.ID == "":
-		return fmt.Errorf("%w: launcher_bundle carries no id", ErrMalformedFrame)
-	case f.Count <= 0:
-		return fmt.Errorf("%w: launcher_bundle count is %d", ErrMalformedFrame, f.Count)
-	case f.Index < 0 || f.Index >= f.Count:
-		return fmt.Errorf("%w: launcher_bundle index %d of %d", ErrMalformedFrame, f.Index, f.Count)
-	case f.Release <= 0:
-		return fmt.Errorf("%w: launcher_bundle %d names no release", ErrMalformedFrame, f.Index)
-	case len(f.Payload) == 0:
-		return fmt.Errorf("%w: launcher_bundle %d carries no payload", ErrMalformedFrame, f.Index)
-	case len(f.Payload) > LauncherBundlePayloadBytes:
-		return fmt.Errorf("%w: launcher_bundle payload is %d bytes, limit %d", ErrMalformedFrame, len(f.Payload), LauncherBundlePayloadBytes)
-	case !digestShape.MatchString(f.SHA256):
-		return fmt.Errorf("%w: launcher_bundle sha256 %q is not a hex SHA-256", ErrMalformedFrame, f.SHA256)
+		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
+	case f.Bookmark == "" || f.Base == "":
+		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}
 	return nil
+}
+
+// Validate refuses a start's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, and a start whose commit before or after is not a commit id. The two
+// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
+// (commitIDShape, runtime.StartedAt).
+func (f StartAtBranchResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
+	case f.OK && !commitIDShape.MatchString(f.From):
+		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
+	case f.OK && !commitIDShape.MatchString(f.At):
+		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
+	}
+	return nil
+}
+
+// cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
+// value stays one short line.
+func cutForError(value string) string {
+	if len(value) <= 64 {
+		return value
+	}
+	return value[:64] + "…"
 }
 
 // digestShape is a hex-encoded SHA-256: 64 lowercase hex characters.
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// LauncherBundlePayloadBytes is how much of a bundle's body one launcher_bundle frame carries.
-// Base64 of it, plus the frame's other members, stays well inside MaxFrameBytes, which is the
-// whole reason the sequence exists: the launcher reads one frame per line and nothing reassembles
-// rpc_chunk on its side.
-const LauncherBundlePayloadBytes = 256 << 10
+// LauncherSlicePayloadBytes is how much of a sequence's body one launcher_leak_check frame
+// carries. Base64 of it, plus the frame's other members, stays well inside MaxFrameBytes, which is
+// the whole reason the sequence exists: the launcher reads one frame per line and nothing
+// reassembles rpc_chunk on its side.
+const LauncherSlicePayloadBytes = 256 << 10
 
-// MaxWorkspaceBundleBodyBytes is the largest body a launcher_bundle sequence carries, and every
-// allocation this file makes for one is under it. It is the wire's own refusal rather than the
-// release's: a release stops above runtime.MaxWorkspaceBundleBytes long before a body reaches
-// here (outbox's release), and this bound says what the sequence itself will build, so a caller
-// that never read that policy cannot ask for a slice count or a body buffer sized by a length
-// nothing checked. 64 MiB leaves the release's 40 MiB its header and room to grow under a bound
-// a test keeps ordered (runtime's workspace_bundle_wire_test.go). A launcher_leak_check sequence
-// is held to the same bound, so a launcher's allocations for one are under it too.
-const MaxWorkspaceBundleBodyBytes = 64 << 20
+// MaxLauncherSequenceBytes is the largest body a launcher_leak_check sequence carries, and every
+// allocation this file makes for one is under it, as is every allocation the launcher makes for
+// one. It is the wire's own bound rather than the reader's: the daemon refuses a packed check far
+// below it (internal/leakguard's maxPackedBytes), and this bound says what the sequence itself
+// will build, so a caller that never read that policy cannot ask for a slice count or a body
+// buffer sized by a length nothing checked.
+const MaxLauncherSequenceBytes = 64 << 20
 
 // LeakCheckTagPattern is the published shape of a tag of the shared public leak check. The pattern
 // is written here rather than imported so the wire depends on nothing of the daemon's; it is the
@@ -1429,9 +1518,9 @@ var leakCheckTagShape = regexp.MustCompile(LeakCheckTagPattern)
 // ValidLeakCheckTag is whether tag is of the published shape LeakCheckTagPattern.
 func ValidLeakCheckTag(tag string) bool { return leakCheckTagShape.MatchString(tag) }
 
-// maxLauncherSlices is the most slices a sequence of LauncherBundlePayloadBytes each may count
-// without the body they rebuild passing MaxWorkspaceBundleBodyBytes.
-const maxLauncherSlices = MaxWorkspaceBundleBodyBytes / LauncherBundlePayloadBytes
+// maxLauncherSlices is the most slices a sequence of LauncherSlicePayloadBytes each may count
+// without the body they rebuild passing MaxLauncherSequenceBytes.
+const maxLauncherSlices = MaxLauncherSequenceBytes / LauncherSlicePayloadBytes
 
 // Validate refuses a leak check slice the launcher could not place in its sequence, or one whose
 // count asks it to hold more than the sequence's bound.
@@ -1443,15 +1532,15 @@ func (f LauncherLeakCheck) Validate() error {
 		return fmt.Errorf("%w: launcher_leak_check count is %d", ErrMalformedFrame, f.Count)
 	case f.Count > maxLauncherSlices:
 		return fmt.Errorf("%w: launcher_leak_check count is %d, which could pass the %d bytes a sequence carries",
-			ErrMalformedFrame, f.Count, MaxWorkspaceBundleBodyBytes)
+			ErrMalformedFrame, f.Count, MaxLauncherSequenceBytes)
 	case f.Index < 0 || f.Index >= f.Count:
 		return fmt.Errorf("%w: launcher_leak_check index %d of %d", ErrMalformedFrame, f.Index, f.Count)
 	case !ValidLeakCheckTag(f.Tag):
 		return fmt.Errorf("%w: launcher_leak_check tag %q is not of the shape %s", ErrMalformedFrame, f.Tag, LeakCheckTagPattern)
 	case len(f.Payload) == 0:
 		return fmt.Errorf("%w: launcher_leak_check %d carries no payload", ErrMalformedFrame, f.Index)
-	case len(f.Payload) > LauncherBundlePayloadBytes:
-		return fmt.Errorf("%w: launcher_leak_check payload is %d bytes, limit %d", ErrMalformedFrame, len(f.Payload), LauncherBundlePayloadBytes)
+	case len(f.Payload) > LauncherSlicePayloadBytes:
+		return fmt.Errorf("%w: launcher_leak_check payload is %d bytes, limit %d", ErrMalformedFrame, len(f.Payload), LauncherSlicePayloadBytes)
 	case !digestShape.MatchString(f.SHA256):
 		return fmt.Errorf("%w: launcher_leak_check sha256 %q is not a hex SHA-256", ErrMalformedFrame, f.SHA256)
 	}
@@ -1487,15 +1576,15 @@ func SplitLeakCheck(tag string, body []byte) ([]LauncherLeakCheck, error) {
 			ErrMalformedFrame, tag, LeakCheckTagPattern)
 	case len(body) == 0:
 		return nil, fmt.Errorf("%w: a launcher_leak_check sequence of %s carries no body", ErrMalformedFrame, tag)
-	case len(body) > MaxWorkspaceBundleBodyBytes:
+	case len(body) > MaxLauncherSequenceBytes:
 		return nil, fmt.Errorf("%w: a leak check body of %d bytes is over the %d a launcher_leak_check sequence carries",
-			ErrMalformedFrame, len(body), MaxWorkspaceBundleBodyBytes)
+			ErrMalformedFrame, len(body), MaxLauncherSequenceBytes)
 	}
-	digest := BundleDigest(body)
+	digest := SequenceDigest(body)
 	id := "leak-check-" + tag + "-" + digest[:12]
-	count := (len(body) + LauncherBundlePayloadBytes - 1) / LauncherBundlePayloadBytes
+	count := (len(body) + LauncherSlicePayloadBytes - 1) / LauncherSlicePayloadBytes
 	frames := make([]LauncherLeakCheck, 0, count)
-	for payload := range slices.Chunk(body, LauncherBundlePayloadBytes) {
+	for payload := range slices.Chunk(body, LauncherSlicePayloadBytes) {
 		frames = append(frames, LauncherLeakCheck{
 			ID: id, Index: len(frames), Count: count, Tag: tag,
 			SHA256: digest, Payload: payload,
@@ -1504,98 +1593,18 @@ func SplitLeakCheck(tag string, body []byte) ([]LauncherLeakCheck, error) {
 	return frames, nil
 }
 
-// SplitWorkspaceBundle slices b, the work release saved, into the launcher_bundle sequence that
-// carries it, every slice declaring the release and the digest of the whole body so the launcher
-// can refuse one that did not arrive as it was sent. The sequence's id is name, the release and
-// that digest, so the same bundle sent again is the same sequence and another bundle, or the same
-// work saved by another release, is another one: a launcher whose connection was replaced
-// mid-sequence answers a slice it already took with the answer it gave, and refuses only a payload
-// that differs from the one that id carried (internal/launcher's bundleRestore.receive).
-func SplitWorkspaceBundle(name string, release int64, b WorkspaceBundle) ([]LauncherBundle, error) {
-	if name == "" {
-		return nil, fmt.Errorf("%w: a launcher_bundle sequence needs a name", ErrMalformedFrame)
-	}
-	if release <= 0 {
-		return nil, fmt.Errorf("%w: a launcher_bundle sequence needs the release that saved it", ErrMalformedFrame)
-	}
-	body, err := marshalWorkspaceBundle(b)
-	if err != nil {
-		return nil, err
-	}
-	digest := BundleDigest(body)
-	id := name + "-" + strconv.FormatInt(release, 10) + "-" + digest
-	count := len(body) / LauncherBundlePayloadBytes
-	if len(body)%LauncherBundlePayloadBytes != 0 {
-		count++
-	}
-	frames := make([]LauncherBundle, 0, count)
-	for index := range count {
-		end := min((index+1)*LauncherBundlePayloadBytes, len(body))
-		frames = append(frames, LauncherBundle{
-			ID: id, Index: index, Count: count, Release: release,
-			Payload: body[index*LauncherBundlePayloadBytes : end], SHA256: digest,
-		})
-	}
-	return frames, nil
-}
-
-// ParseWorkspaceBundle reads the body a launcher_bundle sequence rebuilt: one JSON line naming
-// the saved commits, then the git bundle's own bytes. The bundle is kept raw rather than encoded
-// into that line so a 40 MiB bundle is base64'd once, by the slices that carry it, and not twice.
-func ParseWorkspaceBundle(body []byte) (WorkspaceBundle, error) {
-	head, bundle, found := bytes.Cut(body, []byte("\n"))
-	if !found {
-		return WorkspaceBundle{}, fmt.Errorf("%w: a workspace bundle body carries no header line", ErrMalformedFrame)
-	}
-	var b WorkspaceBundle
-	if err := json.Unmarshal(head, &b); err != nil {
-		return WorkspaceBundle{}, fmt.Errorf("%w: a workspace bundle header: %w", ErrMalformedFrame, err)
-	}
-	if len(bundle) == 0 {
-		return WorkspaceBundle{}, fmt.Errorf("%w: a workspace bundle body carries no bundle", ErrMalformedFrame)
-	}
-	b.Bundle = bundle
-	return b, nil
-}
-
-// BundleDigest is the digest a launcher_bundle or launcher_leak_check sequence declares for the
-// body it carries.
-func BundleDigest(body []byte) string {
+// SequenceDigest is the digest a launcher_leak_check sequence declares for the body it carries.
+func SequenceDigest(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
 }
 
-// marshalWorkspaceBundle renders b as the body ParseWorkspaceBundle reads. JSON escapes its own
-// newlines, so the header line is one line. The body it builds is the whole of what the sequence
-// carries — the header, the newline and the bundle's own bytes — so that whole is what
-// MaxWorkspaceBundleBodyBytes bounds, and the two parts are never measured apart: each under the
-// bound and the body over it is the shape this refuses, which TestABundleUnderTheBoundWhoseBodyIsOverItIsRefused
-// is.
-func marshalWorkspaceBundle(b WorkspaceBundle) ([]byte, error) {
-	if b.Head == "" {
-		return nil, fmt.Errorf("%w: a workspace bundle carries no head", ErrMalformedFrame)
-	}
-	if len(b.Bundle) == 0 {
-		return nil, fmt.Errorf("%w: a workspace bundle carries no bundle", ErrMalformedFrame)
-	}
-	head, err := json.Marshal(b)
-	if err != nil {
-		return nil, err
-	}
-	// The body's own size is measured once, as one value, and the allocation below takes that
-	// value and no arithmetic of its own: a reader of this function, and the analysis CI runs
-	// over it, sees the number the buffer is made from bounded by the constant on the line
-	// before. A size that is not positive is a sum that wrapped, which no caller can produce and
-	// which is refused here rather than passed to make.
-	size := len(head) + 1 + len(b.Bundle)
-	if size <= 0 || size > MaxWorkspaceBundleBodyBytes {
-		return nil, fmt.Errorf("%w: a workspace bundle of %d bytes and a header of %d are over the %d a launcher_bundle sequence carries",
-			ErrMalformedFrame, len(b.Bundle), len(head), MaxWorkspaceBundleBodyBytes)
-	}
-	body := make([]byte, 0, size)
-	body = append(body, head...)
-	body = append(body, '\n')
-	return append(body, b.Bundle...), nil
+// GitHubTokenDigest is the TokenDigest of a LauncherGitHubCredential that names token: the hex
+// SHA-256 of its bytes. A sender that names a credential must name it for the token it wrote into
+// the role's hosts.yml, and the launcher compares it with the digest of the token that file holds.
+func GitHubTokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // thumbprintShape is a base64url-encoded SHA-256: 43 characters, no padding (RFC 7638).
@@ -1650,9 +1659,15 @@ func (f LauncherHello) Validate() error {
 // sessions to resume, when the id is not a single path element (it holds `/` or NUL), which no
 // session file name ends in, or when its argv does not hold exactly one element
 // `--resume=<ResumeSession>`: the launcher resumes the file it finds for the id by replacing that
-// one element with the file's path, and with none or two there is nothing certain to replace. The
-// daemon is the frame's only sender, so each of these is a bug of the daemon's, which the refusal
-// names.
+// one element with the file's path, and with none or two there is nothing certain to replace. A
+// start that names a credential its role's gh files must hold is refused when the credential
+// names no bound for that wait (WaitMs), which would hold the role's launcher past its sender's
+// own wait on the start for as long as the files never hold it, and when its HostsFile is no
+// hosts.yml under the role's gh directory: an empty or absolute path, one that climbs out of that
+// directory, one not in its clean form (path.Clean: a trailing `/`, a `.` or `..` element, `//`),
+// or one whose last element is another name than `hosts.yml` (ghconfig.HostsFile, which this
+// package does not import), so nothing of the start is made before the refusal. The daemon is the
+// frame's only sender, so each of these is a bug of the daemon's, which the refusal names.
 func (f LauncherStart) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1665,6 +1680,15 @@ func (f LauncherStart) Validate() error {
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
+		}
+	}
+	if credential := f.GitHubCredential; credential != nil {
+		if credential.WaitMs <= 0 {
+			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
+		}
+		hostsFile := credential.HostsFile
+		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
+			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
 		}
 	}
 	if f.ResumeSession != "" {
@@ -1825,8 +1849,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[Response](trimmed)
 	case TypeGetState:
 		return decodeInto[GetState](trimmed)
-	case TypeCompact:
-		return decodeInto[Compact](trimmed)
+	case TypeHandoff:
+		return decodeInto[Handoff](trimmed)
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
@@ -1869,18 +1893,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
-	case TypeBundleWorkspace:
-		return decodeInto[BundleWorkspace](trimmed)
-	case TypeBundleWorkspaceResult:
-		return decodeInto[BundleWorkspaceResult](trimmed)
 	case TypeWorkspaceWork:
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
-	case TypeLauncherBundle:
-		return decodeInto[LauncherBundle](trimmed)
-	case TypeLauncherBundleResult:
-		return decodeInto[LauncherBundleResult](trimmed)
+	case TypeStartAtBranch:
+		return decodeInto[StartAtBranch](trimmed)
+	case TypeStartAtBranchResult:
+		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:
@@ -1891,6 +1911,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherLeakCheck](trimmed)
 	case TypeLauncherLeakCheckResult:
 		return decodeInto[LauncherLeakCheckResult](trimmed)
+	case TypeModelTotals:
+		return decodeInto[ModelTotals](trimmed)
+	case TypeModelTotalsResult:
+		return decodeInto[ModelTotalsResult](trimmed)
+	case TypeModelTotalsFinal:
+		return decodeInto[ModelTotalsFinal](trimmed)
+	case TypeLegionSetModel:
+		return decodeInto[LegionSetModel](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

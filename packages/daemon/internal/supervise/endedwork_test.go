@@ -655,7 +655,7 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 				h.reportActivity(row.kinds...)
 				h.advance(time.Second)
 			}
-			h.conn.RefusePrompt(busyAnswer)
+			h.conn.FailPrompt(busyRefusal())
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.wantState(StateWorking)
 			answered := h.clock.Now()
@@ -725,7 +725,7 @@ func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *te
 			t.Run(through.name+": "+row.name, func(t *testing.T) {
 				h := newBareHarness(t)
 				holds := true
-				h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+				h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 					t.Fatal(err)
 				}
@@ -1076,7 +1076,7 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 			sent := len(h.prompts())
-			h.must(RequestResume{Claim: h.token})
+			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 			h.reach(StateReady)
 			told := h.wantPrompts(sent + 1)[sent]
 			if !strings.Contains(told.Message, tc.says) {

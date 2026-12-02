@@ -38,12 +38,16 @@
 
 package main
 
+//ci:reads packages/envoy/internal/cipher/store/migrations/* countMigrations globs ../../internal/cipher/store/migrations/*.up.sql
+
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +55,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,7 +65,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,35 +95,29 @@ const (
 	multiprocessNewOwner = "grace@example.com"
 )
 
-// migrateTimeout bounds how long a process of a pair gets to log "broker listening". It is far
-// past listenTimeout because the two processes start together against an unmigrated database and
-// one of them waits on the other's migration advisory lock (store.go's pg_advisory_xact_lock),
-// a wait that is unbounded by design.
-const migrateTimeout = 2 * time.Minute
-
-// fakeSecretsJSON is the secret store every broker here is started over: BROKER_FAKE_SECRETS_FILE's
-// shape (cmd/cipherd/main.go's own note on it) holding the one agent-tier secret, owned by owner.
-// A row that retags the secret writes this same function's output with another owner, so what it
-// writes differs from what the processes booted on in the owner tag and nothing else — which is
-// what a retag in the real store is.
+// memorySecretsJSON is the secret store every broker here is started over: the memory store's file
+// (BROKER_MEMORY_SECRETS_FILE) holding the one agent-tier secret, owned by owner. A row that
+// retags the secret writes this same function's output with another owner, so what it writes
+// differs from what the processes booted on in the owner tag and nothing else — which is what a
+// retag in the real store is.
 //
-// Its prefix and its key are main_test.go's own constants, the ones productionEnv starts every
-// broker here with: the policy loader refuses a secret under another prefix or on another key, a
-// refusal that would show up as nothing but this one secret never being served, so the fixture
-// and the configuration name one value rather than two that must agree.
-func fakeSecretsJSON(owner string) string {
+// Its prefix is main_test.go's own constant, the one productionEnv starts every broker here with:
+// the policy loader refuses a secret under another prefix, a refusal that would show up as nothing
+// but this one secret never being served, so the fixture and the configuration name one value
+// rather than two that must agree.
+func memorySecretsJSON(owner string) string {
 	return `{"secrets": [
-		{"name": "` + testSecretsPrefix + multiprocessSecretSlug + `", "kms_key_id": "` + testSecretsKMSKeyARN + `", "tags": {"owner": "` + owner + `", "tier": "agent"}, "value": "` + multiprocessSecretValue + `"}
+		{"name": "` + testSecretsPrefix + multiprocessSecretSlug + `", "tags": {"owner": "` + owner + `", "tier": "agent"}, "value": "` + multiprocessSecretValue + `"}
 	]}`
 }
 
-// writeFakeSecrets writes the store's content to path, as a write to the real store would land:
+// writeMemorySecrets writes the store's content to path, as a write to the real store would land:
 // the brokers read the file again on every list and every describe, so this is the only kind of
 // "the store changed" these rows can stage.
-func writeFakeSecrets(t *testing.T, path, owner string) {
+func writeMemorySecrets(t *testing.T, path, owner string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(fakeSecretsJSON(owner)), 0o600); err != nil {
-		t.Fatalf("write the fake secrets file %s: %v", path, err)
+	if err := os.WriteFile(path, []byte(memorySecretsJSON(owner)), 0o600); err != nil {
+		t.Fatalf("write the memory secrets file %s: %v", path, err)
 	}
 }
 
@@ -197,7 +198,7 @@ func newListedCaller(t *testing.T) listedCaller {
 }
 
 // brokerFleet is the cmd/cipherd processes of one Deployment: as many as a row asks for, serving
-// one database, one fake secrets file and one BROKER_PUBLIC_URL, with a client pinned to each.
+// one database, one memory secrets file and one BROKER_PUBLIC_URL, with a client pinned to each.
 //
 // The count is a row's own input rather than the two this file was fixed at, because what each
 // pod derives from the pods it counts — its share of the fleet's reread budget, which the rows
@@ -207,10 +208,9 @@ type brokerFleet struct {
 	// DatabaseURL is the DSN every process was started with, which a row connects to directly
 	// to read a table no broker route exposes.
 	DatabaseURL string
-	// FakeSecretsFile is the file standing in for the secret store, which every process reads
-	// again on every call, so rewriting it is the write the reread row needs the store to have
-	// taken.
-	FakeSecretsFile string
+	// MemorySecretsFile is the memory store's file, which every process reads again on every
+	// call, so rewriting it is the write the reread row needs the store to have taken.
+	MemorySecretsFile string
 	// Processes and Clients are index-matched: Clients[i] drives Processes[i] and nothing else.
 	// Start appends to both and Stop drops one of each, so a row that adds a pod or stops one
 	// reads the fleet that is serving now rather than keeping a count of its own.
@@ -246,20 +246,20 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
 	fleet := &brokerFleet{
-		DatabaseURL:     storetest.DatabaseURL(t),
-		FakeSecretsFile: filepath.Join(t.TempDir(), "fake-secrets.json"),
-		binary:          binary,
+		DatabaseURL:       storetest.DatabaseURL(t),
+		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
+		binary:            binary,
 		// One issuer and one listed caller for every process, as every pod of a Deployment
 		// trusts the one cluster's issuer and lists the one Dispatch.
 		caller: newListedCaller(t),
 		env:    env,
 	}
-	writeFakeSecrets(t, fleet.FakeSecretsFile, multiprocessPerson)
+	writeMemorySecrets(t, fleet.MemorySecretsFile, multiprocessPerson)
 	for _, drain := range drains {
 		fleet.Processes = append(fleet.Processes, fleet.launch(t, drain))
 	}
 	for _, process := range fleet.Processes {
-		process.AwaitListening(t, migrateTimeout)
+		process.AwaitListening(t)
 		fleet.Clients = append(fleet.Clients, newBrokerClient(t, multiprocessPublicURL, process.Addr, fleet.caller.Token))
 	}
 	return fleet
@@ -279,7 +279,8 @@ func (f *brokerFleet) launch(t *testing.T, drain time.Duration) *brokerProcess {
 			"BROKER_DATABASE_URL=" + f.DatabaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=" + multiprocessPublicURL,
-			"BROKER_FAKE_SECRETS_FILE=" + f.FakeSecretsFile,
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + f.MemorySecretsFile,
 			"BROKER_DRAIN_SECONDS=" + strconv.Itoa(int(drain/time.Second)),
 		}, f.caller.Env...), f.env...),
 	})
@@ -292,7 +293,7 @@ func (f *brokerFleet) launch(t *testing.T, drain time.Duration) *brokerProcess {
 func (f *brokerFleet) Start(t *testing.T) int {
 	t.Helper()
 	process := f.launch(t, 0)
-	process.AwaitListening(t, migrateTimeout)
+	process.AwaitListening(t)
 	f.Processes = append(f.Processes, process)
 	f.Clients = append(f.Clients, newBrokerClient(t, multiprocessPublicURL, process.Addr, f.caller.Token))
 	return len(f.Processes) - 1
@@ -306,7 +307,7 @@ func (f *brokerFleet) Stop(t *testing.T, i int) {
 	t.Helper()
 	process := f.Processes[i]
 	process.Terminate(t)
-	if err := process.AwaitExit(t, stopTimeout); err != nil {
+	if err := process.AwaitExit(t); err != nil {
 		t.Fatalf("the broker at %s exited with %v after its SIGTERM; want 0:\n%s", process.Addr, err, process.Log())
 	}
 	f.Processes = slices.Delete(f.Processes, i, i+1)
@@ -321,30 +322,41 @@ func (f *brokerFleet) Stop(t *testing.T, i int) {
 // brokers: the default lease is far longer than the shortest one a sweep this short allows.
 const fastSweep = "BROKER_SWEEP_SECONDS=1"
 
-// rereadRateSettles bounds how long a process gets to log the rate it derives at a replica
-// count. The count a pod uses is the one its own last beat counted, so a change of the fleet
-// reaches every pod within the stopped pod's ageing out and one more beat — about four seconds
-// at fastSweep — and this is many times that.
-const rereadRateSettles = 30 * time.Second
-
 // awaitRereadRate waits for process to log the reread rate it derives at replicas pods and
-// answers that line, which is this process's own rate and not a figure read off a constant.
+// answers that line, which is this process's own rate and not a figure read off a constant. The
+// count a pod uses is the one its own last beat counted, so a change of the fleet reaches every
+// pod within the stopped pod's ageing out (leasetime.NotServingSweeps) and one more beat.
 func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadRateLine {
 	t.Helper()
-	var rate rereadRateLine
-	var ok bool
-	if !testwait.Holds(rereadRateSettles, listeningPoll, func() bool {
-		rate, ok = rereadRateIn(process.Log())
-		return ok && rate.Replicas == replicas
-	}) {
-		if !ok {
-			t.Fatalf("the broker at %s logged no reread rate at all within %s; want the one it derives from %d pods:\n%s",
-				process.Addr, rereadRateSettles, replicas, process.Log())
-		}
-		t.Fatalf("%s after the fleet became %d pods the broker at %s was still serving the rate it derived from %d of them, one reread every %s; want it to have counted the whole fleet:\n%s",
-			rereadRateSettles, replicas, process.Addr, rate.Replicas, rate.Every, process.Log())
+	return testwait.Until(t, fmt.Sprintf("the broker at %s to log the reread rate it derives from %d pods", process.Addr, replicas),
+		func() (rereadRateLine, bool) {
+			rate, ok := rereadRateIn(process.Log())
+			return rate, ok && rate.Replicas == replicas
+		})
+}
+
+// backstopReloads is how many whole-namespace policy loads process has taken so far: the
+// read="list" sample of broker_policy_store_reads_total on its own metrics port (storeReads).
+// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh),
+// which reads every secret's tags again for its own reasons; a reread, the fan-out's included,
+// is a read="describe" and moves nothing here.
+func backstopReloads(t *testing.T, process *brokerProcess) int {
+	t.Helper()
+	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
+}
+
+// requireNoBackstopReload fails t once process has taken more whole-namespace loads than before
+// (backstopReloads). A row that waits for what the fan-out did to a peer asks it on every turn
+// of the wait: the backstop does what the fan-out does and more, so once it has run, what the
+// peer serves no longer says that the fan-out reached it. It is what tells the fan-out's work
+// from the backstop's, which no span of the test's could: a span says only that the backstop
+// was probably not due yet.
+func requireNoBackstopReload(t *testing.T, process *brokerProcess, before int, waitingFor string) {
+	t.Helper()
+	if reloads := backstopReloads(t, process); reloads > before {
+		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: its backstop reload ran, which narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
+			process.Addr, reloads, before, waitingFor, process.Log())
 	}
-	return rate
 }
 
 // awaitFleetRereadRate waits for every process of the fleet to count the whole fleet, logs the
@@ -505,7 +517,7 @@ type soloBroker struct {
 }
 
 // startSoloBroker starts one broker from binary with drain as its BROKER_DRAIN_SECONDS, on a
-// database and a fake secrets file of its own, and returns once it has logged the address it
+// database and a memory secrets file of its own, and returns once it has logged the address it
 // bound.
 //
 // Its BROKER_PUBLIC_URL is dev-broker.sh's derive-from-bind convention (http://127.0.0.1:0,
@@ -515,56 +527,52 @@ type soloBroker struct {
 func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
 	t.Helper()
 	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	writeFakeSecrets(t, fakeSecretsFile, multiprocessPerson)
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	writeMemorySecrets(t, memorySecretsFile, multiprocessPerson)
 	caller := newListedCaller(t)
-	// It does not wait for its own listening line here: its database is fresh and unmigrated, so
-	// the wait is AwaitListening's own migrateTimeout rather than startBroker's listenTimeout,
-	// which is sized for a broker that has only to bind.
 	solo.Process = startBroker(t, brokerOptions{
-		Binary:             binary,
-		NoWaitForListening: true,
+		Binary: binary,
 		Env: append([]string{
 			// As the pair's: this row logs a machine in through the device grant.
 			"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 			"BROKER_DATABASE_URL=" + solo.DatabaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-			"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 			"BROKER_DRAIN_SECONDS=" + strconv.Itoa(int(drain/time.Second)),
 		}, caller.Env...),
 	})
-	solo.Process.AwaitListening(t, migrateTimeout)
 	solo.Client = newBrokerClient(t, "http://"+solo.Process.Addr, solo.Process.Addr, caller.Token)
 	return solo
 }
 
-// freshRequest GETs path at addr over a connection of its own and answers the status, the body,
-// and whatever went wrong instead. A transport per call, never a client's idle keep-alive
-// connection: what a drain is about is whether the listener is still ACCEPTING, which only a
-// connection opened after the signal can show, and whether it is gone, which a reused connection
-// would not notice at all.
-func freshRequest(addr, path string) (int, string, error) {
+// mustRequest GETs path at addr over a connection of its own and answers the status and the body.
+// A transport per call, never a client's idle keep-alive connection: what a drain is about is
+// whether the listener is still ACCEPTING, which only a connection opened after the signal can
+// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
+// load slows is waited for, and one that never answers fails the row when the test gives up, with
+// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
+// never reached it at all is the row's failure rather than its observation.
+func mustRequest(t *testing.T, addr, path string) (int, string) {
+	t.Helper()
+	target := "http://" + addr + path
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatalf("GET %s: %v", target, err)
+	}
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Get("http://" + addr + path)
+	resp, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
-		return 0, "", err
+		t.Fatalf("GET %s: %v", target, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(body), err
-}
-
-// mustRequest is freshRequest for a caller that is asserting what the broker ANSWERED: a request
-// that never reached it at all is this row's failure rather than its observation.
-func mustRequest(t *testing.T, addr, path string) (int, string) {
-	t.Helper()
-	status, body, err := freshRequest(addr, path)
 	if err != nil {
-		t.Fatalf("GET http://%s%s: %v", addr, path, err)
+		t.Fatalf("GET %s: %v", target, err)
 	}
-	return status, body
+	return resp.StatusCode, string(body)
 }
 
 // errorCode is the code an error answer names ({"code", "error"}, api/server.go's writeError),
@@ -596,6 +604,47 @@ func describeRefusal(err error) string {
 		return fmt.Sprintf("%d %s", retrieve.Response.StatusCode, retrieve.Body)
 	}
 	return err.Error()
+}
+
+// releaseAnswer is what a broker answered one release of a grant's values: its status and its
+// body, or the error that kept any answer from arriving.
+type releaseAnswer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// releaseValues is ciphertest.Client's GrantValues for a goroutine of a row's own: POST
+// /v1/grants/{id}/values with the session's proof, on ctx, over a connection of its own to the
+// client's process. It answers what happened rather than failing a test, since only the test's
+// own goroutine may end it, and the release's answer, whatever it is, is what the row reads.
+func releaseValues(ctx context.Context, client *ciphertest.Client, key *ecdsa.PrivateKey, enrollmentID, grantID string) releaseAnswer {
+	target := client.PublicURL + "/v1/grants/" + grantID + "/values"
+	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, target, time.Now())
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	request.Header.Set("Proof", signed)
+	// As ciphertest.NewClient's transport: the connection goes to the client's process whatever
+	// host the public URL names.
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, client.Addr)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return releaseAnswer{status: resp.StatusCode, body: body, err: err}
 }
 
 // race runs step against each process of the fleet at the same moment: every goroutine is
@@ -630,6 +679,7 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // for ever, so TestABrokerFleetDerivesItsRereadRate drives that at fleets of its own. The binary
 // is built once for every row here.
 func TestTwoBrokers(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 	binary := buildBroker(t)
 	pair := startBrokerPair(t, binary)
 	conn := pair.database(t)
@@ -796,18 +846,16 @@ func TestTwoBrokers(t *testing.T) {
 	// not the write, which both processes could see at any moment and neither reads until
 	// something makes it.
 	//
-	// Ten seconds bounds the wait, which is a thirtieth of the five-minute reload that is the
-	// fan-out's documented backstop: inside that window no reload has run, so a pass here is
-	// the notification and nothing else.
+	// The wait for B has no span of its own. The five-minute reload that is the fan-out's
+	// documented backstop would narrow the secret on B too, so every turn of the wait also reads
+	// B's whole-namespace loads (requireNoBackstopReload), and one taken while it waits fails the
+	// row: a pass here is the notification and nothing else.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
 	// evaluates the policy at all, so a second ask from one enrollment would repeat the first
 	// answer whatever the policy now says — forever.
 	t.Run("4_ARereadOnOneProcessNarrowsTheSecretOnTheOther", func(t *testing.T) {
-		// fanOutWithin bounds how long B may go on granting the secret after A was told to
-		// reread it.
-		const fanOutWithin = 10 * time.Second
 		const host = "two-brokers-reread"
 		// A is the process the reread is sent to; B is the one that must learn of it without
 		// the test ever telling it anything.
@@ -830,7 +878,7 @@ func TestTwoBrokers(t *testing.T) {
 				b.Addr, multiprocessSecret, baseline.Status, baseline.Body)
 		}
 
-		writeFakeSecrets(t, pair.FakeSecretsFile, multiprocessNewOwner)
+		writeMemorySecrets(t, pair.MemorySecretsFile, multiprocessNewOwner)
 
 		if control := ask(); control.State != "granted" {
 			t.Fatalf("with the store retagged but nothing reread, B (%s) already answered %d %s; want it still granted — a write to the store changes what a pod serves only once something makes that pod read it again",
@@ -839,6 +887,7 @@ func TestTwoBrokers(t *testing.T) {
 
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
+		backstops := backstopReloads(t, pair.Processes[1])
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -857,19 +906,14 @@ func TestTwoBrokers(t *testing.T) {
 
 		// Polled by asking again, which is the only observable there is: either B grants a
 		// fresh session the secret at once or it does not. Every turn is two real requests to
-		// B, so nothing here waits on a clock.
-		var answer ciphertest.AgentSecretAnswer
-		for {
-			answer = ask()
-			if answer.State != "granted" {
-				break
-			}
-			if time.Since(rereadAt) > fanOutWithin {
-				t.Fatalf("%s and %d asks after A (%s) reread %s, B (%s) still answered a freshly enrolled session %d %s; want the retag in force on B, which this far inside B's %s reload only the fan-out could have put there",
-					fanOutWithin, asks, a.Addr, multiprocessSecret, b.Addr, answer.Status, answer.Body, policyRefresh)
-			}
-		}
-		t.Logf("B (%s) stopped granting %s at once %s after A was told to reread it, on ask %d: %d %s",
+		// B and a read of its whole-namespace loads.
+		answer := testwait.Until(t, fmt.Sprintf("B (%s) to stop granting %s to a freshly enrolled session once A (%s) reread it", b.Addr, multiprocessSecret, a.Addr),
+			func() (ciphertest.AgentSecretAnswer, bool) {
+				answer := ask()
+				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to stop granting "+multiprocessSecret)
+				return answer, answer.State != "granted"
+			})
+		t.Logf("B (%s) stopped granting %s %s after A was told to reread it, on ask %d: %d %s",
 			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), asks, answer.Status, answer.Body)
 
 		// What B answers instead is pinned, not merely "something other than granted": the
@@ -905,7 +949,6 @@ func TestTwoBrokers(t *testing.T) {
 	// nothing in the answer would otherwise tell them apart.
 	t.Run("5_ANotificationSpendsNoRereadTokenOnTheReceivingPod", func(t *testing.T) {
 		const burstBound = 20
-		const notifiedWithin = 10 * time.Second
 		a, b := pair.Clients[0], pair.Clients[1]
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		// Every reread A accepts makes B read the store once, when A's notification of it
@@ -931,10 +974,11 @@ func TestTwoBrokers(t *testing.T) {
 		refusal := string(body)
 		t.Logf("A (%s) served %d rereads and refused the next: %s", a.Addr, sent-1, refusal)
 
-		if !testwait.Holds(notifiedWithin, listeningPoll, func() bool { return storeReads(t, pair.Processes[1]) >= bReads+sent-1 }) {
-			t.Fatalf("%s after A (%s) accepted %d rereads, B (%s) had read the store %d times since; want once for each of A's notifications",
-				notifiedWithin, a.Addr, sent-1, b.Addr, storeReads(t, pair.Processes[1])-bReads)
-		}
+		testwait.Until(t, fmt.Sprintf("B (%s) to read the store once for each of the %d notifications A (%s) sent it", b.Addr, sent-1, a.Addr),
+			func() (int, bool) {
+				reads := storeReads(t, pair.Processes[1]) - bReads
+				return reads, reads >= sent-1
+			})
 		if status, body := b.Req(t, http.MethodPost, path, nil, nil); status != http.StatusAccepted {
 			t.Fatalf("A (%s) refused its own next reread with %s, and B (%s) then answered a reread of its own %d %s; want 202 — the %d notifications B took from A must have spent nothing of B's bucket",
 				a.Addr, refusal, b.Addr, status, body, sent-1)
@@ -947,62 +991,86 @@ func TestTwoBrokers(t *testing.T) {
 	//
 	// One process, and a database of its own: nothing here is about two pods, and a row that
 	// stops a process must not stop one the rows above share. The request held in flight is a
-	// real refresh blocked where the broker's own code takes a row lock — oauthstore's
-	// RotateRefreshToken opens the rotation with `select … for update` on the redeemed token's
-	// row — so a transaction of the test's own holding that row stops a genuine request inside
-	// the handler, with nothing faked and nothing sleeping in the broker.
+	// real release of a grant's values blocked where the broker's own code takes a row lock —
+	// requests.Machine's auditGrantUsed takes the grant's row `for share` before it records the
+	// use — so a transaction of the test's own holding that row `for update` stops a genuine
+	// request inside the handler, with nothing faked and nothing sleeping in the broker.
+	//
+	// It is a release and not a refresh because of the bound each route works within. POST
+	// /v1/oauth/token works for at most wire.OAuthDeadline, 8 seconds, which is below the old
+	// shutdown budget, so a refresh held past that budget is ended by its own route, with a 500,
+	// before the shutdown has anything left to finish. POST /v1/grants/{id}/values works for at
+	// most wire.ReleaseDeadline, 25 seconds, which outlasts the whole hold.
 	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
 		const (
-			// drain is this broker's BROKER_DRAIN_SECONDS: long enough to get both observations
-			// out inside the window, short enough that the row pays for no budget it does not
-			// use.
-			drain = 5 * time.Second
-			// observeWithin bounds each observation taken against a signalled process, so a row
-			// that fails names what the broker answered instead of running a budget out.
-			observeWithin = 2 * time.Second
+			// drain is this broker's BROKER_DRAIN_SECONDS, the longest config.Load accepts. Once
+			// both observations are in, the row ends the drain with a second SIGTERM and requires
+			// the broker's log to say that signal ended it. The drain's own clock still runs: a
+			// stall of two minutes before the second signal ends the drain first, and the row then
+			// fails by name rather than reading the shutdown as the drain.
+			drain = 120 * time.Second
 			// oldShutdownBudget is what main.go's shutdownTimeout was before it became the
 			// write timeout: the figure this row exists to outlive.
 			oldShutdownBudget = 10 * time.Second
-			// holdFor is when the blocked refresh is let go, measured from the signal, past
-			// oldShutdownBudget by a margin no scheduling hiccup closes.
+			// holdFor is how long the blocked release stays held once the broker has logged that
+			// its shutdown began: past oldShutdownBudget, counted from inside the shutdown, by a
+			// margin no scheduling hiccup closes.
 			holdFor = 12 * time.Second
-			// exitWithin bounds the wait for the process to go once its last request has been
-			// answered. It covers the whole stop budget the broker logs at boot (this drain
-			// plus main.go's 60-second shutdown), so only a broker that hangs fails it.
-			exitWithin = 90 * time.Second
-			host       = "draining-broker"
+			// releaseMargin is what the row allows the held release beside holdFor: the steps
+			// from its start to the shutdown's beginning, and its commit and answer once the row
+			// lets it go.
+			releaseMargin = 5 * time.Second
+			host          = "draining-broker"
+			// secondSignalEndedTheDrain is the line boot.go's stop logs when a second signal,
+			// and not the drain's clock, ends the drain.
+			secondSignalEndedTheDrain = "broker: a second signal ended the drain early"
 		)
+		// The release's own route must outlast the hold: a route whose bound ends first ends the
+		// held request with a failure of the broker's own before the row lets it go, as
+		// wire.OAuthDeadline ends a refresh held this long with a 500.
+		if holdFor+releaseMargin >= wire.ReleaseDeadline {
+			t.Fatalf("the row holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
+				holdFor, releaseMargin, wire.ReleaseDeadline)
+		}
 		solo := startSoloBroker(t, binary, drain)
+		// A row that fails before its first SIGTERM leaves that signal to startBroker's cleanup,
+		// which would begin a two-minute drain, past its stopGrace: the broker is killed here, once
+		// the row has its verdict.
+		t.Cleanup(func() { _ = solo.Process.Cmd.Process.Kill() })
 		machineKey := ciphertest.NewSigningKey(t)
 		authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
 		credentialID := solo.Client.ApproveMachineLogin(t, multiprocessPerson, authorization.UserCode)
-		token, err := solo.Client.DeviceToken(t, machineKey, authorization)
-		if err != nil {
+		if _, err := solo.Client.DeviceToken(t, machineKey, authorization); err != nil {
 			t.Fatalf("exchange %s's device code: %s", host, describeRefusal(err))
 		}
+		// The grant the held request releases: the machine login's session asks for the secret
+		// its own person owns, which the policy grants at once.
+		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
+		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
 		ctx := context.Background()
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
-			t.Fatalf("open the transaction that holds the refresh token's row: %v", err)
+			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
 		defer func() { _ = holder.Rollback(ctx) }()
-		// Exactly one row, which is the only one there is to block on: the exchange above minted
-		// this login's single refresh token, and a lock that found none would leave the refresh
-		// below running straight through instead of waiting.
-		locked, err := holder.Exec(ctx, `select 1 from oauth_refresh_tokens
-			where credential_id::text = $1 for update`, credentialID)
+		// Exactly one row, which is the only one there is to block on: the ask above made this
+		// session's single grant, and a lock that found none would leave the release below
+		// running straight through instead of waiting.
+		locked, err := holder.Exec(ctx, `select 1 from grants where id=$1 for update`, grantID)
 		if err != nil || locked.RowsAffected() != 1 {
-			t.Fatalf("lock %s's refresh token row: %d rows locked, %v", host, locked.RowsAffected(), err)
+			t.Fatalf("lock grant %s's row: %d rows locked, %v", grantID, locked.RowsAffected(), err)
 		}
 		watch := connectToBroker(t, solo.DatabaseURL)
 
-		refreshed := make(chan tokenAnswer, 1)
-		go func() {
-			rotated, err := solo.Client.Refresh(t, machineKey, token)
-			refreshed <- tokenAnswer{token: rotated, err: err}
-		}()
-		// The refresh is really waiting on that row, not merely sent: without this the row
+		// Sent on a goroutine of its own, which must not end the test: releaseValues answers what
+		// the broker said, or the error that kept it from saying anything, and the row reads that
+		// below. Its context is made here, on the test's own goroutine.
+		releaseCtx := testwait.Context(t)
+		released := make(chan releaseAnswer, 1)
+		releaseSent := time.Now()
+		go func() { released <- releaseValues(releaseCtx, solo.Client, sessionKey, enrollmentID, grantID) }()
+		// The release is really waiting on that row, not merely sent: without this the row
 		// could not say anything was in flight at the signal at all, and a sleep in its place
 		// would say it without knowing it.
 		storetest.AwaitLockWaiters(t, watch, holder, 1)
@@ -1011,18 +1079,13 @@ func TestTwoBrokers(t *testing.T) {
 
 		// Inside the drain, readiness fails. Polled because the signal handler flips the flag on
 		// a goroutine of its own; every turn is a real request on a connection of its own.
-		var health int
 		var healthBody string
-		for {
-			health, healthBody = mustRequest(t, solo.Process.Addr, "/healthz")
-			if health != http.StatusOK {
-				break
-			}
-			if time.Since(signalled) > observeWithin {
-				t.Fatalf("GET /healthz at %s still answered 200 %s after the SIGTERM; want 503 SHUTTING_DOWN from the moment it begins draining",
-					solo.Process.Addr, observeWithin)
-			}
-		}
+		health := testwait.Until(t, fmt.Sprintf("GET /healthz at %s to stop answering 200 once the SIGTERM began its drain", solo.Process.Addr),
+			func() (int, bool) {
+				var status int
+				status, healthBody = mustRequest(t, solo.Process.Addr, "/healthz")
+				return status, status != http.StatusOK
+			})
 		if health != http.StatusServiceUnavailable || errorCode(t, healthBody) != "SHUTTING_DOWN" {
 			t.Fatalf("GET /healthz at %s after the SIGTERM = %d %s; want 503 SHUTTING_DOWN",
 				solo.Process.Addr, health, healthBody)
@@ -1035,59 +1098,83 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("GET /v1/settings at %s, %s into its drain, = %d %s; want 200 — a draining broker serves every route but its health check",
 				solo.Process.Addr, time.Since(signalled).Round(time.Millisecond), status, body)
 		}
+		// The drain ends here, on the row's word: a second SIGTERM, which the watchdog at the top
+		// of main hands to the drain. Readiness failing above shows the first signal was taken,
+		// so the two cannot merge into one pending signal. The broker logs a line only when this
+		// signal, and not its clock, ends the drain, so finding that line says both answers above
+		// came inside the drain.
+		if err := solo.Process.Cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("send the broker at %s its second SIGTERM: %v", solo.Process.Addr, err)
+		}
+		solo.Process.AwaitRecord(t, "broker shutting down", nil)
+		shutdownBegan := time.Now()
+		if len(recordsWith(solo.Process.Log(), secondSignalEndedTheDrain, nil)) == 0 {
+			t.Fatalf("the broker at %s began its shutdown without logging %q: the second SIGTERM, which the row sent once GET /healthz had answered 503 and GET /v1/settings 200, did not end its %s drain:\n%s",
+				solo.Process.Addr, secondSignalEndedTheDrain, drain, solo.Process.Log())
+		}
 
-		// This wait IS the experiment, and it is the only bare sleep in this file: the claim is
+		// This wait IS the experiment, and it is the only bare sleep in this row: the claim is
 		// about a request still in flight when the old ten-second shutdown budget would have run
 		// out, so the length of the wait is the thing under test rather than a stand-in for some
 		// observable the row could have waited on instead.
-		time.Sleep(time.Until(signalled.Add(holdFor)))
+		time.Sleep(time.Until(shutdownBegan.Add(holdFor)))
 		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release the refresh token's row: %v", err)
+			t.Fatalf("let go of grant %s's row: %v", grantID, err)
 		}
 
-		answer := <-refreshed
+		answer := testwait.Receive(t, "the release held in flight across the drain to be answered", released)
+		answered := time.Since(releaseSent)
 		if answer.err != nil {
-			t.Fatalf("the refresh held in flight across the drain was answered %s; want the broker to finish it:\n%s",
-				describeRefusal(answer.err), solo.Process.Log())
+			t.Fatalf("the release held in flight across the drain got no answer (%v); want the broker to finish it:\n%s",
+				answer.err, solo.Process.Log())
 		}
-		if answer.token.AccessToken == "" || answer.token.RefreshToken == "" {
-			t.Fatalf("the refresh held in flight answered access token %t, refresh token %t; want both",
-				answer.token.AccessToken != "", answer.token.RefreshToken != "")
+		var release struct {
+			Values map[string]string `json:"values"`
 		}
-		if err := solo.Process.AwaitExit(t, exitWithin); err != nil {
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &release) != nil || release.Values[multiprocessSecret] != multiprocessSecretValue {
+			t.Fatalf("the release held in flight across the drain was answered %d %s; want 200 releasing %s=%s, the broker finishing it:\n%s",
+				answer.status, answer.body, multiprocessSecret, multiprocessSecretValue, solo.Process.Log())
+		}
+		if err := solo.Process.AwaitExit(t); err != nil {
 			t.Fatalf("the broker exited with %v after draining; want 0:\n%s", err, solo.Process.Log())
 		}
-		stopped := time.Since(signalled)
-		t.Logf("the broker exited 0 %s after its SIGTERM, having finished the refresh it was holding",
-			stopped.Round(time.Millisecond))
-		if stopped <= oldShutdownBudget {
-			t.Fatalf("the broker exited %s after its SIGTERM, inside the old %s budget; the row says nothing about that budget unless the request it held outlived it",
-				stopped.Round(time.Millisecond), oldShutdownBudget)
+		t.Logf("the broker exited 0 %s after its first SIGTERM and %s after its shutdown began, having finished the release it was holding, which it answered %s after it was sent, inside its route's %s",
+			time.Since(signalled).Round(time.Millisecond), time.Since(shutdownBegan).Round(time.Millisecond), answered.Round(time.Millisecond), wire.ReleaseDeadline)
+		// The shutdown's own record says whether it finished that request inside its budget: stop
+		// logs "broker: shutdown" with the error when srv.Shutdown's budget runs out first
+		// (boot.go). The old ten-second budget runs out while the request is still held, and logs
+		// so. Neither the answer nor the exit shows it: closing the store waits for the request's
+		// connection only until the request commits, and the answer it writes after that races the
+		// process's exit.
+		if gaveUp := recordsWith(solo.Process.Log(), "broker: shutdown", nil); len(gaveUp) != 0 {
+			t.Fatalf("the broker's shutdown gave up on the request it held (%v), which it held %s into the shutdown; want a shutdown budget that outlasts the old %s:\n%s",
+				gaveUp[0]["error"], holdFor, oldShutdownBudget, solo.Process.Log())
 		}
 
-		// The control, which is what makes the serving window above mean anything: the same
-		// binary and the same request, with the drain set to zero and nothing in flight. Here
-		// the listener must be gone almost at once, where the drained process answered
-		// /v1/settings at the same point after its own signal — so that window came from
-		// BROKER_DRAIN_SECONDS and not from a process that happens to be slow to stop.
+		// The control: the same binary, with the drain set to zero and nothing in flight, stopped
+		// by one SIGTERM. It must log that it began a drain of 0s and exit cleanly with no second
+		// signal. That shows BROKER_DRAIN_SECONDS reaches stop, so the drain the row ended above
+		// came from the setting and not from its 5 s default (config.Load).
 		control := startSoloBroker(t, binary, 0)
 		if status, body := mustRequest(t, control.Process.Addr, "/v1/settings"); status != http.StatusOK {
 			t.Fatalf("GET /v1/settings at the control broker %s before its signal = %d %s; want 200",
 				control.Process.Addr, status, body)
 		}
 		controlSignalled := control.Process.Terminate(t)
-		for {
-			status, body, err := freshRequest(control.Process.Addr, "/v1/settings")
-			if err != nil {
-				t.Logf("the control broker refused a fresh connection %s after its signal: %v",
-					time.Since(controlSignalled).Round(time.Millisecond), err)
-				break
-			}
-			if time.Since(controlSignalled) > observeWithin {
-				t.Fatalf("the control broker at %s went on answering GET /v1/settings %d %s for %s after a SIGTERM with BROKER_DRAIN_SECONDS=0; want its listener gone",
-					control.Process.Addr, status, body, observeWithin)
-			}
+		draining := control.Process.AwaitRecord(t, "broker draining", nil)
+		if draining["drain"] != "0s" {
+			t.Fatalf("the control broker at %s, with BROKER_DRAIN_SECONDS=0, began a drain of %v; want 0s:\n%s",
+				control.Process.Addr, draining["drain"], control.Process.Log())
 		}
+		if err := control.Process.AwaitExit(t); err != nil {
+			t.Fatalf("the control broker exited with %v after its SIGTERM; want 0:\n%s", err, control.Process.Log())
+		}
+		// Exited closes once cmd.Wait has drained the output pipe, so this is the whole log.
+		if controlLog := control.Process.Log(); len(recordsWith(controlLog, "broker shutting down", nil)) == 0 {
+			t.Fatalf("the control broker at %s exited without logging its shutdown:\n%s", control.Process.Addr, controlLog)
+		}
+		t.Logf("the control broker exited 0 %s after its one SIGTERM, having begun a drain of 0s",
+			time.Since(controlSignalled).Round(time.Millisecond))
 	})
 
 	// A pod that is stopping still takes the other pods' rereads. The drain exists because new
@@ -1100,56 +1187,41 @@ func TestTwoBrokers(t *testing.T) {
 	// neither of them signalled, put the retag on the peer within milliseconds. What this row
 	// changes is the signal, and nothing else.
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
-		const (
-			// drain is long enough to hold the whole observation inside the window in which the
-			// pod is still being sent traffic, which is what the row is about.
-			drain = 30 * time.Second
-			// observeWithin bounds each observation taken against the signalled process.
-			observeWithin = 2 * time.Second
-			// fanOutWithin bounds the wait for the peer's reread, as row 4 bounds its own: far
-			// inside the five-minute reload, so only the fan-out could have driven one.
-			fanOutWithin = 10 * time.Second
-		)
+		// drain is long enough to hold the whole observation inside the window in which the pod
+		// is still being sent traffic, which is what the row is about.
+		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
 		serving, draining := stopping.Processes[0], stopping.Processes[1]
 
 		signalled := draining.Terminate(t)
-		for {
-			status, body := mustRequest(t, draining.Addr, "/healthz")
-			if status == http.StatusServiceUnavailable && errorCode(t, body) == "SHUTTING_DOWN" {
-				break
-			}
-			if time.Since(signalled) > observeWithin {
-				t.Fatalf("GET /healthz at the signalled process %s answered %d %s for %s; the row needs it draining before it asks what a draining pod hears",
-					draining.Addr, status, body, observeWithin)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("GET /healthz at the signalled process %s to answer 503 SHUTTING_DOWN", draining.Addr),
+			func() (string, bool) {
+				status, body := mustRequest(t, draining.Addr, "/healthz")
+				return fmt.Sprintf("%d %s", status, body), status == http.StatusServiceUnavailable && errorCode(t, body) == "SHUTTING_DOWN"
+			})
 		if status, body := mustRequest(t, draining.Addr, "/v1/settings"); status != http.StatusOK {
 			t.Fatalf("GET /v1/settings at the draining process %s = %d %s; the row is about a pod that is still serving, and this one is not",
 				draining.Addr, status, body)
 		}
 
+		backstops := backstopReloads(t, draining)
 		before := [2]int{storeReads(t, serving), storeReads(t, draining)}
 		status, body := stopping.Clients[0].Req(t, http.MethodPost, "/v1/secrets/"+multiprocessSecret+"/reread", nil, nil)
 		if status != http.StatusAccepted {
 			t.Fatalf("POST /v1/secrets/%s/reread at %s = %d %s; want the 202 whose reread fans out",
 				multiprocessSecret, stopping.Clients[0].Addr, status, body)
 		}
-		rereadAt := time.Now()
-		for storeReads(t, draining) == before[1] {
-			if time.Since(rereadAt) > fanOutWithin {
-				if storeReads(t, serving) == before[0] {
-					t.Fatalf("%s after the reread, the process that served it (%s) had not read the store either; the row cannot say what the draining pod missed when the call itself did nothing",
-						fanOutWithin, stopping.Clients[0].Addr)
-				}
-				still, body := mustRequest(t, draining.Addr, "/v1/settings")
-				t.Fatalf("%s and %s after its SIGTERM, the draining process %s had not reread %s, which %s was told to reread and did — while %s still answered GET /v1/settings %d %s. A pod is still being sent requests for the whole of its %s drain, so a retag that narrows who may have the secret is unenforced there until it stops accepting.",
-					fanOutWithin, time.Since(signalled).Round(time.Millisecond), draining.Addr, multiprocessSecret,
-					stopping.Clients[0].Addr, draining.Addr, still, body, drain)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		// A pod is still being sent requests for the whole of its drain, so a retag that narrows
+		// who may have the secret is unenforced on a draining pod that misses the fan-out until
+		// it stops accepting. The reading names both pods' reads since the call, so a wait that
+		// gives up says whether the process that served it read the store at all.
+		testwait.Until(t, fmt.Sprintf("the draining process %s to reread %s on the fan-out of %s's reread", draining.Addr, multiprocessSecret, stopping.Clients[0].Addr),
+			func() (string, bool) {
+				servingReads, drainingReads := storeReads(t, serving), storeReads(t, draining)
+				requireNoBackstopReload(t, draining, backstops, "its peer's fan-out of "+multiprocessSecret)
+				return fmt.Sprintf("the serving process read the store %d times since the call, the draining one %d", servingReads-before[0], drainingReads-before[1]),
+					drainingReads != before[1]
+			})
 		t.Logf("the draining process %s reread %s %s after its SIGTERM, told by %s",
 			draining.Addr, multiprocessSecret, time.Since(signalled).Round(time.Millisecond), stopping.Clients[0].Addr)
 	})
@@ -1163,6 +1235,7 @@ func TestTwoBrokers(t *testing.T) {
 // pair is two pods for ever and each of these sizings is a function of the count. The binary is
 // built once for every row here.
 func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 
 	// What the fleet spends of the secret store, measured rather than asserted from the
@@ -1182,9 +1255,9 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	//
 	// The budget it holds them to is the one the issue states: "two pods together cannot send
 	// more metadata traffic than one pod was allowed to". One pod was allowed four rereads a
-	// second against a store where a reread is one read (api.DefaultRereadFleetBudget, Every
-	// 250ms), and one a second against Google Secret Manager (api.GCPRereadFleetBudget), where
-	// api.GCPRereadOverallLimit's own comment turns that figure into the 120 metadata reads a
+	// second against a store where a reread is one read (secretstore.DefaultRereadBudget, Every
+	// 250ms), and one a second against Google Secret Manager (gcp.RereadBudget), where
+	// gcp.RereadBudget's own comment turns that figure into the 120 metadata reads a
 	// minute the public route may spend of the project's shared 600. Those two figures are the
 	// product budget — the share of someone else's quota this route is allowed — not an
 	// implementation detail, which is why they are written here rather than read from the
@@ -1193,9 +1266,6 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 		const (
 			onePodRereadsPerSecond    = 4.0
 			onePodGCPRereadsPerSecond = 1.0
-			// countWithin bounds the wait for the peers' own reads of the store, which arrive
-			// over LISTEN/NOTIFY and not on the request's own goroutine.
-			countWithin = 10 * time.Second
 		)
 		// Two pods is what the Deployment runs, four is the most a clean roll of them counts
 		// (api.MaxSupportedReplicas), and three is what every roll passes through.
@@ -1210,29 +1280,22 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 					t.Fatalf("POST /v1/secrets/%s/reread at %s = %d %s; want the 202 that spends a token of the broker-wide bucket and whose reread fans out",
 						multiprocessSecret, fleet.Clients[0].Addr, status, body)
 				}
-				rereadAt := time.Now()
-				// The counts this row does its arithmetic on are the ones the loop exits on,
+				// The counts this row does its arithmetic on are the ones the wait ends on,
 				// read once each and not again: re-reading them afterwards lets a read that
 				// straggled in between count too, and a fleet cost above one read per pod would
-				// fail the assertion below and say the sizing was wrong when it was right.
-				var after []int
-				for {
-					after = storeReadsPerPod(t, fleet)
-					if readEverywhere(before, after) {
-						break
-					}
-					if time.Since(rereadAt) > countWithin {
-						t.Fatalf("%s after one accepted reread at %s, the %d processes had read the store %v more times; want each of them to have read it — the fan-out is what makes a reread cost the fleet more than one read",
-							countWithin, fleet.Clients[0].Addr, replicas, readsSince(before, after))
-					}
-					time.Sleep(20 * time.Millisecond)
-				}
+				// fail the assertion below and say the sizing was wrong when it was right. The
+				// peers' reads arrive over LISTEN/NOTIFY and not on the request's own goroutine.
+				since := testwait.Until(t, fmt.Sprintf("each of the %d processes to read the store after one accepted reread at %s — the fan-out is what makes a reread cost the fleet more than one read", replicas, fleet.Clients[0].Addr),
+					func() ([]int, bool) {
+						after := storeReadsPerPod(t, fleet)
+						return readsSince(before, after), readEverywhere(before, after)
+					})
 				// Exactly one read per pod, named pod by pod rather than summed: a pod that
 				// read twice is a defect of the fan-out, and feeding a sum larger than the
 				// replica count into the arithmetic below would report it as an overspent
 				// budget — a sizing failure the sizing did not cause.
 				reads := 0
-				for i, pod := range readsSince(before, after) {
+				for i, pod := range since {
 					if pod != 1 {
 						t.Fatalf("one accepted reread at %s made the pod at %s read the secret store %d times; want exactly one on every pod — its own on the pod that served the call, and the fan-out's on each peer",
 							fleet.Clients[0].Addr, fleet.Processes[i].Addr, pod)
@@ -1257,7 +1320,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 					// process, in internal/cipher/api's reread_replicas_test.go. What this row
 					// adds to that arithmetic is the one thing only real processes can measure:
 					// what a single accepted reread costs the fleet.
-					{"the Secret Manager bucket api.RereadOverallFor derives", api.RereadOverallFor(api.GCPRereadFleetBudget, replicas).Every, onePodGCPRereadsPerSecond},
+					{"the Secret Manager bucket api.RereadOverallFor derives", api.RereadOverallFor(gcp.RereadBudget, replicas).Every, onePodGCPRereadsPerSecond},
 				} {
 					perPod := float64(time.Second) / float64(bucket.every)
 					fleetReads := float64(replicas) * perPod * float64(reads)
@@ -1449,6 +1512,7 @@ type rolloutBroker struct {
 // last what the two generations do to each other until the last old-configuration process stops.
 // Every process is started with no drain, since nothing is in flight when one is stopped.
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	databaseURL := storetest.URL(t)
 	conn := connectToBroker(t, databaseURL)
@@ -1621,10 +1685,9 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 		// was expected shows up at the next count.
 		requireTakes := func(broker rolloutBroker, want int, from, to string) {
 			t.Helper()
-			var took []map[string]any
-			testwait.Holds(awaitTimeout, listeningPoll, func() bool {
-				took = recordsWith(broker.process.Log(), takeoverWarning, nil)
-				return len(took) >= want
+			took := testwait.Until(t, fmt.Sprintf("%s to have logged %d takeovers", broker.name, want), func() ([]map[string]any, bool) {
+				took := recordsWith(broker.process.Log(), takeoverWarning, nil)
+				return took, len(took) >= want
 			})
 			if len(took) != want || want > 0 &&
 				!carries(took[want-1], map[string]any{"from": from, "to": to}) {
@@ -1663,7 +1726,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			// is what takes it, for the last time.
 			if turn == turns {
 				old.process.Terminate(t)
-				if err := old.process.AwaitExit(t, stopTimeout); err != nil {
+				if err := old.process.AwaitExit(t); err != nil {
 					t.Fatalf("%s exited with %v after its SIGTERM; want 0:\n%s", old.name, err, old.process.Log())
 				}
 				requireHolder(old.name+" stopped", oldEntryPrincipal)

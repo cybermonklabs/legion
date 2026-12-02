@@ -19,7 +19,10 @@ import (
 func TestRecordChildEditsForTestReportsEachCallOfAWrite(t *testing.T) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
-	paragraphs := repeatedBlocks(t, "a\n\n", 3)
+	paragraphs, err := ParseRendering("a\n\na\n\na\n")
+	if err != nil {
+		t.Fatalf("parse the three paragraphs: %v", err)
+	}
 	writeUpdate(t, doc, fragment, paragraphs)
 	withHeading, err := ParseRendering("a\n\n# b\n\na\n")
 	if err != nil {

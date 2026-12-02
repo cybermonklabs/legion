@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -20,14 +21,16 @@ import (
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
 
-// The four delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
+// The five delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
 // three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
-// project (legion_board.go), which has no window: it shows what the daemon's state says now.
+// project (legion_board.go), and the fifth one issue's Legion state (legion_issue.go). Neither
+// Legion view has a window: each shows what the daemon's state says now.
 const (
 	deliveryLiveTimeline = "timeline"
 	deliveryLiveMeasures = "measures"
 	deliveryLivePipeline = "pipeline"
 	legionBoardView      = "legion"
+	legionIssueView      = "legion_issue"
 )
 
 // The two views beside the delivery views: the event feed, and one session's live conversation.
@@ -47,13 +50,22 @@ type DeliveryLiveWindow struct {
 // DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
 // Query, the query string the page would send to the GET route without from/to (search and every
 // facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window.
+// since the board has no window; and a legion_issue view names its Issue and nothing else, which
+// is all GET /api/v1/issues/{key}/legion reads.
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
 	Query   *string             `json:"query,omitempty"`
 	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
+	// Issue is the one issue a legion_issue view names, the key GET /api/v1/issues/{key}/legion
+	// reads (dispatch://INFRA-4869), held as the frame's raw JSON. The socket's decode is a plain
+	// json.Unmarshal (decodeSocketClientFrame), which type-checks every member its struct declares,
+	// so a typed field would refuse a frame whose issue is a number or an object on any kind, a
+	// frame every kind before this one subscribed. Raw, the decode accepts an `issue` member of any
+	// JSON type on every kind; only legion_issue's parse reads it, as a string, and refuses what is
+	// not one (parseLegionIssueLiveView), and every other kind ignores it whatever its type.
+	Issue json.RawMessage `json:"issue,omitempty"`
 }
 
 // DeliveryLiveRevs is what a page holds, as revisions (deliveryLiveRevision) in the frame's own
@@ -211,10 +223,11 @@ func liveEnded(sub, reason string) LiveEnded {
 }
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, and the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED), the socket's own (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent
-// view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription
-// it refuses, and is empty for a frame Dispatch could not read a sub from.
+// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
+// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
+// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
+// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
+// could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`
@@ -233,8 +246,8 @@ type LiveHeartbeat struct {
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
 // viewReads is what a view kind's answer is read from, and the hub derives from it everything that
-// differs between the two sources: what moves the view, whether it names a project, whether it
-// judges freshness, and what its subscribers are refused with (refusal).
+// differs between the two sources: what moves the view, whether its spec holds a project, whether
+// it judges freshness, and what its subscribers are refused with (refusal).
 type viewReads int
 
 const (
@@ -242,26 +255,36 @@ const (
 	// (touchedBy), its read holds the delivery settings, its freshness is the hub's one verdict,
 	// and a deployment with no delivery settings is DELIVERY_NOT_CONFIGURED.
 	viewReadsDelivery viewReads = iota + 1
-	// viewReadsLegion is one project's Legion daemon as the sampler recorded it: the view names
-	// that project, a read of its daemon marks it (dirtyLegionBoard), no delivery change touches
-	// it, it judges no freshness, and a project that names no daemon is LEGION_NOT_CONFIGURED.
+	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it, and for the
+	// board the stored per-issue facts of the issues it shows: the view's spec holds that project,
+	// each record of its daemon or a write of its Legion setting marks it (dirtyLegionProject), and
+	// so does each connection of the hub's listener (dirtyLegionViews); the one delivery change
+	// that touches it is the write of a facts row of its project, which marks the board alone
+	// (touchedBy); it judges no freshness. A project that names no daemon is LEGION_NOT_CONFIGURED
+	// to the board alone, whose read answers legion.ErrNoSettings for it: one issue's read answers
+	// an issue of such a project with its configured false body (readLegionIssue), so a
+	// legion_issue view is never refused it.
 	viewReadsLegion
 )
 
 // refusal is the code and message a view's subscribers are refused with when its read answered
 // err, and refused false for an err that is a failed read, which the hub retries. A deployment
-// that configured nothing the view reads is told so, and an *apiError is refused as the matching
-// GET route answers it: a Legion board of a project that does not exist is loadProject's 404
-// PROJECT_NOT_FOUND.
+// that configured nothing the view reads is told so, naming /api/v2's write of it, the version
+// that outlives /api/v1 (deliveryNotConfigured, legionNotConfigured): DELIVERY_NOT_CONFIGURED to a
+// delivery view, and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read
+// answers legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a
+// Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
+// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND. The
+// socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return deliveryNotConfiguredCode, deliveryNotConfiguredMessage, true
+		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return legionNotConfiguredCode, legionNotConfiguredMessage, true
+		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code, answered.message, true
+		return answered.code.V1Name(), answered.message, true
 	}
 	return "", "", false
 }
@@ -270,13 +293,18 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // fields, and what the hub does differently for it — what it reads, and the two functions that
 // read a subscription and an answer. A kind's behaviour is declared here and nowhere else, so the
 // hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
-// each of its files.
+// each of its files. What a view names beside its kind is its parse's to read and refuse, but for
+// a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
+// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
+// existing kind's parse ignores an `issue` member of any type, as it always did, and only
+// legion_issue's reads one.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type
 	// lists are sent item by item, each item by its "id" field.
 	lists []string
-	// maps are sent entry by entry, by key.
+	// maps are sent entry by entry, by key, an entry whole when its revision changes: its
+	// encoding's, or the body's own for a map the body revises itself (deliveryLiveMapReviser).
 	maps []string
 	// counts are {facet: {value: count}}, sent count by count.
 	counts []string
@@ -298,7 +326,9 @@ type deliveryLiveClasses struct {
 	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
 	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
-	// read its kind holds and answers the body, which the caller encodes by these classes.
+	// read its kind holds and answers the body, which the caller encodes by these classes. It
+	// records its compute, from its last database read to its answer, in into.times.compute, and
+	// the caller times the rest of the call as the recompute's read (deliveryRecomputeTimes).
 	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
@@ -341,19 +371,66 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		read:  (*deliveryHub).readPipelineView,
 	},
 	// The Legion board is one project's small, whole picture, so every field of it but its
-	// computed_at is sent whole: its eleven columns are a fixed order rather than a list a page
-	// merges by id (the page's applyDelta sorts each list it knows, which a column order would
-	// have to be taught), and the header and the settings the daemon reports each move as a
-	// block.
+	// computed_at and its issues is sent whole: its thirteen columns are a fixed order rather than
+	// a list a page merges by id (the page's applyDelta sorts each list it knows, which a column
+	// order would have to be taught), and the header and the settings the daemon reports each
+	// move as a block.
+	//
+	// The header's revision leaves out its facts_cursor_age_seconds, as the body's computed_at is
+	// left out of every delta: the age is the time since the facts consumer's oldest cursor moved,
+	// measured at the read (legionfacts.CursorAge), so it moves with the clock on every recompute
+	// in a new second, and a revision that kept it would send the header on each of them though
+	// nothing the board shows moved. The GET answers the age, and a header that is sent for
+	// anything else carries the age of the recompute that sent it.
+	//
+	// The issues map is sent entry by entry, by issue key, because the facts consumer writes one
+	// issue's row per change: a whole field would resend every issue's stored facts whenever one
+	// issue's moved, and a project holds a row for every issue Legion ever worked.
+	//
+	// An entry is sent only when its stored row moved. Each read closes every open row at its own
+	// clock (legionfacts.Row.At), so an open issue's hours, work time, slot hours and last moment
+	// of work, and the as_of they are of, differ on every recompute, each record the Legion intake
+	// makes of the daemon among them. So the board revises the map itself (legionBoardResponse's
+	// mapRevisions), from the typed values it built each entry of rather than from the entry's
+	// encoding: an entry's revision leaves out each value whose rate the entry's growth carries,
+	// and the as_of they are of, of which it keeps only whether it is null (legionBoardFacts'
+	// appendKept). A recompute that moved only the clock sends no entry, where it would otherwise
+	// resend every open issue's (about 2,600 at INFRA's size), and a value that comes to grow is
+	// left out once its rate joins the growth, which moves the revision itself. What the revision
+	// keeps moves whenever the stored row does: a write of a row whose values moved stamps its
+	// updated_at (legionfacts.WriteProject), and its growth, why it waits, its close, each value
+	// that stands and every other value the entry carries are kept as stored. An entry whose
+	// values grow carries its as_of and its growth, so a page closes the values it holds at its
+	// own clock by the rule the read closes them by; one whose values stand carries null for both.
+	// An entry that is sent goes whole, its values grown to the moment of the recompute that sent
+	// it. The board encodes the map's entries itself as well (legionBoardResponse's encodedMap),
+	// and the hub writes the body from them, the one body the GET answers, so no entry is read
+	// back out of the body's encoding.
 	legionBoardView: {
 		body: reflect.TypeFor[legionBoardResponse](),
+		maps: []string{"issues"},
 		whole: map[string][]string{
-			"project": nil, "header": nil, "columns": nil, "settings": nil,
+			"project": nil, "header": {"facts_cursor_age_seconds"}, "columns": nil, "settings": nil,
 		},
 		out:   []string{"computed_at"},
 		reads: viewReadsLegion,
 		parse: parseLegionLiveView,
 		read:  (*deliveryHub).readLegionBoardView,
+	},
+	// One issue's Legion state is as small and whole as the board, and carries no computed time:
+	// every field is sent whole, nothing is left out, and a recompute that finds nothing moved
+	// sends nothing. No Dispatch event moves it, so its read names no issue: a read of its
+	// project's daemon and a write of that project's Legion setting do (legion.StateChannel,
+	// dirtyLegionProject), and so does a write of one of the issue's runs that stores something
+	// new (workflowstore.RunsChannel, dirtyLegionIssue).
+	legionIssueView: {
+		body: reflect.TypeFor[legionIssueResponse](),
+		whole: map[string][]string{
+			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
+		},
+		reads: viewReadsLegion,
+		parse: parseLegionIssueLiveView,
+		read:  (*deliveryHub).readLegionIssueView,
 	},
 }
 
@@ -363,8 +440,9 @@ func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return deliveryLiveKinds[spec.kind]
 }
 
-// deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its JSON encoding, as 16
-// lowercase hex digits.
+// deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its encoding, as 16 lowercase
+// hex digits. The encoding is the value's JSON but for a Legion board's issues entry, whose
+// revision is over the byte form of the values it keeps (legionBoardFacts' appendKept).
 func deliveryLiveRevision(encoded []byte) string {
 	hash := fnv.New64a()
 	_, _ = hash.Write(encoded)

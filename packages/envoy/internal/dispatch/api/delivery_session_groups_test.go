@@ -123,6 +123,7 @@ func expectRefusal(t *testing.T, label string, response interface {
 }
 
 func TestCreateSessionGroupRecordsItsActor(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 
 	person := createSessionGroup(t, handler, "Release crew", "s1", "s2")
@@ -157,6 +158,7 @@ func TestCreateSessionGroupRecordsItsActor(t *testing.T) {
 }
 
 func TestCreateSessionGroupRefusesBadInput(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	for label, body := range map[string]map[string]any{
 		"a blank name":       {"name": "  ", "sessions": []string{"s1"}},
@@ -172,6 +174,7 @@ func TestCreateSessionGroupRefusesBadInput(t *testing.T) {
 // is ignored: the group is created from the members the route declares, and nothing keeps the
 // other one.
 func TestCreateSessionGroupIgnoresAMemberItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
 		"name": "Extra", "sessions": []string{"s1"}, "colour": "red",
@@ -199,6 +202,7 @@ func TestCreateSessionGroupIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 }
 
 func TestASessionIsInOneGroup(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	first := createSessionGroup(t, handler, "First", "s1")
 
@@ -215,6 +219,7 @@ func TestASessionIsInOneGroup(t *testing.T) {
 }
 
 func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	createSessionGroup(t, handler, "Alpha", "s1")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
@@ -226,6 +231,7 @@ func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
 // TestAGroupMayTakeATitleItHoldsWhole: a group may carry a session title as its name when it holds
 // every session with that title, the usual case for an agent that restarted under the same title.
 func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedSessionTitles(t, database, time.Now().Add(-time.Hour), map[string]string{"s1": "Planner", "s2": "Planner"})
 	group := createSessionGroup(t, handler, "planner", "s1", "s2")
@@ -237,6 +243,7 @@ func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
 // TestAGroupNameRefusesATitleOutsideIt: a name another session holds as its title, outside the
 // group, is refused naming that session, on a create, a rename and a removal alike.
 func TestAGroupNameRefusesATitleOutsideIt(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedSessionTitles(t, database, time.Now().Add(-time.Hour), map[string]string{
 		"s1": "Planner", "s2": "Planner", "s3": "Planner", "s4": "Reviewer",
@@ -266,6 +273,7 @@ func TestAGroupNameRefusesATitleOutsideIt(t *testing.T) {
 }
 
 func TestPatchRenamesAddsRemoves(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
 	path := "/api/v1/delivery/session-groups/" + group.ID
@@ -290,7 +298,70 @@ func TestPatchRenamesAddsRemoves(t *testing.T) {
 	expectRefusal(t, "removing every session", emptied, http.StatusBadRequest, "SESSION_GROUP_INPUT")
 }
 
+// TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead: a live Delivery view hears of a
+// session group's write only through its change row, so a PATCH that moves what the read answers
+// for the group writes one, and a PATCH that writes none leaves the group as the read answered it.
+// Three edits change nothing and each answers the group with the same updated_at and logs no
+// session_group change: the group's own name sent again, a session it holds sent for addition and
+// one it does not hold sent for removal. The trigger skips an update that differs only in
+// updated_at, so a PATCH that moved updated_at and nothing else would log no change row, and the
+// view would keep the old updated_at, which the read answers, until some later write's delta. A
+// rename moves updated_at and logs exactly one change.
+func TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
+	path := "/api/v1/delivery/session-groups/" + group.ID
+	changes := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes where kind = 'session_group'`).Scan(&count); err != nil {
+			t.Fatalf("count session_group changes: %v", err)
+		}
+		return count
+	}
+	updatedAt := func(label string, response interface{ Result() *http.Response }) time.Time {
+		t.Helper()
+		result := response.Result()
+		defer result.Body.Close()
+		var body struct {
+			UpdatedAt time.Time `json:"updated_at"`
+		}
+		if result.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", label, result.StatusCode)
+		}
+		if err := json.NewDecoder(result.Body).Decode(&body); err != nil {
+			t.Fatalf("%s: decode group: %v", label, err)
+		}
+		return body.UpdatedAt
+	}
+
+	first := updatedAt("first rename", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Release crew"}, "alice"))
+	for _, nothing := range []struct {
+		label string
+		body  map[string]any
+	}{
+		{"the same name again", map[string]any{"name": "Release crew"}},
+		{"a held session added", map[string]any{"add": []string{"s1"}}},
+		{"an unheld session removed", map[string]any{"remove": []string{"s9"}}},
+	} {
+		before := changes()
+		again := updatedAt(nothing.label, dispatchRequest(t, handler, http.MethodPatch, path, nothing.body, "alice"))
+		if logged := changes() - before; !again.Equal(first) || logged != 0 {
+			t.Errorf("%s: a PATCH that changes nothing answered updated_at %s, was %s, and logged %d session_group change rows, want the same updated_at and none",
+				nothing.label, again.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), logged)
+		}
+	}
+	before := changes()
+	renamed := updatedAt("a rename", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Crew B"}, "alice"))
+	if logged := changes() - before; renamed.Equal(first) || logged != 1 {
+		t.Errorf("a rename answered updated_at %s, was %s, and logged %d session_group change rows, want a moved updated_at and one",
+			renamed.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), logged)
+	}
+}
+
 func TestDeleteSessionGroup(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
 	path := "/api/v1/delivery/session-groups/" + group.ID
@@ -311,4 +382,29 @@ func TestDeleteSessionGroup(t *testing.T) {
 
 	// The sessions are free again.
 	createSessionGroup(t, handler, "Crew again", "s1", "s2")
+}
+
+// A group deleted between the route's read of it and its own delete is the condition a missing
+// group is (decision 11): /api/v2 answers it 404 SESSION_GROUP_NOT_FOUND, as it answers a group
+// nothing holds, and /api/v1 the 404 NOT_FOUND it has always answered. A trigger that keeps every
+// group row from its delete stands in for the delete that lands between the two.
+func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, statement := range []string{
+		`create function keep_session_groups() returns trigger language plpgsql as $$ begin return null; end $$`,
+		`create trigger keep_session_groups before delete on delivery_session_groups for each row execute function keep_session_groups()`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("keep the groups from their delete: %v", err)
+		}
+	}
+	v2 := createSessionGroup(t, handler, "Kept two", "s-kept-2")
+	expectRefusal(t, "a v2 delete of a group gone after the route read it",
+		dispatchRequest(t, handler, http.MethodDelete, "/api/v2/session-groups/"+v2.ID, nil, "alice"),
+		http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
+	v1 := createSessionGroup(t, handler, "Kept one", "s-kept-1")
+	expectRefusal(t, "a v1 delete of a group its delete finds gone",
+		dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/"+v1.ID, nil, "alice"),
+		http.StatusNotFound, "NOT_FOUND")
 }

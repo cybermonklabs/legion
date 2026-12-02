@@ -5,7 +5,6 @@ import { captureEnvironment, restoreEnvironment } from "./environment";
  *  selects no row of this file runs neither the `afterEach` nor the `afterAll` that would put it
  *  back, and the name would stay set for every later file of the same `bun test` process. */
 const SET = "TEST_FIXTURES_ENVIRONMENT_SET";
-/** A second name, used the same way. */
 const UNSET = "TEST_FIXTURES_ENVIRONMENT_UNSET";
 
 // Both names hold no value in the caller's process, so the restore must delete each one again.

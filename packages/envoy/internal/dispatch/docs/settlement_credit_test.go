@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,18 +19,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
 // settlement indexed it yet - is still that session's ask once the issue reopens and the document
 // settles: the asking session can reword it, and readers can tell who asked.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	actor := model.Actor{Kind: "session", ID: "asking-session"}
@@ -47,10 +52,12 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // process restart between the close and the reopen, where the old service's room state is
 // unavailable. The restarted service's resumption settles the document on the closed issue, unless
 // the old service's shutdown drain already did: either way the block gets no ask, the version
-// shows it resolved, and doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen
-// marks the document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the
-// block's ask, credited to that recorded author.
+// holds it with no state, as a fleet of one build saves an ask block that has no ask, and
+// doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
+// document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
+// credited to that recorded author.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	ctx := context.Background()
@@ -63,7 +70,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 		t.Fatalf("stop the service between close and reopen: %v", err)
 	}
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -78,9 +85,9 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	if asks := asksOn(t, restarted, artifactID); asks != 0 {
 		t.Fatalf("the closed issue's settlement left %d asks on the document, want none while the issue is closed", asks)
 	}
-	const resolved = `#closing-ask urgency="med" multiple="false" state="resolved"`
-	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, resolved) {
-		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved resolved: %s", markdown, resolved)
+	const saved = `:::ask{#closing-ask urgency="med" multiple="false"}` + "\n"
+	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, saved) {
+		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved with no state: %s", markdown, saved)
 	}
 	if recorded := recordedAskAuthors(t, restarted.store, artifactID); recorded["closing-ask"] != actor {
 		t.Fatalf("doc_ask_block_authors after the closed issue's settlement = %+v, want closing-ask recorded as %+v", recorded, actor)
@@ -97,6 +104,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 // document's pending settlement naming the earlier seed author instead of this committed edit's
 // author, or its pending authors without this edit's author.
 func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAfterCommit(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -134,6 +142,7 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 // Once a settlement consumes its final credit, closing the document's issue must not recreate a
 // pending settlement from the already-consumed last actor.
 func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = 20 * time.Millisecond
 	actor := model.Actor{Kind: "session", ID: "settled-before-close-session"}
@@ -162,6 +171,7 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 // and it takes precedence over the row's last_actor, the fallback for a block no write registered
 // (LEGION-503).
 func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the seed's own settlement never runs
 	ctx := context.Background()
@@ -191,6 +201,7 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 // Two sessions that each write a document inside the settle delay are both credited on the version
 // a later process settles, when the process that took their writes ended without settling them.
 func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the writing process never settles them
 	ctx := context.Background()
@@ -201,7 +212,7 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	writeThroughLedger(t, service, artifactID, second, "Second writer's paragraph.\n", withoutVersion)
 
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -222,6 +233,8 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 // pool tracks as one caller holding at most one connection. Every closing document still records
 // its latest edit source and releases its state, however many documents the issue has.
 func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.T) {
+	// Not parallel: it sets the whole process's GOMAXPROCS to 4 and then to 16 for its subtests
+	// (runtime.GOMAXPROCS).
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
@@ -302,6 +315,7 @@ func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor
 // An author whose edit wrote its own version is not owed that credit again: the next version after
 // the document's issue closes and reopens credits only the author who wrote it.
 func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -321,6 +335,7 @@ func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 // A session that named a version for its edit is not credited again once the issue closes and
 // reopens: the settlement credits the later writer's ask and version to that writer alone.
 func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -347,6 +362,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 // The same holds when the process that took both writes ends without settling them: the next
 // process's settlement credits the ask to the session that wrote it, not to one already versioned.
 func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the writing process never settles them
 	ctx := context.Background()
@@ -358,7 +374,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	writeAskBeforeClose(t, service, artifactID, asking)
 
 	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
@@ -378,12 +394,13 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 // then finds her update stored and records nothing. Without that, the reopened document's next
 // version would list carol again alongside delta.
 func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
@@ -473,6 +490,20 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // finished with the same update.
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
+	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
+	defer unsubscribe()
+	select {
+	case <-recorded:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the room did not record the browser's edit within roomWait")
+	}
+}
+
+// sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
+// editAsBrowser waits on - closed once the room's update observer has run for that update - and
+// what removes that observer.
+func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
+	t.Helper()
 	// These take the copy's lock themselves, so they are read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	client := browser.Doc.ClientID()
@@ -488,7 +519,6 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 			once.Do(func() { close(recorded) })
 		}
 	})
-	defer unsubscribe()
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
 		current, err := treeOfTransaction(txn, fragment)
@@ -503,32 +533,22 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 		}
 		changeErr = pmdoc.Update(txn, fragment, target)
 	}); err != nil || changeErr != nil {
+		unsubscribe()
 		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
 	}
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	return recorded, unsubscribe
 }
 
 // roomWait bounds a wait on a document room's own work - sending a browser the document,
 // recording an edit, landing an append, finishing an eviction - which takes as long as the loaded
 // machine takes. It is the smaller of roomWaitCap and what the test binary's deadline leaves after
-// roomWaitMargin, so a room that never finishes fails the test by name, and leaves the binary's
-// timeout to the package's later tests. A deadline that leaves no more than roomWaitMargin to
-// begin with fails once, by name: that reads like a misconfigured run, not a room that stopped.
+// roomWaitMargin (testwait.Remaining), so a room that never finishes fails the test by name, and
+// leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
+// roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
+// the tests before used it up.
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		return roomWaitCap
-	}
-	left := time.Until(deadline)
-	if left <= roomWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than roomWaitMargin (%s): this looks like a misconfigured run; raise -timeout", left.Round(time.Millisecond), roomWaitMargin)
-	}
-	return min(left-roomWaitMargin, roomWaitCap)
+	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
 }
 
 const (
@@ -557,12 +577,13 @@ func connectedBrowsers(service *Service, artifactID string) int {
 // version is still open. A browser edit's credit names the peers connected for it
 // (state.connected), never another edit's authors.
 func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 
 	dave := model.Actor{Kind: "user", ID: "dave", Proven: true}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -631,12 +652,13 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 // read consumed, and carol's later edit is neither - its append, queued behind the version's lock,
 // records her once the version has committed.
 func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	carol := model.Actor{Kind: "user", ID: "carol", Proven: true}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 
@@ -668,18 +690,19 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 // edit its read of the room held, so its commit clears every author owed before that read, not
 // just the uploader: bob's landed edit owes nothing once the upload commits (LEGION-513).
 func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCreditedWith(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edit and the upload
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
 	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
 
 	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
-	t.Cleanup(browser.Close)
+	testcleanup.Add(t, browser.Close)
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := service.waitForDurableAppends(waitCtx, artifactID); err != nil {
 		waitCancel()
@@ -726,12 +749,13 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 // owed once the upload commits. The upload holds the document's advisory lock from before that
 // read, so the edit's append lands only after the commit and records bob then (LEGION-513).
 func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs during the race window
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
 	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
 
@@ -755,7 +779,7 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	// commit rather than racing it - waiting for it here would deadlock against the open
 	// transaction below, so the only wait is the final one, after that commit.
 	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
-	t.Cleanup(browser.Close)
+	testcleanup.Add(t, browser.Close)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
 
 	var nextNumber int
@@ -784,15 +808,28 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 // rolling deploy's overlap.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
-	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    time.Hour,
-	})
-	t.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+	return newTestServiceInstanceTo(t, database, nil)
+}
+
+// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
+func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
+	t.Helper()
+	return newTestServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -804,7 +841,7 @@ func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *htt
 func newTestServer(t *testing.T, service *Service) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 
@@ -839,6 +876,7 @@ func nextVersionNumber(t *testing.T, database *store.Store, artifactID string) i
 // A browser edit made after its room reloads is owed like any other: the reloaded room starts its
 // own in-flight credits afresh, and the edit's append records its author.
 func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -848,7 +886,7 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 		t.Fatalf("load the document's room: %v", err)
 	}
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 
 	// Several versioned writes before the reload, each taking its own author out of what the
@@ -870,7 +908,7 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	waitForNoLiveDocument(t, service, artifactID)
 
 	browser := connectBrowser(t, httpServer.URL, artifactID, alice.ID)
-	t.Cleanup(browser.Close)
+	testcleanup.Add(t, browser.Close)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, alice.\n")
 	waitForLandedAppends(t, service, artifactID)
 	if owed := pendingAuthorRows(t, service.store, artifactID); !slices.Contains(owed, alice) {
@@ -893,11 +931,12 @@ func requireOwedAlone(t *testing.T, service *Service, artifactID string, want mo
 // committed version, or owed. A version's commit and a browser's append can land in either order,
 // and neither lists an author twice nor loses one (LEGION-513).
 func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 
 	var authors []model.Actor
 	const rounds = 8
@@ -954,6 +993,7 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 // then lacks it), and a paragraph deleted, which no update's own inserts can show. The last row is
 // an edit no rendering carries, a heading id the browser editor derives, which must credit nobody.
 func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		seed string
@@ -1047,6 +1087,7 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 // naming authors sets the row's latest edit source to its own, none after an edit no one actor can
 // be credited with, and an append no one is credited with keeps both.
 func TestAnAppendRecordsItsCreditInThePendingAuthors(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "session", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	bobFromLaptop := model.Actor{Kind: "user", ID: "bob", Origin: &model.ActorOrigin{Host: "laptop"}}
@@ -1184,6 +1225,7 @@ func (tx pausedCommitTx) Commit(ctx context.Context) error {
 // The commit pauses on each side of its Postgres commit for the reader to take a reading, which
 // the lock keeps it from taking.
 func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
@@ -1193,7 +1235,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	state.inflight[record.seq] = record
 	capture := captureAuthors(state, nil, nil, nil, nil, everyCredit)
 	service.unlockState(artifactID, state)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		state.mu.Lock()
 		delete(state.inflight, record.seq)
 		service.unlockState(artifactID, state)
@@ -1331,12 +1373,12 @@ func closeTestIssue(t *testing.T, service *Service) {
 // after the reopen has to reconcile (MarkReopenOwedAskDocuments): one that holds an ask block no
 // settlement has indexed, the block document of an open ask, or one holding the block of an ask
 // a settlement retracted. It then follows the versions a settlement wrote while the issue was
-// closed (FollowClosedIssueVersions): it moves an open approval request to its document's latest
-// version, carries a standing approval to that version, and forgets the editor a closed issue's
-// settlement kept for each document that owes no settlement. It restores no ask: a test that
-// wants an ask the close withdrew open again writes its row itself. The commit publishes the
-// events the follow appended (Ledger.Commit), and the reopen is then recorded on this service's
-// rooms, as room sync records it on the reopen's notification.
+// closed (ClosedIssueVersions, FollowClosedIssueVersions): it moves an open approval request to its
+// document's latest version, carries a standing approval to that version, and forgets the editor a
+// closed issue's settlement kept for each document that owes no settlement. It restores no ask: a
+// test that wants an ask the close withdrew open again writes its row itself. The commit publishes
+// the events the follow appended (Ledger.Commit), and the reopen is then recorded on this
+// service's rooms, as room sync records it on the reopen's notification.
 func reopenTestIssue(t *testing.T, service *Service) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -1347,7 +1389,11 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
 			return err
 		}
-		return service.FollowClosedIssueVersions(ctx, "DOC-1")
+		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
+		if err != nil {
+			return err
+		}
+		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
 		t.Fatalf("reopen the issue, mark owed its documents whose ask blocks wait for the reopen and follow its closed versions: %v", err)
 	}

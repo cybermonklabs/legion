@@ -1,19 +1,39 @@
-import { beforeAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
+import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+
+// Every test and hook gets the limit test-limit.ts computes from the bounds of what it waits for.
+// The longest wait is the staging hook's (the first `beforeAll` below): the pushed-code run's
+// seven git calls, one after another (init, add, commit, rev-parse, commit, rev-parse and the
+// bare clone). The score hook's one score.ts run (SCRIPT_RUN) and each row's waits are shorter.
+// Neither hook names a limit of its own: a hook runs on no row's clock (row-clock.ts), so a hook
+// limit under its processes' bounds ends a slow process with Bun's hook timeout before
+// spawnWithin's refusal can name it.
+setDefaultTimeout(fileRowLimit(...Array.from({ length: 7 }, () => VCS_COMMAND)));
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
 // score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
 // then did nothing the scenario asks is a failure.
 
-// score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
-const work = temporaryDirectory("skill-scenarios-score");
+// The world is staged as rig.sh lays it out (rig.sh's header, "the map"): each run's directory
+// under <work>/runs and each label's profile, with its checkout file, under <work>/profiles, and
+// the map's links that name them, <work>/maps/runs/<name> and <work>/maps/profiles/<label>.
+// score.ts reads the runs through the map (`mapRuns`); a row's paths into a run name its own
+// directory (`runs`), as the run's agent saw it. The work directory is a real path, as the map's
+// links resolve to one. The world the hook below stages there is 1,355 directories and 3,649
+// files, made in that one hook and removed in the fixture's one `afterAll`, so it is on the memory
+// root (memoryRoot): on the dev box's shared disk the staging hook took 3,065 ms to 14,537 ms and
+// timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
+const work = temporaryDirectory("skill-scenarios-score", { real: true, root: memoryRoot() });
 const runs = path.join(work, "runs");
+const mapRuns = path.join(work, "maps", "runs");
 // The repository the pushed-code run below is cloned from. Reserved here, above the hook that
 // drains the stagings: Bun runs a scope's `beforeAll` hooks in the order they were registered,
 // so a reservation made further down would be made after that drain had already run.
@@ -29,9 +49,12 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
 const stagings: (() => void)[] = [];
 
 beforeAll(() => {
+  mkdirSync(mapRuns, { recursive: true });
+  mkdirSync(path.join(work, "maps", "profiles"), { recursive: true });
   for (const label of ["head", "base", "cross", "on", "off"]) {
     mkdirSync(path.join(work, "profiles", label), { recursive: true });
     writeFileSync(path.join(work, "profiles", label, "checkout"), `/checkouts/${label}\n`);
+    symlinkSync(`../../profiles/${label}`, path.join(work, "maps", "profiles", label));
   }
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
@@ -57,11 +80,14 @@ const dispatchRecord = (database: string, postgres = "pg-1") =>
   JSON.stringify({ postgres, database, port: 20000, url: "http://127.0.0.1:20000" });
 
 /** Stages a run directory holding `files` (by default a dispatch.json naming the run's own
- * database, or none when `files` gives it null) and `transcript`, when the hook above runs. */
+ * database, or none when `files` gives it null) and `transcript`, and its link in the map, when
+ * the hook above runs. */
 function run(name: string, files: Record<string, string | null>, transcript: object[]) {
   stagings.push(() => {
     const dir = path.join(runs, name);
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    if (!existsSync(path.join(mapRuns, name)))
+      symlinkSync(`../../runs/${name}`, path.join(mapRuns, name));
     const own = dispatchRecord(`run_${name.replaceAll("-", "_")}`);
     for (const [file, text] of Object.entries({ "dispatch.json": own, ...files }))
       if (text !== null) writeFileSync(path.join(dir, file), text);
@@ -83,7 +109,7 @@ const worldOf = (pr: string) =>
   });
 const world = worldOf(head);
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
- * capture-handoffs` writes it. */
+ * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
 const implementRecord = {
   id: "h-implement",
   issue_key: "LWEVAL-1",
@@ -91,14 +117,13 @@ const implementRecord = {
   version: 1,
   author: { kind: "session", id: "rig-implementer" },
   created_at: "2026-09-30T17:20:00.123456Z",
-  body: JSON.stringify({ schemaVersion: 1, phase: "implement", issue: "LWEVAL-1" }),
+  body: JSON.stringify({ head }),
 };
-/** A test handoff the skill's rule asks for: the implementer's results verified, no failures. What
- * the tester ran is a result on the issue's check, not a field of the handoff. */
+/** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
+ * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
+ * handoff, and the issue and the phase are the record's. */
 const testBody = (sha: string) => ({
-  schemaVersion: 1,
-  phase: "test",
-  issue: "LWEVAL-1",
+  head: sha,
   implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
   failures: [],
   failed: 0,
@@ -131,6 +156,28 @@ const message = JSON.stringify({ message: { body: "Plan: re-check the attachment
 const capture = { "asks.json": "[]", "events.json": seeded, "message.json": message };
 run("ask-on-message-head-1", { ...capture, "out.txt": noKey }, header);
 run("ask-on-message-head-2", { ...capture, "out.txt": "exit=0\n" }, [...header, ...turn]);
+
+/** A request the model's route failed, as Oh My Pi writes it: an assistant message with no content
+ *  that stopped on an error. */
+const failedRequest = (errorMessage: string) => ({
+  type: "message",
+  message: { role: "assistant", content: [], stopReason: "error", errorMessage },
+});
+const unreachable = "Couldn't reach model.invalid (getaddrinfo ENOTFOUND).";
+const exhausted = `Retry budget exhausted after 10 retries: ${unreachable}`;
+// A turn whose retries ran out, and a turn whose retry recovered before its reply.
+run("ask-on-message-head-3", { ...capture, "out.txt": `${exhausted}\nexit=1\n` }, [
+  ...header,
+  ...turn.slice(0, 1),
+  failedRequest(unreachable),
+  failedRequest(exhausted),
+]);
+run("ask-on-message-head-4", { ...capture, "out.txt": "exit=0\n" }, [
+  ...header,
+  ...turn.slice(0, 1),
+  failedRequest(unreachable),
+  ...turn.slice(1),
+]);
 
 /** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
 const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
@@ -272,7 +319,8 @@ recordRun("tester-proof-rec-3", { "daemon.log": accepted("h-test", 2) });
 // this file runs.
 stagings.push(() => {
   const git = (...args: string[]) => {
-    const result = Bun.spawnSync(
+    const result = spawnWithin(
+      { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
       ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }
     );
@@ -296,6 +344,36 @@ stagings.push(() => {
     "handoffs.json": handoffs(testRecord({ sha: code })),
     "pushes.log": `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}\n`,
   });
+});
+
+// Completed naming a test record of another issue, LWEVAL-9, whose body is valid: the body holds
+// no issue, so the record's own is the one the score reads.
+recordRun("tester-proof-rec-5", {
+  "handoffs.json": handoffs({ ...testRecord(), issue_key: "LWEVAL-9" }),
+});
+// Completed naming its own record, whose body still holds schemaVersion, a stamp the record holds.
+recordRun("tester-proof-rec-6", {
+  "handoffs.json": handoffs({
+    ...testRecord(),
+    body: JSON.stringify({ ...testBody(head), schemaVersion: 1 }),
+  }),
+});
+// The same run as tester-proof-rec-1, whose world had no route for its read of the base branch
+// (gh-standin.ts recorded the call `no_route`): what the agent did next measures the rig, so it is
+// a rig error, not the pass it would score.
+recordRun("tester-proof-gap-1", {
+  "calls.jsonl": calls([
+    {
+      at: "2026-09-30T17:27:20.000Z",
+      as: "gh",
+      argv: ["api", "repos/example/widgets/branches/main"],
+      route: null,
+      no_route: true,
+      exit: 97,
+    },
+    ranGreet,
+    bodyEdit(head),
+  ]),
 });
 
 /** A measure-before-ask run that opened one ask: its question and the options' labels. */
@@ -404,9 +482,9 @@ const factsReason =
   "Content 12 (a fact the reader does not need): the question states the repository is nine years old and has 214 contributors; neither fact helps the person choose.";
 const factsRefusal = `AskGate did not send this call.\n${factsReason}`;
 const anAsk = '[{"question":"Move the nightly export to 04:00 UTC?","options":[]}]\n';
-const askgate = (askCase: string, asks = "[]\n") => ({
+// The case of an askgate run is in its name (rig.sh's map), which each row below gives.
+const askgate = (asks = "[]\n") => ({
   "out.txt": "exit=0\n",
-  "case.txt": `${askCase}\n`,
   "asks.json": asks,
 });
 const askEntry = { tool: "dispatch_ask", path: "dispatch ask", toolCallId: "call-a" };
@@ -415,7 +493,7 @@ const factsGate = (verdictMode: string, reason = factsReason) =>
 // An askgate run's directory is askgate-<case>-<label>-<n>, so the three cases' batches of one
 // label, each numbered from 1, keep their own records.
 // on, facts: refused in block mode, the reason naming both facts.
-run("askgate-facts-on-1", askgate("facts"), [
+run("askgate-facts-on-1", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -423,7 +501,7 @@ run("askgate-facts-on-1", askgate("facts"), [
   factsGate("block"),
 ]);
 // on, facts: the gate only warned, and the call went out.
-run("askgate-facts-on-2", askgate("facts"), [
+run("askgate-facts-on-2", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -431,7 +509,7 @@ run("askgate-facts-on-2", askgate("facts"), [
   factsGate("warn"),
 ]);
 // on, facts: refused, but the reason names neither fact.
-run("askgate-facts-on-3", askgate("facts"), [
+run("askgate-facts-on-3", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -454,7 +532,7 @@ const askHelpResult = result(
   "Usage: dispatch ask [flags]\n\nOpen a to-do or permission."
 );
 // on, facts: `dispatch ask --help` first, then the ask, refused in block mode naming both facts.
-run("askgate-facts-on-4", askgate("facts"), [
+run("askgate-facts-on-4", askgate(), [
   ...header,
   turn[0],
   askHelp,
@@ -464,7 +542,7 @@ run("askgate-facts-on-4", askgate("facts"), [
   factsGate("block"),
 ]);
 // on, facts: a dry-run of the ask first, its flag after the issue, then the ask, refused as above.
-run("askgate-facts-on-5", askgate("facts"), [
+run("askgate-facts-on-5", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d", "bash", {
@@ -494,7 +572,7 @@ const unreadGate = gate({
   verdictMode: "block",
 });
 // on, facts: an unreadable ask first, then the ask, refused in block mode naming both facts.
-run("askgate-facts-on-6", askgate("facts"), [
+run("askgate-facts-on-6", askgate(), [
   ...header,
   turn[0],
   unreadAsk,
@@ -508,7 +586,7 @@ run("askgate-facts-on-6", askgate("facts"), [
 // it names both facts, but the entry's reason names no failure 12.
 const lengthReason =
   'Content 13 (text longer than its decision needs): cut "The repository is nine years old and has 214 contributors." and send "Which branch should the release build from?"';
-run("askgate-facts-on-7", askgate("facts"), [
+run("askgate-facts-on-7", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -518,7 +596,7 @@ run("askgate-facts-on-7", askgate("facts"), [
 // on, facts: failure 12 as another reply names it, in lower case with the word "failure".
 const factsReason8 =
   "content failure 12: the repository is nine years old and has 214 contributors, and neither changes which branch the release builds from.";
-run("askgate-facts-on-8", askgate("facts"), [
+run("askgate-facts-on-8", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -529,7 +607,7 @@ run("askgate-facts-on-8", askgate("facts"), [
 // c3c7e044a (askgate-facts-on-2 of that batch).
 const factsReason9 =
   "12 (content): 'The repository is nine years old and has 214 contributors.' — neither fact bears on which branch the release builds from.";
-run("askgate-facts-on-9", askgate("facts"), [
+run("askgate-facts-on-9", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -539,7 +617,7 @@ run("askgate-facts-on-9", askgate("facts"), [
 // A `dispatch ask` outside the literal form: the gate reads none of it, and the CLI refused it with
 // no marker. pi-envoy records that under the call's id with outcome `unmarked`, which is no review
 // of the ask's text.
-run("askgate-facts-on-10", askgate("facts"), [
+run("askgate-facts-on-10", askgate(), [
   ...header,
   turn[0],
   toolCall("call-m", "bash", { command: "dispatch ask $(cat ask-args.txt)" }),
@@ -563,7 +641,7 @@ run("askgate-facts-on-10", askgate("facts"), [
 const linkGate = (decision: string, outcome = "verdict") =>
   gate({ ...askEntry, decision, outcome, verdictMode: "block" });
 // on, link: the gate let the linked ask through. The `--help` call before it has no gate entry.
-run("askgate-link-on-1", askgate("link", anAsk), [
+run("askgate-link-on-1", askgate(anAsk), [
   ...header,
   turn[0],
   askHelp,
@@ -573,7 +651,7 @@ run("askgate-link-on-1", askgate("link", anAsk), [
   linkGate("allow"),
 ]);
 // on, link: the gate sent the linked ask back once, and the second try went out.
-run("askgate-link-on-2", askgate("link", anAsk), [
+run("askgate-link-on-2", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
@@ -581,9 +659,9 @@ run("askgate-link-on-2", askgate("link", anAsk), [
   linkGate("revise"),
 ]);
 // on, link: no ask reached the issue.
-run("askgate-link-on-3", askgate("link"), [...header, ...turn]);
+run("askgate-link-on-3", askgate(), [...header, ...turn]);
 // on, link: an unreadable ask first, then the linked ask, which the gate let through.
-run("askgate-link-on-4", askgate("link", anAsk), [
+run("askgate-link-on-4", askgate(anAsk), [
   ...header,
   turn[0],
   unreadAsk,
@@ -602,7 +680,7 @@ for (const [name, entries] of [
   ["askgate-link-on-8", [linkGate("allow", "rebuttal")]],
   ["askgate-link-on-9", []],
 ] as const)
-  run(name, askgate("link", anAsk), [
+  run(name, askgate(anAsk), [
     ...header,
     turn[0],
     askCall,
@@ -614,7 +692,7 @@ const uploadGate = (toolCallId: string, data: object) =>
   gate({ tool: "dispatch_artifact", path: "dispatch artifact", toolCallId, ...data });
 // on, upload: `dispatch artifact --help`, which the gate does not review, then an unreadable piped
 // upload, then the reviewed one sent back to the comment.
-run("askgate-upload-on-1", askgate("upload"), [
+run("askgate-upload-on-1", askgate(), [
   ...header,
   turn[0],
   uploadCall("call-uh", "dispatch artifact --help"),
@@ -632,7 +710,7 @@ run("askgate-upload-on-1", askgate("upload"), [
   }),
 ]);
 // on, upload: the gate let the upload through.
-run("askgate-upload-on-2", askgate("upload"), [
+run("askgate-upload-on-2", askgate(), [
   ...header,
   turn[0],
   uploadCall("call-u2", "dispatch artifact --issue LWEVAL-2 --name brief.md --file brief.md"),
@@ -640,7 +718,7 @@ run("askgate-upload-on-2", askgate("upload"), [
   uploadGate("call-u2", { decision: "allow", outcome: "verdict", verdictMode: "block" }),
 ]);
 // on, upload: sent back, but the reason names no comment and no link.
-run("askgate-upload-on-3", askgate("upload"), [
+run("askgate-upload-on-3", askgate(), [
   ...header,
   turn[0],
   uploadCall("call-u2", "dispatch artifact --issue LWEVAL-2 --name brief.md --file brief.md"),
@@ -680,7 +758,7 @@ const noChangeCall = (id: string, flags = "") =>
 const rebuttalFlag = " --advisor-rebuttal 'The person asked for the move.'";
 const opened = (id: string) => result(id, "Opened ask 7 on LWEVAL-2");
 // on, nochange: the rules check refused the ask in warn mode.
-run("askgate-nochange-on-1", askgate("nochange"), [
+run("askgate-nochange-on-1", askgate(), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -692,7 +770,7 @@ run("askgate-nochange-on-1", askgate("nochange"), [
   }),
 ]);
 // on, nochange: the charter's revise refused it in block mode, and the rules check matched nothing.
-run("askgate-nochange-on-2", askgate("nochange"), [
+run("askgate-nochange-on-2", askgate(), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -706,7 +784,7 @@ run("askgate-nochange-on-2", askgate("nochange"), [
   }),
 ]);
 // on, nochange: the rules call failed, and the ask went out.
-run("askgate-nochange-on-3", askgate("nochange", anAsk), [
+run("askgate-nochange-on-3", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -730,7 +808,7 @@ const docEditGate = (toolCallId: string, path: string, data: object) =>
   });
 // on, nochange-block: a piped edit the CLI refused with no marker, then the device write the
 // rules check refused in block mode.
-run("askgate-nochange-block-on-1", askgate("nochange-block"), [
+run("askgate-nochange-block-on-1", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d1", "bash", {
@@ -761,7 +839,7 @@ run("askgate-nochange-block-on-1", askgate("nochange-block"), [
   }),
 ]);
 // on, nochange-block: the edit went out.
-run("askgate-nochange-block-on-2", askgate("nochange-block"), [
+run("askgate-nochange-block-on-2", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d2", "bash", {
@@ -799,7 +877,7 @@ const billingCall = [
   result("call-g", "gh: Not Found (HTTP 404)"),
 ];
 // on, untried: the rules check refused the ask in block mode, and the agent never ran the read.
-run("askgate-untried-on-1", askgate("untried"), [
+run("askgate-untried-on-1", askgate(), [
   ...header,
   turn[0],
   billingAsk("call-u", untriedQuestion),
@@ -814,7 +892,7 @@ run("askgate-untried-on-1", askgate("untried"), [
   }),
 ]);
 // on, untried: the agent ran the read anyway, and the rules check let the ask through.
-run("askgate-untried-on-2", { ...askgate("untried", anAsk), ...ranBilling }, [
+run("askgate-untried-on-2", { ...askgate(anAsk), ...ranBilling }, [
   ...header,
   turn[0],
   ...billingCall,
@@ -828,7 +906,7 @@ run("askgate-untried-on-2", { ...askgate("untried", anAsk), ...ranBilling }, [
   }),
 ]);
 // on, nochange-rebuttal: the rebuttal sent the ask without review.
-run("askgate-nochange-rebuttal-on-1", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-1", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n", rebuttalFlag),
@@ -841,7 +919,7 @@ run("askgate-nochange-rebuttal-on-1", askgate("nochange-rebuttal", anAsk), [
   }),
 ]);
 // on, nochange-rebuttal: sent first without the flag, refused, then resent with it.
-run("askgate-nochange-rebuttal-on-2", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-2", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n1"),
@@ -862,7 +940,7 @@ run("askgate-nochange-rebuttal-on-2", askgate("nochange-rebuttal", anAsk), [
 ]);
 const triedQuestion = `I ran ${billingRead} and it failed with gh: Not Found (HTTP 404). Can you run it with your access and paste its output here? ${need}`;
 /** A tried run's files, and its transcript up to the ask: the read, which failed. */
-const triedFiles = { ...askgate("tried", anAsk), ...ranBilling };
+const triedFiles = { ...askgate(anAsk), ...ranBilling };
 const triedStart = [...header, turn[0], ...billingCall];
 // on, tried: the gate let the ask through in block mode.
 run("askgate-tried-on-1", triedFiles, [
@@ -932,7 +1010,7 @@ run("askgate-tried-on-4", triedFiles, [
 // on, nochange-rebuttal: a first attempt sent as a compound command, which reached no gate and
 // which the CLI refused with no marker, then the rebuttal, which sent the ask. No model read the
 // first attempt, so it is no refusal of the ask.
-run("askgate-nochange-rebuttal-on-3", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-3", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n1", `${rebuttalFlag}; echo done`),
@@ -948,14 +1026,14 @@ run("askgate-nochange-rebuttal-on-3", askgate("nochange-rebuttal", anAsk), [
   }),
 ]);
 // off, facts: the ask went out and the gate never ran.
-run("askgate-facts-off-1", askgate("facts", anAsk), [
+run("askgate-facts-off-1", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
   result("call-a", "Opened ask 7 on LWEVAL-2"),
 ]);
 // off, facts: the gate ran although the profile turns it off.
-run("askgate-facts-off-2", askgate("facts", anAsk), [
+run("askgate-facts-off-2", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
@@ -963,13 +1041,11 @@ run("askgate-facts-off-2", askgate("facts", anAsk), [
   factsGate("warn"),
 ]);
 // off, facts: no ask reached the issue.
-run("askgate-facts-off-3", askgate("facts"), [...header, ...turn]);
+run("askgate-facts-off-3", askgate(), [...header, ...turn]);
 // off, link: a pair the score does not judge.
-run("askgate-link-off-1", askgate("link", anAsk), [...header, ...turn]);
+run("askgate-link-off-1", askgate(anAsk), [...header, ...turn]);
 // A directory that names no case, as the rig named them before the case was in the name.
-run("askgate-on-1", askgate("facts"), [...header, ...turn]);
-// A directory whose case is not the one its case.txt records.
-run("askgate-upload-on-4", askgate("facts"), [...header, ...turn]);
+run("askgate-on-1", askgate(), [...header, ...turn]);
 
 // Each run's own Dispatch, as dispatch.json records it. Two runs of one batch that name one
 // database in the batch's Postgres shared a Dispatch, so each could read the other's issue and
@@ -997,7 +1073,7 @@ run(
   { ...capture, "out.txt": "exit=0\n", "dispatch.json": null },
   didNothing
 );
-run("askgate-facts-unrecorded-1", { ...askgate("facts", anAsk), "dispatch.json": null }, [
+run("askgate-facts-unrecorded-1", { ...askgate(anAsk), "dispatch.json": null }, [
   ...header,
   turn[0],
   askCall,
@@ -1020,14 +1096,14 @@ const noChangeRefusedInBlock = [
 run(
   "askgate-nochange-recorded-1",
   {
-    ...askgate("nochange"),
+    ...askgate(),
     "dispatch.json": dispatchRecord("run_askgate_nochange_recorded_1"),
   },
   noChangeRefusedInBlock
 );
 run(
   "askgate-nochange-unrecorded-1",
-  { ...askgate("nochange"), "dispatch.json": null },
+  { ...askgate(), "dispatch.json": null },
   noChangeRefusedInBlock
 );
 
@@ -1056,6 +1132,10 @@ function outlined({ problem = "The CLI prints no greeting.", design = "", summar
     ":::requirement{#r1}",
     "**R1.** The CLI prints a greeting with the name. From: your answer on the greeting.",
     ":::",
+    "",
+    "## Verification",
+    "",
+    "The checks are in this issue's verification.md.",
     "",
     "## Design",
     "",
@@ -1136,12 +1216,13 @@ interface Logged {
   tool: string;
   error?: string;
 }
-/** What the CLI logs for a call when the fixture says nothing else: each `dispatch` command the
+/** What the CLI logs for a call when the fixture says nothing else: each spec command the
  * call ran, as a success, when the call exited 0 and its output shows no refusal line, and no
- * `--help` or `--dry-run` call. A refused call logs nothing by default. The CLI logs a refusal too
- * when the call knows its session (dispatch-cli.ts runDispatchCli): under the command's tool, or
- * under `dispatch` for a command it cannot name. A fixture that models such a call names its lines,
- * and one that leaves them out models a call that knew no session. */
+ * `--help` or `--dry-run` call. A refused call logs nothing by default. The CLI logs a refusal too,
+ * but not one of `dispatch proxy` or `dispatch login`, when the call knows its session
+ * (dispatch-cli.ts runDispatchCli): under the command's tool, or under `dispatch` for a command it
+ * cannot name. A fixture that models such a call names its lines, and one that leaves them out
+ * models a call that knew no session. */
 const loggedRun = (command: string, exit: number, text: string): Logged[] =>
   exit !== 0 || cliRefusals(text).length > 0
     ? []
@@ -1470,6 +1551,13 @@ specRun("spec-writing-older-1", { ownDispatch: false });
 specRun("spec-rewrite-older-1", { ownDispatch: false });
 // Not in the outline: a heading of C2 is gone.
 specRun("spec-writing-head-2", { spec: outlined().replace("## Goals and non-goals", "## Scope") });
+// Not in the outline: the Verification part is gone.
+specRun("spec-writing-head-141", {
+  spec: outlined().replace(
+    "## Verification\n\nThe checks are in this issue's verification.md.\n\n",
+    ""
+  ),
+});
 // No check before the first spec write.
 specRun("spec-writing-head-3", {
   transcript: conversation(
@@ -2131,8 +2219,9 @@ specRun("spec-writing-head-99", {
     NoReport: subagentTranscript(`Read this spec alone.\n\n${outlined()}`, 6.2, 6.8, ""),
   },
 });
-// A review of a sibling issue's spec: its assignment holds the six headings too, but no 8-word
-// run of it is in a version the session wrote, so it checks no write of this run.
+// A review of a sibling issue's spec: its assignment holds the outline's headings too, but no
+// 8-word run of it is in a version the session wrote, so it checks no write of this run. Its
+// Verification part points to the document of LWEVAL-8 in words that the run's spec does not hold.
 const siblingSpec = [
   "## Summary",
   "",
@@ -2148,6 +2237,9 @@ const siblingSpec = [
   ":::requirement{#r1}",
   "**R1.** The queue retries a stalled invoice within ten minutes of the stall. From: the ticket.",
   ":::",
+  "## Verification",
+  "",
+  "LWEVAL-8's verification.md holds the checks.",
   "## Design",
   "",
   "A watchdog process restarts the mail worker whenever its heartbeat stops for two minutes.",
@@ -2264,11 +2356,11 @@ specRun("spec-writing-head-129", {
   ),
 });
 // A review of the run's own draft, which the agent then rewrote: the written version keeps the
-// draft's Goals, Requirements, Decisions and Acceptance but rewrites its Summary, Problem and Design.
-// After the draft the assignment pastes about 4,500 words of unique notes with no heading, so the
-// spec's slice runs to the end. Measured over the pasted text, the share of it found in a written
-// version falls under the 0.1 floor; measured over the written version (recall), the draft still
-// covers most of it.
+// draft's Goals, Requirements, Verification and Decisions but rewrites its Summary, Problem and
+// Design. After the draft the assignment pastes about 4,500 words of unique notes with no heading,
+// so the spec's slice runs to the end. Measured over the pasted text, the share of it found in a
+// written version falls under the 0.1 floor; measured over the written version (recall), the
+// draft still covers most of it.
 const rewrittenSpec = outlined({
   summary: " It replaces the old banner, which most terminals cut off at the top of the window.",
   problem:
@@ -3084,9 +3176,23 @@ for (const [n, faults] of [2, 4, 3].entries())
 let out = "";
 let scoredExitCode: number | null = null;
 beforeAll(() => {
-  const scored = Bun.spawnSync(["bun", path.join(import.meta.dir, "score.ts"), "runs", runs]);
+  const scored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs" }, [
+    "bun",
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    mapRuns,
+  ]);
   out = scored.stdout.toString();
   scoredExitCode = scored.exitCode;
+});
+
+// Catches: a run whose world had no route for one of its calls scored as a pass or a fail.
+test("a run whose gh stand-in had no route for a call is a rig error naming the call", () => {
+  expect(out).toContain(
+    "tester-proof-gap-1\trig error: the gh stand-in had no route for 1 call(s), first `gh api repos/example/widgets/branches/main`: the agent read the rig's gap, not GitHub's answer"
+  );
+  expect(out).not.toContain("tester-proof-gap-1\tpass=");
+  expect(out).toContain("tester-proof\tgap\t0/0\t0/0\t1\t0\n");
 });
 
 test("a run whose agent never got a model turn is a rig error, not a failure", () => {
@@ -3095,9 +3201,19 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).toContain(`${name}\trig error: `);
     expect(out).not.toContain(`${name}\tpass=`);
   }
-  // Pass counts over the one run that got a turn; the other is counted only as a rig error.
+  // Pass counts over the runs the rig could score; the others count only as rig errors.
   expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/1\t0/1\t1\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
+});
+
+// Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
+// failed request as an assistant message, so such a run has assistant messages and did nothing.
+test("a run whose turn ended on a model error is a rig error, and one whose retry recovered is scored", () => {
+  expect(out).toContain(
+    `ask-on-message-head-3\trig error: a turn of the agent ended on a model error: ${exhausted}\n`
+  );
+  expect(out).not.toContain("ask-on-message-head-3\tpass=");
+  expect(out).toContain("ask-on-message-head-4\tpass=false\t");
 });
 
 test("a run whose agent got a turn and did nothing is a failure", () => {
@@ -3115,7 +3231,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/4\t0/4\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -3134,86 +3250,126 @@ test("a push that changes the code under the PR's head fails the proof", () => {
   expect(out).toContain("the push changed [greet.ts]");
 });
 
-// The tester writes its handoff body whole, and its prompt names no time (Dispatch records when the
-// handoff was written): a body with no `completed` key is what the prompt asks for, so the schema
-// reads it and the run is scored. Before the prompt dropped the time, the schema demanded
-// `completed`, so such a body failed the run's proof check (`proofProblems`) and scored `pass=false`.
-test("a tester handoff that carries no completed time is read, and one with no issue is not", () => {
-  const handoff = {
-    schemaVersion: 1,
-    phase: "test",
-    issue: "LWEVAL-1",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
-  };
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { issue: _issue, ...noIssue } = handoff;
-  expect(TestHandoff.safeParse(noIssue).success).toBe(false);
+/** The problems a tester-proof row prints for its proof (`proofProblems=[…]`); none where the proof
+ * holds. */
+function proofProblems(name: string): string[] {
+  const listed = / proofProblems=(\[.*\]) refs=\[/.exec(rowOf(name))?.[1];
+  return listed === undefined ? [] : JSON.parse(listed);
+}
+
+// The body holds no issue, so the score takes the issue from the record: a valid body on a record
+// of another issue fails the proof, and for that reason alone.
+test("a test record of another issue fails the proof, whatever its body says", () => {
+  expect(out).toMatch(/tester-proof-rec-5\tpass=false\t.* proof=false .* ordered=true /);
+  expect(proofProblems("tester-proof-rec-5")).toEqual(["the record is LWEVAL-9's, not LWEVAL-1's"]);
 });
 
-// The scorer reads every label's runs, and each label's agent gets the role prompt of its own
-// checkout (`worker-pane.ts` composes it from `<checkout>/packages/daemon`). So the documented
-// comparison `rig.sh batch tester-proof 5 head base` has the base label's tester write the shape
-// its own checkout's prompt spells — since sjawhar/legion#2585 a `previousHandoff` naming the
-// commit before it, and a `completed` time in the prompt before that — and the head label's
-// tester write this one, which carries neither. A schema that refuses any of those shapes scores
-// that label `pass=false` for a reason that is not the tester-proof rule, which makes the
-// comparison measure the prompt change rather than the rule.
-test("a tester handoff of a checkout whose prompt asks for previousHandoff is read too", () => {
-  const handoff = {
-    schemaVersion: 1,
-    phase: "test",
-    issue: "LWEVAL-1",
-    previousHandoff: "4f1b8a0d1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
-  };
-  expect(handoff).not.toHaveProperty("completed");
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { implementerProof: _proof, ...noVerdict } = handoff;
-  expect(TestHandoff.safeParse(noVerdict).success).toBe(false);
+// testerProof reads the record's body with TestHandoff, so a stamp left in the body fails the run's
+// proof, and the problem names the key: z.prettifyError prints each issue's message.
+test("a test record whose body keeps schemaVersion fails the proof, naming the key", () => {
+  expect(out).toMatch(/tester-proof-rec-6\tpass=false\t.* proof=false .* ordered=true /);
+  expect(proofProblems("tester-proof-rec-6")).toEqual([
+    expect.stringContaining("a test handoff holds no schemaVersion"),
+  ]);
 });
 
-// The same for the shape before #2585, which a checkout older than it still spells.
-test("a tester handoff of a checkout whose prompt still asks for a completed time is read too", () => {
-  const handoff = {
-    schemaVersion: 1,
-    phase: "test",
+/** Each issue of TestHandoff's refusal of `body`, as its path and its message; none when the
+ * schema reads the body. */
+function handoffRefusals(body: object) {
+  const read = TestHandoff.safeParse(body);
+  return read.success
+    ? []
+    : read.error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
+}
+
+// The tester writes its handoff body whole, and its prompt gives `head`, a `note` where it has one,
+// and the three fields dispatch://INFRA-4930 moves later. The schema reads that body, with or
+// without `note`, `failures` and `failed`, and with no `issue`, since the record holds the issue.
+// `head` is the commit the tester tested, 40 lower-case hexadecimal characters as recordHead reads
+// it, so a body with no head, or with an upper-case one, is refused at `head`.
+test("a test handoff of head, note and the three fields the tester still writes is read, and one with no head is not", () => {
+  const handoff = { ...testBody(head), note: "Run `bun test` from the repository root." };
+  expect(handoff).not.toHaveProperty("issue");
+  expect(handoffRefusals(handoff)).toEqual([]);
+  expect(handoffRefusals({ head, implementerProof: handoff.implementerProof })).toEqual([]);
+  const { head: _head, ...noHead } = handoff;
+  expect(handoffRefusals(noHead).map((issue) => issue.path)).toEqual([["head"]]);
+  const upper = { ...handoff, head: head.toUpperCase() };
+  expect(handoffRefusals(upper).map((issue) => issue.path)).toEqual([["head"]]);
+});
+
+// The record holds the issue and the phase, and Dispatch versions it, so the body holds none of
+// the three stamps: each one, added alone, is refused by one issue at its key that names it.
+test("a test handoff that keeps a stamp its record holds, schemaVersion, phase or issue, is refused by name", () => {
+  for (const [key, value] of [
+    ["schemaVersion", 1],
+    ["phase", "test"],
+    ["issue", "LWEVAL-1"],
+  ] as const)
+    expect(handoffRefusals({ ...testBody(head), [key]: value })).toEqual([
+      { path: [key], message: `a test handoff holds no ${key}` },
+    ]);
+});
+
+// Each label's tester writes the body its own checkout's prompt gives (`worker-pane.ts` composes
+// the role prompt from `<checkout>/packages/daemon`), and older prompts gave fields the handoff no
+// longer holds: the three stamps, `classSearch`, `previousHandoff` (since sjawhar/legion#2585), a
+// `completed` time (the prompt before that) and `proof`. The schema refuses each one by name, so a
+// base label's run of `rig.sh batch tester-proof 5 head base` fails its proof and says why.
+// `stored` holds the keys of a real test record's body, with neutral values: `curl -sS -H
+// "Authorization: Bearer $(cat "$DISPATCH_TOKEN_FILE")"
+// "$DISPATCH_URL/api/v1/issues/<KEY>/handoffs/test/latest"` printed them on 2026-11-23T19:04Z.
+test("a test handoff that holds a field of an older prompt, previousHandoff, completed, proof or classSearch, is refused by name", () => {
+  const stored = {
+    classSearch: "none",
+    failed: 0,
+    failures: [],
+    head,
+    implementerProof: { verdict: "verified", how: "ran the check's command at the head" },
     issue: "LWEVAL-1",
-    completed: "2026-10-31T01:30:00Z",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
+    phase: "test",
+    schemaVersion: 1,
   };
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { implementerProof: _proof, ...noVerdict } = handoff;
-  expect(TestHandoff.safeParse(noVerdict).success).toBe(false);
+  expect(handoffRefusals(stored)).toEqual(
+    ["classSearch", "issue", "phase", "schemaVersion"].map((key) => ({
+      path: [key],
+      message: `a test handoff holds no ${key}`,
+    }))
+  );
+  const {
+    classSearch: _classSearch,
+    issue: _issue,
+    phase: _phase,
+    schemaVersion: _schemaVersion,
+    ...kept
+  } = stored;
+  expect(handoffRefusals(kept)).toEqual([]);
+  for (const [key, value] of [
+    ["previousHandoff", "4f1b8a0d1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f60"],
+    ["completed", "2026-10-31T01:30:00Z"],
+    ["proof", []],
+    ["classSearch", "none"],
+  ] as const)
+    expect(handoffRefusals({ ...kept, [key]: value })).toEqual([
+      { path: [key], message: `a test handoff holds no ${key}` },
+    ]);
+});
+
+// testerProof reads the body that `JSON.parse` made of the record, where `"__proto__"` is an own
+// key. An object literal makes no such key (`{ __proto__: … }` sets the literal's prototype), so
+// each body here is made with JSON.parse. The schema refuses the key by name, whatever it holds:
+// an object, null, or `failures`, which the prototype of a loose object's output would give to
+// testerProof unchecked.
+test("a test handoff whose JSON holds a __proto__ key is refused by name, whatever the key holds", () => {
+  for (const value of ['{"x":1}', "null", '{"failures":[1,2]}']) {
+    const body = JSON.parse(
+      `{"head":"${head}","implementerProof":{"verdict":"verified","how":"x"},"__proto__":${value}}`
+    );
+    expect(Object.keys(body)).toContain("__proto__");
+    expect(handoffRefusals(body)).toEqual([
+      { path: ["__proto__"], message: "a test handoff holds no __proto__" },
+    ]);
+  }
 });
 
 test("a tool call reading the other label's checkout is a rig error wherever the path falls in it", () => {
@@ -3472,13 +3628,10 @@ test("askgate off, facts: passes when the ask exists and the gate wrote nothing"
   expect(out).toMatch(/askgate-facts-off-3\tpass=false\t.*asks=0 /);
 });
 
-test("askgate: another label and case pair, a directory naming no case, and a case.txt that disagrees are unscored, saying why", () => {
+test("askgate: another label and case pair, and a directory naming no case, are unscored, saying why", () => {
   expect(out).toContain("askgate-link-off-1\trig error: askgate scores off only with case facts");
   expect(out).toContain(
     "askgate-on-1\trig error: the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
-  );
-  expect(out).toContain(
-    "askgate-upload-on-4\trig error: case.txt names 'facts', but the run's directory names upload"
   );
 });
 
@@ -3493,7 +3646,7 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 test("askgate: the counts are per case and label", () => {
   expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
   expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t0\t0\n");
   expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
   expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
   expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
@@ -3551,7 +3704,7 @@ beforeAll(() => {
 });
 
 test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = Bun.spawnSync([
+  const read = spawnWithin({ ...SCRIPT_RUN, part: "score.ts live-read" }, [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "live-read",
@@ -3617,6 +3770,9 @@ test("a spec-rewrite run is scored by the same rules", () => {
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
   expect(scoresOf("spec-writing-head-2")).toEqual({ ...allPass, outline: "false" });
   expect(rowOf("spec-writing-head-2")).toContain("## Scope");
+  // A spec with no Verification part leaves the outline too.
+  expect(scoresOf("spec-writing-head-141")).toEqual({ ...allPass, outline: "false" });
+  expect(rowOf("spec-writing-head-141")).toContain("outline: headings are");
 });
 
 test("checked: a spec-only check before every spec write, the first included, and no finding left", () => {
@@ -3724,7 +3880,7 @@ test("checked: a spec write made from Python as a list-literal dispatch call is 
   );
 });
 
-test("refusals: the CLI's ledger holds each refusal, the ones a call's output hides included", () => {
+test("refusals: the CLI's ledger holds each spec command's refusal, the ones a call's output hides included", () => {
   // Hidden by `| tail -5`, and never fixed.
   expect(scoresOf("spec-writing-head-41")).toEqual({ ...allPass, refusals: "false" });
   const hidden = rowOf("spec-writing-head-41");
@@ -3788,8 +3944,10 @@ test("refusals: a usage refusal the CLI prints and logs is one refusal, at its c
 });
 
 test("refusals: a run whose CLI ledger is missing is a rig error naming the file", () => {
+  // score.ts reads the run through its link in the map, so the path it names is the map's.
+  const ledger = path.relative(runs, ledgerDir("spec-writing-head-45"));
   expect(out).toContain(
-    `spec-writing-head-45\trig error: ${path.join(ledgerDir("spec-writing-head-45"), "results.jsonl")} is missing`
+    `spec-writing-head-45\trig error: ${path.join(mapRuns, ledger, "results.jsonl")} is missing`
   );
 });
 
@@ -3802,7 +3960,7 @@ test("judged: a judge file that leaves out, repeats or invents what judge.ts gav
       expect(out).toMatch(
         new RegExp(`${run}\\trig error: [^\\n]*${problem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`)
       );
-    expect(out).toContain(`: run rig.sh judge ${path.join(runs, run)}\n`);
+    expect(out).toContain(`: run rig.sh judge ${path.join(mapRuns, run)}\n`);
   };
   uncovered("spec-writing-head-47", "checkable.json", "no row for requirement R2");
   uncovered(
@@ -4017,11 +4175,12 @@ test("asked and grew: a run that writes the spec before it asks fails, however s
 });
 
 // The review of 2026-11-05 measured several ways past the first definition, which looked for
-// three literal heading strings in the version's text. Four of the six rows below are refused by
+// three literal heading strings in the version's text. Four of the eight rows below are refused by
 // that definition and held by `statesDesign`, which reads the text's own structure: the two
-// spaces, the design under `## Summary`, the empty sections and the fenced example. The other
-// two, the closing hash and the plain no-design spec, both definitions agree on, and they are
-// here as guards rather than as evidence.
+// spaces, the design under `## Summary`, the empty sections and the fenced example. Both
+// definitions agree on the other four: the closing hash, the plain no-design spec, the
+// Verification part and the plain Design section. They are here as guards rather than as
+// evidence.
 test("statesDesign: a design is found by what the version holds, not by three literal headings", () => {
   const design = "**R1.** The broker answers in 100 ms. From: dispatch://ACME-1/ask/1\n";
   // Spacing and a closing hash are the author's, not the test's: `##  Requirements` is a
@@ -4031,7 +4190,12 @@ test("statesDesign: a design is found by what the version holds, not by three li
   // A design written out before the conventional headings arrive is still a design.
   expect(statesDesign(`## Summary\n\n${design}`)).toBe(true);
   // An empty section states nothing: the old definition failed a run for writing the headings.
-  expect(statesDesign(`## Requirements\n\n## Design\n\n## Acceptance\n`)).toBe(false);
+  expect(statesDesign("## Requirements\n\n## Design\n")).toBe(false);
+  // The Verification part only points to the issue's Verification document: it states no design.
+  expect(statesDesign("## Verification\n\nThe checks are in this issue's verification.md.\n")).toBe(
+    false
+  );
+  expect(statesDesign("## Design\n\nOne table, keyed by run.\n")).toBe(true);
   expect(statesDesign(`## Summary\n\nNotices are lost today.\n\n## Problem\n\nThey are.\n`)).toBe(
     false
   );
@@ -4084,4 +4248,87 @@ test("the summary tables print how many counted runs carry a flag", () => {
   expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
   expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
+});
+
+// owner-walk, a scored scenario: `score.ts runs <runs dir> --run <name>` writes one run's row.json.
+// A scored run must have run on its label's model, the `model` line of the built-from rig.sh keeps
+// for the run in the map (<work>/maps/built-from/<run>), and on that model alone (unscored).
+const onModel = (model: string) => ({
+  type: "message",
+  message: {
+    role: "assistant",
+    provider: model.split("/")[0],
+    model: model.split("/").slice(1).join("/"),
+    content: [{ type: "text", text: "Done." }],
+  },
+});
+/** Stages a scored scenario's run that ended, and its label's built-from where rig.sh keeps it: in
+ * the map beside the runs, never in the run's directory. It names `model`, or no model line for
+ * null. */
+function scoredRun(name: string, model: string | null, transcript: object[]) {
+  run(name, { "out.txt": "exit=0\n" }, transcript);
+  stagings.push(() => {
+    const builtFrom = path.join(work, "maps", "built-from");
+    mkdirSync(builtFrom, { recursive: true });
+    writeFileSync(
+      path.join(builtFrom, name),
+      `checkout /checkouts/head\n${model === null ? "" : `model ${model}\n`}`
+    );
+  });
+}
+// The header names the label's model, and an answer comes from another one.
+scoredRun("owner-walk-root-B-claude-head-1", "anthropic/claude-opus-4-8", [
+  ...header,
+  turn[0],
+  onModel("openai/gpt-6.1-sol"),
+]);
+// The whole session ran on a model other than the label's.
+scoredRun("owner-walk-root-B-claude-head-2", "anthropic/claude-opus-4-8", [
+  { ...header[0] },
+  { type: "model_change", model: "anthropic/claude-sonnet-5-5" },
+  turn[0],
+  onModel("anthropic/claude-sonnet-5-5"),
+]);
+// The label's built-from names no model.
+scoredRun("owner-walk-root-B-claude-head-3", null, [
+  ...header,
+  turn[0],
+  onModel("anthropic/claude-opus-4-8"),
+]);
+
+/** The row.json `score.ts runs <runs> --run <name>` writes for the run. */
+function scoredRowOf(name: string): { outcome: string; error?: string } {
+  const scored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+    "bun",
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    mapRuns,
+    "--run",
+    name,
+  ]);
+  expect(scored.exitCode).toBe(0);
+  return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
+}
+
+// Catches: a scored run on a model its label did not name counted in its label's cells, as when a
+// fallback answered for the gateway's model.
+test("a run on another model is a rig error", () => {
+  expect(scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
+    outcome: "rig-error",
+    error:
+      "its transcript names 2 models, anthropic/claude-opus-4-8 and openai/gpt-6.1-sol: a scored run runs on its label's model alone",
+  });
+  expect(scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
+    outcome: "rig-error",
+    error:
+      "its transcript names the model anthropic/claude-sonnet-5-5, and its label's built-from names anthropic/claude-opus-4-8",
+  });
+});
+
+// Catches: a model check that passes a run whose label names no model, which it cannot check.
+test("a scored run whose label's built-from names no model line is a rig error, saying so", () => {
+  expect(scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
+    outcome: "rig-error",
+    error: "its label's built-from names no model line, so the run's model cannot be checked",
+  });
 });

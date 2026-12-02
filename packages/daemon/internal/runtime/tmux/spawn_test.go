@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -106,11 +107,12 @@ func testSpec() runtime.SpawnSpec {
 // operator's own attributes and this launch's issue and role (here no operator sets any, so it is
 // the launch's two alone), the caller's own variables sorted, then one `<NAME>_FILE` pointer
 // per secret — the boot token's first. PATH is never a pair: tmux would discard it (LEGION-91); the
-// shell command exports it. No other tool path is a pair: a pane finds its jj and its git on its
-// PATH, whose launcher directory holds a git wrapper where workerbin.Install writes one. No
-// secret value is in any pair. This pane's repository is one the project names, so it carries
-// LEGION_ISSUE_TRAILER beside its issue, the key its commits are stamped with; the pane below,
-// whose repository the project does not name, carries no such pair rather than an empty one.
+// shell command exports it. No other tool path is a pair: a pane's jj and its git are the launcher
+// directory's jj and git wrappers where workerbin.Install writes each, and the first jj and the
+// first git on that PATH otherwise. No secret value is in any pair. This pane's repository is one
+// the project names, so it carries LEGION_ISSUE_TRAILER beside its issue, the key its commits are
+// stamped with; the pane below, whose repository the project does not name, carries no such pair
+// rather than an empty one.
 func TestPanePairs(t *testing.T) {
 	spec := testSpec()
 	spec.IssueTrailer = spec.Issue
@@ -403,7 +405,7 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubCredential: staticCredential,
+				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 			})
 			if err == nil || err.Error() != tc.want {
@@ -438,7 +440,7 @@ func TestNewRefusesAProviderDispatchTokenOnlyWhenDispatchIsConfigured(t *testing
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubCredential: staticCredential,
+				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 			}
 			if tc.dispatch {

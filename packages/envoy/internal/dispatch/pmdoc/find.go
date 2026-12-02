@@ -32,8 +32,6 @@ var ErrTargetSpansBlocks = errors.New("target spans textblocks")
 // server.
 var ErrMarkNotAllowed = errors.New("mark not allowed on this text")
 
-// MarkNotAllowedError is MarkRange's refusal of Mark on text in Textblock, the textblock holding the
-// text: "code_block", or "" for text no paragraph, heading or code block holds.
 type MarkNotAllowedError struct {
 	Mark      string
 	Textblock string
@@ -48,7 +46,6 @@ func (e *MarkNotAllowedError) Error() string {
 	return fmt.Sprintf("%s: mark %q is not allowed in %s", ErrSchema, e.Mark, e.Place())
 }
 
-// Is reports err as ErrMarkNotAllowed and as ErrSchema.
 func (e *MarkNotAllowedError) Is(target error) bool {
 	return target == ErrMarkNotAllowed || target == ErrSchema
 }
@@ -97,7 +94,6 @@ func (e *ErrQuoteNotFound) Error() string {
 
 func (e *ErrQuoteNotFound) Unwrap() error { return ErrTargetNotFound }
 
-// QuoteBlocks renders nearest-block candidates as `"a" | "b" | "c"` for error text.
 func QuoteBlocks(blocks []string) string {
 	quoted := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -126,15 +122,12 @@ func (e *ErrHeadingNotFound) Error() string {
 
 func (e *ErrHeadingNotFound) Unwrap() error { return ErrTargetNotFound }
 
-// nearestBlockCount is how many candidate blocks a quote miss names.
 const nearestBlockCount = 3
 
 // atxHeadingMarker is the `# ` … `###### ` prefix a quote may carry to mean "the heading
 // whose text follows"; the level is not matched, only the heading-ness.
 var atxHeadingMarker = regexp.MustCompile(`^#{1,6} +`)
 
-// Candidate gives one matching range and enough surrounding document text to
-// disambiguate it.
 type Candidate struct {
 	Range
 	Context string `json:"context"`
@@ -196,6 +189,19 @@ func (f *QuoteFinder) Find(quote string, occurrence, near *int) (Range, error) {
 		return Range{}, err
 	}
 	return f.choose(quote, matches, occurrence, near)
+}
+
+// FindPlain finds quote in the document's plain text exactly, as a reply's quote of a block names
+// it: the characters of the text runs joined, so markdown in the quote, a leading `#` and a run of
+// white space the text does not hold are the characters they are, and never Find's markdown,
+// heading or normalized match. Matches overlap (findAll), and occurrence counts them from 0 as
+// Find's does; a miss or an occurrence past the last match is *ErrQuoteNotFound, and several
+// matches with no occurrence *ErrTargetAmbiguous.
+func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
+	if err := f.prepare(); err != nil {
+		return Range{}, err
+	}
+	return f.choose(quote, exactQuoteMatches(f.text, quote), occurrence, nil)
 }
 
 // FindListItem answers a quote that opens with a list item's marker (ParseListItemQuote) by the
@@ -285,8 +291,6 @@ func nearerFirst(near int) func(left, right quoteMatch) int {
 	}
 }
 
-// matches is every match of quote in the finder's document: a heading quote's headings, otherwise
-// the plain matcher cascade's.
 func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
@@ -319,18 +323,12 @@ func (f *QuoteFinder) prepare() error {
 // box renders as the item's checkbox, not as text the item holds.
 var listItemTaskBox = regexp.MustCompile(`^\[([ xX])\][ \t]+`)
 
-// ListItemQuote is a quote that opens with a list item's marker read as what the marker selects:
-// an item of a list of Kind whose text starts with Text, and, when a task box (`[ ]`, `[x]`)
-// follows the marker, a task item checked or not as Checked says.
 type ListItemQuote struct {
 	Kind    MarkerKind
 	Checked *bool
 	Text    string
 }
 
-// ParseListItemQuote reads a quote that opens with a list item's marker (`- `, `* `, `+ `, `5. `,
-// `5) `), and a task box after it, as the item they select. A quote opening with no marker, or
-// holding nothing after it, selects no item: its Text is empty.
 func ParseListItemQuote(quote string) ListItemQuote {
 	marker, width := LeadingBlockMarker(quote)
 	if marker.Kind != MarkerOrdered && marker.Kind != MarkerBullet {
@@ -421,8 +419,6 @@ func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
 	return findHeading(doc, title, occurrence)
 }
 
-// FindHeading is FindHeading over d's tree without validating it again; the zero ValidDocument
-// wants a document, as FindHeading's nil tree does.
 func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error) {
 	if d.doc == nil {
 		return Range{}, wantsDocument("FindHeading")
@@ -430,7 +426,6 @@ func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error)
 	return findHeading(d.doc, title, occurrence)
 }
 
-// findHeading is the heading search itself, over a tree its caller has validated.
 func findHeading(doc *Node, title string, occurrence *int) (Range, error) {
 	var matches []Candidate
 	pos := 0
@@ -487,7 +482,6 @@ func headingNotFound(doc *Node, title string) error {
 	return &ErrHeadingNotFound{Title: title, Nearest: nearest}
 }
 
-// Size returns the ProseMirror position immediately after the last block.
 func Size(doc *Node) int {
 	return nodeSize(doc)
 }
@@ -790,8 +784,6 @@ func quoteNotFound(doc *Node, quote string) error {
 	return &ErrQuoteNotFound{Nearest: nearestBlocks(doc, quote, nearestBlockCount)}
 }
 
-// nearestBlocks ranks every textblock by the length of its common prefix with quote and
-// returns the top `limit` (ties keep document order), each trimmed to 80 runes.
 func nearestBlocks(doc *Node, quote string, limit int) []string {
 	type ranked struct {
 		text   string
@@ -815,26 +807,66 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	return nearest
 }
 
-// headingQuoteMatches returns the text range of every heading whose rendered text equals
-// title, so a quote written with its ATX marker (`## Title`) selects headings only.
+// headingQuoteMatches is every match of title that is the whole rendered text of a heading, at any
+// level, so a quote written with its ATX marker (`## Title`) selects headings only, and a title
+// that is only part of a longer heading's text selects nothing there. Whitespace at a heading's
+// edges is not part of the text compared. A match is the title's text range inside the heading,
+// which an edit that renames the heading replaces. Each step of the matcher cascade is kept to
+// whole headings before the next is tried, so part of a longer heading that the title matches
+// exactly does not hide a heading the title matches with its whitespace normalized.
 func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMatch {
-	if title == "" {
+	// A title of white space alone is no heading's text. Every match of any other title holds a
+	// character that is not white space, so wholeText's walks over the white space beside each
+	// match read each run of it at most twice in all.
+	if strings.TrimSpace(title) == "" {
 		return nil
 	}
-	candidates := quoteMatches(text, title)
-	var matches []quoteMatch
+	// Each heading's text lies between its opening and closing tokens. Headings never nest, so
+	// in document order these ranges are disjoint and ascending.
+	var headings []Range
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "heading" {
-			return true
-		}
-		for _, match := range candidates {
-			if pos+1 <= match.From && match.To <= end-1 {
-				matches = append(matches, match)
-			}
+		if node.Type == "heading" {
+			headings = append(headings, Range{From: pos + 1, To: end - 1})
 		}
 		return true
 	})
-	return matches
+	if len(headings) == 0 {
+		return nil
+	}
+	wholeHeadings := func(candidates []quoteMatch) []quoteMatch {
+		var matches []quoteMatch
+		for _, match := range candidates {
+			index := sort.Search(len(headings), func(index int) bool { return headings[index].To > match.From })
+			if index < len(headings) && wholeText(text, match, headings[index]) {
+				matches = append(matches, match)
+			}
+		}
+		return matches
+	}
+	for _, step := range []func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches} {
+		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
+}
+
+func wholeText(text flattenedText, match quoteMatch, block Range) bool {
+	if match.From < block.From || match.To > block.To {
+		return false
+	}
+	units := text.units16()
+	for index := match.textFrom - 1; index >= 0 && text.positions[index] >= block.From; index-- {
+		if !unicode.IsSpace(rune(units[index])) {
+			return false
+		}
+	}
+	for index := match.textTo; index < len(units) && text.positions[index] < block.To; index++ {
+		if !unicode.IsSpace(rune(units[index])) {
+			return false
+		}
+	}
+	return true
 }
 
 // TextContent is node's text, hard breaks as line feeds, as a read serves it: each U+0000 a browser
@@ -881,14 +913,10 @@ func firstRunes(value string, count int) string {
 	return value
 }
 
-// findAllUnits is every position in haystack at which the UTF-16 units of needle begin, in
-// ascending order, and nil where there is none.
 func findAllUnits(haystack, needle []uint16) []int {
 	return findAll(haystack, needle)
 }
 
-// findAllRunes is every position in haystack at which the runes of needle begin, in ascending
-// order, and nil where there is none.
 func findAllRunes(haystack, needle []rune) []int {
 	return findAll(haystack, needle)
 }
@@ -940,8 +968,6 @@ func findAll[E comparable](haystack, needle []E) []int {
 	return matches
 }
 
-// normalizedRanges is value with each whitespace run read as one space and leading and trailing
-// whitespace dropped, as runes, with the UTF-16 span of value each rune stands for.
 func normalizedRanges(value string) ([]rune, []range16) {
 	out := make([]rune, 0, len(value))
 	spans := make([]range16, 0, len(value))
@@ -1043,7 +1069,6 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 	var open []*markSearch
 	run := 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		// Non-text nodes neither carry a mark nor end a span (MarkSpans).
 		if node.Type != "text" {
 			return true
 		}
@@ -1066,7 +1091,6 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 			}
 			search.add(node.Text, pos, end)
 		}
-		// A text run without an open identity ends its first span, and only the first counts.
 		kept := open[:0]
 		for _, search := range open {
 			if search.run == run {
@@ -1100,8 +1124,6 @@ const (
 	markClosed
 )
 
-// markSearch is one identity's progress through FindMarks' walk: unseen, then open over its first
-// span, then closed for good.
 type markSearch struct {
 	state markSearchState
 	found MarkFound
@@ -1119,8 +1141,6 @@ type markSearch struct {
 	pending []int
 }
 
-// add extends the open span over the run at pos..end and writes to the quote what the quote takes
-// for it and for the empty runs that the span now passes.
 func (s *markSearch) add(text string, pos, end int) {
 	s.found.Range.To = end
 	flushed := 0
@@ -1227,8 +1247,6 @@ type MarkRef struct {
 	ID   string
 }
 
-// Marked is a mark identity in the tree with the `by` attribute its first run carries, empty
-// when it has none.
 type Marked struct {
 	MarkRef
 	By string
@@ -1265,8 +1283,6 @@ func ListMarks(doc *Node) []Marked {
 	return marked
 }
 
-// MarkAttrs returns a copy of the attributes on the first matching mark run: FindMarks' Attrs,
-// copied so the caller may change them without changing the tree.
 func MarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
 	key := MarkRef{Type: markType, ID: id}
 	f, ok := FindMarks(doc, []MarkRef{key})[key]
@@ -1293,8 +1309,6 @@ func markHasID(mark Mark, markType, id string) bool {
 	return ok && markID == id
 }
 
-// MarkRange adds mark to every selected text run. A mark may cross textblocks
-// when the target schema allows it in each textblock.
 func MarkRange(txn *crdt.Transaction, frag *crdt.YXmlFragment, r Range, mark Mark) error {
 	return NewMarkWriter(frag).Mark(txn, r, mark)
 }
@@ -1311,18 +1325,15 @@ type MarkWriter struct {
 	err      error
 }
 
-// NewMarkWriter returns a writer over frag. It reads nothing of frag until its first mark.
 func NewMarkWriter(frag *crdt.YXmlFragment) *MarkWriter {
 	return &MarkWriter{frag: frag}
 }
 
-// Mark is MarkRange(txn, frag, r, mark): the same checks in the same order, the same Format calls
-// and the same error. A fragment whose text ranges are refused refuses every mark.
 func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	if txn == nil || w.frag == nil || r.From >= r.To {
 		return fmt.Errorf("%w: invalid mark range", ErrSchema)
 	}
-	if !active.marks[mark.Type] {
+	if !active.Load().marks[mark.Type] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
 	if err := attrNestingError("mark", mark.Type, mark.Attrs, maxMarkAttrNesting); err != nil {
@@ -1513,12 +1524,11 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 	return pos - start, nil
 }
 
-// Unmark removes every markType mark whose id attribute equals id.
 func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string) error {
 	if txn == nil || frag == nil {
 		return fmt.Errorf("%w: Unmark requires transaction and fragment", ErrSchema)
 	}
-	if !active.marks[markType] {
+	if !active.Load().marks[markType] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, markType)
 	}
 

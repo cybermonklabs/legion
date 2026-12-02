@@ -40,13 +40,14 @@
 -- TOAST that no reading of them touches.
 --
 -- Speed. The triggers of the four tables the load fills (issues, artifacts, artifact_versions,
--- embeddings) are off for the load (`disable trigger user`; the test's login is no superuser,
--- so session_replication_role is not open to it) and on again before the commit, inside the
--- one transaction, so no other session sees them off. Every index of embeddings that backs no
+-- embeddings) are off for the load (`disable trigger user`, which needs only ownership
+-- of the four tables, where session_replication_role needs a superuser or a login
+-- granted SET on that parameter) and on again before the commit, inside the one
+-- transaction, so no other session sees them off. Every index of embeddings that backs no
 -- constraint is dropped before the load: the HNSW index embeddings_cosine is not built again,
 -- since no coverage statement reads it, and every other one is built again after the load
 -- from its own definition as the migrations left it (the two the coverage statement reads,
--- embeddings_window_embedded and embeddings_window_unembedded, among them), which is faster than
+-- embeddings_window_embedded_since and embeddings_window_unembedded_since, among them), which is faster than
 -- keeping each up to date row by row. VACUUM and ANALYZE are the caller's, since VACUUM cannot
 -- run inside a transaction. A vacuum sets the visibility map, whose states
 -- TestCoverageStatementScale measures the coverage statement in (freshly vacuumed, and with the

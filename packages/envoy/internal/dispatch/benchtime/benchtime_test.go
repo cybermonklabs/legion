@@ -1,6 +1,10 @@
 package benchtime
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +25,43 @@ func TestPlanTimeIsPlanningPlusExecution(t *testing.T) {
 	}
 	if want := 1434 * time.Microsecond; took != want {
 		t.Fatalf("planning plus execution = %v, want %v", took, want)
+	}
+}
+
+// A series run's time is the sum of its statements' planning and execution, and its plan text
+// is each statement's plan in the order the run sent them, each under a line naming its place
+// and its own time; a run of one statement is that statement's plan alone, as Pair has always
+// logged it.
+func TestASeriesRunIsTheSumOfItsStatements(t *testing.T) {
+	second := "Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)\nPlanning Time: 0.016 ms\nExecution Time: 0.050 ms"
+	taken, err := runReading([]string{samplePlan, second})
+	if err != nil {
+		t.Fatalf("read a run of two statements: %v", err)
+	}
+	if want := 1500 * time.Microsecond; taken.took != want {
+		t.Errorf("the run took %v, want the sum of its statements' times, %v", taken.took, want)
+	}
+	if want := "statement 1 of 2, planning plus execution 1.434ms:\n" + samplePlan + "\nstatement 2 of 2, planning plus execution 66µs:\n" + second; taken.plan != want {
+		t.Errorf("the run's plan text is\n%s\nwant\n%s", taken.plan, want)
+	}
+	one, err := runReading([]string{samplePlan})
+	if err != nil {
+		t.Fatalf("read a run of one statement: %v", err)
+	}
+	if one.took != 1434*time.Microsecond || one.plan != samplePlan {
+		t.Errorf("a run of one statement read %v/%q, want 1.434ms and its plan alone", one.took, one.plan)
+	}
+	if _, err := runReading([]string{samplePlan, "Result\nPlanning Time: 0.016 ms"}); err == nil || !strings.Contains(err.Error(), "statement 2 of 2") {
+		t.Errorf("a run whose second plan carries no execution time read %v, want a failure naming statement 2 of 2", err)
+	}
+}
+
+// PairWithin's bound is the before median times 1.10 plus 0.505 ms. Its absolute term is the
+// spread of the block loader at 256 ids against itself, 3.871 ms against 3.366 ms, so a before
+// median of 3.366 ms bounds the after median at 4.2076 ms.
+func TestPairWithinBoundsTheAfterMedianByATenthAndTheSpread(t *testing.T) {
+	if got, want := withinBound(3366*time.Microsecond), 4207600*time.Nanosecond; got != want {
+		t.Fatalf("withinBound(3.366ms) = %v, want %v", got, want)
 	}
 }
 
@@ -72,5 +113,138 @@ func TestElevenRunsDecideTheMedian(t *testing.T) {
 func TestTheGateIsTheBenchDatabaseURL(t *testing.T) {
 	if !strings.HasPrefix(DatabaseURLEnv, "DISPATCH_BENCH_") {
 		t.Fatalf("the gate is %q, which is not the bench database variable CI leaves unset", DatabaseURLEnv)
+	}
+}
+
+// A service level's timing row runs only where TimingEnv is set: unset, the gate skips the row,
+// and set, it lets the row run.
+func TestTheTimingGateSkipsUnlessTheTimingVariableIsSet(t *testing.T) {
+	if !strings.HasPrefix(TimingEnv, "DISPATCH_BENCH_") {
+		t.Fatalf("the timing gate is %q, which is not a bench variable CI leaves unset", TimingEnv)
+	}
+	ran, skipped := map[string]bool{}, map[string]bool{}
+	for _, value := range []string{"", "1"} {
+		t.Run(fmt.Sprintf("%s=%q", TimingEnv, value), func(t *testing.T) {
+			defer func() { skipped[value] = t.Skipped() }()
+			Timing(t, value)
+			ran[value] = true
+		})
+	}
+	if ran[""] || !skipped[""] || !ran["1"] || skipped["1"] {
+		t.Fatalf("the timing gate, unset, ran the row: %t, skipped it: %t; set, ran it: %t, skipped it: %t; want it skipped unset and run set",
+			ran[""], skipped[""], ran["1"], skipped["1"])
+	}
+}
+
+// A row's twin in the timing lane runs only where TimingEnv is set, and runs the row on the clock:
+// unset, TimedRow skips it, and set, it runs the row with OnTheClock.
+func TestATimedRowRunsOnTheClockOnlyWhereTheTimingVariableIsSet(t *testing.T) {
+	ran, skipped := map[string]Lane{}, map[string]bool{}
+	for _, value := range []string{"", "1"} {
+		t.Run(fmt.Sprintf("%s=%q", TimingEnv, value), func(t *testing.T) {
+			defer func() { skipped[value] = t.Skipped() }()
+			TimedRow(t, value, func(_ *testing.T, lane Lane) { ran[value] = lane })
+		})
+	}
+	if _, unset := ran[""]; unset || !skipped[""] || skipped["1"] || ran["1"] != OnTheClock {
+		t.Fatalf("the timed row's lanes by the timing variable: %v, skipped: %v; want the row skipped unset and run on the clock (%v) only where it is set",
+			ran, skipped, OnTheClock)
+	}
+}
+
+// missedFigureChildEnv names the lane a child run of TestAFigureTheRowMissesFailsOnlyItsTimedTwin
+// runs its scene in: set, the test runs that one row instead of starting children.
+const missedFigureChildEnv = "BENCHTIME_TEST_MISSED_FIGURE_ROW"
+
+// The two rows of missedFigure's scene a child run makes, by the value of missedFigureChildEnv.
+const (
+	everyRunRow = "every run"
+	timedTwin   = "timed twin"
+)
+
+// missedFigure is a scene whose reading misses the figure it is held to. The reading is planted at
+// twice the figure rather than read off a clock, so the row's verdict turns on its lane alone:
+// every run logs it, and only on the clock (OnTheClock) is it held to the figure.
+func missedFigure(t *testing.T, lane Lane) {
+	const figure, reading = time.Second, 2 * time.Second
+	t.Logf("the planted reading is %v against a figure of %v", reading, figure)
+	if lane == OnTheClock && reading > figure {
+		t.Errorf("the planted reading is %v, past its figure of %v", reading, figure)
+	}
+}
+
+// A figure the row misses fails the row's twin in the timing lane alone. The row every run makes
+// passes whether TimingEnv is unset or set; its twin (TimedRow) skips while TimingEnv is unset and
+// fails on the figure once it is set. Each run is a child: the test binary again, running this one
+// test in the row missedFigureChildEnv names with TimingEnv as the run sets it, so go test's own
+// verdict on the child is the row's, and the twin's failure does not fail this test.
+func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
+	switch os.Getenv(missedFigureChildEnv) {
+	case everyRunRow:
+		missedFigure(t, EveryRun)
+		return
+	case timedTwin:
+		TimedRow(t, os.Getenv(TimingEnv), missedFigure)
+		return
+	}
+	name := t.Name()
+	environment := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, TimingEnv+"=") || strings.HasPrefix(variable, missedFigureChildEnv+"=")
+	})
+	for _, run := range []struct {
+		row, timing, verdict string
+	}{
+		{everyRunRow, "", "PASS"},
+		{everyRunRow, "1", "PASS"},
+		{timedTwin, "", "SKIP"},
+		{timedTwin, "1", "FAIL"},
+	} {
+		t.Run(fmt.Sprintf("%s, %s=%q", run.row, TimingEnv, run.timing), func(t *testing.T) {
+			child := exec.Command(os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v")
+			child.Env = append(slices.Clone(environment), missedFigureChildEnv+"="+run.row)
+			if run.timing != "" {
+				child.Env = append(child.Env, TimingEnv+"="+run.timing)
+			}
+			output, err := child.CombinedOutput()
+			ended := strings.Contains(string(output), "--- "+run.verdict+": "+name+" (")
+			if !ended || (err != nil) != (run.verdict == "FAIL") {
+				t.Fatalf("the %s row with %s=%q exited %v, want go test's %s of %s:\n%s", run.row, TimingEnv, run.timing, err, run.verdict, name, output)
+			}
+			if run.verdict == "FAIL" && !strings.Contains(string(output), "past its figure") {
+				t.Fatalf("the %s row with %s=%q failed on something other than its figure:\n%s", run.row, TimingEnv, run.timing, output)
+			}
+		})
+	}
+}
+
+// The generic plan's EXECUTE takes each argument as a literal of the type the statement is
+// prepared with, so the generic plan is read for the values the plan for its values binds: a quote
+// in a string is doubled, an array keeps its order and may be empty, a time keeps its
+// microseconds, in UTC, and a time that is nil is null of the type a time takes. A value of any
+// other type is refused rather than written as a guess.
+func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
+	at := time.Date(2026, 12, 29, 1, 2, 3, 456789000, time.FixedZone("", 3600))
+	for _, want := range []struct {
+		argument         any
+		parameter, value string
+	}{
+		{"it's", "text", `'it''s'`},
+		{[]string{"SEED1-1", "o'clock"}, "text[]", `array['SEED1-1', 'o''clock']::text[]`},
+		{[]string{}, "text[]", `array[]::text[]`},
+		{at, "timestamptz", `'2026-12-29T00:02:03.456789Z'::timestamptz`},
+		{&at, "timestamptz", `'2026-12-29T00:02:03.456789Z'::timestamptz`},
+		{(*time.Time)(nil), "timestamptz", `null::timestamptz`},
+		{true, "boolean", `true`},
+		{false, "boolean", `false`},
+		{[]int16{0, 3}, "smallint[]", `array[0, 3]::smallint[]`},
+		{[]int16{}, "smallint[]", `array[]::smallint[]`},
+	} {
+		parameter, value, err := sqlLiteral(want.argument)
+		if err != nil || parameter != want.parameter || value != want.value {
+			t.Errorf("sqlLiteral(%#v) = %q, %q, %v, want %q, %q", want.argument, parameter, value, err, want.parameter, want.value)
+		}
+	}
+	if _, _, err := sqlLiteral(42); err == nil {
+		t.Error("sqlLiteral(42) answers a literal, want a refusal of an int")
 	}
 }

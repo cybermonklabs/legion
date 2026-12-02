@@ -9,6 +9,101 @@
       "bun": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./actor-label": {
+      "types": "./src/actor-label.ts",
+      "bun": "./src/actor-label.ts",
+      "default": "./dist/actor-label.js"
+    },
+    "./agent-stream": {
+      "types": "./src/agent-stream.ts",
+      "bun": "./src/agent-stream.ts",
+      "default": "./dist/agent-stream.js"
+    },
+    "./claim-holds": {
+      "types": "./src/claim-holds.ts",
+      "bun": "./src/claim-holds.ts",
+      "default": "./dist/claim-holds.js"
+    },
+    "./dispatch-api": {
+      "types": "./src/dispatch-api.ts",
+      "bun": "./src/dispatch-api.ts",
+      "default": "./dist/dispatch-api.js"
+    },
+    "./dispatch-api-constants": {
+      "types": "./src/dispatch-api-constants.ts",
+      "bun": "./src/dispatch-api-constants.ts",
+      "default": "./dist/dispatch-api-constants.js"
+    },
+    "./dispatch-api-graph": {
+      "types": "./src/dispatch-api-graph.ts",
+      "bun": "./src/dispatch-api-graph.ts",
+      "default": "./dist/dispatch-api-graph.js"
+    },
+    "./dispatch-api-limits": {
+      "types": "./src/dispatch-api-limits.ts",
+      "bun": "./src/dispatch-api-limits.ts",
+      "default": "./dist/dispatch-api-limits.js"
+    },
+    "./dispatch-block-ref": {
+      "types": "./src/dispatch-block-ref.ts",
+      "bun": "./src/dispatch-block-ref.ts",
+      "default": "./dist/dispatch-block-ref.js"
+    },
+    "./dispatch-href": {
+      "types": "./src/dispatch-href.ts",
+      "bun": "./src/dispatch-href.ts",
+      "default": "./dist/dispatch-href.js"
+    },
+    "./dispatch-issue-tabs": {
+      "types": "./src/dispatch-issue-tabs.ts",
+      "bun": "./src/dispatch-issue-tabs.ts",
+      "default": "./dist/dispatch-issue-tabs.js"
+    },
+    "./dispatch-mention-sign": {
+      "types": "./src/dispatch-mention-sign.ts",
+      "bun": "./src/dispatch-mention-sign.ts",
+      "default": "./dist/dispatch-mention-sign.js"
+    },
+    "./dispatch-mentions": {
+      "types": "./src/dispatch-mentions.ts",
+      "bun": "./src/dispatch-mentions.ts",
+      "default": "./dist/dispatch-mentions.js"
+    },
+    "./dispatch-text-references": {
+      "types": "./src/dispatch-text-references.ts",
+      "bun": "./src/dispatch-text-references.ts",
+      "default": "./dist/dispatch-text-references.js"
+    },
+    "./dispatch-text-rules": {
+      "types": "./src/dispatch-text-rules.ts",
+      "bun": "./src/dispatch-text-rules.ts",
+      "default": "./dist/dispatch-text-rules.js"
+    },
+    "./dispatch-writing-boxes": {
+      "types": "./src/dispatch-writing-boxes.ts",
+      "bun": "./src/dispatch-writing-boxes.ts",
+      "default": "./dist/dispatch-writing-boxes.js"
+    },
+    "./legion-roles": {
+      "types": "./src/legion-roles.ts",
+      "bun": "./src/legion-roles.ts",
+      "default": "./dist/legion-roles.js"
+    },
+    "./related-forms": {
+      "types": "./src/related-forms.ts",
+      "bun": "./src/related-forms.ts",
+      "default": "./dist/related-forms.js"
+    },
+    "./reference-spans": {
+      "types": "./src/reference-spans.ts",
+      "bun": "./src/reference-spans.ts",
+      "default": "./dist/reference-spans.js"
+    },
+    "./step-answers": {
+      "types": "./src/step-answers.ts",
+      "bun": "./src/step-answers.ts",
+      "default": "./dist/step-answers.js"
+    },
     "./repo": {
       "types": "./src/repo.ts",
       "bun": "./src/repo.ts",
@@ -19,10 +114,20 @@
       "bun": "./src/dispatch-snippet.ts",
       "default": "./dist/dispatch-snippet.js"
     },
+    "./dispatch-api-v2": {
+      "types": "./src/dispatch-api-v2.ts",
+      "bun": "./src/dispatch-api-v2.ts",
+      "default": "./dist/dispatch-api-v2.js"
+    },
     "./dispatch-tools": {
       "types": "./src/dispatch-tools.ts",
       "bun": "./src/dispatch-tools.ts",
       "default": "./dist/dispatch-tools.js"
+    },
+    "./dispatch-tools-constants": {
+      "types": "./src/dispatch-tools-constants.ts",
+      "bun": "./src/dispatch-tools-constants.ts",
+      "default": "./dist/dispatch-tools-constants.js"
     },
     "./go-blank": {
       "types": "./src/go-blank.ts",
@@ -48,26 +153,43 @@
       "types": "./src/log-text.ts",
       "bun": "./src/log-text.ts",
       "default": "./dist/log-text.js"
+    },
+    "./daemon-contract": {
+      "types": "./src/daemon-contract.ts",
+      "bun": "./src/daemon-contract.ts",
+      "default": "./dist/daemon-contract.js"
+    },
+    "./daemon-api-records": {
+      "types": "./src/daemon-api-records.ts",
+      "bun": "./src/daemon-api-records.ts",
+      "default": "./dist/daemon-api-records.js"
+    },
+    "./http-status": {
+      "types": "./src/http-status.ts",
+      "bun": "./src/http-status.ts",
+      "default": "./dist/http-status.js"
     }
   },
   "main": "dist/index.js",
   "types": "src/index.ts",
+  "//": [
+    "test: --timeout 20000 is at least twice the slowest row or hook that runs under it without a guard of its own. #4437 read this package under 8 busy loops on 2 CPUs (its package.json at 439c866a9c67; at its round-4 tree 24b2e96b28, three runs in builds Job g4b-co-first, legion-load-run-8zsvp, 2026-11-21, each hook timed by a preload the Job's patch added, since Bun prints no hook times): no row took longer than 9,109.10 ms, gen-api > a hand-edit of packages/contracts/src/dispatch-api.generated.ts makes --check fail, naming it (a row main has since replaced), so 20000 holds twice every row that run read; the slowest hook, the row-deadline preload's afterEach, 78.17 ms. At main 91e57a4886 with this change (two runs of this command in an issue pod, 2 CPUs, beside the pod's other agents with no load added, the junit report's row times), the slowest row without a guard of its own, legion-api.test.ts's every Go-written fixture parses to a value equal to the file, read 187.55 and 169.72 ms. No row of this package waits through @legion/test-fixtures/wait. These rows keep the guard of their own that main gave them, because each runs real programs with no time limit per command: gen-api.test.ts's three rows that run the generator (openapi-typescript) their 120,000 ms and its row on a jj merge its 60,000 ms, gen-go.test.ts's rows (the generator, through gofmt) their 120,000 ms, adopt-api-layout.test.ts's rows (the script, git and jj) their 60,000 ms, and build-entries.test.ts's two build rows (bun build) their 60,000 ms. In those two runs they read at most 1,826.00, 941.95, 653.80, 1,209.18 and 194.51 ms."
+  ],
   "scripts": {
     "gen:go": "bun run scripts/gen-go.ts",
     "check:go": "bun run scripts/gen-go.ts --check",
     "gen:api": "bun run scripts/gen-api.ts",
-    "check:api": "bun run scripts/gen-api.ts --check",
-    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-tools.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/log-text.ts src/held-secrets.ts --root src --outdir dist --target bun --format esm",
-    "build:dispatch": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-tools.ts --root src --outdir dist --target bun --format esm",
-    "typecheck": "bunx tsc --noEmit",
-    "test": "bun test",
+    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts --root src --outdir dist --target bun --format esm",
+    "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts --root src --outdir dist --target bun --format esm",
+    "typecheck": "bun scripts/gen-api.ts && bunx tsc --noEmit",
+    "test": "bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/ schemas/"
   },
   "dependencies": {
     "zod": "4.3.6"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.3.14",
+    "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
     "openapi-typescript": "7.13.0",

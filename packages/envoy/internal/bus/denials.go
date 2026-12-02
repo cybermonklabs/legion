@@ -2,14 +2,16 @@ package bus
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
@@ -20,6 +22,22 @@ import (
 // double quote or a backslash reaches the text escaped, and is recorded under the name the
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
+
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
+	match := publishRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return "", false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
+		return "", false
+	}
+	return subject, true
+}
 
 // publishDenialRetention is how long a recorded violation can still be read (deniedPublish). It
 // outlasts, with room to spare, every wait a publish of this package makes for the answer a denied
@@ -63,12 +81,8 @@ type publishViolation struct {
 // oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
 // more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	match := publishRefusal.FindStringSubmatch(violation.Error())
-	if match == nil {
-		return false
-	}
-	subject, err := strconv.Unquote(match[1])
-	if err != nil {
+	subject, ok := RefusedPublishSubject(violation)
+	if !ok {
 		return false
 	}
 	at := time.Now()
@@ -141,38 +155,45 @@ func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
 }
 
 // deniedPublishOf is the server's refusal of the caller's own publish to the first of subjects that
-// has one recorded at or after sentAt (deniedPublish), and nil when none has. A subject that ends
-// in ".>" stands for every subject under it (subjectMatches), for a send whose subject names a
-// part nats.go picks as it sends, such as the name of a watch's consumer.
+// has one recorded at or after sentAt (deniedPublish), and nil when none has. Each subject is
+// matched as the request sends it, a full wildcard at its end included: the create of a consumer
+// filtered on `notifications.github.>` goes to a subject ending in `.>`, and only that subject's
+// refusal answers it, not the refusal of a narrower create of the same consumer. A send whose
+// subject holds a part nats.go picks as it sends reads deniedPublishMatching instead.
 func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, pattern := range subjects {
-		if !strings.HasSuffix(pattern, ".>") {
-			if denial := c.deniedPublishLocked(pattern, sentAt); denial != nil {
-				return denial
-			}
-			continue
-		}
-		for subject := range c.deniedPublishes {
-			if !subjectMatches(pattern, subject) {
-				continue
-			}
-			if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
-				return denial
-			}
+	for _, subject := range subjects {
+		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
+			return denial
 		}
 	}
 	return nil
 }
 
-// subjectMatches reports whether subject is pattern, or lies under it when pattern ends in ".>"
-// (as NATS reads a trailing full wildcard).
-func subjectMatches(pattern, subject string) bool {
-	if prefix, ok := strings.CutSuffix(pattern, ">"); ok && strings.HasSuffix(prefix, ".") {
-		return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
+// deniedPublishMatching is the server's refusal of the caller's own publish to a subject matches
+// accepts, recorded at or after sentAt (deniedPublish), and nil when none is: the read of a send
+// whose subject holds a part nats.go picks as it sends, which the caller cannot name and so
+// describes, such as the name of a watch's consumer (watchCreate.matches). matches should accept
+// only a subject whose refusal the caller's own publish would meet too, since the refusal this
+// takes is then gone from the record of the send that earned it. watchCreate.matches has one
+// exception: a grant that refuses one consumer by name refuses only that consumer's create, so its
+// refusal can answer a watch of the same shape whose own create the grant allows, and takes the
+// refusal from the send that earned it. That needs a named consumer on a bucket's KV_ stream, and
+// this module creates none: every named consumer it creates is on Stream (the listener's durable,
+// the session consumers, Dispatch's delivery and job durables), whose creates no watch matches.
+func (c *Client) deniedPublishMatching(matches func(subject string) bool, sentAt time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for subject := range c.deniedPublishes {
+		if !matches(subject) {
+			continue
+		}
+		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
+			return denial
+		}
 	}
-	return pattern == subject
+	return nil
 }
 
 // refusalSignal is a channel that is closed when the next refusal of a publish on c's connection is
@@ -181,10 +202,11 @@ func subjectMatches(pattern, subject string) bool {
 // window.request), so a refusal answers the send the moment nats.go hands the server's report
 // over, where a send that read the record only once its own wait ran out spent that whole wait on
 // a request the server had refused at once. The signal says only that some refusal arrived: the
-// woken send takes the signal again, then reads the record (deniedPublishOf), and goes on waiting
-// when the refusal was another send's; a refusal recorded between the two is in the record it
-// reads, since the record is written before the signal is replaced. Taking the signal is one
-// atomic load and allocates nothing, so a send the server answers pays nothing for it.
+// woken send takes the signal again, then reads the record (deniedPublishOf,
+// deniedPublishMatching), and goes on waiting when the refusal was another send's; a refusal
+// recorded between the two is in the record it reads, since the record is written before the
+// signal is replaced. Taking the signal is one atomic load and allocates nothing, so a send the
+// server answers pays nothing for it.
 func (c *Client) refusalSignal() <-chan struct{} {
 	for {
 		if signal := c.refusal.Load(); signal != nil {
@@ -231,16 +253,24 @@ func deniedPublishError(subject string, violation error) error {
 // and its create inside itself, so that call has no publish of its own to take an error off and
 // nothing but the connection to name the client by. clientOwning is the read.
 //
-// It holds the clients rather than mapping each connection to its client, so that it is keyed on
-// the Conn a client holds now: a client replaces its connection, in the constructor's install and
-// again for each one ensureConnWithContext dials after a close, and a map written at every such
-// event would both need writing there and hold connections nobody uses until the next one. A
-// client's Conn is read under that client's own lock instead (Connection), so a lookup sees the
-// connection a client had or the one it has and never a half-installed one.
+// It holds the clients, not their connections. A client replaces its connection, in the
+// constructor's install and again for each one ensureConnWithContext dials after a close, and each
+// client keeps its own copy of the connection it holds (Client.severable, which Sever reads too),
+// written in the same step as Conn, under the client's own lock. The lookup reads those copies, so
+// nothing else needs writing at a replacement: the registry changes only when a client is built,
+// closed or drained.
 //
-// Nothing takes liveClientsMu while holding a client's own lock, which is what lets clientOwning
-// read Connection under it: registerClient runs in install once c.mu is released, and
-// forgetClient in Close and Drain outside their own hold of it.
+// The lookup reads the copy rather than Conn, so it sees the connection a client had or the one it
+// has, never a half-installed one, and takes no client's lock (c.mu). A client can hold that lock
+// while it waits for nats.go's connection lock: Close closes Conn under it, and the reconnect
+// callback (onReconnect) reads the connection's reconnect count under it. A lookup that read Conn
+// under the client's lock (Connection) would wait there for nats.go while it holds liveClientsMu,
+// and every other lookup, of any connection, would wait behind it, the first window pin of each new
+// connection among them (lifeOf looks its clock up, clockOwning).
+//
+// Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go
+// while holding liveClientsMu: registerClient runs in install once c.mu is released, forgetClient
+// in Close and Drain outside their own hold of it, and clientOwning reads only the copies under it.
 var (
 	liveClientsMu sync.Mutex
 	liveClients   = map[*Client]struct{}{}
@@ -264,7 +294,11 @@ func forgetClient(c *Client) {
 
 // clientOwning is the live client whose connection is conn, and nil when no client owns it: a
 // connection a caller opened for itself, which every testnats.Connect in a test is, finds none
-// and reads no record.
+// and reads no record. It reads each live client's copy of its connection (Client.severable),
+// which the client writes in the same step as Conn, so the connection a client dialled in place of
+// a closed one is found with nothing else written; a client whose copy is nil owns no connection.
+// It takes no client's lock, so a client that holds its lock while it waits for nats.go's
+// connection lock delays no lookup.
 func clientOwning(conn *nats.Conn) *Client {
 	if conn == nil {
 		return nil
@@ -272,11 +306,25 @@ func clientOwning(conn *nats.Conn) *Client {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	for client := range liveClients {
-		if client.Connection() == conn {
+		if owned := client.severable.Load(); owned != nil && owned.conn == conn {
 			return client
 		}
 	}
 	return nil
+}
+
+// loggerOwning is the logger of the client that owns conn (WithLogger), and followsDefault, which
+// writes where slog.Default() points at each line, when no client owns it: where a function given
+// a connection and no client, such as EnsureKeyValue, writes its lines.
+func loggerOwning(conn *nats.Conn) *slog.Logger {
+	return clientOwning(conn).log()
+}
+
+// clockOwning is the clock of the client that owns conn (WithClock), and clock.Real when no client
+// owns it: what a function given a connection and no client, such as EnsureKeyValue, or a
+// connection's life check (lifeOf), arms that client's timers on.
+func clockOwning(conn *nats.Conn) clock.Clock {
+	return clientOwning(conn).ownClock()
 }
 
 // refusedBy is send's answer, or the server's refusal of one of subjects, the subjects send
@@ -291,18 +339,23 @@ func clientOwning(conn *nats.Conn) *Client {
 // A request the connection's grant does not cover is refused however often it is sent, so naming
 // the refusal is also what keeps it from being sent again: sentAgain stops at the first answer
 // that is not unanswered, so a step wrapped in this makes one send and ends with an error naming
-// the subject the server refused. subjects are listed in the order a send publishes them, so the
-// refusal a step ends on is the one of the request it stopped at.
+// the subject the server refused. send is one request, and subjects are the subjects that request
+// can be sent to, each matched as it is sent (deniedPublishOf). A call that makes several requests
+// one after another is made one request at a time, each under its own subject (refusalReads's
+// AddConsumer, createBucketStream): listed for the whole call, a later request's subject would
+// take another send's refusal of it while the call still waits on an earlier one, and take it out
+// of the record that send reads.
 //
 // send runs on a goroutine of its own, so a refusal can answer before it returns; that goroutine
-// ends at send's own wait, and its answer is then dropped, as Bounded drops one. That costs a
-// goroutine, a channel and the closure, under a microsecond, which is why it serves the requests
-// of a start, a watch's create and the other requests made once in a while (readsRefusals, the
-// KeyValue handle's Status, watches and stream reads); the reads and writes of a key made on every
-// request the bus serves take refusedAfter, which costs nothing when the server answers. The
-// signal is taken and the time read before send, because deniedPublish takes only a violation
-// recorded at or after the moment the caller's own message went out and send's message goes out
-// after this.
+// ends at send's own wait, and its answer is then dropped, as Bounded drops one, since what
+// these sends answer holds nothing (refusedByRecord releases an answer that does). That costs a
+// goroutine, a channel and two closures, under a microsecond, which is why it serves the requests
+// of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
+// Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
+// and writes of a key made on every request the bus serves take refusedAfter, which costs nothing
+// when the server answers. The signal is taken and the time read before send, because
+// deniedPublish takes only a violation recorded at or after the moment the caller's own message
+// went out and send's message goes out after this.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
 // KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
@@ -313,6 +366,16 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	if owner == nil {
 		return send()
 	}
+	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil)
+}
+
+// refusedByRecord is refusedBy for a send whose refusal denied reads out of owner's record, given
+// the moment the send began, where refusedBy reads the refusal of the subjects it is given: a
+// watch's create, whose subject holds a name nats.go picks as it sends (watchRefused). release,
+// when it is not nil, takes the answer of a send a refusal answered first, once that send returns
+// it without an error: an answer that holds something, such as a watcher, is let go there rather
+// than dropped with nobody holding it. owner is not nil.
+func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T)) (T, error) {
 	signal := owner.refusalSignal()
 	sentAt := time.Now()
 	type answer struct {
@@ -330,14 +393,21 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 			if unanswered(got.err) {
 				// The refusal can be recorded after the send's wait ran out, nats.go handing the
 				// server's report over on another goroutine, so the record is read once more.
-				if denial := owner.deniedPublishOf(subjects, sentAt); denial != nil {
+				if denial := denied(sentAt); denial != nil {
 					return got.value, denial
 				}
 			}
 			return got.value, got.err
 		case <-signal:
 			signal = owner.refusalSignal()
-			if denial := owner.deniedPublishOf(subjects, sentAt); denial != nil {
+			if denial := denied(sentAt); denial != nil {
+				if release != nil {
+					go func() {
+						if got := <-answered; got.err == nil {
+							release(got.value)
+						}
+					}()
+				}
 				var none T
 				return none, denial
 			}

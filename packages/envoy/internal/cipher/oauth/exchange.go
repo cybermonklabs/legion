@@ -2,26 +2,31 @@ package oauth
 
 import (
 	"context"
-	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/compose"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // tokenTypeAccessToken is RFC 8693's own name for an access token: the only kind this provider's
@@ -32,9 +37,10 @@ const tokenTypeAccessToken = oauthwire.SubjectTokenTypeAccessToken
 
 // The form parameter of an exchange request the broker reads itself; the library reads the rest
 // (RFC 8693 Section 2.1). The session name a caller asks to write under is oauthwire.FormSession,
-// whether the trade wants a launcher credential is oauthwire.FormLauncherCredential, and the
-// projects the token names are oauthwire.FormProjects, the broker's own three parameters, which
-// the clients that send them read from that same declaration.
+// whether the trade wants a launcher credential is oauthwire.FormLauncherCredential, the
+// projects the token names are oauthwire.FormProjects, and the cut a narrowed token reads at is
+// oauthwire.FormAsOf, the broker's own four parameters, which the clients that send them read
+// from that same declaration.
 const (
 	// FormSubjectTokenType is the request's subject_token_type, which says which kind of
 	// identity the caller is presenting and so which decision the exchange makes.
@@ -49,10 +55,12 @@ const (
 	ClaimSession = "session"
 	// ClaimPerson is the person the session acts for.
 	ClaimPerson = "person"
-	// ClaimService is the service a token that names no person is, a machine's fleet or the
-	// service a read entry names, and is empty for every token that names one. It is written
-	// always, for the reason ClaimProjectScope is: a reader of the row never has to take an
-	// absent service as either "no service" or "a claim this build of the broker did not write".
+	// ClaimService is the service a token that names no person is, a machine's fleet, the service
+	// a read entry names, the account of an account entry naming no person, or a job entry's
+	// listed identity (exchange.Claims.Service), and is empty for every token that names one. It
+	// is written always, for the reason ClaimProjectScope is: a reader of the row never has to
+	// take an absent service as either "no service" or "a claim this build of the broker did not
+	// write".
 	ClaimService = "service"
 	// ClaimMachine is the machine a person signed in on acted through: the Google account the
 	// trade's actor token named (exchange.Claims.Actor). It is set only beside ClaimPerson, and
@@ -62,19 +70,52 @@ const (
 	// the name an introspection can answer and a reader can act on.
 	ClaimMachine = "machine"
 	// ClaimProjectScope is what ClaimProjects means, one of oauthwire.ProjectScopeNamed,
-	// oauthwire.ProjectScopePerson or oauthwire.ProjectScopeNone, the last for a read entry's
-	// token alone, which is granted oauthwire.ScopeRead beside it (writeProjectScope). It is
-	// written always, so a reader never has to take an absent list as "every project", "no
-	// project at all" or a claim nobody decided.
+	// oauthwire.ProjectScopePerson, oauthwire.ProjectScopeNone, oauthwire.ProjectScopeResults or
+	// oauthwire.ProjectScopePublic: none for a read entry's token, which is granted
+	// oauthwire.ScopeRead beside it; results for a result entry's token alone, which is granted
+	// oauthwire.ScopeResults beside it; or for a trade that asked for oauthwire.ScopeRead the
+	// narrowed word of named, person or none (oauthwire.ProjectScopeReadNamed,
+	// oauthwire.ProjectScopeReadPerson, oauthwire.ProjectScopeReadNone), whose projects mean what
+	// its base word's do (writeProjectScope); and public for a job entry's alone. A job's token is
+	// named or public as its entry's list is, and asks Dispatch nothing (projectAccess), because
+	// the operator's entry chose its list and it names no person whose sight of a project there
+	// is to check; no trade narrows it. It is written always, so a reader never has to take an
+	// absent list as "every project", "no project at all" or a claim nobody decided.
 	ClaimProjectScope = "project_scope"
 	// ClaimProjects is the token's list of projects in its stored spelling: the keys separated by
 	// one space (oauthwire.JoinProjects), and the empty string for none, which is all a token of
-	// the none scope ever carries. It is written always, for the reason ClaimProjectScope is. It
-	// is a string and not a list because the session's extra claims are stored as JSON and read
-	// back as map[string]any, so a []string written here would come back as []any and read as no
-	// projects at all; one grammar serves the form parameter, this claim and
+	// the none scope ever carries. A job's token carries its entry's whole list, whatever the trade
+	// named, with no question to Dispatch, since the operator's entry chose it: one project under
+	// the named scope, and the private projects under the public scope, beside which it reaches
+	// every public project, which no list names. It is written always, for the reason
+	// ClaimProjectScope is. It is a string and not a list because the session's extra claims are
+	// stored as JSON and read back as map[string]any, so a []string written here would come back as
+	// []any and read as no projects at all; one grammar serves the form parameter, this claim and
 	// AGENT_SECRETS_PROJECTS. An introspection answers it as a list.
 	ClaimProjects = "projects"
+	// ClaimAccountIssuer and ClaimAccountSubject are the Google account the credential behind a
+	// token naming a person records, written onto the token's own session when it is minted and
+	// read nowhere else (Provider.Introspect): for a person's sign-in on a machine, the `iss` (as
+	// oidc.CanonicalIssuer spells it) and `sub` of the person token that made the trade
+	// (personSignIn); for a token exchanged from a machine login's own, the account that approved
+	// that login (launcher_credentials' approver columns, read once in the exchange's transaction,
+	// approverAccount). Both are absent for a token recording none: one naming no person, one of a
+	// login no person's account approved, and one minted before the broker recorded them on the
+	// token, which an introspection answers as recording no account and never reads a row for.
+	ClaimAccountIssuer  = "account_issuer"
+	ClaimAccountSubject = "account_subject"
+	// ClaimCredentialCreatedAt is when the credential behind a token naming a person was made, as
+	// Unix seconds from the broker database's own clock: the person's sign-in on a machine
+	// (person_signins.created_at, personSignIn) or the machine login a token was exchanged from
+	// (launcher_credentials.created_at, approverAccount), not the token's own iat, which every
+	// refresh renews. It is written onto the token's own session when it is minted, read nowhere
+	// else (Provider.Introspect), and absent for a token naming no person and for one minted
+	// before the broker recorded it. A resource server holds a token recording no account to it.
+	ClaimCredentialCreatedAt = "credential_created_at"
+	// ClaimAsOf is a narrowed token's cut, the past time it reads at (oauthwire.FormAsOf), in UTC
+	// to the microsecond (cutLayout). It is absent from every token whose trade named no cut, and
+	// only a trade that asks for oauthwire.ScopeRead may name one (readCut).
+	ClaimAsOf = "as_of"
 )
 
 // subjectTokenAlgorithms are the signature algorithms a JWT subject token may be signed with: the
@@ -89,105 +130,57 @@ var subjectTokenAlgorithms = []jose.SignatureAlgorithm{
 	jose.EdDSA,
 }
 
-// The lifetime tolerance each JWT subject token type allows, which the library applies to both
-// ends: a token whose iat is older than the window, and one whose exp is further ahead than it,
-// are refused.
+// exchangeReadLimit and exchangeReadReserve bound each wait of a token exchange on Dispatch or on
+// an issuer before its transaction: the approver's member kind (approverKind), the projects check
+// (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each wait ends
+// exchangeReadLimit after it starts, or exchangeReadReserve before the token route's bound
+// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext). A read of
+// Dispatch cut short is one Dispatch did not answer, decided by the answer the broker kept, and a
+// key-set read cut short is answered from the cached set, as each is during an outage; either way
+// the request goes on with time left.
+//
+// The waits run in turn, with the hold gate's ask between them (heldRefusal), which ends at the
+// gate's own 3 seconds or half a second before the route's bound. A trade waits on the key set or
+// on the approver's member kind, never both: a machine login's token is the broker's own, with no
+// key set to read. The key set's wait ends by 3 seconds, and the hold's ask after it by 6. The
+// approver's read ends by 3 seconds, and the hold's ask after it answers at once, since the
+// person's one call to Dispatch has then run longer than projectaccess's failureTTL. The projects
+// check then ends by 6 seconds, the route's 8 less the reserve, so every wait has ended by 6
+// seconds, whichever ran. exchangeReadLimit is the hold gate's own bound on one ask of Dispatch;
+// exchangeReadReserve is what the steps after the waits have: the read of a kept member kind
+// (projectaccess's keptReadTimeout, 1 second), the hold's kept row, the holder proof's replay
+// check (holderKey) and the transaction.
 const (
-	// kubernetesTolerance admits a projected service-account token's whole life. Kubernetes
-	// bounds one at 24 hours, so a shorter window would refuse a freshly minted token outright
-	// for expiring too far in the future. It is also what a pod-session registration is kept for
-	// past its last write (oauthstore.PodSessionRetention), since a registration must outlive
-	// every token the pod it was written for can still present.
-	kubernetesTolerance = 24 * time.Hour
-	// githubTolerance admits a workflow run's token, which lives minutes, while bounding how
-	// stale an iat the exchange accepts.
-	githubTolerance = time.Hour
-	// googleTolerance admits a machine's Google identity token, which Google mints for an hour
-	// and which its metadata server hands out again until it is nearly spent, so the window has
-	// to cover a whole lifetime as the GitHub one does rather than a fresh token alone.
-	googleTolerance = time.Hour
+	exchangeReadLimit   = 3 * time.Second
+	exchangeReadReserve = 2 * time.Second
 )
-
-// KeySource answers the public key a token's header names, which is what the library's
-// jwt.Keyfunc has to return: *oidc.Keys is one, reading the issuer's published set.
-type KeySource interface {
-	// Key is the public key a token naming kid and signed with alg is checked against.
-	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
-}
-
-// IssuerConfig is one issuer whose tokens the exchange accepts as a subject token: a Kubernetes
-// cluster, or GitHub. Every field is required of a configured issuer and the zero value is an
-// issuer the broker was not told about, whose token type is then not registered at all — so a
-// caller presenting it is refused by the library before any handler of the broker's runs.
-type IssuerConfig struct {
-	// Issuer is the `iss` the subject token must carry, which the library compares exactly.
-	Issuer string
-	// Audience is what the subject token's `aud` must carry. The library checks a subject
-	// token's issuer and its expiry and never its audience, so the exchange checks this itself:
-	// a token minted for another service is not spendable here.
-	Audience string
-	// Keys is the issuer's published signing keys, which the token's `kid` and `alg` are
-	// resolved against.
-	Keys KeySource
-}
-
-// configured reports whether the broker was told about this issuer at all.
-func (c IssuerConfig) configured() bool {
-	return c.Issuer != "" || c.Audience != "" || c.Keys != nil
-}
-
-// validate refuses an issuer that is named but not complete: half a configuration would register
-// a token type whose tokens could not be checked, which is worse than not accepting that kind of
-// caller at all. where names the issuer in the refusal.
-func (c IssuerConfig) validate(where string) error {
-	if !c.configured() {
-		return nil
-	}
-	if c.Issuer == "" || c.Audience == "" || c.Keys == nil {
-		return fmt.Errorf("oauth: the %s subject token issuer is configured in part (issuer %q, audience %q, keys %t); it needs all three or none", where, c.Issuer, c.Audience, c.Keys != nil)
-	}
-	return nil
-}
 
 // ExchangeConfig is what the RFC 8693 token exchange decides and verifies with. None of it is the
 // provider's to decide: the broker's wiring reads it from the deployment's configuration and
 // hands it over whole.
 type ExchangeConfig struct {
-	// Policy is the listed identities and what each may write. A nil Policy is a deployment
-	// that has listed none, which New reads as the empty set: the exchange is composed whether
-	// or not any identity or issuer is, because the token-exchange grant is the exchange
-	// client's only grant and a caller it refuses must be refused by name.
-	Policy *exchange.Set
-	// Kubernetes is the cluster issuer a pod's projected service-account token comes from.
-	Kubernetes IssuerConfig
-	// GitHub is the issuer a continuous-integration workflow run's token comes from.
-	GitHub IssuerConfig
-	// Google is the issuer a machine's identity token comes from, Google's own in a deployment
-	// and a stand-in for it on a dev stack.
-	Google IssuerConfig
+	// Registry is the broker's identity providers (internal/cipher/identity/boot): the token
+	// types each adds to the exchange, configured or not, the decision each makes for its own
+	// subject tokens, and the listed identities of all of them. A nil Registry is a deployment
+	// that has listed none and trusts no issuer, which New reads as the empty registry: the
+	// exchange is composed whether or not any identity or issuer is, because the token-exchange
+	// grant is the exchange client's only grant and a caller it refuses must be refused by name.
+	Registry *identity.Registry
 	// MachineCredentials creates or re-uses the launcher credential a machine holds, in the
 	// transaction the exchange carries (oauthstore.TxFrom), and answers its id. Every secrets
 	// route is an enrollment's, and an enrollment is made under a launcher credential and a
 	// proof signed by its key, so without this a machine holding a Dispatch access token could
-	// still read no secret. It is required of a broker that accepts a Google subject token and
-	// unused by one that does not; enroll.Service.IssueTokenLoginTx is what the broker's wiring
-	// hands over.
+	// still read no secret. It is required of a broker that registers a configured token type
+	// minting a launcher credential and unused by one that does not;
+	// enroll.Service.IssueTokenLoginTx is what the broker's wiring hands over.
 	MachineCredentials MachineCredentials
-	// PersonAudience is what a person's own Google identity token's `aud` must carry
-	// (BROKER_SIGNIN_DEVICE_AUDIENCE): the device-flow client `agent-secrets login` runs
-	// Google's device grant as. It is an audience of its own beside Google.Audience, which is a
-	// machine's, so neither token is spendable where the other is: a machine's identity token
-	// cannot be presented as the person it acts for, and a person's sign-in token cannot be
-	// presented as a machine. Empty is a broker that accepts no person's sign-in at all, whose
-	// person subject token type and machine actor token type are then not registered, so a
-	// caller presenting either is refused by the library before any handler of the broker's
-	// runs. Its issuer and keys are Google's own, since both tokens come from the one issuer.
-	PersonAudience string
 	// PersonSignIns records the sign-in of the person a trade names on the box key its DPoP
-	// proof presented, in the transaction the exchange carries, and refuses with ErrSignInRevoked
-	// a trade whose key that person has revoked. It is what makes a revoked sign-in stop working
-	// at the broker rather than at the person's own machine, and it is required of a broker that
-	// accepts a person's Google identity token and unused by one that does not.
+	// proof presented, as the account the person's token names, in the transaction the exchange
+	// carries, and refuses with ErrSignInRevoked a trade whose key that person has revoked and
+	// with ErrSignInSubjectReplaced one whose account no longer holds the person's address. It is
+	// what makes a revoked sign-in stop working at the broker rather than at the person's own
+	// machine, and it is required of a broker that registers a configured sign-in token type and
+	// unused by one that does not.
 	PersonSignIns PersonSignIns
 	// Projects asks Dispatch whether a project is private, whether a person may see it, and what
 	// kind of member a person is (BROKER_PROJECT_ACCESS_URL). The exchange asks it before it opens
@@ -198,27 +191,23 @@ type ExchangeConfig struct {
 	// trade that names one, since nothing could say the person may see it; an entry's token it
 	// mints as before, the operator's own setting having chosen its project.
 	Projects projectaccess.Access
+	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
+	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
+	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
+	Hold *hold.Gate
 }
 
-// validate refuses a configuration the exchange could not serve.
+// validate refuses a configuration the exchange could not serve: a configured type that mints a
+// launcher credential with no MachineCredentials to mint it, and a configured sign-in type with no
+// PersonSignIns to record the sign-in.
 func (c ExchangeConfig) validate() error {
-	if err := c.Kubernetes.validate("Kubernetes"); err != nil {
-		return err
-	}
-	if err := c.GitHub.validate("GitHub"); err != nil {
-		return err
-	}
-	if err := c.Google.validate("Google"); err != nil {
-		return err
-	}
-	if c.Google.configured() && c.MachineCredentials == nil {
-		return errors.New("oauth: a broker that accepts a machine's Google identity token needs MachineCredentials: the exchange mints the machine's launcher credential, and without it no machine it answers could enroll or read a secret")
-	}
-	if c.PersonAudience != "" && !c.Google.configured() {
-		return errors.New("oauth: a broker that accepts a person's Google identity token needs the Google issuer too: the machine the person signs in on presents its own identity token as the actor, and the entries that list that machine are the Google ones")
-	}
-	if c.PersonAudience != "" && c.PersonSignIns == nil {
-		return errors.New("oauth: a broker that accepts a person's Google identity token needs PersonSignIns: the first trade records the sign-in the box key belongs to, and every later one is held to it")
+	for _, tt := range c.Registry.TokenTypes() {
+		if tt.Launcher != identity.LauncherNone && c.MachineCredentials == nil {
+			return errors.New("oauth: a broker that accepts a machine's Google identity token needs MachineCredentials: the exchange mints the machine's launcher credential, and without it no machine it answers could enroll or read a secret")
+		}
+		if tt.Launcher == identity.LauncherSignIn && c.PersonSignIns == nil {
+			return errors.New("oauth: a broker that accepts a person's Google identity token needs PersonSignIns: the first trade records the sign-in the box key belongs to, and every later one is held to it")
+		}
 	}
 	return nil
 }
@@ -227,7 +216,7 @@ func (c ExchangeConfig) validate() error {
 // wiring turns it into a row; nothing here is the provider's to decide.
 type MachineCredential struct {
 	// Subject keys the credential, so a machine's next exchange moves the one credential it
-	// already holds rather than adding another (exchange.MachineSubject).
+	// already holds rather than adding another (the identity provider's LauncherSubject).
 	Subject string
 	// Service is the fleet the machine's account is listed for (exchange.Claims.Fleet). A
 	// credential keyed by a subject carries one, which is what says the login is a service's
@@ -268,21 +257,60 @@ type PersonSignIn struct {
 	// Machine is the Google account of the machine the person signed in on, as the actor token
 	// named it and BROKER_VM_SERVICES lists it.
 	Machine string
+	// Issuer and Subject are the account the person's own Google identity token was minted for:
+	// its `iss`, as oidc.CanonicalIssuer spells it, and its `sub`. An address is held by one
+	// account at a time, and Dispatch names the account an address no longer belongs to by
+	// these two, which is what the broker ends that account's sign-ins by.
+	Issuer  string
+	Subject string
+	// AskApprove asks to open an approve request if this trade creates the sign-in.
+	AskApprove bool
+	// CredentialSubject is the subject the launcher credential this sign-in holds is keyed by, as
+	// the identity provider of the trade's subject token spells it (Provider.LauncherSubject). The
+	// wiring ends that credential by it where a trade ends a sign-in that recorded no account, so
+	// the broker's own store spells no provider's subject itself.
+	CredentialSubject string
 }
 
 // PersonSignIns records the sign-in in, in the transaction ctx carries, and answers
-// ErrSignInRevoked when that person has revoked that box key.
-type PersonSignIns func(ctx context.Context, in PersonSignIn) error
+// ErrSignInRevoked when that person has revoked that box key, ErrSignInMachineChanged and
+// ErrSignInSubjectChanged when the sign-in that key belongs to was made on another machine or by
+// another account, and ErrSignInSubjectReplaced when the account no longer holds the person's
+// address.
+// It returns the sign-in's approve state, or ErrApproveNeedsNewSignIn if the trade asks for
+// approve on a sign-in that never opened a request.
+type PersonSignIns func(ctx context.Context, in PersonSignIn) (SignInState, error)
+
+// SignInState is what the exchange reads from the sign-in it traded.
+type SignInState struct {
+	Approve bool
+	Request *ApproveRequest
+}
+
+// ApproveRequest carries the state of a sign-in's request. Only the opening trade receives the
+// code and expiry.
+type ApproveRequest struct {
+	State     string
+	Code      string
+	ExpiresAt time.Time
+}
 
 // subjectTokenTypes is every type in types a caller may present as a subject token, sorted: all
-// of them but the machine's actor token type, which the exchange registers beside the person's
-// own so that a person's trade can carry it, and which is no subject of its own. It is read off
-// the registered types rather than built from the configuration a second time, so what the
-// metadata document names is exactly what the library will accept.
-func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType) []string {
+// of them but the actor-only types, which the exchange registers beside a type whose trade
+// carries one, and which are no subject of their own, and the proxy placeholder, which a result
+// entry's run and an approve trade are answered and nobody presents. It is read off the
+// registered types rather than built from the configuration a second time, so what the metadata
+// document names is exactly what the library will accept.
+func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType, registry *identity.Registry) []string {
 	names := make([]string, 0, len(types))
 	for name := range types {
-		if name != oauthwire.ActorTokenTypeMachine {
+		// The proxy placeholder is no subject token of its own, whatever the registry holds: it is
+		// the type a release hands the airlock, and it is registered by this provider, not by an
+		// identity provider.
+		if name == oauthwire.TokenTypeProxyPlaceholder {
+			continue
+		}
+		if tt, _, ok := registry.TokenType(name); !ok || !tt.ActorOnly {
 			names = append(names, name)
 		}
 	}
@@ -293,102 +321,40 @@ func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType) []string {
 // tokenTypes are the token types the library registers for the exchange, keyed by the exact
 // string a request names them with.
 //
-// The access token is always registered: it is the only kind this provider issues, so it is both
-// the default requested type and the type a dev box session presents its machine access token
-// under. Each JWT type is registered only where its issuer is configured, so a caller presenting
-// an issuer the broker was never told about is refused by the library rather than by a half-built
-// handler.
-func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
+// The access token is always registered: it is the kind this provider issues every caller but a
+// result entry's run, so it is both the default requested type and the type a dev box session
+// presents its machine access token under. So is the proxy placeholder, the type a result
+// entry's run must ask for and an approve trade asks for too (decide): the library's own
+// NewAccessRequest validates such a request, spending the run token's jti, and exchangeGrant
+// answers it with the grant it writes instead of any token the library would mint. Each identity
+// provider's type is registered only where its issuer is configured
+// (identity.TokenType.Configured), so a caller presenting an issuer the broker was never told
+// about is refused by the library rather than by a half-built handler. Each is held to its
+// provider's issuer, its lifetime tolerance, and single use where its tokens are minted per
+// request; its key is resolved against its issuer's published keys on ctx (keyFunc): an
+// exchange's own, for the types the handler that checks a JWT reads (exchangeTypes), and
+// context.Background for the ones New registers, which every other handler reads for a type's
+// name and kind alone.
+func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken: &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
+		// The proxy placeholder, the one other type a caller may ask for: a result entry's run
+		// (grantResult) and a person's sign-in traded for the approve capability (grantApprove)
+		// ask for it, and exchangeGrant answers it. It is no subject type.
+		oauthwire.TokenTypeProxyPlaceholder: &rfc8693.DefaultTokenType{Name: oauthwire.TokenTypeProxyPlaceholder},
 	}
-	if c.Kubernetes.configured() {
-		types[oauthwire.SubjectTokenTypeKubernetes] = &rfc8693.JWTType{
-			Name:   oauthwire.SubjectTokenTypeKubernetes,
-			Issuer: c.Kubernetes.Issuer,
+	for _, tt := range c.Registry.TokenTypes() {
+		types[tt.Name] = &rfc8693.JWTType{
+			Name:   tt.Name,
+			Issuer: tt.Issuer,
 			JWTValidationConfig: rfc8693.JWTValidationConfig{
-				// A pod's projected token is a standing credential its kubelet refreshes, and a
-				// long-running role exchanges many times with the one it holds, so single use
-				// would refuse every renewal. What keeps a token from being spendable outside a
-				// pod is the pod binding the decision requires.
-				ValidateJTI:                false,
-				JWTLifetimeToleranceWindow: kubernetesTolerance,
-				ValidateFunc:               keyFunc(c.Kubernetes.Keys),
+				ValidateJTI:                tt.SingleUse,
+				JWTLifetimeToleranceWindow: tt.Tolerance,
+				ValidateFunc:               keyFunc(ctx, tt.Keys),
 			},
-		}
-	}
-	if c.GitHub.configured() {
-		types[oauthwire.SubjectTokenTypeGitHub] = &rfc8693.JWTType{
-			Name:   oauthwire.SubjectTokenTypeGitHub,
-			Issuer: c.GitHub.Issuer,
-			JWTValidationConfig: rfc8693.JWTValidationConfig{
-				// A workflow run mints a fresh token per request, so one presentation is all a
-				// token needs and a leaked one cannot be replayed.
-				ValidateJTI:                true,
-				JWTLifetimeToleranceWindow: githubTolerance,
-				ValidateFunc:               keyFunc(c.GitHub.Keys),
-			},
-		}
-	}
-	if c.Google.configured() {
-		types[oauthwire.SubjectTokenTypeGoogle] = &rfc8693.JWTType{
-			Name:   oauthwire.SubjectTokenTypeGoogle,
-			Issuer: c.Google.Issuer,
-			JWTValidationConfig: rfc8693.JWTValidationConfig{
-				// A machine reads one identity token from its metadata server and is handed the
-				// same token until it is nearly spent, so a machine renewing its access token
-				// presents the one it holds again and single use would refuse every renewal, as
-				// it would a pod's. What keeps such a token from being spendable by anyone who
-				// copied it is the DPoP key the minted token is bound to.
-				ValidateJTI:                false,
-				JWTLifetimeToleranceWindow: googleTolerance,
-				ValidateFunc:               keyFunc(c.Google.Keys),
-			},
-		}
-	}
-	if c.PersonAudience != "" {
-		// A person's own token and the machine's actor token come from the one issuer and are
-		// checked against the one key set; what tells them apart is the audience each must
-		// carry, which the broker checks itself (audience). Both are registered together: a
-		// person's trade carries both, and neither is presentable alone — the person type as a
-		// subject with no actor is refused by the decision, and the machine type is an actor
-		// type the exchange client may present and no subject type at all.
-		for _, name := range []string{oauthwire.SubjectTokenTypePerson, oauthwire.ActorTokenTypeMachine} {
-			types[name] = &rfc8693.JWTType{
-				Name:   name,
-				Issuer: c.Google.Issuer,
-				JWTValidationConfig: rfc8693.JWTValidationConfig{
-					// A person's sign-in holds Google's refresh token and mints an identity
-					// token from it whenever one is wanted, and the machine presents the same
-					// metadata token its own trades do, so neither is single use, for the
-					// reason a machine's subject token is not. What keeps a copied pair from
-					// being spendable is the box key the sign-in is recorded against.
-					ValidateJTI:                false,
-					JWTLifetimeToleranceWindow: googleTolerance,
-					ValidateFunc:               keyFunc(c.Google.Keys),
-				},
-			}
 		}
 	}
 	return types
-}
-
-// issuerOf is the configured issuer a token type's tokens come from, and false for a type that
-// is not one of the JWT kinds. The machine's actor token is Google's own, the same token its
-// subject type names; a person's carries the device-flow client's audience over Google's issuer
-// and keys, so it is answered as an issuer of its own.
-func (c ExchangeConfig) issuerOf(subjectTokenType string) (IssuerConfig, bool) {
-	switch subjectTokenType {
-	case oauthwire.SubjectTokenTypeKubernetes:
-		return c.Kubernetes, true
-	case oauthwire.SubjectTokenTypeGitHub:
-		return c.GitHub, true
-	case oauthwire.SubjectTokenTypeGoogle, oauthwire.ActorTokenTypeMachine:
-		return c.Google, true
-	case oauthwire.SubjectTokenTypePerson:
-		return IssuerConfig{Issuer: c.Google.Issuer, Audience: c.PersonAudience, Keys: c.Google.Keys}, true
-	}
-	return IssuerConfig{}, false
 }
 
 // keyFunc is a JWT subject token type's ValidateFunc: the library hands it the parsed but
@@ -399,29 +365,81 @@ func (c ExchangeConfig) issuerOf(subjectTokenType string) (IssuerConfig, bool) {
 // publishes public keys, so a token signed with a shared secret or not signed at all is not one
 // of its tokens whatever key id it names.
 //
-// The read runs on its own context rather than the request's, because the library's signature
-// gives it none; the key source bounds its own fetch, and a set already cached costs no read.
-func keyFunc(keys KeySource) jwt.Keyfunc {
+// The read runs on ctx, which the library's signature cannot hand it, so it is bound here: an
+// exchange's own context with its keys deadline (exchangeKeysContext), through the types that
+// handler builds for that exchange (exchangeTypes). A set already cached, fresh or stale by less
+// than the key source's MinRefresh, costs no read and answers at once; an older one is read
+// again, and while the issuer does not answer by the keys deadline it answers the key it holds,
+// so the wait ends inside the token route's bound rather than at the key source's own fetch
+// timeout.
+func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	return func(token *jwt.Token) (any, error) {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
-		return keys.Key(context.Background(), token.KeyID, string(token.SignatureAlgorithm))
+		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
 	}
 }
 
+// exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
+// JWT types waits by (oidc.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
+// exchangeReadReserve before ctx's own deadline, whichever comes first, as a read of Dispatch's
+// does (projectaccess.ReadContext). The library reads the token types in its request step and
+// again in its response step, so it runs twice per exchange; the actor and subject tokens' key
+// lookups both run in the request step, so they share one keys deadline, and the second read makes
+// no lookup. A wait it ends leaves ctx itself live, so the key source answers from its cached set
+// where that set holds the key, however stale. The token types live as long as the exchange, with
+// no step after their last lookup to release the deadline's timer, so ctx's end releases it, if
+// the deadline has not.
+func exchangeKeysContext(ctx context.Context) context.Context {
+	deadline, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	context.AfterFunc(ctx, cancel)
+	return oidc.WithKeysDeadline(ctx, deadline)
+}
+
+// exchangeTypes is the RFC 8693 configuration the library's handler that checks a JWT subject or
+// actor token reads (rfc8693.CustomJWTTypeHandler, which customJWTTypeFactory composes): the
+// provider's own, but for its token types, which it builds for each exchange (tokenTypes) on that
+// exchange's context, the one the handler reads them with, so their key lookups wait on the
+// request's keys deadline (exchangeKeysContext). The library's jwt.Keyfunc takes no context, and
+// this is where one exchange's context reaches it.
+type exchangeTypes struct {
+	oauth2.RFC8693ConfigProvider
+	exchange ExchangeConfig
+}
+
+// GetRFC8693TokenTypes is the exchange's token types, each JWT type's key lookup waiting on ctx.
+func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx))
+}
+
+// customJWTTypeFactory is compose.RFC8693CustomJWTTypeFactory reading its token types through
+// exchangeTypes. That handler is the only one that calls a type's ValidateFunc; every other
+// handler reads the types New registers, for a type's name and kind alone.
+func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage, strategy any) any {
+	handler := compose.RFC8693CustomJWTTypeFactory(config, storage, strategy).(*rfc8693.CustomJWTTypeHandler)
+	handler.Config = exchangeTypes{RFC8693ConfigProvider: handler.Config, exchange: c}
+	return handler
+}
+
 // exchangeGrant is the token endpoint's RFC 8693 branch: a caller's platform identity for a
-// Dispatch access token, bound to the key its DPoP proof names.
+// Dispatch access token, bound to the key its DPoP proof names, or, for a read trade that sends a
+// holder proof, to the key that proof names (holderKey); or, for a result entry's run and a
+// person's approve trade, for a proxy placeholder and a grant (grantResult, grantApprove) in place
+// of any token.
 //
 // It runs in two halves. The first reads the request outside any transaction: the library
 // validates it, which writes nothing the token depends on — the DPoP proof's and a GitHub token's
 // single-use markers, each one statement that commits on its own, so a refused trade has spent
 // its proof and its run token as every client expects, since each mints both afresh — and the
 // decision is made (decide: the three JWT types through Store.ExchangeSubject while the library
-// validates, the machine access-token type once it has). Then the claims decided are held to what
-// Dispatch says (projectAccess). That question is an HTTP call, and it is asked here, before the
-// transaction begins, so a Dispatch that is slow to answer holds no row lock and no pooled
-// connection of the broker's: the rule internal/cipher/projectaccess states for every caller.
+// validates, the machine access-token type once it has). A read trade's holder proof is read and
+// spent then too, its single-use marker committing on its own as the DPoP proof's does. Then the
+// claims decided are held to what Dispatch says (projectAccess). That question is an HTTP call,
+// and it is asked here, before the transaction begins, so a Dispatch that is slow to answer holds
+// no row lock and no pooled connection of the broker's: the rule internal/cipher/projectaccess
+// states for every caller.
+// An invalid approve flag is refused before the library validates and spends the proofs.
 //
 // The second half runs in one transaction (oauthstore.TxFrom carries it), because the broker's
 // own step writes: the session name it claims and the token it is claimed for must land together
@@ -437,12 +455,54 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // nothing else leaves no launcher login behind for an operator to read through. A person's
 // trade may not decline at all (personDeclinesNothing): a sign-in holds its credential. Beside
 // those, and for every type, the registration a pod's session name needs is read before the
-// library builds anything
-// (registeredPodSession). The claim on the session name is made
-// for every type once the library has built the answer, because that is when the issued token's
-// expiry is set, and the claim must not end before the token it is made for.
-func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request) {
+// library builds anything (registeredPodSession). The claim on the session name is made for every
+// type once the library has built the answer, because that is when the issued token's expiry is
+// set, and the claim must not end before the token it is made for.
+// A person's ordinary trade opens an approve request if asked on a new sign-in. Once approved,
+// the sign-in's ordinary trades grant person and approve. A read trade grants no approve.
+//
+// A read trade, one that asks for oauthwire.ScopeRead, makes, moves and extends no launcher
+// credential: it asks for none (launcherCredentialAsked), and a person's read trade proves its
+// sign-in as any trade does and then names the credential the sign-in already holds
+// (signInCredential) rather than taking one (personCredential), so the sign-in's revoke ends the
+// token. Its token is bound to the holder's key, set on the session once the sign-in, its
+// credential and the pod's registration have been read with the DPoP proof's key and before the
+// library stores the token, so the stored row, the introspection's jkt and the answer's token type
+// all follow the holder's key. Its expiry is bounded by its subject's (subjectBound), and its
+// answer names no credential.
+//
+// The hold of the token's person (heldRefusal) is asked in the first half, before projectAccess,
+// so the gate rather than projectAccess's member kind normally fetches Dispatch's answer for the
+// person and keeps it, and before the transaction, so a slow Dispatch holds no row lock. Its
+// answer is applied in the second half, once the credential's own checks have passed
+// (liveCredential, personSignIn): a revoked or ended credential gets its own refusal first, and a
+// held person's trade then rolls back, minting nothing.
+//
+// A trade that asks for the proxy placeholder (placeholderTrade) is answered no token: a result
+// entry's run, which decide holds to it (placeholderDecision), gets a result grant (grantResult),
+// and every other such trade is the approve capability's (grantApprove), which only a person's
+// sign-in is granted. It may not ask for oauthwire.ScopeRead, and one that does is refused before
+// the transaction, since a trade narrowed to reading writes nothing. The library builds nothing
+// for it once NewAccessRequest has spent its subject token's single-use marker: the grant is
+// written in the transaction instead, and sets the expiry the session name is claimed until.
+// Both answers end the same way, with the claim, the commit and the warning for a name the claim
+// took (logSessionTaken), and then the answer is written.
+//
+// trade is TokenHooks.Trade: on the trade of one of the broker's own access tokens it runs once
+// the library has validated the request, before the exchange decides anything, and a *Refusal it
+// answers is written as that refusal. Nil runs nothing.
+//
+// The trade of a Dispatch sign-in's access token (one naming oauthwire.ExtraDispatchScopes,
+// SessionDispatchScopes) on a provider that serves no Dispatch sign-in is refused
+// DispatchSignInOff right after trade, before the exchange decides anything: turning
+// BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
+func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
+	approve, err := p.approveFlag(r.PostForm)
+	if err != nil {
+		p.writeError(ctx, w, nil, err)
+		return
+	}
 	if err := p.reserveSessions(ctx); err != nil {
 		p.writeError(ctx, w, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
@@ -459,16 +519,62 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subjectTokenType := request.GetRequestForm().Get(FormSubjectTokenType)
+	if subjectTokenType == tokenTypeAccessToken && trade != nil {
+		if err := trade(ctx, session.GetSubjectToken()); err != nil {
+			var refused *Refusal
+			if errors.As(err, &refused) {
+				WriteRefusal(w, refused)
+				return
+			}
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+	}
+	if subjectTokenType == tokenTypeAccessToken && !p.dispatchSignIn {
+		switch consented, err := SessionDispatchScopes(session.GetSubjectToken()); {
+		case err != nil:
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		case consented != nil:
+			WriteRefusal(w, DispatchSignInOff())
+			return
+		}
+	}
+	read := oauthstore.NarrowedRequest(request)
+	placeholderTrade := request.GetRequestForm().Get(formRequestedTokenType) == oauthwire.TokenTypeProxyPlaceholder
+	if read && placeholderTrade {
+		// A trade narrowed to reading approves nothing, and the approve grant holds the scope
+		// approve alone, so a placeholder trade that asks for read - with a cut or a holder proof,
+		// which only such a trade may carry - is refused before its holder proof is read, before
+		// its claims are held to Dispatch and before the transaction: nothing of a grant or a token
+		// is written.
+		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf(placeholderReadRefused, oauthwire.ScopeRead))
+		return
+	}
+	if read {
+		// Before anything below can move the session's access-token expiry, which for a machine
+		// login's token as the subject is that token's own, read back from its row.
+		p.subjectBound(ctx, request, session, subjectTokenType)
+	}
 	if subjectTokenType == tokenTypeAccessToken {
 		if _, err := p.decide(ctx, request, session.GetSubjectToken()); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
 	}
+	held := p.heldRefusal(ctx, personOf(session))
+	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if err := p.projectAccess(ctx, subjectTokenType, session); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
+	// admitted it, and not from the mint, which waits on the transaction below.
+	session.StartAccessLifetime(time.Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -485,46 +591,84 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request) {
 			p.writeError(ctx, w, request, err)
 			return
 		}
+		if err := p.approverAccount(txCtx, session); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
 	}
-	asked, err := launcherCredentialAsked(request.GetRequestForm())
+	asked, err := launcherCredentialAsked(request.GetRequestForm(), read)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
 	var credential MachineCredential
 	var credentialID string
-	if asked && subjectTokenType == oauthwire.SubjectTokenTypeGoogle {
-		credentialID, credential, err = p.machineCredential(txCtx, r, session)
+	var signIn SignInState
+	launcher := p.launcher(subjectTokenType)
+	if asked && launcher == identity.LauncherMachine {
+		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session)
 		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
 	}
-	if subjectTokenType == oauthwire.SubjectTokenTypePerson {
+	if launcher == identity.LauncherSignIn {
 		// A sign-in holds its credential: the person's trade is the one trade that may not
 		// decline (personDeclinesNothing), so every token it mints names the credential its
-		// revoke ends.
-		if !asked {
+		// revoke ends. A read trade asks for none and names the one the sign-in holds.
+		if !asked && !read {
 			p.writeError(ctx, w, request, personDeclinesNothing())
 			return
 		}
 		// The sign-in first, so a box key the person has revoked is refused before anything is
 		// minted for it, and then the credential that sign-in holds, in this same transaction.
-		if err := p.personSignIn(txCtx, session); err != nil {
+		signIn, err = p.personSignIn(txCtx, subjectTokenType, session, approve)
+		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
-		credentialID, credential, err = p.personCredential(txCtx, r, session)
+		if read {
+			err = p.signInCredential(txCtx, subjectTokenType, session)
+		} else {
+			credentialID, credential, err = p.personCredential(txCtx, r, subjectTokenType, session)
+			if signIn.Approve && !placeholderTrade {
+				request.GrantScope(oauthwire.ScopePerson)
+				request.GrantScope(oauthwire.ScopeApprove)
+			}
+		}
 		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
 	}
+	if held != nil {
+		p.writeError(ctx, w, request, held)
+		return
+	}
 	if err := p.registeredPodSession(txCtx, session); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	resp, err := p.oauth.NewAccessResponse(txCtx, request)
+	var placeholderAnswer map[string]any
+	var resp oauth2.AccessResponder
+	switch {
+	case placeholderTrade && resultTrade(session):
+		// A result entry's run, the one decision decide holds to the placeholder:
+		// NewAccessRequest has spent its run token's jti, and the library mints nothing for it.
+		// The result grant is written in this transaction.
+		placeholderAnswer, err = p.grantResult(txCtx, request, session)
+	case placeholderTrade:
+		// A person's sign-in alone, on a broker that serves the capability: the grant is written
+		// in this transaction, and the library mints nothing.
+		placeholderAnswer, err = p.grantApprove(txCtx, session, subjectTokenType, credentialID)
+	default:
+		if holder != "" {
+			// The token is the holder's: the library stores the session as it stands, answers its
+			// token type from this binding, and an introspection answers it as the token's jkt.
+			session.SetDPoPJWKThumbprint(holder)
+		}
+		resp, err = p.oauth.NewAccessResponse(txCtx, request)
+	}
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -539,26 +683,189 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
+	logSessionTaken(session, taken, fixed)
+	if placeholderTrade {
+		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
+		return
+	}
 	if credentialID != "" {
 		// Named in the answer as the device login's own token answer names it, so one client
 		// reads a credential the same way whichever grant gave it one.
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
 	}
+	if pending := signIn.Request; pending != nil {
+		answer := map[string]any{"state": pending.State}
+		if pending.Code != "" {
+			answer["code"] = pending.Code
+			answer["expires_at"] = pending.ExpiresAt.UTC().Format(time.RFC3339)
+			answer["verification_uri"] = p.VerificationURL()
+			// The library writes an empty scope even when it grants none. The opening
+			// answer omits the member: it has a request, not an OAuth scope.
+			delete(resp.ToMap(), "scope")
+		}
+		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+	}
+	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// approveFlag checks the form before the library spends any proofs. Token parses it before
+// calling exchangeGrant.
+func (p *Provider) approveFlag(form url.Values) (bool, error) {
+	values, present := form[oauthwire.FormApprove]
+	if !present {
+		return false, nil
+	}
+	switch {
+	case len(values) != 1 || values[0] != "true":
+		return false, oauth2.ErrInvalidRequest.WithHint("Send approve=true exactly once to ask for approve.")
+	case form.Get(FormSubjectTokenType) != oauthwire.SubjectTokenTypePerson:
+		return false, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in trade may ask for approve.")
+	case asksForPlaceholder(form):
+		return false, oauth2.ErrInvalidRequest.WithHint("A placeholder trade cannot ask for approve.")
+	}
+	// The library splits requested scopes on spaces.
+	for scope := range strings.SplitSeq(form.Get("scope"), " ") {
+		if scope == oauthwire.ScopeRead {
+			return false, oauth2.ErrInvalidRequest.WithHint("A read trade cannot ask for approve.")
+		}
+	}
+	if p.VerificationURL() == "" {
+		return false, oauth2.ErrInvalidRequest.WithHint("This broker serves no device grant page where a person can decide the approve request.")
+	}
+	return true, nil
+}
+
+// SessionDispatchScopes reads the Dispatch scopes a device login's session extra, or a token's
+// claims read back from it, names under oauthwire.ExtraDispatchScopes: nil for a session that
+// names none, which is a machine login's, and for a Dispatch sign-in the scopes its person
+// approved, non-nil and empty for one approved with none. machine.Service.decideDevice writes it
+// once, at the approval, and every token of the login carries it. A value of any other shape than
+// a list of strings is the broker's own failure, an error.
+func SessionDispatchScopes(extra map[string]any) (*[]string, error) {
+	value, named := extra[oauthwire.ExtraDispatchScopes]
+	if !named || value == nil {
+		return nil, nil
+	}
+	var scopes []string
+	switch words := value.(type) {
+	case []string:
+		scopes = slices.Clone(words)
+	case []any:
+		scopes = make([]string, 0, len(words))
+		for _, word := range words {
+			text, ok := word.(string)
+			if !ok {
+				return nil, fmt.Errorf("oauth: the session's %s holds a %T, not a scope", oauthwire.ExtraDispatchScopes, word)
+			}
+			scopes = append(scopes, text)
+		}
+	default:
+		return nil, fmt.Errorf("oauth: the session's %s is a %T, not a list of scopes", oauthwire.ExtraDispatchScopes, value)
+	}
+	if scopes == nil {
+		scopes = []string{}
+	}
+	return &scopes, nil
+}
+
+// logSessionTaken writes the warning for a session name claimSession took from another principal
+// (taken, "" for none), once the claim has committed: the two ways a principal loses a name it used
+// within the retention. exchangeGrant writes it for each of its answers, the access token and
+// the proxy placeholder of a result grant or of the approve capability, since each claims the
+// name the same way.
+func logSessionTaken(session *oauthstore.ExchangeSession, taken string, fixed bool) {
 	switch {
 	case taken != "" && fixed:
-		// Logged once the claim has committed, because it is one of the two ways a principal
-		// loses a name it used within the retention: the configuration now fixes it for an entry.
+		// The configuration now fixes the name for an entry.
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
 			"session", session.Extra[ClaimSession], "from", taken, "to", session.Principal)
 	case taken != "":
-		// The other way: a claim the configuration does not fix takes a live name only from an
-		// account paired with its own (oauthstore.Store.SetSessionPairs), as an operator moving a
-		// deployment's pods to another account does. Logged once it has committed, as the other.
+		// A claim the configuration does not fix takes a live name only from an account paired
+		// with its own (oauthstore.Store.SetSessionPairs), as an operator moving a deployment's
+		// pods to another account does.
 		slog.Warn("broker: the token exchange took a session name from the account paired with its own",
 			"session", session.Extra[ClaimSession], "from", taken, "to", session.Principal)
 	}
-	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// subjectBound writes onto a read trade's session what CreateAccessTokenSession bounds the
+// narrowed token by, so it never outlives the token it was traded from: the subject's expiry, and
+// for a machine login's access token as the subject, that token's signature, which the narrowed
+// row names so the token ends when that row is revoked, retired or expired.
+//
+// A JWT subject's expiry is its `exp` claim (expiryOf). A machine login's is the expiry stored
+// with its row, which the library read into this session when it validated the subject
+// (rfc8693.AccessTokenTypeHandler reads the subject token's row into the request's own session)
+// and which the library replaces with the new token's when it issues it, so it is read here,
+// before anything is issued.
+func (p *Provider) subjectBound(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, subjectTokenType string) {
+	if subjectTokenType == tokenTypeAccessToken {
+		session.SubjectExpiresAt = session.GetExpiresAt(oauth2.AccessToken)
+		session.SubjectSignature = p.strategy.AccessTokenSignature(ctx, request.GetRequestForm().Get("subject_token"))
+		return
+	}
+	if expires, ok := expiryOf(session.GetSubjectToken()); ok {
+		session.SubjectExpiresAt = expires
+	}
+}
+
+// holderProofRefused is the refusal of a DPoP-Holder header that holds more than one proof, or a
+// proof that does not verify.
+const holderProofRefused = "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before."
+
+// placeholderReadRefused is the refusal of a trade that asks for the approve capability's proxy
+// placeholder and for the scope read (its verb is the scope): such a trade is narrowed to reading,
+// and a session narrowed to reading approves nothing.
+const placeholderReadRefused = "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof."
+
+// signIn is whether a trade of this subject token type mints a person's sign-in credential, which
+// the registry's provider of that type declares (identity.LauncherSignIn). The DPoP-Holder rule
+// below follows from it rather than from one provider's type name, so a second sign-in provider
+// is held to the same rule the day it is registered.
+func (p *Provider) signIn(subjectTokenType string) bool {
+	tt, _, known := p.exchange.Registry.TokenType(subjectTokenType)
+	return known && tt.Launcher == identity.LauncherSignIn
+}
+
+// holderKey reads a trade's holder proof (oauthwire.HeaderDPoPHolder) and answers the thumbprint
+// of the key it proves, or "" for a trade that sends none. The proof is verified with the
+// library's own DPoP strategy (Provider.holderProofs) against the request's own method and URL,
+// which the broker's route has already set to api.Deps.PublicURL and the path, as the DPoP proof's
+// check reads them, with the same skew and replay table, so a holder proof is spent once.
+// api.Deps.PublicURL is BROKER_PUBLIC_URL, or BROKER_EDGE_URL at the edge (api.RegisterEdge).
+//
+// Each refusal is invalid_request naming the header: a holder proof on a trade that does not ask
+// for oauthwire.ScopeRead; a holder proof that does not verify; a holder key that is the DPoP
+// proof's own key; and a sign-in's read trade that sends no holder proof at all. Which types are
+// sign-ins is the registry's answer, not a kind's name: a trade whose type mints a person's sign-in
+// credential (identity.LauncherSignIn) proves that sign-in with the box key, which signs no read
+// token, so the token must be bound to a key of its own whatever the box key's state. Every other
+// read trade may send a holder proof, and one whose proof key holds a launcher credential is
+// refused without one when the token is stored (oauthstore.Store.CreateAccessTokenSession).
+func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
+	proofs := r.Header.Values(oauthwire.HeaderDPoPHolder)
+	switch {
+	case len(proofs) == 0 && read && p.signIn(subjectTokenType):
+		return "", oauth2.ErrInvalidRequest.WithHint("A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.")
+	case len(proofs) == 0:
+		return "", nil
+	case !read:
+		return "", oauth2.ErrInvalidRequest.WithHint("The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.")
+	case len(proofs) > 1:
+		return "", oauth2.ErrInvalidRequest.WithHint(holderProofRefused)
+	}
+	proof, err := p.holderProofs.ValidateDPoPProof(ctx, r.Method, oauth2.RequestURL(r), proofs[0], p.holderNonce)
+	if errors.Is(err, oauth2.ErrServerError) {
+		return "", err
+	}
+	if err != nil {
+		return "", oauth2.ErrInvalidRequest.WithHint(holderProofRefused).WithWrap(err).WithDebugError(err)
+	}
+	if proof.Thumbprint == session.GetDPoPJWKThumbprint() {
+		return "", oauth2.ErrInvalidRequest.WithHint("The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own.")
+	}
+	return proof.Thumbprint, nil
 }
 
 // reserveSessions holds every session name an entry fixes for that entry's principal
@@ -596,16 +903,32 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 // the session name it says it is writing under belongs to. Both paths into the exchange reach it
 // — the four JWT subject types through Store.ExchangeSubject while the library validates the
 // request, the machine access-token type from exchangeGrant once it has — so one function decides
-// for all five. It asks nothing of anything outside the request: what Dispatch says about the
-// projects it decided is projectAccess's question, asked after it.
+// for all five. The one thing it asks outside the request is the machine access-token type's:
+// what kind of member Dispatch calls the login's approver (approverKind), which decides that
+// token's scope, and which it asks before any transaction opens, as exchangeGrant calls it for
+// that type alone. What Dispatch says about the projects it decided is projectAccess's question,
+// asked after it.
 //
 // In order: the projects the request names, which must be a list (oauthwire.ParseProjects) before
-// anything else is read; the subject token's audience, which the library never checks and which a
-// token minted for another service would fail; the policy's decision, which names the session,
-// the person or the service, the project scope, the projects and the principal; and then the
-// claims themselves, onto the session, where the row the token is stored in carries them and an
-// introspection answers from them, with the principal beside them for claimSession, and the one
-// OAuth scope a decision may carry granted on the request (writeProjectScope).
+// anything else is read, and the cut, which only a trade asking for oauthwire.ScopeRead may name
+// (readCut); the subject token's audience, which the library never checks and which a token
+// minted for another service would fail; the policy's decision, which names the session, the
+// person or the service, the project scope, the projects and the principal; the refusal of a job
+// entry's trade that asks for read (exchange.Claims.Job); and then the claims themselves, onto
+// the session, where the row the token is stored in carries them and an introspection answers
+// from them, with the principal beside them for claimSession, the lifetime the token is held to
+// (oauthstore.ExchangeSession.AccessLifetime), and the OAuth scopes the decision carries granted
+// on the request (writeProjectScope); and last, what the request asks for held to the decision
+// (placeholderDecision): a result entry's run asks for the proxy placeholder and nothing else,
+// and a placeholder trade of any other decision is the approve capability's.
+//
+// A trade that asks for read is narrowed on the identity its subject would have had, whatever its
+// kind but a job entry's, which is refused invalid_request since a job's token is minted whole,
+// with no OAuth scope, and a result entry's run, which no trade narrows and whose trade that asks
+// for read is refused (writeProjectScope): the same decision, the same session, person, service,
+// machine and projects, under the narrowed word of its project scope, holding read and, for a
+// token that acts for its person, person beside it. A trade that asks for no scope gets the token
+// it always got.
 //
 // The subject the library asks for is the principal, which every decision names: a token that
 // names a service and no person has no person to be the subject of, and a subject that is
@@ -614,7 +937,7 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 //
 // Every refusal is an OAuth error the caller can act on and none repeats the subject token:
 // RFC 8693 Section 2.2.2 makes a subject token that is unacceptable on policy invalid_request.
-func (p *Provider) decide(_ context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
+func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok {
 		return "", oauth2.ErrServerError.WithDebugf("the exchange ran on a %T session", request.GetSession())
@@ -624,53 +947,75 @@ func (p *Provider) decide(_ context.Context, request oauth2.Requester, subjectTo
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
+	read := oauthstore.NarrowedRequest(request)
+	cut, err := readCut(form, read, request.GetRequestedAt())
+	if err != nil {
+		return "", err
+	}
 	subjectTokenType := form.Get(FormSubjectTokenType)
 	name := form.Get(oauthwire.FormSession)
 	var claims exchange.Claims
-	switch subjectTokenType {
-	case oauthwire.SubjectTokenTypeKubernetes:
-		if err = p.audience(subjectTokenType, subjectToken); err == nil {
-			claims, err = p.exchange.Policy.Pod(subjectToken, name, projects)
-		}
-	case oauthwire.SubjectTokenTypeGitHub:
-		if err = p.audience(subjectTokenType, subjectToken); err == nil {
-			claims, err = p.exchange.Policy.Workflow(subjectToken, name, projects)
-		}
-	case oauthwire.SubjectTokenTypeGoogle:
-		if err = p.audience(subjectTokenType, subjectToken); err == nil {
-			claims, err = p.exchange.Policy.Google(subjectToken, name, projects)
-		}
-	case oauthwire.SubjectTokenTypePerson:
-		// Two tokens, each held to the audience its own type is configured with: the person's
-		// to the device-flow client's, the machine's to the one a machine trades for itself
-		// with, so neither is spendable in the other's place. The actor token's claims are on
-		// the session because the library validated it before it asked for the subject
-		// (rfc8693.CustomJWTTypeHandler), and a request that carried none leaves it nil, which
-		// the policy refuses by name.
-		actor := session.GetActorToken()
-		if err = p.audience(subjectTokenType, subjectToken); err == nil && actor != nil {
-			err = p.audience(oauthwire.ActorTokenTypeMachine, actor)
-		}
-		if err == nil {
-			claims, err = p.exchange.Policy.Person(subjectToken, actor, name, projects)
-		}
-	case tokenTypeAccessToken:
+	if subjectTokenType == tokenTypeAccessToken {
 		// A machine access token is the broker's own, so there is no issuer to check it against:
 		// the login that was issued it recorded the approver it acts for and the launcher
-		// credential it holds, and those are the identity.
+		// credential it holds, and those are the identity. What Dispatch calls that approver
+		// decides the token's scope, so it is asked first, and a refusal to answer is the trade's.
 		credential, _ := subjectToken[oauthwire.ExtraCredentialID].(string)
 		approver, _ := subjectToken["sub"].(string)
-		claims, err = p.exchange.Policy.Machine(credential, approver, name, projects)
-	default:
-		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' token type is not one this broker exchanges.", subjectTokenType)
+		// A Dispatch sign-in's token names the scopes its person approved beside the credential,
+		// as every token of the login does (SessionDispatchScopes), so the trade reads them where
+		// it reads the credential, and one that names none is a machine login's.
+		consented, scopesErr := SessionDispatchScopes(subjectToken)
+		if scopesErr != nil {
+			return "", oauth2.ErrServerError.WithWrap(scopesErr).WithDebugError(scopesErr)
+		}
+		kind, refused := p.approverKind(ctx, approver)
+		if refused != nil {
+			return "", refused
+		}
+		claims, err = p.exchange.Registry.Policy().Machine(credential, approver, name, projects, kind, consented)
+	} else {
+		tt, provider, ok := p.exchange.Registry.TokenType(subjectTokenType)
+		if !ok || tt.ActorOnly || !tt.Configured() {
+			return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' token type is not one this broker exchanges.", subjectTokenType)
+		}
+		err = p.audience(tt, subjectToken)
+		// A type whose trade carries an actor holds both tokens, each to the audience its own
+		// type is configured with, so neither is spendable in the other's place: a person's to
+		// the device-flow client's, the machine's to the one a machine trades for itself with.
+		// The actor token's claims are on the session because the library validated it before it
+		// asked for the subject (rfc8693.CustomJWTTypeHandler), and a request that carried none
+		// leaves it nil, which the provider refuses by name. A type that names no actor never
+		// reads one, whatever the request carried.
+		var actor map[string]any
+		if tt.Actor != "" {
+			actor = session.GetActorToken()
+			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
+				err = p.audience(actorType, actor)
+			}
+		}
+		if err == nil {
+			claims, err = provider.Decide(identity.Trade{TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects})
+		}
 	}
 	if err != nil {
 		// The refusal's own text is the hint: every sentence the exchange policy refuses with
 		// names what to fix, and repeats nothing of the token but the public identity it claimed.
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
+	if read && claims.Job {
+		// A job's token holds no OAuth scope and the broker has no narrowed word for it, so a
+		// trade that asks for read would mint a token no verifier takes.
+		return "", oauth2.ErrInvalidRequest.WithHintf("The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", oauthwire.ScopeRead)
+	}
+	if read && claims.Consented != nil {
+		// A read narrowing would change a consented token into read-person, which Dispatch gives
+		// the person scope instead of the scope set its person approved.
+		return "", oauth2.ErrInvalidRequest.WithHintf("A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", oauthwire.ScopeRead)
+	}
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
+	session.AccessLifetime = claims.Lifetime
 	if session.Extra == nil {
 		// A session read back out of a row that carried no extra claims has none to write on.
 		session.Extra = map[string]any{}
@@ -686,54 +1031,198 @@ func (p *Provider) decide(_ context.Context, request oauth2.Requester, subjectTo
 	} else {
 		session.Extra[ClaimMachine] = claims.Actor
 	}
-	if err := writeProjectScope(request, session, claims); err != nil {
+	// No account carries over from a session read back out of a subject token's row: a token
+	// records the account its own trade names (personSignIn, approverAccount), or none, and the
+	// creation time of its own credential.
+	delete(session.Extra, ClaimAccountIssuer)
+	delete(session.Extra, ClaimAccountSubject)
+	delete(session.Extra, ClaimCredentialCreatedAt)
+	if err := writeProjectScope(request, session, claims, read); err != nil {
+		return "", err
+	}
+	if cut.IsZero() {
+		delete(session.Extra, ClaimAsOf)
+	} else {
+		session.Extra[ClaimAsOf] = cut.UTC().Format(cutLayout)
+	}
+	if err := placeholderDecision(request.GetRequestForm(), claims); err != nil {
 		return "", err
 	}
 	return claims.Principal, nil
 }
 
+// cutLayout is how a cut is stored and answered: in UTC, to the microsecond, every digit written
+// (oauthwire.Introspection.AsOf).
+const cutLayout = "2006-01-02T15:04:05.000000Z"
+
+// cutForm is the one form a cut takes on the wire: an RFC 3339 time, a T between its date and its
+// time, at most six fractional digits, and Z or a numeric offset. time.Parse takes more than
+// this, nine fractional digits among it, and a cut the broker could not store whole is refused
+// rather than cut short.
+var cutForm = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+
+// cutFormRefused is the refusal of a cut in any form but cutForm, or one naming no real time; its
+// verb is the parameter's name.
+const cutFormRefused = "The '%s' parameter is not an RFC 3339 time with at most six fractional digits."
+
+// readCut reads the trade's cut (oauthwire.FormAsOf): the zero time when the form names none.
+// Each refusal is invalid_request naming the parameter: a cut on a trade that does not ask for
+// oauthwire.ScopeRead, a cut in any form but cutForm or naming no real time, the zero time, which
+// decide and every reader of the claim take for no cut (ciphertoken's cutOf refuses it too), and
+// a cut later than the trade's own time, now (the library's time for the request, or the clock's
+// when it set none). A narrowed token reads as of a time that has passed.
+func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
+	raw, named := form[oauthwire.FormAsOf]
+	if !named {
+		return time.Time{}, nil
+	}
+	if !read {
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter names a cut, and only a trade that asks for the scope %s may name one.", oauthwire.FormAsOf, oauthwire.ScopeRead)
+	}
+	if len(raw) != 1 || !cutForm.MatchString(raw[0]) {
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf(cutFormRefused, oauthwire.FormAsOf)
+	}
+	cut, err := time.Parse(time.RFC3339Nano, raw[0])
+	if err != nil {
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf(cutFormRefused, oauthwire.FormAsOf).WithWrap(err).WithDebugError(err)
+	}
+	if cut.IsZero() {
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter names the zero time, which is no cut: a trade that reads the present names no cut.", oauthwire.FormAsOf)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if cut.After(now) {
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", oauthwire.FormAsOf)
+	}
+	return cut, nil
+}
+
 // writeProjectScope writes what claims.Scope decides onto the session the token is stored with,
-// and grants the OAuth scope that decision carries: the project scope's wire word under
-// ClaimProjectScope; the list of projects under ClaimProjects, which is empty for every token of
-// the none scope; a named token's one project under claimLegacyProject too, and none for any
-// other; and oauthwire.ScopeRead for exchange.ProjectScopeNone, the read entry's decision, and
-// no scope for any other.
+// and grants the OAuth scopes that decision carries: the project scope's wire word under
+// ClaimProjectScope, its narrowed word for a trade that asked for oauthwire.ScopeRead (read);
+// the list of projects under ClaimProjects, which is empty for every token of the none scope and
+// the one project whose results a results token writes; a named token's one project under
+// claimLegacyProject too, unless it is narrowed, and none for any other; the run under
+// oauthwire.ClaimCI for a results token, and no run for any other; oauthwire.ScopeRead for a
+// narrowed trade and for exchange.ProjectScopeNone, the read entry's decision;
+// oauthwire.ScopePerson beside read for a narrowed person-scoped token that names its person, the
+// one kind of token that acts for that person; oauthwire.ScopeResults for
+// exchange.ProjectScopeResults, the result entry's decision; and oauthwire.ScopeLegionStatus for a
+// named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
+// daemon's own entry (kubernetes's isLegionDaemon). A Dispatch sign-in's token is granted the
+// scopes its person approved (below), and every other token no scope.
+// exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
+// with the entry's whole list, no legacy claim, which holds a named token's one project alone,
+// and no scope, since oauthwire.ScopeRead is a read entry's and a narrowed trade's, and a job's
+// token writes. It has no narrowed word, so a narrowed trade for it is the broker's own failure
+// here: decide refuses that trade before it comes this far.
 //
-// The entry decides the scope, and the request's own scope parameter never does. The exchange
-// client is registered for oauthwire.Scope alone (oauthstore.exchangeClient), so the library
-// refuses a request that names oauthwire.ScopeRead invalid_scope before decide runs, under every
-// entry; and it validates a requested scope without granting it, so a request under a read entry
-// that names oauthwire.Scope is granted oauthwire.ScopeRead here and nothing else, and the same
-// request under any other entry is granted nothing.
+// A Dispatch sign-in's claims (claims.Consented not nil, exchange.Set.Machine) are written apart
+// from the switch below: oauthwire.ProjectScopeConsented under ClaimProjectScope, the projects
+// under ClaimProjects, no legacy claim, and exactly the scopes in claims.Consented granted, none
+// for a sign-in its person approved with none. Such claims beside any scope but
+// exchange.ProjectScopePerson, or naming no person, are a server error, and nothing is written
+// or granted. decide refuses a read trade of such a token before it comes this far.
+//
+// The request's own scope parameter decides only whether the trade is narrowed: the exchange client
+// is registered for oauthwire.Scope and oauthwire.ScopeRead (oauthstore.Store.exchangeClient), the
+// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults and
+// oauthwire.ScopeLegionStatus among them, and it validates a requested scope without granting it.
+// So a request naming oauthwire.Scope is granted nothing for it: under a read entry it is granted
+// read and nothing else, under a result entry results and nothing else, under a Legion daemon's own
+// entry legion-status and nothing else, and under any other entry nothing at all. The result entry
+// decides its scope, and no results token is narrowed, so a trade under a result entry that asks
+// for read is refused invalid_scope. A Legion daemon's trade that asks for read is narrowed and is
+// granted no legion-status: a token narrowed to reading writes nothing, and a verifier takes a
+// narrowed token that holds any word beside read and person for no session's (ciphertoken's
+// shapeOf).
+//
+// claims.LegionStatus beside any project scope but exchange.ProjectScopeNamed is a server error
+// that names it, and nothing is written or granted. The kubernetes provider sets it for a Legion
+// daemon's own account entry, which names a project (kubernetes's isLegionDaemon), whose decision
+// is always named, so it beside another scope is a
+// decision this broker never makes, and the refusal keeps such a Claims from minting a token that
+// holds the scope.
 //
 // Any other value, exchange.ProjectScopeUnset included, is a server error that names it, and
 // nothing is written or granted: every exchange constructor sets the scope, so an unset one is a
 // decision nobody made and the broker's own failure rather than a token whose empty list reads as
 // any scope. Read as the person scope, as a build before exchange.ProjectScopeNone read every
 // value that was not named, a Claims nobody filled in would mint a token that acts as its person.
-// No path through decide hands it one today, since ExchangeConfig.Policy is a concrete
-// *exchange.Set and each of its decisions sets one of the three values below, so the refusal is
-// what keeps a value that package adds later from being minted as one of them before this switch
-// learns its word.
-func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSession, claims exchange.Claims) error {
+// So is a run beside any scope but results, and a results decision with no run, either of which
+// would mint a token whose run says something other than its scope. No path through decide hands
+// it one today, since every identity provider's decision and the set's own
+// (exchange.Set.Machine) set a known scope and a run exactly beside results, so the refusal is
+// what keeps a value the exchange package adds later from being minted as one of them before
+// this switch learns its word.
+func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSession, claims exchange.Claims, read bool) error {
+	if (claims.CI != nil) != (claims.Scope == exchange.ProjectScopeResults) {
+		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) with a run (%t), and a run goes beside the results scope alone", int(claims.Scope), claims.Scope, claims.CI != nil)
+	}
+	delete(session.Extra, oauthwire.ClaimCI)
+	if claims.Consented != nil {
+		if claims.Scope != exchange.ProjectScopePerson || claims.Person == "" {
+			return oauth2.ErrServerError.WithDebugf("a Dispatch sign-in claim is not person scoped for %s", claims.Principal)
+		}
+		session.Extra[ClaimProjectScope] = oauthwire.ProjectScopeConsented
+		session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
+		delete(session.Extra, claimLegacyProject)
+		for _, scope := range claims.Consented {
+			request.GrantScope(scope)
+		}
+		return nil
+	}
+	if claims.LegionStatus && claims.Scope != exchange.ProjectScopeNamed {
+		return oauth2.ErrServerError.WithDebugf("the exchange decided %s beside project scope %d (%s) for %s, and this broker grants %s to a named token alone",
+			oauthwire.ScopeLegionStatus, int(claims.Scope), claims.Scope, claims.Principal, oauthwire.ScopeLegionStatus)
+	}
+	var word, narrowed string
 	switch claims.Scope {
 	case exchange.ProjectScopeNamed:
-		session.Extra[ClaimProjectScope] = oauthwire.ProjectScopeNamed
+		word, narrowed = oauthwire.ProjectScopeNamed, oauthwire.ProjectScopeReadNamed
 	case exchange.ProjectScopePerson:
-		session.Extra[ClaimProjectScope] = oauthwire.ProjectScopePerson
+		word, narrowed = oauthwire.ProjectScopePerson, oauthwire.ProjectScopeReadPerson
 	case exchange.ProjectScopeNone:
-		session.Extra[ClaimProjectScope] = oauthwire.ProjectScopeNone
-		request.GrantScope(oauthwire.ScopeRead)
+		word, narrowed = oauthwire.ProjectScopeNone, oauthwire.ProjectScopeReadNone
+	case exchange.ProjectScopeResults:
+		if read {
+			return oauth2.ErrInvalidScope.WithHintf("A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeResults, oauthwire.ScopeRead)
+		}
+		word = oauthwire.ProjectScopeResults
+		// The run itself, which the store keeps as the JSON object its tags spell and an
+		// introspection reads back through the same declaration (Introspect).
+		session.Extra[oauthwire.ClaimCI] = *claims.CI
+		request.GrantScope(oauthwire.ScopeResults)
+	case exchange.ProjectScopePublic:
+		word = oauthwire.ProjectScopePublic
 	default:
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) for %s, which this broker writes no word for", int(claims.Scope), claims.Scope, claims.Principal)
+	}
+	if read {
+		if narrowed == "" {
+			return oauth2.ErrServerError.WithDebugf("the exchange narrowed a token of project scope %s for %s, which has no narrowed word", claims.Scope, claims.Principal)
+		}
+		word = narrowed
+	}
+	session.Extra[ClaimProjectScope] = word
+	if read || claims.Scope == exchange.ProjectScopeNone {
+		request.GrantScope(oauthwire.ScopeRead)
+	}
+	if read && claims.Scope == exchange.ProjectScopePerson && claims.Person != "" {
+		request.GrantScope(oauthwire.ScopePerson)
+	}
+	if claims.LegionStatus && !read {
+		request.GrantScope(oauthwire.ScopeLegionStatus)
 	}
 	session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
 	// A named token naming one project also stores it under the claim a broker before the list
 	// read it from. While such a broker still answers introspection beside this one (a rolling
 	// update, a canary, a rollback), it then answers `"project":"<key>"`, which this release's
 	// readers refuse, rather than a named token naming none, which they would read as the
-	// public-session shape and hold to no project. No reader of this release reads the claim.
-	if claims.Scope == exchange.ProjectScopeNamed && len(claims.Projects) == 1 {
+	// public-session shape and hold to no project. No reader of this release reads the claim. A
+	// narrowed token stores none: it is kept where no broker before the narrowed words looks.
+	if !read && claims.Scope == exchange.ProjectScopeNamed && len(claims.Projects) == 1 {
 		session.Extra[claimLegacyProject] = claims.Projects[0]
 	} else {
 		delete(session.Extra, claimLegacyProject)
@@ -767,38 +1256,144 @@ func dispatchUnreachable(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees the projects it names; try again.").WithWrap(err).WithDebugError(err)
 }
 
+// personOf is the person the token decide wrote onto session names, "" for one naming none: a
+// machine login's token names the person its stored session names as the login's operator, a
+// sign-in trade its person, and an exchange entry the person it lists.
+func personOf(session *oauthstore.ExchangeSession) string {
+	person, _ := session.Extra[ClaimPerson].(string)
+	return person
+}
+
+// heldRefusal is the token endpoint's answer for a credential of person, whose hold the gate
+// (ExchangeConfig.Hold) is asked here and the caller applies once the credential's own checks have
+// passed, by the gate's Verdict: nil for a person the gate serves, for no person and on a broker
+// with no gate; membership_held, naming the person in the gate's words, for hold.Held; and for
+// every kind that decides nothing, a held answer the gate could not keep among them, server_error
+// saying why in fixed words (hold.Verdict.Words), or refusedByDispatch when Dispatch refused the
+// broker's own account. The gate's own error goes to the log alone.
+func (p *Provider) heldRefusal(ctx context.Context, person string) error {
+	if person == "" {
+		return nil
+	}
+	switch v := p.exchange.Hold.Decide(ctx, person); v.Kind {
+	case hold.Served:
+		return nil
+	case hold.Held:
+		return (&oauth2.RFC6749Error{
+			ErrorField:       oauthwire.MembershipHeld,
+			DescriptionField: v.Words(),
+			CodeField:        http.StatusBadRequest,
+		}).WithWrap(v.Err).WithDebugError(v.Err)
+	case hold.BrokerRefused:
+		return refusedByDispatch(v.Err)
+	default:
+		return oauth2.ErrServerError.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
+	}
+}
+
+// approverUnreachable is a machine login's trade's refusal when Dispatch could not be asked what
+// kind of member the login's approver is, which a client asks again on.
+func approverUnreachable(err error) error {
+	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.").WithWrap(err).WithDebugError(err)
+}
+
+// approverKind is what Dispatch calls the approver of a machine login whose token is being traded
+// (projectaccess's MemberKind), which decides that token's scope (exchange.Set.Machine): a
+// restricted member's machine is held to the one project its trade names, and everyone else's acts
+// as its person, a full member's and that of a person Dispatch holds no row for alike. A broker
+// that checks no project against Dispatch asks nothing and answers ApproverUnrestricted, as it
+// mints every trade naming no project; a login naming no approver asks nothing either, and
+// answers ApproverUnknown, which Machine refuses after its own refusal of the missing approver.
+//
+// While Dispatch cannot be asked, an approver whose last kept member kind is full, and no older
+// than projectaccess.KeptAnswerTTL (one hour), answers ApproverUnrestricted, so the trade goes on,
+// a list naming no project included. Every other
+// unanswered read is refused temporarily_unavailable: this broker cannot tell a restricted
+// member's machine from anyone else's then, and a guess would mint a token acting as its person
+// for one. The broker's own account token not working (refusedByDispatch) and a member kind it
+// does not know (unknownMemberKind) are refused server_error, as every trade that meets them is.
+// The read ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
+// (projectaccess.ReadContext), and one it cuts short is one Dispatch did not answer, so a kept
+// full member's trade goes on with time left for the hold check and the transaction.
+func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
+	if strings.TrimSpace(approver) == "" {
+		return exchange.ApproverUnknown, nil
+	}
+	if p.exchange.Projects == nil {
+		return exchange.ApproverUnrestricted, nil
+	}
+	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	kind, err := p.exchange.Projects.MemberKind(read, approver)
+	cancel()
+	switch {
+	case errors.Is(err, dispatchread.ErrBrokerRefused):
+		return exchange.ApproverUnknown, refusedByDispatch(err)
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+		return exchange.ApproverUnknown, unknownMemberKind(err)
+	case err != nil:
+		return exchange.ApproverUnknown, approverUnreachable(err)
+	}
+	switch kind {
+	case projectaccess.MemberRestricted:
+		return exchange.ApproverRestricted, nil
+	case projectaccess.MemberFull, projectaccess.MemberNone:
+		return exchange.ApproverUnrestricted, nil
+	}
+	err = fmt.Errorf("%w: %q for %s", projectaccess.ErrUnknownMemberKind, kind, approver)
+	return exchange.ApproverUnknown, unknownMemberKind(err)
+}
+
 // projectAccess holds the claims decide wrote onto session to what Dispatch says, before the
 // exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
 // what it checks is exactly what the token will carry.
 //
-// A token acting as its person: every project it names must be one Dispatch says that person
-// sees (projectaccess.Visible), and a restricted member's must name at least one
-// (projectaccess.ListAllowed). A person's sign-in is taken as a full member's and asks no member
-// kind at all, since the broker verified its account against BROKER_SIGNIN_DOMAIN itself; every
-// other trade acting as its person asks.
-//
-// A token an operator's entry maps: its one project must be one Dispatch says the entry's person
-// sees, and a pairing Dispatch refuses is refused invalid_request naming both. An account entry
-// that names no project (the shared public-session account's) is refused when Dispatch calls its
-// person a restricted member, who sees only the projects that name them (projectaccess.ListAllowed).
-// With no check configured an entry's token mints as it always has, since the operator's own
-// setting is what chose the project, or chose none.
-//
-// Either way, a list that names no project mints as it always has when Dispatch answers anything
-// but restricted, and when the broker has no check configured; while Dispatch cannot be asked
-// (projectaccess.ErrUnchecked) it mints too, and logs one line naming the principal, the session
-// and the person. A list that names a project is never minted unchecked: with no check configured
-// a person's is refused naming the setting, and while Dispatch cannot be asked either kind is
+// A token a person's own credential made: every project it names must be one Dispatch says that
+// person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's or a
+// machine login's, and a restricted member's machine login's, which names exactly one project
+// (exchange.Set.Machine). Whether the person is a restricted member was settled before it was
+// decided: a sign-in is taken as a full member's and asks no member kind at all, since the broker
+// verified its account against BROKER_SIGNIN_DOMAIN itself, and a machine login's trade asked
+// Dispatch already (approverKind), so this asks no member kind of either. A list that names no
+// project mints as it always has; one that names a project is never minted unchecked: with no
+// check configured it is refused naming the setting, and while Dispatch cannot be asked it is
 // refused temporarily_unavailable, which a client asks again on.
+//
+// A token an operator's entry maps to its person, a named token or a result entry's results
+// token: its one project must be one Dispatch says the entry's person sees, and a pairing
+// Dispatch refuses is refused invalid_request naming both. An account entry that names no
+// project (the shared public-session account's) is refused when Dispatch calls its person a
+// restricted member, who sees only the projects that name them (projectaccess.ListAllowed), and
+// mints while Dispatch cannot be asked (projectaccess.ErrUnchecked), logging one line naming the
+// principal, the session and the person. With no check configured an entry's token mints as it
+// always has, since the operator's own setting is what chose the project, or chose none.
 //
 // The broker's own account token not working (refusedByDispatch) and a member kind the broker does
 // not know (unknownMemberKind) refuse every trade that meets them server_error: each is a
 // misconfiguration, never an outage to mint through.
 //
-// A token that names no person names no project (exchange.ErrProjectsNoPerson) and asks nothing.
+// Each check ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
+// (projectaccess.ReadContext). One it cuts short is one Dispatch did not answer: a kept full member
+// kind or the unchecked mint decides an entry's empty list, and every other check is refused
+// temporarily_unavailable, each with time left for the transaction or for the answer.
+//
+// A token that names no person asks Dispatch nothing. A machine's whose entry names no person and
+// a read entry's name no project, and a trade naming one is refused
+// (exchange.ErrProjectsNoPerson). An account entry's naming no person names no project either,
+// since its entry names none, so a trade naming one is refused as under any entry naming none
+// (exchange.ErrProjectsFixed). A job entry's names its entry's whole list, under the named scope
+// or the public one, and that is not asked either: the operator's entry chose the list, and there
+// is no person whose sight of a project to check, so the token mints the same whether Dispatch is
+// configured, reachable or neither. With no person there is nobody whose member kind Dispatch
+// could be asked about, so the restricted-member check does not run for any of them.
+//
+// A narrowed token is checked as its base word (oauthwire.BaseProjectScope): a trade that asked
+// for read names what the same trade without it would, so it is held to exactly the same rules
+// and answered exactly the same way. A job entry's token is the exception that decide refuses
+// before it comes to any of this: the broker narrows no job's token.
 func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
 	person, _ := session.Extra[ClaimPerson].(string)
-	scope, _ := session.Extra[ClaimProjectScope].(string)
+	word, _ := session.Extra[ClaimProjectScope].(string)
+	scope := oauthwire.BaseProjectScope(word)
 	name, _ := session.Extra[ClaimSession].(string)
 	if person == "" {
 		return nil
@@ -812,11 +1407,13 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
-	if scope == oauthwire.ProjectScopeNamed {
+	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
 			return nil
 		}
-		err := projectaccess.ListAllowed(ctx, access, person, projects)
+		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		err := projectaccess.ListAllowed(read, access, person, projects)
+		cancel()
 		var unseen *projectaccess.NotVisibleError
 		switch {
 		case err == nil:
@@ -837,33 +1434,23 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 			return dispatchUnreachable(err)
 		}
 	}
+	if len(projects) == 0 {
+		return nil
+	}
 	if access == nil {
-		if len(projects) == 0 {
-			return nil
-		}
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	if subjectTokenType == oauthwire.SubjectTokenTypePerson {
-		err = projectaccess.Visible(ctx, access, person, projects)
-	} else {
-		err = projectaccess.ListAllowed(ctx, access, person, projects)
-	}
+	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	err = projectaccess.Visible(read, access, person, projects)
+	cancel()
 	var unseen *projectaccess.NotVisibleError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &unseen):
 		return oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
-	case errors.Is(err, projectaccess.ErrListRequired):
-		return oauth2.ErrInvalidRequest.WithHintf("%s is a restricted member, whose token names its projects: set AGENT_SECRETS_PROJECTS to the projects this session works on.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		return refusedByDispatch(err)
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-		return unknownMemberKind(err)
-	case errors.Is(err, projectaccess.ErrUnchecked):
-		slog.WarnContext(ctx, "broker: the token exchange goes on to mint a person's token naming no project unchecked, since Dispatch could not be asked what kind of member the person is",
-			"principal", session.Principal, "session", name, "person", person, "error", err)
-		return nil
 	default:
 		return dispatchUnreachable(err)
 	}
@@ -871,10 +1458,11 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 
 // claimSession claims the session name decide wrote onto session for the principal it decided,
 // until oauthstore.SessionRetention past the expiry the library has just set on the issued token,
-// in the transaction that stores that token: the claim can never end before the token it was made
-// for, and a token whose claim is refused is never stored. It answers the principal it took the
-// name from ("" for none) and whether the configuration fixed the claim, which is what tells
-// exchangeGrant's log a fixed claim's take from a pair's.
+// or grantApprove on the approve grant it wrote, in the transaction that stores that token or
+// grant: the claim can never end before what it was made for, and a token or grant whose claim is
+// refused is never stored. It answers the principal it took the name from ("" for none) and
+// whether the configuration fixed the claim, which is what tells exchangeGrant's log a fixed
+// claim's take from a pair's.
 //
 // It is where the configuration decides who a fixed name belongs to: when this provider's
 // configuration fixes the name for the principal asking (the entry's own caller), the claim holds
@@ -930,6 +1518,39 @@ func (p *Provider) liveCredential(ctx context.Context, subjectToken map[string]a
 	return nil
 }
 
+// approverAccount writes onto the session of a token exchanged from a machine login's own the
+// Google account that approved that login (oauthstore.Store.CredentialApprover: the credential's
+// approver columns, written once when the login was approved) and when the login was made, read in
+// the exchange's transaction after liveCredential holds the credential. The token records both
+// from then on, so an introspection answers them from the token's own row (ClaimAccountIssuer,
+// ClaimCredentialCreatedAt). A login no account approved records no account, and its token none,
+// but its creation time all the same: that is what a resource server holds a token recording no
+// account to. A token naming no person records neither.
+func (p *Provider) approverAccount(ctx context.Context, session *oauthstore.ExchangeSession) error {
+	if person, _ := session.Extra[ClaimPerson].(string); person == "" {
+		return nil
+	}
+	credential, _ := session.GetSubjectToken()[oauthwire.ExtraCredentialID].(string)
+	read, err := p.store.CredentialApprover(ctx, credential)
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if read.Issuer != "" && read.Subject != "" {
+		session.Extra[ClaimAccountIssuer] = read.Issuer
+		session.Extra[ClaimAccountSubject] = read.Subject
+	}
+	recordCredentialCreatedAt(session, read.CreatedAt)
+	return nil
+}
+
+// recordCredentialCreatedAt writes onto session when the credential behind the token it mints was
+// made, as Unix seconds (ClaimCredentialCreatedAt), and nothing for the zero time.
+func recordCredentialCreatedAt(session *oauthstore.ExchangeSession, createdAt time.Time) {
+	if !createdAt.IsZero() {
+		session.Extra[ClaimCredentialCreatedAt] = createdAt.Unix()
+	}
+}
+
 // launcherCredentialAsked reports whether this trade wants the launcher credential its identity
 // holds minted or moved onto the key it proved (oauthwire.FormLauncherCredential).
 //
@@ -940,9 +1561,19 @@ func (p *Provider) liveCredential(ctx context.Context, subjectToken map[string]a
 // invalid_request rather than a guess, since a caller that misspelled "false" and was read as
 // asking would go on filling an operator's machine-logins list, and one misspelled the other way
 // would lose its secrets with nothing naming the cause.
-func launcherCredentialAsked(form url.Values) (bool, error) {
+//
+// A read trade (read) makes, moves and extends no launcher credential, so for it an absent
+// parameter declines, and "true" is invalid_request: a token that only reads must not leave a
+// credential that reads secrets on the key it proved.
+func launcherCredentialAsked(form url.Values, read bool) (bool, error) {
 	switch asked := form.Get(oauthwire.FormLauncherCredential); asked {
-	case "", "true":
+	case "":
+		return !read, nil
+	case "true":
+		if read {
+			return false, oauth2.ErrInvalidRequest.WithHintf("A read trade makes or moves no launcher credential, so it cannot send %s=true. Trade for read without the parameter.",
+				oauthwire.FormLauncherCredential)
+		}
 		return true, nil
 	case oauthwire.FormLauncherCredentialDeclined:
 		return false, nil
@@ -981,7 +1612,7 @@ func personDeclinesNothing() error {
 // gives the machine both, and both end together, because the credential is written in the
 // transaction the token is written in and expires when the subject token does.
 //
-// The credential is keyed by the machine (exchange.MachineSubject) and bound to the key the
+// The credential is keyed by the machine (the provider's LauncherSubject) and bound to the key the
 // request's DPoP proof presented, so a machine's next exchange moves the one credential it holds
 // and no machine can move another's. It names its fleet's service and no person, whatever the
 // fleet's entry says: secret authority follows the access token, so a machine's sessions reach
@@ -992,10 +1623,10 @@ func personDeclinesNothing() error {
 //
 // A key another live credential holds is invalid_grant rather than a server error: the broker's
 // state refuses it and the machine fixes it by making a key of its own, which is what every
-// machine does.
-func (p *Provider) machineCredential(ctx context.Context, r *http.Request, session *oauthstore.ExchangeSession) (string, MachineCredential, error) {
+// machine does. A key a live read token is bound to is invalid_grant too, with a hint of its own
+// (keyBindsReadTokenHint).
+func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession) (string, MachineCredential, error) {
 	subjectToken := session.GetSubjectToken()
-	identity := exchange.ReadGoogleIdentity(subjectToken)
 	thumbprint := session.GetDPoPJWKThumbprint()
 	key, err := proofKey(r, thumbprint)
 	if err != nil {
@@ -1005,10 +1636,14 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, sessi
 	if !ok {
 		return "", MachineCredential{}, oauth2.ErrInvalidRequest.WithHint("The subject token names no expiry, so there is nothing to expire the machine's credential with.")
 	}
+	subject, host, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
 	cred := MachineCredential{
-		Subject:    exchange.MachineSubject(identity, thumbprint),
+		Subject:    subject,
 		Service:    session.Fleet,
-		Host:       machineHost(identity),
+		Host:       host,
 		Thumbprint: thumbprint,
 		JWK:        key,
 		Expires:    expires,
@@ -1017,6 +1652,9 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, sessi
 	if err != nil {
 		if errors.Is(err, ErrMachineKeyTaken) {
 			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A machine makes a key of its own.").WithWrap(err).WithDebugError(err)
+		}
+		if errors.Is(err, ErrMachineKeyBindsReadToken) {
+			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err)
 		}
 		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -1030,16 +1668,23 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, sessi
 	return id, cred, nil
 }
 
+// keyBindsReadTokenHint is the hint of a machine's trade and a person's refused because a live
+// read token is bound to the key the trade's proof was signed with (ErrMachineKeyBindsReadToken):
+// a read token's key signs no launcher proof, so the cure is a new key.
+const keyBindsReadTokenHint = "A live read token is bound to the key this proof was signed with. Make a new key."
+
 // personSignIn records the sign-in the person's trade belongs to
 // (ExchangeConfig.PersonSignIns), in the exchange's own transaction, and refuses a trade whose
-// box key that person has revoked, or whose box key belongs to a sign-in made on another
-// machine.
+// account no longer holds the person's address, whose box key that person has revoked, or whose
+// box key belongs to a sign-in made on another machine or by another account.
 //
-// The sign-in is the person, the box key and the machine: the person the decision named, the
-// RFC 7638 thumbprint of the key the request's DPoP proof presented — which is the key
-// `agent-secrets login` made at the sign-in and keeps with Google's refresh token — and the
-// Google account the actor token named. The first trade of a person and a box key writes the
-// row; every later trade of that pair, from that same machine, is the same sign-in used again.
+// The sign-in is the person, the box key, the machine and the account: the person the decision
+// named, the RFC 7638 thumbprint of the key the request's DPoP proof presented — which is the key
+// `agent-secrets login` made at the sign-in and keeps with Google's refresh token — the Google
+// account the actor token named, and the `iss` and `sub` of the person's own token, which the
+// library has verified. The first trade of a person and a box key writes the row; every later
+// trade of that pair, from that same machine and by that same account, is the same sign-in used
+// again.
 //
 // It runs in the transaction the token is written in, for the reason the machine's credential
 // does: a revoke that commits first refuses this trade, and one that commits after it ends the
@@ -1052,31 +1697,99 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, sessi
 // credential_id). That is why a person's trade may not decline the credential
 // (personDeclinesNothing): a token with none would escape the second half.
 //
-// Both refusals are invalid_grant rather than a server error, and name the sign-in command: the
-// subject token is sound and it is the broker's own record that refuses, which the person fixes
-// by signing in again, with a key of its own. The machine's is a refusal and not an update
-// because the credential this sign-in holds is keyed by all three (exchange.PersonSubject): a
-// row that followed its key to another machine would ask for a subject no live credential has,
-// and every trade of it from then on would collide on launcher_credentials_live_key and be
-// refused invalid_grant with nothing naming the cure.
-func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.ExchangeSession) error {
+// Every refusal is invalid_grant rather than a server error: the subject token is sound and it is
+// the broker's own record that refuses. Four of them the person fixes by signing in again, with a
+// key of its own, and they name the sign-in command. The machine's is a refusal and not an update
+// because the credential this sign-in holds is keyed by the person, the machine and the key
+// (the provider's PersonSubject): a row that followed its key to another machine would ask for a
+// subject no live credential has, and every trade of it from then on would collide on
+// launcher_credentials_live_key and be refused invalid_grant with nothing naming the cure. The
+// account's is a refusal because the account is what a revoke of a replaced account ends the
+// sign-in by. A sign-in made without --approve that asks for approve is refused because only the
+// trade that makes a box key opens its one approve request. The fifth, an account that no longer
+// holds the address, nothing on this box fixes: Google gave the address to another account, and it
+// says so.
+func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession, askApprove bool) (SignInState, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	machine, _ := session.Extra[ClaimMachine].(string)
 	thumbprint := session.GetDPoPJWKThumbprint()
-	if person == "" || machine == "" || thumbprint == "" {
-		return oauth2.ErrServerError.WithDebugf("the exchange reached a person's sign-in with person (%t), machine (%t) and bound key (%t)",
-			person != "", machine != "", thumbprint != "")
+	issuer, _ := session.GetSubjectToken()["iss"].(string)
+	subject, _ := session.GetSubjectToken()["sub"].(string)
+	if person == "" || machine == "" || thumbprint == "" || issuer == "" || subject == "" {
+		return SignInState{}, oauth2.ErrServerError.WithDebugf("the exchange reached a person's sign-in with person (%t), machine (%t), bound key (%t), issuer (%t) and subject (%t)",
+			person != "", machine != "", thumbprint != "", issuer != "", subject != "")
 	}
-	err := p.exchange.PersonSignIns(ctx, PersonSignIn{Person: person, Thumbprint: thumbprint, Machine: machine})
+	credentialSubject, _, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	state, err := p.exchange.PersonSignIns(ctx, PersonSignIn{
+		Person: person, Thumbprint: thumbprint, Machine: machine,
+		Issuer: oidc.CanonicalIssuer(issuer), Subject: subject, AskApprove: askApprove,
+		CredentialSubject: credentialSubject,
+	})
 	switch {
+	case errors.Is(err, ErrApproveNeedsNewSignIn):
+		return SignInState{}, oauth2.ErrInvalidGrant.
+			WithHint("A sign-in made without --approve never asks for approve. Run `agent-secrets login --approve` to sign in with a new box key.").
+			WithWrap(err).WithDebugError(err)
+	case errors.Is(err, ErrSignInSubjectReplaced):
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInRevoked):
-		return oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInMachineChanged):
-		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+	case errors.Is(err, ErrSignInSubjectChanged):
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
 	}
+	if err != nil {
+		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	// Write the account this trade's identity token names, and when the sign-in row was made, onto
+	// the session the token is stored with, so an introspection answers both from the token's own
+	// row and never from the sign-in's. A pre-0047 sign-in can record no account when EndUnrecorded
+	// is false; its newly minted token still records this trade's identity account.
+	session.Extra[ClaimAccountIssuer] = oidc.CanonicalIssuer(issuer)
+	session.Extra[ClaimAccountSubject] = subject
+	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
+	if err != nil {
+		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	recordCredentialCreatedAt(session, createdAt)
+	return state, nil
+}
+
+// signInCredential names, on a person's read trade's session, the launcher credential that
+// person's sign-in on this machine already holds (the provider's LauncherSubject: the person, the
+// machine's account and the box key), read and held with oauthstore.LockHeldCredential in the
+// exchange's own transaction. It mints, moves and extends nothing, which personCredential would.
+//
+// The token names the credential so the sign-in's revoke ends it: the revoke's second step ends
+// that credential (enroll.Service.RevokePersonSignIn), and a narrowed token is live only while
+// the credential it names is (oauthstore.Store.GetAccessTokenSession), a trade that commits
+// while the revoke waits included. Its answer names no credential.
+//
+// A sign-in that holds no credential yet, and one whose credential has lapsed with the subject
+// token it was last extended to, are refused invalid_grant naming the cure: `agent-secrets login`
+// for the first, and for the second one ordinary trade of the sign-in, which `agent-secrets`
+// makes and which renews the credential. The read tokens a lapsed credential named have ended
+// with it.
+func (p *Provider) signInCredential(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
+	person, _ := session.Extra[ClaimPerson].(string)
+	subject, _, err := p.launcherSubject(subjectTokenType, session, session.GetDPoPJWKThumbprint())
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
+	id, err := oauthstore.LockHeldCredential(ctx, subject)
+	switch {
+	case errors.Is(err, oauthstore.ErrNoCredentialHeld):
+		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.", person).WithWrap(err).WithDebugError(err)
+	case errors.Is(err, oauthstore.ErrCredentialEnded):
+		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.", person).WithWrap(err).WithDebugError(err)
+	case err != nil:
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	session.Extra[oauthwire.ExtraCredentialID] = id
 	return nil
 }
 
@@ -1103,13 +1816,12 @@ func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.Exchang
 // own recorded subject, which a credential carrying an operator never writes
 // (enroll.Service.Create).
 //
-// The credential is keyed by the sign-in (exchange.PersonSubject: the person, the machine's
+// The credential is keyed by the sign-in (google.PersonSubject: the person, the machine's
 // account and the box key) and bound to that box key, so two people signed in on one box hold a
 // credential each, one person signed in on two boxes holds one per box, and no sign-in's trade
 // moves another's.
-func (p *Provider) personCredential(ctx context.Context, r *http.Request, session *oauthstore.ExchangeSession) (string, MachineCredential, error) {
+func (p *Provider) personCredential(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession) (string, MachineCredential, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
-	machine, _ := session.Extra[ClaimMachine].(string)
 	thumbprint := session.GetDPoPJWKThumbprint()
 	key, err := proofKey(r, thumbprint)
 	if err != nil {
@@ -1119,11 +1831,15 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, sessio
 	if !ok {
 		return "", MachineCredential{}, oauth2.ErrInvalidRequest.WithHint("The subject token names no expiry, so there is nothing to expire the sign-in's credential with.")
 	}
+	subject, host, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
 	cred := MachineCredential{
-		Subject:    exchange.PersonSubject(person, machine, thumbprint),
+		Subject:    subject,
 		Service:    session.Fleet,
 		Operator:   person,
-		Host:       machineHost(exchange.ReadGoogleIdentity(session.GetActorToken())),
+		Host:       host,
 		Thumbprint: thumbprint,
 		JWK:        key,
 		Expires:    expires,
@@ -1132,6 +1848,9 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, sessio
 	if err != nil {
 		if errors.Is(err, ErrMachineKeyTaken) {
 			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.").WithWrap(err).WithDebugError(err)
+		}
+		if errors.Is(err, ErrMachineKeyBindsReadToken) {
+			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err)
 		}
 		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -1142,14 +1861,35 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, sessio
 	return id, cred, nil
 }
 
-// machineHost is the machine as its credential's row records it, which is what an operator reads
-// on their machine-login page: the instance a Compute Engine token was minted on, and the
-// account alone for a token minted anywhere else, which names no instance to show.
-func machineHost(identity exchange.GoogleIdentity) string {
-	if identity.Compute.Whole() {
-		return identity.Compute.Project + "/" + identity.Compute.Zone + "/" + identity.Compute.Instance
+// launcher is the launcher credential a trade of subjectTokenType mints: none for the broker's own
+// access token and for any type no provider registers.
+func (p *Provider) launcher(subjectTokenType string) identity.Launcher {
+	tt, _, _ := p.exchange.Registry.TokenType(subjectTokenType)
+	return tt.Launcher
+}
+
+// launcherSubject is the subject and host of the credential the trade on session mints, as the
+// provider of its subject token type spells them, thumbprint being the key its DPoP proof
+// presented. The person and the machine a sign-in names are the ones the decision wrote onto the
+// session. It refuses rather than answer an empty subject: a credential is keyed by its subject,
+// and one keyed by "" would be every such credential's; that refusal is a provider's own fault,
+// answered as the broker's.
+func (p *Provider) launcherSubject(subjectTokenType string, session *oauthstore.ExchangeSession, thumbprint string) (subject, host string, err error) {
+	_, registered, ok := p.exchange.Registry.TokenType(subjectTokenType)
+	provider, writes := registered.(identity.LauncherProvider)
+	// A guard no trade reaches: the trade's type is registered, and identity.NewRegistry refuses
+	// a type that mints a launcher credential from a provider that writes no launcher subject.
+	if !ok || !writes {
+		return "", "", fmt.Errorf("oauth: the token type %s mints a launcher credential and names no provider that writes its subject", subjectTokenType)
 	}
-	return identity.Account
+	person, _ := session.Extra[ClaimPerson].(string)
+	machine, _ := session.Extra[ClaimMachine].(string)
+	trade := identity.Trade{TokenType: subjectTokenType, Subject: session.GetSubjectToken(), Actor: session.GetActorToken()}
+	subject, host = provider.LauncherSubject(trade, exchange.Claims{Person: person, Actor: machine}, thumbprint)
+	if subject == "" {
+		return "", "", fmt.Errorf("oauth: the %s provider wrote no launcher subject for a trade of %s", registered.Kind(), subjectTokenType)
+	}
+	return subject, host, nil
 }
 
 // proofKey is the public key of the DPoP proof on r, as JSON, which the machine's launcher
@@ -1306,15 +2046,11 @@ func (p *Provider) registeredPodSession(ctx context.Context, session *oauthstore
 // audience refuses a subject token whose `aud` does not carry the audience its issuer is
 // configured with. The library checks a subject token's issuer and its expiry and never its
 // audience, so without this a token a pod was given for another service would be spendable here.
-func (p *Provider) audience(subjectTokenType string, subjectToken map[string]any) error {
-	issuer, ok := p.exchange.issuerOf(subjectTokenType)
-	if !ok {
+func (p *Provider) audience(tt identity.TokenType, subjectToken map[string]any) error {
+	if hasAudience(subjectToken["aud"], tt.Audience) {
 		return nil
 	}
-	if hasAudience(subjectToken["aud"], issuer.Audience) {
-		return nil
-	}
-	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", issuer.Audience, issuer.Issuer)
+	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", tt.Audience, tt.Issuer)
 }
 
 // hasAudience reports whether an `aud` claim carries want. RFC 7519 Section 4.1.3 allows either

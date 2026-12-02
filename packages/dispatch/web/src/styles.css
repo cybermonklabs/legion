@@ -24,6 +24,36 @@
    `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
+/* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
+   `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
+   viewport's. Named here once as a container size, so every class reads it by name
+   (`@max-ask-block-line:`) and `e2e/ask-header-rows.ts` reads this same value: from it a
+   read-only decision block's header is one line; below it, rows. The ask body's first line reads
+   the ask body's own width instead (`@container/ask-body`, `@max-[32rem]/ask-body`). */
+@theme {
+  --container-ask-block-line: 36rem;
+}
+
+/* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
+   and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
+   never the room of a scroller around it. */
+@property --foot-clearance {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
+   from its own element, and a property registered as not inherited reaches it only by an explicit
+   `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
+[data-foot-clearance="after"]::after {
+  --foot-clearance: inherit;
+  content: "";
+  display: block;
+  flex: none;
+  height: var(--foot-clearance);
+}
+
 /* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, which is
    exactly Tailwind v4's default `dark:` variant (a `@media (prefers-color-scheme: dark)` query,
    built into `@import "tailwindcss"` with no `@custom-variant` override here). Components import
@@ -366,8 +396,9 @@ html:has([data-issue-page]) {
 }
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
-   through tablet widths so the sheet remains directly operable. */
-@media (max-width: 1279px) {
+   through tablet widths so the sheet remains directly operable. Below `xl`, as
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
+@media (width < 80rem) {
   input,
   select,
   textarea {
@@ -390,7 +421,7 @@ html:has([data-issue-page]) {
   }
 }
 
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   html {
     scroll-padding-bottom: 5rem;
   }
@@ -473,7 +504,7 @@ html:has([data-issue-page]) {
      A font whose text box is r em tall leaves a clearance of
      (line-height - (2r - 1.2) * font-size) / 2, so it reaches into the line above wherever
      (2r - 1.2) * font-size > line-height. Segoe UI (`system-ui` on Windows, in a window
-     narrower than 1280px) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
+     narrower than 80rem) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
      of 2048 units per em, not measured here; at each pitch above that gives: reasoning,
      12px on 16px, -0.76px (overlaps); an agent-view message body, 14px on 20px, -0.22px
      (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on 25.6px, 1.12px; an
@@ -492,11 +523,37 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px a row of the new issue page takes none of the 44 px floor above on its fold
-   control and its inline controls (part G, R1; the floor itself stays as
-   it is on every other page and control). A node's bullet is its fold control, the prototype's
-   18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
-   nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
+/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
+   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
+   `md:` query), and below `xl` (1280 px at a 16 px default font) the 44 px floor above, in the
+   floor's own query, which is in no cascade layer and so replaces the box's own layered rem
+   height at every default font size, rather than adding a minimum beside it. An ask header's
+   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
+   height and centres its words on it, so the kind, who asked, the time and the label share one
+   baseline beside the box whatever its height. A change to the box's classes or to the floor
+   changes this with them. */
+:root {
+  --copy-box: 2.75rem;
+}
+
+@media (min-width: 48rem) {
+  :root {
+    --copy-box: 2rem;
+  }
+}
+
+@media (width < 80rem) {
+  :root {
+    --copy-box: 44px;
+  }
+}
+
+/* Below `xl` (1280 px at a 16 px default font) a row of the new issue page takes none of the
+   44 px floor above on its fold control and its inline controls (part G, R1; the floor itself
+   stays as it is on every other page and control). A node's bullet is its fold control, the
+   prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
+   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
+   circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
    row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
    links in its words stand in a line of text, keep its line box and take the 6 px of padding
@@ -509,7 +566,7 @@ html:has([data-issue-page]) {
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
@@ -527,6 +584,52 @@ html:has([data-issue-page]) {
 
   [data-node-words] a[data-row-reference][href] {
     display: inline;
+  }
+}
+
+/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
+   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
+   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
+   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
+   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
+   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
+   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
+   `a:not(.prose a):not(.dispatch-inline-link)`. */
+@media (max-width: 767px) {
+  [data-inbox-row-head] a[data-inbox-owner][href] {
+    min-width: 0;
+    min-height: 0;
+  }
+}
+
+/* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
+   target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
+   ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
+   which their own classes draw shorter (`pageComposerControl` only centres their words). Below
+   `xl` (1280 px at a 16 px default font) that 24 px stands in place of the 44 px floor above on
+   its buttons, and its line takes none of the floor: at rest it is one line, its form at most
+   40 px tall, its line 26 px, the height its own classes give it. There each button also takes
+   back the display its own classes
+   give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
+   760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
+   box opens, and the reference picker's list, keep the floor, as every box's do. */
+html:has([data-issue-page])
+  [data-issue-composer]
+  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+@media (width < 80rem) {
+  html:has([data-issue-page])
+    [data-issue-composer]
+    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+    display: revert-layer;
+  }
+
+  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+    min-width: revert-layer;
+    min-height: revert-layer;
   }
 }
 
@@ -549,6 +652,21 @@ html:has([data-issue-page]) {
     --blockquote-border: #45556c; /* slate-600 */
     --blockquote-color: #cad5e2; /* slate-300 */
   }
+}
+
+/* A wide block in a Markdown body scrolls sideways inside itself, as a table does in a
+   document's reading (`.dispatch-doc .milkdown table` below), so neither its row nor the page is
+   ever wider than the screen. The table part covers every Markdown body - a comment, an ask, a
+   message, a node's words - and the code part a node's words. A table's own box takes no
+   overflow, so the table is drawn as a block; a code block is one already. A picture is never
+   wider than the words: Tailwind's preflight, and for a Dispatch picture the rules on a node's
+   words further down, hold it to their width. The rule stands before the document's table rule,
+   which sets the same three values at a higher specificity. */
+.dispatch-markdown table,
+[data-node-words] .dispatch-markdown pre {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 /* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
@@ -604,6 +722,14 @@ html:has([data-issue-page]) {
 .dispatch-doc .milkdown .editor {
   min-height: 24rem;
   max-width: none;
+}
+
+/* A priority's description is drawn in the documents' editor (`PriorityDescription.tsx`), but it
+   is a short field of the priority and not a whole document, so it does not take a document's
+   24rem. The editor library's own `min-height` is unlayered, so a utility class on the
+   description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
+.dispatch-doc.dispatch-description .milkdown .editor {
+  min-height: 6rem;
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
@@ -766,7 +892,12 @@ html:has([data-issue-page]) {
   color: #62748e; /* slate-500 */
 }
 
+/* A label and its value sit on one line, the value 0.5rem after the label's colon. Typography
+   spaces a `dt` and a `dd` as a definition list down the page, a top margin on the label and
+   a top margin and an indent on the value: each is taken back here, or the label drops below
+   its value and the value starts an indent away from it. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] dt {
+  margin: 0;
   font-weight: 600;
 }
 
@@ -776,6 +907,7 @@ html:has([data-issue-page]) {
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] dd {
   margin: 0;
+  padding: 0;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -909,7 +1041,8 @@ html:has([data-issue-page]) {
    and the card's own spacing and type survive intact. The selector must outrank `.milkdown x`
    (0,1,1) for the rollback to be the cascaded value; the property list is the union of what
    those library rules set. */
-.dispatch-doc .proof-typed-block-ask
+.dispatch-doc
+  .proof-typed-block-ask
   :is([data-dispatch-ask-header], [data-dispatch-ask-footer])
   :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, code, pre, blockquote, a, hr) {
   background: revert-layer;
@@ -971,12 +1104,30 @@ html:has([data-issue-page]) {
   display: none;
 }
 
-/* On touch screens the library docks the selection bar at the viewport bottom.
-   An expanded margin sheet owns that space, so it suppresses the bar. */
-@media (max-width: 1279px) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"])
-    .dispatch-action-bar[data-touch="true"] {
-    display: none;
+/* While a margin sheet is expanded, the editor's selection bar stands on the sheet's top edge
+   rather than anywhere over it. The bar is `position: fixed` (`@legion/proof-editor`'s lib.css,
+   `z-index: 190`): beside the selection, or docked at the foot of a touch screen. Either place
+   can be the sheet's, which holds the foot and up to 85dvh of the screen - and today's issue
+   header, tall at a phone's width, pushes the document down, so a selection in it sits low. The
+   bar then took the taps meant for the sheet's own controls (`e2e/phone.e2e.ts`'s trap rows,
+   `e2e/margin-composer-hold.e2e.ts`). Hiding it is not the answer: a reader does select document
+   text while the review panel is open, and the bar's Comment is how that selection reaches the
+   margin's view (`e2e/deep-links.e2e.ts`). So while the panel is open the bar is docked, in the
+   one place that is neither over the sheet nor off the screen: 12 px above the sheet's top edge,
+   by the height the sheet publishes (`--margin-sheet-height`,
+   `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
+   foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
+   `!important` beats the inline `top` and `left` the library writes beside a selection; the
+   docked styling is the library's own, for the bar that is already docked. */
+@media (width < 80rem) {
+  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+    /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
+    top: auto !important;
+    bottom: calc(var(--margin-sheet-height, 0px) + 12px);
+    /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
+    left: 50% !important;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
   }
 }
 
@@ -1055,24 +1206,17 @@ html:has([data-issue-page]) {
   line-height: inherit;
 }
 
-/* A wide block in a node's words - a table of many columns, a long line of code - scrolls
-   sideways inside itself, as a table does in a document's reading (`.dispatch-doc .milkdown
-   table` above), so neither its row nor the page is ever wider than the screen: at 390 px a
-   note holding a table of sixteen columns made the whole page 794 px wide. A table's own box
-   takes no overflow, so the table is drawn as a block; a code block is one already. A picture
-   is never wider than the words: Tailwind's preflight, and for a Dispatch picture the rules
-   below, hold it to their width. */
-[data-node-words] .dispatch-markdown table,
-[data-node-words] .dispatch-markdown pre {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-}
-
 /* A link in a node's words is the words' own ink, underlined in the bullets' grey 3 px under the
    text (the prototype's `.body a`), never the app's link blue: the underline says it is a link,
    and the page's colours are its palette's (part G's R4, ruling 5). */
 [data-node-words] .dispatch-markdown {
+  --tw-prose-links: currentColor;
+}
+
+/* A link in the words the new page's Dashboard draws (`issue-page/slots/view-dashboard.tsx`'s
+   `data-dashboard`) is the words' own ink too (dispatch://INFRA-3940 R13); today's page marks no
+   Dashboard so, and its links keep the app's link blue. */
+[data-dashboard] .dispatch-markdown {
   --tw-prose-links: currentColor;
 }
 
@@ -1083,13 +1227,13 @@ html:has([data-issue-page]) {
 }
 
 /* A block or a document a node's words cite is a chip in place, named as a tie's chip is
-   (`RowText.tsx`'s `chipName`, part G's R4): 12 px, in the row's muted grey, as the chips at the
+   (`row-references.ts`'s `rowReferenceWords`, part G's R4): 12 px, in the row's muted grey, as the chips at the
    end of the words are drawn. */
 [data-node-words] a[data-row-chip] {
   font-size: 12px;
   font-weight: 500;
   color: var(--color-page-muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* A picture in a node's words is 84 px tall, cut from its top, at least 110 px wide, with its
@@ -1152,6 +1296,15 @@ html:has([data-issue-page]) {
   color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;
+}
+
+/* A reference whose target Dispatch answered does not exist is its writer's words with no link
+   (`RefLink`'s `unlinkMissingReference`), so it reads as the text around it, not as Typography's
+   `a`. */
+.dispatch-markdown [data-dispatch-missing] {
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: none;
 }
 
 /* A body's drawn Mermaid diagram (features/refs/mermaid-diagrams.ts). The SVG's inline style reads
@@ -1282,6 +1435,9 @@ html:has([data-issue-page]) {
   margin-block: 0.5714286em;
 }
 
+/* biome-ignore lint/style/noDescendingSpecificity: this rule sets list-style-type alone, which no
+   option-list rule above it sets (they set display, margin-top, font-size and opacity), so the
+   order of the two decides nothing. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]

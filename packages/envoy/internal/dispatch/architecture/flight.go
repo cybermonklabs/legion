@@ -58,8 +58,6 @@ func (c *syncCount) done() {
 	}
 }
 
-// stop refuses every later flight and push worker and waits for the running
-// ones to end.
 func (c *syncCount) stop() {
 	c.mu.Lock()
 	c.closing = true
@@ -67,8 +65,6 @@ func (c *syncCount) stop() {
 	c.wait()
 }
 
-// wait returns once no flight and no push worker runs. Until stop has begun,
-// one may start again as soon as it returns.
 func (c *syncCount) wait() {
 	for {
 		c.mu.Lock()
@@ -103,8 +99,6 @@ type syncFlight struct {
 	err error
 }
 
-// servedAt is how fresh the flight's answer is: when it asked GitHub for the
-// head, or, for a flight that failed before asking, when it began.
 func (f *syncFlight) servedAt() time.Time {
 	if f.headAt.IsZero() {
 		return f.startedAt
@@ -112,8 +106,6 @@ func (f *syncFlight) servedAt() time.Time {
 	return f.headAt
 }
 
-// syncKey is the key Sync shares flights on, in syncs and in the record of
-// ended flights: the source, by its project and its repository both.
 func syncKey(project, repo string) string { return project + "\x00" + repo }
 
 // endedFlights holds, for each source a call of Sync is running for, the
@@ -141,14 +133,11 @@ type endedFlights struct {
 	byKey map[string]*keyFlights
 }
 
-// keyFlights is one key's entry: how many calls of it are running, and its
-// newest ended flight, nil until one ends while a call runs.
 type keyFlights struct {
 	calls int
 	ended *syncFlight
 }
 
-// enter counts one more running call of key, making its entry if it has none.
 func (e *endedFlights) enter(key string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -163,7 +152,6 @@ func (e *endedFlights) enter(key string) {
 	entry.calls++
 }
 
-// leave counts one call of key fewer, and drops key's entry once none runs.
 func (e *endedFlights) leave(key string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -174,8 +162,6 @@ func (e *endedFlights) leave(key string) {
 	}
 }
 
-// fresh is key's newest ended flight when its head lookup came no earlier
-// than calledAt, and nil when there is none or it is older.
 func (e *endedFlights) fresh(key string, calledAt time.Time) *syncFlight {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -186,8 +172,6 @@ func (e *endedFlights) fresh(key string, calledAt time.Time) *syncFlight {
 	return entry.ended
 }
 
-// record stores flight, which has ended, as key's newest ended flight while a
-// call of key runs, and drops it when none does.
 func (e *endedFlights) record(key string, flight *syncFlight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -287,28 +271,27 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr)
 	}
-	// Unchanged head of a healthy source: the projection already is this
-	// commit. Refresh the freshness stamp only.
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
 		return i.touch(ctx, source, commit)
 	}
-	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir)
+	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr)
 	}
-	// The head moved but the architecture directory's tree object is
-	// identical: record the new commit without re-fetching or re-projecting.
 	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
 		return i.touch(ctx, source, commit)
 	}
 	files, importErr := i.github.DirFiles(ctx, token, owner, name, listing)
 	if importErr != nil {
-		// The client refuses a note over notes.MaxFileSize at two points, both
-		// notes.ErrFileTooLarge (notes.CheckSize): by its listed size before any blob read, and by
-		// a blob's decoded size after the read GitHub answered. Either is the source's content
-		// and no failure of GitHub's, so the attempt does not note it.
-		if !errors.Is(importErr, notes.ErrFileTooLarge) {
+		// The client refuses the source's content at two bounds before any blob read, by the
+		// listing: a set over notes.MaxFiles or notes.MaxSetSize is notes.ErrSetTooLarge
+		// (notes.CheckSet), and a note over notes.MaxFileSize is notes.ErrFileTooLarge
+		// (notes.CheckSize), which a blob's decoded size after the read GitHub answered can be too.
+		// Each is the source's content and no failure of GitHub's, so the attempt does not note it,
+		// and the source records it (failed), as the results route reads the same two bounds
+		// (specresults.Reads.FilesAt).
+		if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
 			githubreads.NoteFailure(ctx, importErr)
 		}
 		return i.failed(ctx, parent, source, importErr)

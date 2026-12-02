@@ -8,8 +8,10 @@
 #   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections>
 #
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
-# the three `-alone` ones: it is the `--project` the run takes, and it names the blob report
-# this leg writes, the row count file beside it and the title of the sampler's readings.
+# the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
+# blob report this leg writes, the row count file beside it and the title of the sampler's
+# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
+# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
 # <connections> is the connection limit the stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -84,10 +86,9 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 #
 # `--workers=1` says the thing the measurement rests on instead of leaning on a
 # default. The configuration's own default is the same one worker (the top-level
-# `workers: 1` of e2e/playwright.config.ts), so this leg is green with or without the
+# `packages/dispatch/e2e/playwright.config.ts#workers: 1`), so this leg is green with or without the
 # flag today; what the flag adds is that the leg stays one worker wide if that default
-# ever moves. A wider count is refused rather than measured: `refuseASharedRun` in
-# e2e/main-thread-hold.ts fails every row that calls `measureDraw` when
+# ever moves. A wider count is refused rather than measured: `packages/dispatch/e2e/main-thread-hold.ts#refuseASharedRun` fails every row that calls `measureDraw` when
 # `config.workers` is above one, printing the one-worker command that fixes it. So the
 # guard is what makes the reading honest, and this line is what says what the run is:
 # one project, one row at a time, on a machine with nothing else on it.

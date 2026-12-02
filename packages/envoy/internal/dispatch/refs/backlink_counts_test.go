@@ -13,18 +13,23 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // backlinkFixture is one graph that fills every arm of graph_edges: each of the view's 27 arms
-// emits at least one edge over it, and every node kind nodeLoaders resolves has a node with an
+// emits at least one edge over it, and every node kind nodeRegistry resolves has a node with an
 // inbound edge. Every item kind holds a block that is no longer current, carrying a link of its
 // own and pointed at by a mention, an ask's part and a message's block by a reply as well, so
 // each place the view filters a removed block out is a place a count that kept it answers high.
-// The three tests below read it, so a count, its plan and the view's own shape are all held to
-// the same rows.
+// The store's own arm holds a block's link stated twice, a link stated and then retracted, and a
+// block's membership of its document, which is the store's alone, stated twice, so a count that
+// read every tuple rather than each relation's newest answers high there too. The three tests
+// below read it, so a count, its plan and the view's own shape are all held to the same rows.
 type backlinkFixture struct {
 	database *store.Store
 	// manyArms is the issue several arms of the view point at - a child issue, a blocking
@@ -300,6 +305,88 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
+	// graph_tuples: the store's links of document blocks, the view's tuple arm. Two blocks of the
+	// spec are nodes of the store, and each link they state is carried by a block_refs row that
+	// names its block's node, as the store's writer leaves it. b2 states its mention of CORE-1
+	// twice, which is one link, and mentions the ask's current part and its removed one, which an
+	// ask's count reads under the ask and under no ask; b3 stated its mention of CORE-1 and then
+	// retracted it, which is no link. So the arm is populated for an issue and for an ask, and a
+	// count that read every tuple rather than each relation's newest answers high.
+	for _, block := range []string{"b2", "b3"} {
+		node := specRef + "#" + block
+		execFixture(t, tx, "index spec block "+block, `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, $2, $3, 'paragraph', 'sha', 'excerpt', 1, now())
+		`, specID, block, node)
+		execFixture(t, tx, "store spec block "+block+"'s node", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+		`, node)
+	}
+	for _, link := range []struct {
+		block, toKind, toID string
+		asserted            []bool
+	}{
+		{block: "b2", toKind: "issue", toID: "CORE-1", asserted: []bool{true, true}},
+		{block: "b2", toKind: "ask_block", toID: askPart, asserted: []bool{true}},
+		{block: "b2", toKind: "ask_block", toID: removedAskPart, asserted: []bool{true}},
+		{block: "b3", toKind: "issue", toID: "CORE-1", asserted: []bool{true, false}},
+	} {
+		node := specRef + "#" + link.block
+		for _, asserted := range link.asserted {
+			execFixture(t, tx, "state a tuple of spec block "+link.block, `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+			`, node, link.toKind, link.toID, asserted)
+		}
+		execFixture(t, tx, "carry spec block "+link.block+"'s link", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
+		`, specID, link.block, node, link.toKind, link.toID)
+	}
+	// Spec block b2's row names its node, so its membership of the spec is the store's tuple
+	// alone: the artifact's part_of arm counts a document_blocks row only while it names no node,
+	// and reads the block's in_document tuple through tupleSQL only while it does. The membership
+	// is stated twice, which is one edge, so a count that read every tuple rather than each
+	// relation's newest answers the spec's part_of one too many.
+	execFixture(t, tx, "name spec block b2's node on its row", `
+		update document_blocks set node_kind = 'block', node_address = node_id
+		where artifact_id = $1::uuid and block_id = 'b2'
+	`, specID)
+	for _, asserted := range []bool{true, true} {
+		execFixture(t, tx, "state spec block b2's membership of the spec", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+		`, specRef+"#b2", TupleInDocument, specRef, asserted)
+	}
+
+	// A comment the store holds as a node, whose row names that node, so its anchor and its owner
+	// are the store's tuples alone (the artifact's anchored_to and owned_by arms read them through
+	// tupleSQL): its anchor on the notes document stated twice, which is one edge, and its owner
+	// stated and then retracted, which is none.
+	storedComment := scanFixture(t, tx, "create the comment the store holds", `
+		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'stored')
+		returning id::text
+	`)
+	execFixture(t, tx, "store the comment's node", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('comment', $1, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+	`, storedComment)
+	execFixture(t, tx, "name the comment's node on its row", `
+		update comments set node_kind = 'comment', node_address = id::text where id = $1::uuid
+	`, storedComment)
+	for _, relation := range []struct {
+		kind     string
+		asserted []bool
+	}{{kind: "anchored_to", asserted: []bool{true, true}}, {kind: "owned_by", asserted: []bool{true, false}}} {
+		for _, asserted := range relation.asserted {
+			execFixture(t, tx, "state the stored comment's "+relation.kind, `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('comment', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+			`, storedComment, relation.kind, notesRef, asserted)
+		}
+	}
+
 	// refs: the mention arm. The reply comment holds no blocks, so each of its mentions is
 	// counted where it is written; the document's and the message's are each held by a block of
 	// theirs and counted there instead. It mentions a removed block of each item kind as well
@@ -313,6 +400,12 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"message", rootMessage},
 		{"component", "CORE/core"},
 		{"session", "session-backlink"},
+		// The three kinds the store holds that no structural arm points at, as the view's
+		// mention arm reaches them: a person by their canonical login, a role by its topic,
+		// and the page of that role.
+		{"person", "person-backlink@example.com"},
+		{"role", "role-backlink"},
+		{"page", "role/role-backlink"},
 		{"block", notesBlock},
 		{"comment_block", commentBlock},
 		{"comment_block", removedCommentBlock},
@@ -357,91 +450,6 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 		t.Fatalf("%s: %v", what, err)
 	}
 	return id
-}
-
-// backlinkCountOracle is the first arm of the count the release before this change runs over the
-// whole graph_edges view, the reading the arms of this package's count must add up to: the view,
-// filtered and grouped. It is held here as a literal, copied from that release rather than built
-// from this package's helpers, on purpose - built from the helpers, a change to the count's own
-// builders would move the oracle and the count together and the comparison would pass whatever
-// either said. $1 is the target kind, $2 the ids, $3 the node kinds this build reads; $4, when the
-// statement carries backlinkCountOracleExcluded, is the excluded edge kinds.
-const backlinkCountOracle = `select g.to_id from graph_edges g
-where g.to_kind = $1 and g.to_id = any($2)`
-
-// backlinkCountOracleAtItsBlocks is the oracle's second arm for each item kind: an edge at one
-// of the item's current blocks, counted as the item's own, since the item's own read lists it.
-// The block kind and the item's tables are written out per kind for the reason the first arm is.
-var backlinkCountOracleAtItsBlocks = map[string]string{
-	"comment": `select part.comment_id::text from graph_edges g
-	join comment_blocks part on part.node_id = g.to_id and part.position is not null
-	where g.to_kind = 'comment_block' and part.comment_id::text = any($2)`,
-	"message": `select part.message_id::text from graph_edges g
-	join message_blocks part on part.node_id = g.to_id and part.position is not null
-	where g.to_kind = 'message_block' and part.message_id::text = any($2)`,
-	"ask": `select part.ask_id::text from graph_edges g
-	join ask_blocks part on part.node_id = g.to_id and part.position is not null
-	where g.to_kind = 'ask_block' and part.ask_id::text = any($2)`,
-}
-
-// backlinkCountOracleNarrow is what each arm of the oracle carries: the source-kind filter and
-// the probe that keeps an item's own mention out of the count where one of its blocks holds a
-// link of any kind to the same target, written out as the rest of the oracle is.
-const backlinkCountOracleNarrow = `
-  and g.from_kind = any($3)
-  and not (g.kind = 'mentions' and (
-    (g.from_kind = 'artifact' and exists (select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.artifact_id::text = g.from_id))
-    or (g.from_kind = 'comment' and exists (select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.comment_id::text = g.from_id))
-    or (g.from_kind = 'message' and exists (select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.message_id::text = g.from_id))
-    or (g.from_kind = 'ask' and exists (select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.ask_id::text = g.from_id))))`
-
-// backlinkCountOracleExcluded is the oracle's exclusion predicate, the one part of the statement
-// a caller's exclusions add.
-const backlinkCountOracleExcluded = `
-  and not (g.kind = any($4))`
-
-// oracleBacklinkCountSQL is the release before this change's whole statement for toKind: the view's own arm, the arm over
-// the item's current blocks where the kind has one, and the group. excluded says whether the
-// caller binds excluded edge kinds as $4. The timing harness measures this text as the before
-// side of the backlink pair, so it is built in one place rather than assembled twice.
-func oracleBacklinkCountSQL(toKind string, excluded bool) string {
-	narrow := backlinkCountOracleNarrow
-	if excluded {
-		narrow += backlinkCountOracleExcluded
-	}
-	arms := backlinkCountOracle + narrow
-	if atBlocks, ok := backlinkCountOracleAtItsBlocks[toKind]; ok {
-		arms += "\nunion all\n" + atBlocks + narrow
-	}
-	return `select id, count(*)::int from (` + arms + `) e (id) group by id`
-}
-
-// oracleBacklinkCounts counts the inbound edges of ids over the whole view (backlinkCountOracle),
-// with the edges at a counted item's own current blocks (backlinkCountOracleAtItsBlocks).
-func oracleBacklinkCounts(t *testing.T, q Queryer, toKind string, ids, excludeKinds []string) map[string]int {
-	t.Helper()
-	args := []any{toKind, ids, nodeKinds}
-	if len(excludeKinds) > 0 {
-		args = append(args, excludeKinds)
-	}
-	rows, err := q.Query(context.Background(), oracleBacklinkCountSQL(toKind, len(excludeKinds) > 0), args...)
-	if err != nil {
-		t.Fatalf("count %s backlinks over the view: %v", toKind, err)
-	}
-	defer rows.Close()
-	counts := map[string]int{}
-	for rows.Next() {
-		var id string
-		var count int
-		if err := rows.Scan(&id, &count); err != nil {
-			t.Fatalf("scan a %s backlink count over the view: %v", toKind, err)
-		}
-		counts[id] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the %s backlink counts over the view: %v", toKind, err)
-	}
-	return counts
 }
 
 // viewBacklinkTargets is every node of toKind the view points at, read from the view itself so
@@ -490,7 +498,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 
 // A count read arm by arm is the view's count. For every node kind this build resolves, under no
 // exclusion and under each exclusion the kind's arms carry, BacklinkCounts answers exactly what
-// the whole view answers over the same addresses (backlinkCountOracle).
+// the whole view answers over the same addresses (docstest.ViewBacklinkCountSQL over graph_edges).
 //
 // The fixture's rows make the comparison able to fail rather than merely agree: one node is
 // pointed at through several arms, so a dropped arm shows as a lower count; the issue cited
@@ -500,6 +508,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 // must not count, so each position filter the count carries is one the view disagrees with the
 // moment it goes.
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
 	pool := fixture.database.Pool
@@ -518,38 +527,49 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 		t.Fatalf("%s is pointed at through %d (from_kind, kind) pairs; want at least 3, so a dropped arm changes its count", fixture.manyArms, arms)
 	}
 
+	// Each node kind is counted in a parallel subtest of its own, all of them over the one
+	// fixture, whose rows no subtest writes: every read goes through the pool.
 	for _, toKind := range nodeKinds {
-		ids := viewBacklinkTargets(t, pool, toKind)
-		switch toKind {
-		case "issue":
-			// The removed block's issue is in no arm of the view, so the view's own list does
-			// not name it; it is asked for by name.
-			ids = append(ids, fixture.removedBlock)
-		case "comment_block":
-			// A reply names a comment's block and an ask's part in one column, so each kind is
-			// asked for over the other's address as well as its own: that is where an arm
-			// which lost the prefix test telling the two apart answers one and the view none.
-			ids = append(ids, fixture.askPart)
-		case "ask_block":
-			ids = append(ids, fixture.commentBlock)
-		}
-		for _, exclusions := range backlinkExclusionCases(toKind) {
-			counts, err := BacklinkCounts(ctx, pool, toKind, ids, exclusions)
-			if err != nil {
-				t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
+		t.Run(toKind, func(t *testing.T) {
+			t.Parallel()
+			ids := viewBacklinkTargets(t, pool, toKind)
+			switch toKind {
+			case "issue":
+				// The removed block's issue is in no arm of the view, so the view's own list
+				// does not name it; it is asked for by name.
+				ids = append(ids, fixture.removedBlock)
+			case "comment_block":
+				// A reply names a comment's block and an ask's part in one column, so each
+				// kind is asked for over the other's address as well as its own: that is
+				// where an arm which lost the prefix test telling the two apart answers one
+				// and the view none.
+				ids = append(ids, fixture.askPart)
+			case "ask_block":
+				ids = append(ids, fixture.commentBlock)
 			}
-			want := oracleBacklinkCounts(t, pool, toKind, ids, exclusions)
-			if !maps.Equal(counts, want) {
-				t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
+			for _, exclusions := range backlinkExclusionCases(toKind) {
+				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
+				if err != nil {
+					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
+				}
+				want := docstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				if !maps.Equal(counts, want) {
+					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
+				}
+				if _, ok := counts[fixture.removedBlock]; ok {
+					t.Errorf("%s backlink counts excluding %v count %s, whose only citation is held by a removed block: %v",
+						toKind, exclusions, fixture.removedBlock, counts)
+				}
 			}
-			if _, ok := counts[fixture.removedBlock]; ok {
-				t.Errorf("%s backlink counts excluding %v count %s, whose only citation is held by a removed block: %v",
-					toKind, exclusions, fixture.removedBlock, counts)
-			}
-		}
+		})
 	}
 
-	counts, err := BacklinkCounts(ctx, pool, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
+	// The block-held counts run here, in the parent, after the subtests are started and before
+	// any of them runs: each subtest waits in t.Parallel until this function ends. So no
+	// subtest's failure can skip them, and their own t.Fatalf skips no subtest, since the
+	// testing package releases a parent's parallel subtests when its function ends by FailNow as
+	// it does when it returns.
+	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
 	if err != nil {
 		t.Fatalf("count the block-held issues' backlinks: %v", err)
 	}
@@ -562,14 +582,15 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 // A node kind with no arms declared is refused rather than counted from its mention arms alone,
 // and every kind this build resolves is declared, so no node a list shows is counted short.
 func TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	if _, err := BacklinkCounts(ctx, database.Pool, "pull_request", []string{"x"}, nil); err == nil {
+	if _, err := BacklinkCounts(ctx, database.Pool, model.Actor{}, "pull_request", []string{"x"}, nil); err == nil {
 		t.Fatal("counting the backlinks of a node kind with no declared arms answered without an error")
 	}
 	for _, kind := range nodeKinds {
 		if _, ok := backlinkArms[kind]; !ok {
-			t.Errorf("nodeLoaders resolves %q but backlinkArms declares no arms for it, so every count of that kind is refused", kind)
+			t.Errorf("nodeRegistry resolves %q but backlinkArms declares no arms for it, so every count of that kind is refused", kind)
 		}
 	}
 }
@@ -590,55 +611,134 @@ var planSettings = []string{
 // values) and under a generic plan alike. The generic plan is the one at risk: it cannot assume
 // what an address parameter holds, so an arm whose index depends on the bound value loses it
 // there, and a fixture this small never reaches a generic plan on its own
-// (api.TestListIssueAsksOpenQueryUsesAsksOpenIndex says why), so the mode is forced.
+// (api.TestListIssueAsksOpenQueryUsesAsksOpenIndex says why), so the mode is forced. No plan holds
+// a Sort inside a subplan either (requireNoSortForEachRow), where Postgres runs the sort again for
+// each row the subplan's parent reads. The check accepts the sort of the current relations outside
+// any subplan, which runs once for a node's own count and, in the count over an item's blocks,
+// once for each current block of the item, an ask's current part among them, inside the lateral
+// join that reads that block's relations (backlinkTarget.readOnce). Its control is main's statement
+// at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which sorts a relation's history in such a
+// subplan for each tuple it tests, and whose plan the check must fail on.
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
 
-	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	prepared := 0
+	// Each node kind's plans are read in a parallel subtest of its own, all of them over the one
+	// fixture, whose rows no subtest writes. A subtest reads its plans on a connection of its
+	// own, since a connection runs one transaction at a time and each plan is read in a
+	// transaction on it, and keeps IndexKeys of its own, whose cache is a map no two subtests
+	// may write at once.
 	for _, toKind := range nodeKinds {
-		ids := viewBacklinkTargets(t, fixture.database.Pool, toKind)
-		for _, exclusions := range backlinkExclusionCases(toKind) {
-			statement, ok := backlinkCountSQL(toKind, exclusions)
-			if !ok {
-				t.Fatalf("no arms declared for %s, the kind nodeLoaders resolves", toKind)
+		t.Run(toKind, func(t *testing.T) {
+			t.Parallel()
+			connection, err := fixture.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire a connection for the plans: %v", err)
 			}
-			args := []any{ids, nodeKinds}
-			literals := []string{textArrayLiteral(ids), textArrayLiteral(nodeKinds)}
-			if len(exclusions) > 0 {
-				args = append(args, exclusions)
-				literals = append(literals, textArrayLiteral(exclusions))
-			}
-			prepared++
-			name := fmt.Sprintf("backlink_count_%d", prepared)
-			for mode, plan := range map[string]json.RawMessage{
-				"custom": customPlan(t, connection, statement, args),
-				"generic": explaintest.GenericPlan(t, ctx, connection, name, statement,
-					slices.Repeat([]string{"text[]"}, len(literals)), literals, planSettings...),
-			} {
-				if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-					t.Errorf("the %s backlink count excluding %v reads %s under its %s plan, which no index serves:\n%s",
-						toKind, exclusions, strings.Join(unkeyed, ", "), mode, plan)
+			defer connection.Release()
+
+			firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
+			ids := viewBacklinkTargets(t, fixture.database.Pool, toKind)
+			for exclusionCase, exclusions := range backlinkExclusionCases(toKind) {
+				// Both shapes the count binds its addresses in: the array of every address,
+				// and the one address a read of a single node's page counts, which is a
+				// statement of its own (backlinkCountStatement). An arm that lost its index
+				// in one of them would be unkeyed for half the counts Dispatch runs.
+				for shapeIndex, shape := range backlinkAddressShapes(ids) {
+					statement, ok := backlinkCountSQL(toKind, exclusions, shape.one)
+					if !ok {
+						t.Fatalf("no arms declared for %s, the kind nodeRegistry resolves", toKind)
+					}
+					// The acting credential rides as $3, as backlinkCountStatement binds it:
+					// an author who proves none, so every arm's predicate is the shape a
+					// reader of the project runs, and the plan is the one every count pays
+					// for.
+					seen := VisibilityArg(model.Actor{})
+					args := []any{shape.addresses, nodeKinds, seen}
+					types := []string{shape.sqlType, "text[]", "jsonb"}
+					literals := []string{shape.literal, textArrayLiteral(nodeKinds), "null"}
+					if len(exclusions) > 0 {
+						args = append(args, exclusions)
+						types = append(types, "text[]")
+						literals = append(literals, textArrayLiteral(exclusions))
+					}
+					// Named by kind, case and shape: a node kind is lower-case letters and
+					// underscores, so the name is an identifier PREPARE takes unquoted.
+					name := fmt.Sprintf("backlink_count_%s_%d_%d", toKind, exclusionCase, shapeIndex)
+					for mode, plan := range map[string]json.RawMessage{
+						"custom": customPlan(t, connection, statement, args),
+						"generic": explaintest.GenericPlan(t, ctx, connection, name, statement,
+							types, literals, planSettings...),
+					} {
+						if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+							t.Errorf("the %s backlink count over %s excluding %v reads %s under its %s plan, which no index serves:\n%s",
+								toKind, shape.name, exclusions, strings.Join(unkeyed, ", "), mode, plan)
+						}
+						// Carrying an index condition is not the same as being served by the
+						// index: a scan whose qual names a column the index does not lead with
+						// reads the whole index and filters it. Take the index off
+						// ask_followers.session_id and the check above still passes, because
+						// the planner then reads the table through ask_followers_pkey,
+						// (ask_id, session_id), as a full index scan with the session_id qual
+						// in its Index Cond. So every scan is held to its index's own first key
+						// column, the one column an index narrows on; a scan carrying no
+						// condition at all is the check above's to name.
+						subject := fmt.Sprintf("the %s backlink count over %s excluding %v under its %s plan", toKind, shape.name, exclusions, mode)
+						firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
+						requireNoSortForEachRow(t, plan, subject)
+						if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok {
+							var control json.RawMessage
+							if mode == "generic" {
+								control = explaintest.GenericPlan(t, ctx, connection, "main_16d6d3e2_"+name, atMain,
+									types, literals, planSettings...)
+							} else {
+								control = customPlan(t, connection, atMain, args)
+							}
+							explaintest.RequireControlFails(t, "main's statement at 16d6d3e2 for "+subject, "the control",
+								"an arm that sorts each row's history from one that does not", control,
+								func(tb testing.TB) { requireNoSortForEachRow(tb, control, "main's statement at 16d6d3e2 for "+subject) })
+						}
+					}
 				}
-				// Carrying an index condition is not the same as being served by the index: a
-				// scan whose qual names a column the index does not lead with reads the whole
-				// index and filters it. Take the index off ask_followers.session_id and the
-				// check above still passes, because the planner then reads the table through
-				// ask_followers_pkey, (ask_id, session_id), as a full index scan with the
-				// session_id qual in its Index Cond. So every scan is held to its index's own
-				// first key column, the one column an index narrows on; a scan carrying no
-				// condition at all is the check above's to name.
-				firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex,
-					fmt.Sprintf("the %s backlink count excluding %v under its %s plan", toKind, exclusions, mode),
-					explaintest.CondOptional)
 			}
+		})
+	}
+}
+
+// requireNoSortForEachRow fails t for each Sort or Incremental Sort of plan under any SubPlan,
+// which catches a sort inside a correlated subplan that Postgres runs again for each row its
+// parent reads. Main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL) tests each
+// block tuple it reads for being its relation's newest by sorting that relation's history in such
+// a subplan, which on production was the larger part of the count's time. The check matches every
+// "SubPlan ..." node, so a hashed subplan is flagged too, which is stricter than a correlated
+// subplan alone; an InitPlan runs once and is left out.
+func requireNoSortForEachRow(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan) {
+		if (node.Type == "Sort" || node.Type == "Incremental Sort") && strings.HasPrefix(node.Subplan, "SubPlan") {
+			t.Errorf("%s sorts for each row a node reads, in %s:\n%s", subject, node.Subplan, explaintest.Outline(t, plan))
 		}
+	}
+}
+
+// backlinkAddressShape is one way the count binds the addresses it counts for, as
+// backlinkCountStatement binds them: the argument, the type a prepared statement declares for
+// it and the literal a generic plan is read under.
+type backlinkAddressShape struct {
+	name      string
+	one       bool
+	addresses any
+	sqlType   string
+	literal   string
+}
+
+// backlinkAddressShapes are both of them, over the addresses a fixture holds.
+func backlinkAddressShapes(ids []string) []backlinkAddressShape {
+	return []backlinkAddressShape{
+		{name: "every address", addresses: ids, sqlType: "text[]", literal: textArrayLiteral(ids)},
+		{name: "one address", one: true, addresses: ids[0], sqlType: "text",
+			literal: `'` + strings.ReplaceAll(ids[0], `'`, `''`) + `'::text`},
 	}
 }
 
@@ -713,6 +813,10 @@ var graphViewArms = []graphViewArm{
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
 	{table: "block_refs", fromKind: "block"},
+	// The store's own arm, which answers each kind it carries once that kind's cutover row
+	// reads true: every select item of it is a column, so it is a mention arm to this test, and
+	// mentionBacklinkArms reads graph_tuples for exactly that reason.
+	{table: "graph_tuples"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
@@ -729,9 +833,10 @@ var graphViewArms = []graphViewArm{
 // one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
 // declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
 // of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
-// nodeLoaders resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
+// nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
 // exact.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),
@@ -775,7 +880,7 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 			mentionTables[arm.table] = true
 		}
 		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
-			t.Errorf("the view's arm over %s writes from_kind %q, which nodeLoaders does not resolve: "+
+			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
 				arm.table, arm.fromKind)
 		}
@@ -813,7 +918,9 @@ var (
 // per arm. That form puts each top-level UNION ALL on a line of its own with no indentation, and
 // no arm of this view holds a union of its own, so splitting on such a line splits the arms; each
 // arm then opens with ` SELECT <item>,` and one four-space-indented line per further select item,
-// and its `   FROM ` line names the relation it reads first.
+// and its `   FROM ` line names the relation it reads first. An arm whose FROM opens a sub-select
+// is named by the first relation inside it, which is the relation that arm reads first too: the
+// store's own arm reads graph_tuples under a `distinct on`, so the list declares it as that.
 func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	t.Helper()
 	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
@@ -833,6 +940,9 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 					t.Fatalf("%s names no relation after its FROM: %q", where, line)
 				}
 				table = fields[0]
+				if table == "(" {
+					table = subSelectRelation(t, where, lines)
+				}
 				break
 			}
 			if !strings.HasPrefix(line, "    ") {
@@ -861,6 +971,26 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 		})
 	}
 	return arms
+}
+
+// subSelectRelation is the first relation a sub-select arm reads: the first FROM inside it,
+// which the catalogue prints indented past the arm's own. An arm whose sub-select names no
+// relation at all fails the parse rather than being read as a table named "(".
+func subSelectRelation(t *testing.T, where string, lines []string) string {
+	t.Helper()
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= len("   ") {
+			continue
+		}
+		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
+			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
+				return fields[0]
+			}
+		}
+	}
+	t.Fatalf("%s opens a sub-select that names no relation:\n%s", where, strings.Join(lines, "\n"))
+	return ""
 }
 
 // armLiteral is the value a select item writes as a literal, or "" when it selects a column. The

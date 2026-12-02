@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,23 +12,32 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // podKind is which of the runtime's two pods a Sandbox runs: an issue pod (issuePod), which runs
-// every workflow role of one issue on a disk its own pod owns, or its Sandbox owns where the pod
-// keeps its volume (keptVolume), and provisions the issue's workspace, or the project controller's
-// pod (controllerPod, `controller: daemon`), which runs the controller alone on the volume its
-// Sandbox owns and provisions nothing. prepare decides a
-// launch's kind once, from its claim, and a stored Sandbox's kind is the one its labels name
-// (podKindOf). Building a pod asks the launch's kind for every facet the two build differently;
-// supervision — relaunch's check of the running pod, the launchers, Probe, Suspend and the
-// address records — asks a kind only its roles.
+// every role of the runtime's issue pods (Legion's six, then each role the deployment defines) on
+// a disk its own pod owns, or its Sandbox owns where the pod keeps its volume (keptVolume), and
+// provisions the issue's workspace, or the project controller's pod (controllerPod, `controller:
+// daemon`), which runs the controller alone on the volume its Sandbox owns and provisions
+// nothing. prepare decides a launch's kind once, from its claim, and a stored Sandbox's kind is
+// the one its labels name (podKindOf). Building a pod asks the launch's kind for every facet the
+// two build differently. Supervision asks a kind only the roles a pod of it is built with now
+// (roles), and reads a pod that stands by the roles it was built with, which its stored template
+// names (templateRoles): relaunch's check of the running pod's bindings (launcherBound) and a
+// hello's binding of a pod made outside a launch (bindCurrentPod) read the template's roles alone,
+// and a launcher's hello (LauncherResolver), the release of a kept volume (deleteIssueSecrets) and
+// the forget of a deleted Sandbox's credentials (forgetLauncherCredentials) read both
+// (sandboxRoles); the gh refresher, and the reads of a role the live pod lacks (lackedRoles), read
+// the running pod's own --role list (builtRoles).
 type podKind interface {
-	// roles are the pod's launcher roles, each with a launcher token and role Secret of its own.
-	roles() []claim.Role
+	// roles are the launcher roles a pod of this kind is built with, each with a launcher token and
+	// role Secret of its own, given issue, the runtime's issue roles (Runtime.issueRoles): issue
+	// itself for an issue pod, the controller alone for the controller's pod.
+	roles(issue []claim.Role) []claim.Role
 	// claimToken is the claim of a launcher of role, one of roles, on a pod of this kind of project,
 	// issue being the issue key its Secrets carry (secretAnnotations).
 	claimToken(project, issue string, role claim.Role) (claim.Token, error)
@@ -49,6 +59,10 @@ type podKind interface {
 	// resources are the reservation every container of the pod carries, its init containers'
 	// included (Options.Resources).
 	resources(r *Runtime) corev1.ResourceRequirements
+	// serviceAccount is the ServiceAccount the pod runs as, "" for the namespace's default: the
+	// one its template names (podTemplate) and the one a live pod of the kind is held to
+	// (accountDrift).
+	serviceAccount(r *Runtime) string
 	// initContainers are the pod's init containers, and initVolumes the volumes only they mount,
 	// besides the pod's own volume and config home.
 	initContainers(r *Runtime, l launch) []corev1.Container
@@ -57,10 +71,11 @@ type podKind interface {
 	// role of roles, and launcherContainer that container: its command, the mounts of every role's
 	// own volumes and the pod's shared ones, and the kubelet-resolved environment (resolved).
 	// mainVolumes are the volumes that container mounts beyond each role's own, the pod's volume,
-	// the config home, the agent-secrets volumes, the providers and the operator's.
+	// the config home, the agent-secrets volumes, the providers and the operator's, for a pod of
+	// launch l.
 	container() string
 	launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container
-	mainVolumes(r *Runtime) []corev1.Volume
+	mainVolumes(r *Runtime, l launch) []corev1.Volume
 	// agentEnv is what each agent is told of its kind, mainEnvironment's one block of its own.
 	agentEnv(l launch) []corev1.EnvVar
 	// provision readies what a new pod needs before relaunch writes its launcher Secrets and sets
@@ -138,44 +153,71 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// issuePod is an issue's pod: every workflow role of the issue, working in the issue's workspace
-// on the issue's disk (disk), in one container whose PID 1 is one `legion launcher` holding a
-// connection of each role's own (launcherContainer). The disk is the pod's own generic ephemeral
-// volume, created with the pod and deleted with it, or, where the pod keeps its volume
-// (keptVolume), a claim that the issue's Sandbox owns, which outlives the pod. Two init containers
-// provision that workspace from the issue's repository.
+// issuePod is an issue's pod: every role of the runtime's issue roles (Legion's six, then each role
+// the deployment defines, Runtime.issueRoles), working in the issue's workspace on the issue's
+// disk (disk), in one container whose PID 1 is one `legion launcher` holding a connection of each
+// role's own (launcherContainer). The disk is the pod's own generic ephemeral volume, created with
+// the pod and deleted with it, or, where the pod keeps its volume (keptVolume), a claim that the
+// issue's Sandbox owns, which outlives the pod. Its one init container provisions that workspace
+// directly from the repository cache and GitHub.
 type issuePod struct{}
 
-func (issuePod) roles() []claim.Role { return claim.Roles }
+func (issuePod) roles(issue []claim.Role) []claim.Role { return issue }
 
 func (issuePod) container() string { return runtime.IssuePodContainer }
 
 // resources is the one issue-pod reservation.
 func (issuePod) resources(r *Runtime) corev1.ResourceRequirements { return r.resources.Issue }
 
+// serviceAccount is the operator's runtime.kubernetes.pod.service_account, the account every pod
+// runs as but the controller's where controller_service_account names one, and a repository
+// cache's while its bucket is on (cachePodAccount).
+func (issuePod) serviceAccount(r *Runtime) string { return r.pod.ServiceAccount }
+
 func (issuePod) claimToken(project, issue string, role claim.Role) (claim.Token, error) {
 	return claim.NewToken(project, issue, role)
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
-// the workspace's place on the issue's disk. It runs at every launch and expects nothing of that
-// disk. The pod's own disk is created with the pod and deleted with it (INFRA-80). A kept volume
-// (keptVolume) outlives the pod, so a new pod of the issue finds on it what the pods before it
-// left. Only a new or replacement pod provisions its workspace (provision, which relaunch runs
-// only when it replaces the pod), and a role launched into the live pod finds the workspace the
-// roles before it left. docs/kubernetes.md, "The disk dies with its pod", states which launch is
-// which.
+// the workspace's place on the issue's disk (WorkspaceDir), and the reviewer's own clone of the
+// issue beside it (workspace.ReviewLocation), which the reviewer works in. It runs at every launch
+// and expects nothing of that disk. The pod's own disk is created with the pod and deleted with
+// it (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on
+// it what the pods before it left. Only a new or replacement pod provisions its workspace
+// (provision, which relaunch runs only when it replaces the pod), and a role launched into the
+// live pod finds the workspace the roles before it left. docs/kubernetes.md, "The disk dies with
+// its pod", states which launch is which.
 func (issuePod) prepare(l *launch) error {
 	spec := l.spec
 	if spec.Repository.IsZero() {
 		return errors.New("no repository: a pod's init container provisions the issue's workspace from one")
 	}
-	working, err := workspace.Location(TreeRoot, spec.Repository, spec.Issue)
+	dir, err := WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return err
 	}
-	l.workspace = working.Dir
+	l.workspace, l.roleWorkspace = dir, dir
+	if spec.Role == claim.RoleReviewer {
+		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// WorkspaceDir is the directory of issue's workspace of repository in its pod: its place on the
+// issue's disk (workspace.Location under TreeRoot), the working directory of every role container
+// of the pod (issuePod.prepare), and so the directory each agent of the issue starts in. The
+// workflow engine names it in every task it composes (workflow.Config.WorkspaceDir, which the
+// daemon reads from here), and the daemon names it to the roles of an issue's next pod for the
+// workspace that a pod of another repository left on a kept volume (internal/daemon's
+// keptDiskMessage), so a change of the pod's layout moves all three.
+func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
+	working, err := workspace.Location(TreeRoot, repository, issue)
+	if err != nil {
+		return "", err
+	}
+	return working.Dir, nil
 }
 
 // labels carry the pod's tree and issue and no role: a role belongs to a process locator, not to a
@@ -204,7 +246,7 @@ func (issuePod) labels(project string, l launch) map[string]string {
 // claim that the Agent Sandbox controller makes from it (IssueClaimName), which the pod mounts.
 // The claim outlives the pod and goes with the Sandbox.
 //
-// Either claim is on the launch's class (diskSpec: a microVM pod's is the microVM block's).
+// Either claim is on the launch's class (diskSpec: a microVM issue pod's is the microVM block's).
 func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
@@ -212,8 +254,14 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}
 	}
-	return nil, corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{
-		VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: r.diskSpec(l)},
+	return nil, ephemeralDisk(r.diskSpec(l))
+}
+
+// ephemeralDisk is a generic ephemeral volume whose claim is spec: the kubelet creates the claim
+// when the pod starts and deletes it when the pod goes. Its template carries no metadata (disk).
+func ephemeralDisk(spec corev1.PersistentVolumeClaimSpec) corev1.VolumeSource {
+	return corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{
+		VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: spec},
 	}}
 }
 
@@ -243,47 +291,27 @@ func (issuePod) secretAnnotations(l launch) map[string]string {
 	return map[string]string{annotationIssue: l.spec.Issue}
 }
 
-// initContainers are workspace-fetch and workspace-init, so the provisioning token never shares a
-// process with anything an agent of the issue can write (Stage 4b Task 4b.6b): workspace-fetch, the
-// one container of the pod that holds the token, mounts the provisioning Secret, its own TMPDIR, and
-// the feed alone of the issue's volume (its feedSubPath, read-write), and fills the feed — from the
-// repository's cache when one is ready (fetchEnvironment), then from GitHub the branches an
-// issue's clone is made from, or from GitHub alone; workspace-init
-// mounts the issue's volume, the feed over it read-only, and the config home, and does all the
-// volume's work from the feed, with no credential, making the issue's clone shared with the feed
-// and starting an issue with no branch at the repository's default branch the spec names. The
-// issue's volume is the pod's disk (disk). A new pod's own ephemeral volume is empty, and a kept
-// volume (keptVolume) holds the feed and the clone that the issue's earlier pods left. Each takes
-// the pod's one reservation, which adds nothing to the pod's: the scheduler counts a pod's request
-// as the larger of its main containers' sum and its largest init container.
+// initContainers is workspace-init, which fills the clone directly on the issue volume. It mounts
+// the provisioning Secret and its in-memory TMPDIR for its one-shot credentials, the issue volume,
+// and the config home that holds the clone's jj configuration. It takes the pod's one
+// reservation, which adds nothing to the pod's: the scheduler counts a pod's request as the larger
+// of its main containers' sum and its largest init container.
 func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	legion, resources := r.tools.Legion, k.resources(r)
 	return []corev1.Container{{
-		Name:       fetchContainer,
-		Image:      r.image,
-		Command:    []string{legion, "workspace-init", "fetch", "--repo", l.spec.Repository.String(), "--feed", FeedDir},
-		Env:        fetchEnvironment(l),
-		WorkingDir: FeedDir,
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-			{Name: tempVolume, MountPath: initTempDir},
-			{Name: issueVolume, MountPath: FeedDir, SubPath: feedSubPath},
-		},
-		Resources:       resources,
-		SecurityContext: restrictedContainer(),
-	}, {
 		Name:  initContainer,
 		Image: r.image,
 		Command: []string{
 			legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
 			"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
-			"--credential-helper", workspace.GitHubCredentialHelper, "--feed", FeedDir,
+			"--credential-helper", workspace.GitHubCredentialHelper,
 		},
 		Env:        r.initEnvironment(l),
 		WorkingDir: TreeRoot,
 		VolumeMounts: []corev1.VolumeMount{
+			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: tempVolume, MountPath: initTempDir},
 			{Name: issueVolume, MountPath: TreeRoot},
-			readOnlyFeed(),
 			{Name: configVolume, MountPath: xdgConfigHome},
 		},
 		Resources:       resources,
@@ -291,15 +319,8 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	}}
 }
 
-// readOnlyFeed is the issue volume's feed mounted read-only at FeedDir, over the volume's own mount
-// at TreeRoot: what every container of an issue pod but workspace-fetch sees of the feed.
-func readOnlyFeed() corev1.VolumeMount {
-	return corev1.VolumeMount{Name: issueVolume, MountPath: FeedDir, SubPath: feedSubPath, ReadOnly: true}
-}
-
-// initVolumes are the provisioning material only the init containers mount: the provisioning
-// Secret, with the provisioning token and the repository cache's bearer token, and
-// workspace-fetch's in-memory TMPDIR. The feed is the issue volume's own (FeedDir).
+// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret, with
+// the provisioning token and the repository cache's bearer token, and its in-memory TMPDIR.
 func (issuePod) initVolumes(l launch) []corev1.Volume {
 	return []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -322,40 +343,37 @@ func (issuePod) initVolumes(l launch) []corev1.Volume {
 // launcher token and gh files read-only, and none at those fixed paths; the role homes volume
 // (roleHomesVolume) at RoleHomesDir holds each role's home overlay, temporary directories and own
 // config home. The pod's shared mounts are mounted once: the issue's disk, the config home
-// workspace-init writes, the feed read-only (so no agent writes what workspace-fetch, the token's
-// holder, reads), the providers, the session writer token, the broker's token and the exchange's
-// (podTokenMounts), and the operator's. Every
-// one of them that belongs at or under the image's home — the config home, an operator's mount
-// there — is mounted under launcher.HomeMountsDir at the same relative path instead
-// (homeMountsView), so the home carries no mount: each role's namespace overlays the home, which
-// Linux refuses over a lower layer with mounts under it, and then binds each of them back at its
-// own path, but the shared config home, whose place gets the role's own copy of it
-// (launcher.ConfigHomeDir). The values the kubelet resolves are the same for every role (the
-// downward API's POD_UID), so they are set once. A microVM pod's launcher is told so (--microvm),
-// and, where the block names the metadata endpoint, is told the endpoint's pool and identity
-// provider and mounts the projected token it exchanges at WorkloadIdentityDir, under RolesDir,
-// where no role's namespace shows it.
+// workspace-init writes, the providers, the session writer token, the broker's token and the
+// exchange's (podTokenMounts), and the operator's. Every one of them that belongs at or under the
+// image's home — the config home, an operator's mount there — is mounted under
+// launcher.HomeMountsDir at the same relative path instead (homeMountsView), so the home carries no
+// mount: each role's namespace overlays the home, which Linux refuses over a lower layer with
+// mounts under it, and then binds each of them back at its own path, but the shared config home,
+// whose place gets the role's own copy of it (launcher.ConfigHomeDir). The values the kubelet
+// resolves are the same for every role (the downward API's POD_UID), so they are set once. A
+// microVM pod's launcher is told so (microVMLauncher), the metadata endpoint's token mounted at
+// WorkloadIdentityDir, under RolesDir, where no role's namespace shows it.
 func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	shared := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
-		readOnlyFeed(),
 	}
 	var flags []string
 	var extra []corev1.VolumeMount
 	if r.testPostgres {
 		// The launcher serves the pod's own test database (launcher's testpg.go) and the roles
-		// container keeps its cluster here; no role's namespace shows this mount.
+		// container keeps its cluster here; no role's namespace shows this mount. Where the
+		// cluster is on a disk of its own (mainVolumes), the launcher is told so
+		// (--test-postgres-disk), since the free bytes it reads there are then the cluster's alone.
 		flags = append(flags, "--test-postgres")
+		if r.testPostgresDisk != nil {
+			flags = append(flags, "--test-postgres-disk")
+		}
 		extra = append(extra, corev1.VolumeMount{Name: testPGVolume, MountPath: TestPGDir})
 	}
-	if l.microVM != nil {
-		flags = append(flags, "--microvm")
-		if endpoint := l.microVM.Metadata; endpoint != nil {
-			flags = append(flags, "--metadata-workload-pool", endpoint.WorkloadPool, "--metadata-identity-provider", endpoint.IdentityProvider)
-			extra = append(extra, corev1.VolumeMount{Name: workloadIdentityTokenVolume, MountPath: WorkloadIdentityDir, ReadOnly: true})
-		}
-	}
+	microVMFlags, tokenMounts := microVMLauncher(l, WorkloadIdentityDir)
+	flags = append(flags, microVMFlags...)
+	extra = append(extra, tokenMounts...)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
 }
 
@@ -385,9 +403,10 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 // rolesDirLayout is the launcher's roles-dir form for roles, the form an issue pod's container runs
 // for every workflow role, and the controller's pod for the controller where the session database
 // names a writer audience (controllerPod.launcherContainer). command is the words that name the
-// form: --roles-dir RolesDir, then one --role per role. mounts are each role's own volumes under
-// its directory of RolesDir (roleDir), at the names of launcher's layout: its launcher token and
-// its gh files read-only, its private and state directories, and its agent-secrets key directory
+// form: --roles-dir RolesDir, then one --role (roleFlag) per role. mounts are each role's own
+// volumes under its directory of RolesDir (roleDir), at the names of launcher's layout: its
+// launcher token and its gh files read-only, its private and state directories, and its
+// agent-secrets key directory
 // where the pod enrolls with the secrets broker; then the role homes volume at RoleHomesDir
 // (roleHomesVolumes), where role-init keeps each role's home overlay, temporary directories and
 // own config home. Nothing is mounted at the fixed paths a role reads its own at (GHConfigDir and
@@ -396,7 +415,7 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts []corev1.VolumeMount) {
 	command = []string{"--roles-dir", RolesDir}
 	for _, role := range roles {
-		command = append(command, "--role", string(role))
+		command = append(command, roleFlag, string(role))
 		dir := roleDir(role)
 		mounts = append(mounts,
 			corev1.VolumeMount{Name: roleVolume("launcher", role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
@@ -411,20 +430,113 @@ func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts [
 	return command, append(mounts, corev1.VolumeMount{Name: roleHomesVolume, MountPath: RoleHomesDir})
 }
 
-// mainVolumes is the role homes volume (roleHomesVolumes), and the test database's where the
-// deployment serves one.
-func (issuePod) mainVolumes(r *Runtime) []corev1.Volume {
-	volumes := roleHomesVolumes()
-	if r.testPostgres {
-		// The test database's cluster, on the node's disk for the same reason the role homes are:
-		// a memory volume would charge its data directory and every test's database to the pod's
-		// memory. It is created with the pod and deleted with it, so each issue starts on an
-		// empty cluster. It carries no SizeLimit, as the role homes volume does not: the pod's
-		// ephemeral-storage limit is what bounds both, and a test that fills the node's disk
-		// through either is evicted with every role of the pod.
-		volumes = append(volumes, corev1.Volume{Name: testPGVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+// roleFlag is the flag of a launcher's command that names one role it runs, once per role: the
+// roles-dir form writes one for each role of the pod (rolesDirLayout) and the controller's single
+// form one for the controller (controllerPod.launcherContainer), and builtRoles reads them back.
+const roleFlag = "--role"
+
+// templateRoles are the roles the stored template of the Sandbox read as s builds its pod with
+// (builtRoles). It reads every pod this layout builds, its template recording a shape or none, so
+// a pod is judged by the roles it was built with, never by the roles the runtime has now. None is
+// a template no launcher of this layout wrote.
+func templateRoles(s *sandbox) []claim.Role {
+	return builtRoles(s.Spec.PodTemplate.Spec)
+}
+
+// lackedRoles are the roles of roles that a pod built with the roles built lacks, each once, in
+// the order roles gives them. built is what builtRoles reads off the live pod's spec, the one
+// source every caller reads. A pod built from a template no launcher of this layout wrote names no
+// role and is judged by no role: it lacks none. drift, for rolesDrift and for the facets of each
+// role, PodLacksRole and relaunch's lacksRole read this.
+func lackedRoles(built, roles []claim.Role) []claim.Role {
+	if len(built) == 0 {
+		return nil
 	}
-	return volumes
+	var lacking []claim.Role
+	for _, role := range roles {
+		if !slices.Contains(built, role) && !slices.Contains(lacking, role) {
+			lacking = append(lacking, role)
+		}
+	}
+	return lacking
+}
+
+// builtRoles are the roles a pod of spec runs: the roleFlag values its launcher container's
+// command names, read off a running pod's spec or off a stored template's alike.
+func builtRoles(spec corev1.PodSpec) []claim.Role {
+	var roles []claim.Role
+	for _, container := range spec.Containers {
+		for i := 0; i+1 < len(container.Command); i++ {
+			if container.Command[i] == roleFlag {
+				roles = append(roles, claim.Role(container.Command[i+1]))
+				i++
+			}
+		}
+	}
+	return roles
+}
+
+// sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
+// the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
+// then each other role its stored template names (templateRoles), which is a role the deployment
+// dropped since the pod was built. A Sandbox of no kind this runtime knows holds its template's
+// roles alone. A launcher's hello is accepted for these roles (LauncherResolver), and the release
+// of a kept volume and the forget of a deleted Sandbox's credentials cover them
+// (deleteIssueSecrets, forgetLauncherCredentials).
+func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
+	var roles []claim.Role
+	if kind, err := podKindOf(s.Labels); err == nil {
+		roles = slices.Clone(kind.roles(r.issueRoles))
+	}
+	for _, role := range templateRoles(s) {
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	return roles
+}
+
+// microVMLauncher is what a pod's launcher of either kind is told of the microVM it runs in, and
+// what it mounts for it: nothing in gVisor (l.microVM nil); --microvm in a microVM; and, where the
+// block names the metadata endpoint, the endpoint's pool and identity provider, with the
+// projected token it exchanges mounted read-only at tokenDir, the kind's own place for it.
+func microVMLauncher(l launch, tokenDir string) (flags []string, mounts []corev1.VolumeMount) {
+	if l.microVM == nil {
+		return nil, nil
+	}
+	flags = []string{"--" + launcher.MicroVMFlag}
+	endpoint := l.microVM.Metadata
+	if endpoint == nil {
+		return flags, nil
+	}
+	flags = append(flags, "--metadata-workload-pool", endpoint.WorkloadPool, "--metadata-identity-provider", endpoint.IdentityProvider)
+	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: tokenDir, ReadOnly: true}}
+}
+
+// mainVolumes is the role homes volume (roleHomesVolumes). Where the deployment serves the pod's
+// own test database, the testpg volume its cluster lives on follows, its disk claimed for launch l.
+func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
+	volumes := roleHomesVolumes()
+	if !r.testPostgres {
+		return volumes
+	}
+	// The test database's cluster, on a disk for the same reason the role homes are: a memory
+	// volume would charge its data directory and every test's database to the pod's memory. It is
+	// created with the pod and deleted with it either way, so each issue starts on an empty
+	// cluster. Where the deployment sizes a disk for it (runtime.kubernetes.test_postgres_disk) it
+	// is a generic ephemeral volume of that size, claimed on the issue disk's class (claimSpec) with
+	// no metadata, as the issue disk's is (disk): the kubelet's ephemeral-storage limit counts the
+	// pod's emptyDir volumes and not a volume a claim provides, so a test database that fills it
+	// fills its own disk and cannot get the pod evicted. The pod's FSGroup makes the new disk's
+	// root writable to the pod's user, as it makes the issue disk's (podTemplate). Otherwise it is
+	// an emptyDir on the node's disk with no SizeLimit, as the role homes volume carries none: the
+	// pod's ephemeral-storage limit is what bounds both, and a test that fills the node's disk
+	// through either is evicted with every role of the pod.
+	cluster := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	if size := r.testPostgresDisk; size != nil {
+		cluster = ephemeralDisk(claimSpec(r.storageClass, *size, l.kind, l.microVM))
+	}
+	return append(volumes, corev1.Volume{Name: testPGVolume, VolumeSource: cluster})
 }
 
 // roleHomesVolumes is the role homes volume of a pod whose launcher runs the roles-dir form
@@ -437,13 +549,22 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv tells each agent its tree, issue and workspace, the issue key it stamps into its
-// commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
-// stamps none), where its gh reads its credentials, and uv's directories on the issue's volume.
+// agentEnv tells each agent its tree, issue and workspace (roleWorkspace: the reviewer's own clone
+// for the reviewer, with the head the daemon gives it, which its role-init checks that clone out
+// at, where the spec names one, and the default branch it checks it out at where the daemon gives
+// no head and origin no longer holds the issue's branch), the issue key it stamps into its commits
+// where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that stamps
+// none), where its gh reads its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer []corev1.EnvVar
+	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
+	}
+	if l.spec.Role == claim.RoleReviewer {
+		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
+		if l.spec.ReviewHead != "" {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead})
+		}
 	}
 	return slices.Concat(
 		[]corev1.EnvVar{
@@ -451,7 +572,8 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.roleWorkspace}},
+		review,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{
 			{Name: "UV_PYTHON_INSTALL_DIR", Value: uvPythonDir(l.spec.Issue)},
@@ -485,18 +607,18 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 // provision is what a new issue pod needs before it starts: it mints the provisioning token for
-// the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a
-// sweep has not made yet is made now), since a fresh feed comes from that cache alone, waits until
-// the cache's Service is its own (awaitCacheService), since the fetch presents the cache's token
-// at that Service's name, and writes the token to the pod's init-only provisioning Secret with the
-// cache's bearer token. It waits on no other pod, the cache's included: the fetch waits for the
-// cache to be ready itself, and the issue's clone lives on the pod's own disk, which no other pod
-// mounts. A cache that cannot be made, or whose Service is not its own by the boot timeout, fails
-// the launch, with nothing written: the fetch could fill no fresh feed without it.
+// the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep has
+// not made yet is made now), waits until the cache's Service is its own (awaitCacheService), and
+// writes the token to the pod's init-only provisioning Secret with the cache's bearer token.
+// Workspace-init waits for the cache to be ready itself and fills the clone from it. Provision
+// waits on no other pod, the cache included, and the issue's clone lives on the pod's own disk,
+// which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
+// boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
+// safely.
 //
-// The repository the token is minted for is the one the launch names, and the token source is
-// what reads a configured rename off it (ProvisionTokens): every address below — the cache, its
-// Service and the fetch's own `--repo` — stays this recorded repository.
+// The repository the token is minted for is the one the launch names, and the token source is what
+// reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
+// and workspace-init's `--repo` — stays this recorded repository.
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
@@ -528,18 +650,28 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 // controllerPod is the project controller's pod (`controller: daemon`): the controller's launcher
 // alone, working in the root of a volume of its own, which its Sandbox owns, so the working root a
 // pod leaves is the one its successor finds. It belongs to no tree and holds the review App's
-// GitHub credential like any verdict-only role (appauth.AppRoleFor). Its pod runs no init
+// GitHub credential like every role whose App is the review App (appauth.AppRoleFor). Its pod runs no init
 // container: it provisions no workspace, and the sessions directory that was the last thing such a
 // container made on its volume is gone, its sessions now rows in the session database
-// (initContainers).
+// (initContainers). It runs in the project's sandbox (SandboxConfig.Controller, prepare): in a
+// microVM where the project's type is microvm, placed, labelled and told so as a microVM issue pod
+// is, and in gVisor otherwise, whatever the canary list says; its disk stays on
+// runtime.kubernetes.storage_class in either (diskSpec).
 type controllerPod struct{}
 
-func (controllerPod) roles() []claim.Role { return []claim.Role{claim.RoleController} }
+func (controllerPod) roles([]claim.Role) []claim.Role { return []claim.Role{claim.RoleController} }
 
 func (controllerPod) container() string { return runtime.ControllerPodContainer }
 
 // resources is the controller's pod's reservation.
 func (controllerPod) resources(r *Runtime) corev1.ResourceRequirements { return r.resources.Controller }
+
+// serviceAccount is runtime.kubernetes.pod.controller_service_account where the operator names one,
+// and runtime.kubernetes.pod.service_account, the issue pods' account, where not, so a deployment
+// that names no controller account runs its controller as it always did.
+func (controllerPod) serviceAccount(r *Runtime) string {
+	return cmp.Or(r.pod.ControllerServiceAccount, r.pod.ServiceAccount)
+}
 
 func (controllerPod) claimToken(project, _ string, _ claim.Role) (claim.Token, error) {
 	return claim.ControllerToken(project), nil
@@ -562,7 +694,9 @@ func (controllerPod) labels(project string, _ launch) map[string]string {
 // which carry the project and the controller role and no tree: the controller belongs to none, and
 // the daemon's restricted identity has no PVC verb, so a label put on the claim at creation is the
 // label it keeps for life. The pod mounts the claim of its own Sandbox (IssueClaimName), the name
-// the Agent Sandbox controller gives the claim it makes from that template.
+// the Agent Sandbox controller gives the claim it makes from that template. The claim is on
+// runtime.kubernetes.storage_class whatever sandbox the pod runs in (diskSpec), so the launch that
+// moves the pod to another sandbox rebuilds the pod and keeps the Sandbox and its volume.
 func (controllerPod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
 	templates := []volumeClaimTemplate{{
 		Metadata: volumeClaimMetadata{Name: issueVolume, Labels: r.labels(l)},
@@ -588,12 +722,21 @@ func (controllerPod) initContainers(*Runtime, launch) []corev1.Container { retur
 // controller's own launcher token, private directory, state directory and gh volume mounted at the
 // fixed paths it reads them at, the gh volume read-only, its key directory and the broker's token
 // when the pod enrolls, beside the pod's volume, the config home, the providers and the operator's
-// mounts. Where it names one, the container runs the roles-dir form instead (rolesDirContainer).
+// mounts. A microVM pod's launcher is told so (microVMLauncher), the metadata endpoint's token
+// mounted at ControllerWorkloadIdentityDir, the single-role launcher's fixed path: the pod has no
+// role namespaces, so its agent can read the token too, which gives it no identity the endpoint
+// does not already serve it. The flags go before --stop-grace, as an issue pod's launcher's do.
+// Where the database names a writer audience, the container runs the roles-dir form instead
+// (rolesDirContainer).
 func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	if r.sessionWriterAudience() != "" {
 		return k.rolesDirContainer(r, l, resolved, providersMounts)
 	}
 	role := claim.RoleController
+	command := []string{
+		r.tools.Legion, "launcher", connectFlag, r.streamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
+		"--sandbox", l.name, roleFlag, string(role), "--private-dir", LauncherPrivateDir,
+	}
 	mounts := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: roleVolume("launcher", role), MountPath: LauncherDir, ReadOnly: true},
@@ -602,14 +745,13 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		{Name: configVolume, MountPath: xdgConfigHome},
 		{Name: roleVolume(ghVolume, role), MountPath: GHConfigDir, ReadOnly: true},
 	}
+	flags, tokenMounts := microVMLauncher(l, ControllerWorkloadIdentityDir)
+	command = append(command, flags...)
+	mounts = append(mounts, tokenMounts...)
 	return corev1.Container{
-		Name:  k.container(),
-		Image: r.image,
-		Command: slices.Concat([]string{
-			r.tools.Legion, "launcher", connectFlag, r.streamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
-			"--sandbox", l.name, "--role", string(role), "--private-dir", LauncherPrivateDir,
-			"--stop-grace", r.terminationGrace.String(),
-		}, r.sessionProxyFlags()),
+		Name:            k.container(),
+		Image:           r.image,
+		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
 		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role), r.pod.VolumeMounts),
@@ -627,15 +769,18 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 // SessionWriterDir and the controller's launcher token are both under it, so the agent reads
 // neither. role-init binds the controller's own gh, private, state and agent-secrets key
 // directories back at the fixed paths the single-role form mounts them at, so this container
-// mounts nothing at those paths, and the agent sees each where it always has. The pod's volume, the
-// config home, the tokens (podTokenMounts), the providers and the operator's mounts are mounted
-// once, and every one of them at or under the image's home through homeMountsView, as in an issue
-// pod: both kinds build the container in rolesDirLauncher.
+// mounts nothing at those paths, and the agent sees each where it always has. A microVM pod's
+// launcher is told so (microVMLauncher), the metadata endpoint's token mounted at
+// WorkloadIdentityDir, under RolesDir, as an issue pod's is, where no role's namespace shows it.
+// The pod's volume, the config home, the tokens (podTokenMounts), the providers and the
+// operator's mounts are mounted once, and every one of them at or under the image's home through
+// homeMountsView, as in an issue pod: both kinds build the container in rolesDirLauncher.
 func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
+	flags, tokenMounts := microVMLauncher(l, WorkloadIdentityDir)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
-	}, nil, nil)
+	}, flags, tokenMounts)
 }
 
 // mainVolumes are none beyond the controller's own in the single-role form: its launcher has no
@@ -643,7 +788,7 @@ func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1
 // (issuePod.mainVolumes). Where the session database names a writer audience its launcher runs the
 // roles-dir form (rolesDirContainer), whose role homes volume holds the controller's home overlay,
 // temporary directories and own config home, as an issue pod's holds each of its roles'.
-func (controllerPod) mainVolumes(r *Runtime) []corev1.Volume {
+func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
 	if r.sessionWriterAudience() == "" {
 		return nil
 	}

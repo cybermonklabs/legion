@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
@@ -26,7 +26,10 @@ import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
-import * as theme from "../../theme/classes";
+import * as classes from "../../theme/classes";
+import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
+import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -34,13 +37,10 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  PAGE_COLORS,
   pageInkText,
-  pageStateText,
-  pageWaitingChip,
   secondaryButtonCompact,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -52,6 +52,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -62,7 +63,9 @@ import {
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
-import { relativeTimeLabel, Timestamp } from "../refs/Timestamp";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -84,7 +87,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -95,6 +97,10 @@ import {
   tokens,
   undraw,
 } from "./shared-controls-fixture";
+
+/** Every export of the theme's two modules of classes, by name: a class string a file names is
+ *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
+const theme: Readonly<Record<string, unknown>> = { ...classes, ...shellClasses };
 
 /**
  * The shared controls on the new issue page's surface: inside `NoTooltips` each shared control
@@ -210,13 +216,20 @@ interface Stubs {
   readonly listIssues: Mock<typeof api.listIssues>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
-  readonly listRepoProjects: Mock<typeof api.listRepoProjects>;
+  readonly listProjects: Mock<typeof api.listProjects>;
   readonly listUsers: Mock<typeof api.listUsers>;
   readonly putDocumentRead: Mock<typeof api.putDocumentRead>;
   readonly whoAmI: Mock<typeof api.whoAmI>;
 }
 
 let stubs: Stubs;
+
+// A control's stored words - a step's reason, a person's line - are drawn by the lazy Markdown
+// engine, and the rows read each element's marks as soon as the control mounts. The rows run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 beforeEach(() => {
   stubs = {
@@ -235,7 +248,7 @@ beforeEach(() => {
     listIssues: spyOn(api, "listIssues"),
     listPriorities: spyOn(api, "listPriorities"),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources"),
-    listRepoProjects: spyOn(api, "listRepoProjects"),
+    listProjects: spyOn(api, "listProjects"),
     listUsers: spyOn(api, "listUsers"),
     putDocumentRead: spyOn(api, "putDocumentRead"),
     whoAmI: spyOn(api, "whoAmI"),
@@ -271,6 +284,7 @@ function answerDefaults(): void {
     markdown: "The live document",
     token: "sha256:spec-text",
     version: null,
+    unsettled: true,
   });
   stubs.getDocumentRead.mockImplementation(async (id) => ({
     artifact_id: id,
@@ -313,7 +327,7 @@ function answerDefaults(): void {
   stubs.listIssues.mockResolvedValue([]);
   stubs.listPriorities.mockResolvedValue(priorities);
   stubs.listProjectArchitectureSources.mockResolvedValue([]);
-  stubs.listRepoProjects.mockResolvedValue([]);
+  stubs.listProjects.mockResolvedValue([]);
   stubs.listUsers.mockResolvedValue([]);
   stubs.putDocumentRead.mockImplementation(async (id, version) => ({
     artifact_id: id,
@@ -691,13 +705,7 @@ const MOUNTS: readonly Mount[] = [
         issue={{ advances: [], advances_revision: 1, key: "CORE-1" }}
       />
     ),
-    settle: async (view, user) => {
-      await user.click(
-        within(view.container).getByRole("button", { name: "Add a priority to CORE-1" })
-      );
-      await within(view.container).findByRole("combobox", { name: "Priority to advance" });
-      await settleReads();
-    },
+    settle: pressing(CONTROL_LABELS.edit_priorities),
   },
   {
     name: "IssuePriorityLine, in a row of Details",
@@ -801,12 +809,12 @@ const MOUNTS: readonly Mount[] = [
     name: "PriorityControl and PriorityEditor, both variants, set and not",
     node: () => (
       <>
-        <PriorityControl issueKey="CORE-1" priority={0} />
-        <PriorityControl issueKey="CORE-2" priority={null} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
+        <PriorityControl issueKey="CORE-2" priority={issuePriority({ priority: null })} />
         <PriorityEditor
           issueKey="CORE-3"
           variant="header"
-          write={{ ...idlePriorityWrite, shown: 1 }}
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
         />
         <PriorityEditor issueKey="CORE-4" variant="header" write={idlePriorityWrite} />
       </>
@@ -928,6 +936,7 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={["api", "frontend"]}
         onSave={async () => undefined}
@@ -1178,8 +1187,12 @@ const priorityLineAtCap: Mount = {
       />
     );
   },
-  settle: async (view) => {
+  settle: async (view, user) => {
     await within(view.container).findByRole("alert");
+    // Outside `NoTooltips` the chips show ten, then a "+N" that shows the rest (INFRA-5200's
+    // `CappedGroup`); each of the twenty sets its title once shown.
+    const more = within(view.container).queryByRole("button", { name: /^\+10, show all/ });
+    if (more !== null) await user.click(more);
   },
 };
 
@@ -1196,23 +1209,24 @@ const priorityLineLoading: Mount = {
   },
   settle: async (view, user) => {
     await user.click(
-      within(view.container).getByRole("button", { name: "Add a priority to CORE-1" })
+      within(view.container).getByRole("button", { name: CONTROL_LABELS.edit_priorities })
     );
-    await within(view.container).findByRole("combobox", { name: "Priority to advance" });
+    await within(view.baseElement).findByText(ANSWER_LINES.loading_priorities);
   },
 };
 
 const repoNothingResolved: Mount = {
-  name: "RepoControl, nothing resolved in a project that maps a repository",
+  name: "RepoControl, nothing resolved in a project with a default repository",
   node: () => {
-    stubs.listRepoProjects.mockResolvedValue([
+    stubs.listProjects.mockResolvedValue([
       {
         created_at: "2026-10-01T00:00:00Z",
-        created_by: { id: "alice", kind: "user" },
-        default: true,
-        project: "CORE",
-        renamed_to: null,
-        repo: "acme/api",
+        default_repo: "acme/api",
+        gated_steps: [],
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
       },
     ]);
     return <RepoControl issueKey="CORE-5" project="CORE" repo={null} resolvedRepo={null} />;
@@ -1228,6 +1242,7 @@ const labelsEmptyAndSaving: Mount = {
     <>
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[]}
         onSave={async () => undefined}
@@ -1236,6 +1251,7 @@ const labelsEmptyAndSaving: Mount = {
       />
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={["api"]}
         onSave={async () => undefined}
         project="CORE"
@@ -1415,7 +1431,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1439,7 +1457,13 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
+      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
+      // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
+      // Answer and Ask back are `RefusableButton`s, which carry a refusal as their `title`
+      // outside `NoTooltips`.
+      "Pick an option or write an answer.",
+      "Write something first.",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
@@ -1453,6 +1477,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      // The compact card's box and its sends stand in place, and
+      // each refuses an empty draft with its reason.
+      "Pick an option or write an answer.",
+      "Write something first.",
     ],
   ],
   [
@@ -1460,27 +1488,29 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
+      // The card's reference stands at the end of the ask body's first line, in its one header
+      // (`ask-body/AskHeader.tsx`).
       "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
+      // Ask back's refusal of an empty box, its `RefusableButton`'s `title`.
+      "Write something first.",
     ],
   ],
+  // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
+  // whole title as its `title`, and says so of one inherited from an issue above; while the
+  // picker is open its options carry theirs, as `MultiSelect` draws them.
   [
     mountNamed("IssuePriorityLine, its own priority and an inherited one"),
     [
-      "P2 Rocq and Lean speed work restarted",
-      "P1 Evals collecting data now",
-      "Add a priority to CORE-1",
+      "Rocq and Lean speed work restarted",
+      "Evals collecting data now, inherited from an issue above",
     ],
   ],
-  [mountNamed("IssuePriorityLine, adding a priority"), []],
   [
-    mountNamed("IssuePriorityLine, in a row of Details"),
-    [
-      "P2 Rocq and Lean speed work restarted",
-      "Add a priority to CORE-1",
-      "Add a priority to CORE-2",
-    ],
+    mountNamed("IssuePriorityLine, adding a priority"),
+    ["#1 Evals collecting data now", "#2 Rocq and Lean speed work restarted"],
   ],
+  [mountNamed("IssuePriorityLine, in a row of Details"), ["Rocq and Lean speed work restarted"]],
   [priorityLineAtCap, PRIORITIES_AT_CAP],
   [priorityLineLoading, []],
   [
@@ -1537,7 +1567,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [
     mountNamed("GitHubLink, a pull request, a plain link and an unsafe one"),
-    ["owner/repository#7: Ship it", "https://example.com/notes", "Unsafe external link"],
+    [
+      "owner/repository#7: Ship it",
+      "https://example.com/notes",
+      // The whole address, and why it is no link (INFRA-5200, c-review F4).
+      "Unsafe external link, not opened: javascript:alert(1)",
+    ],
   ],
   [
     githubUnread,
@@ -1890,6 +1925,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[LONG.label, "api"]}
         onSave={async () => undefined}
@@ -1899,11 +1935,19 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     ),
     values: [LONG.label],
   }),
+  // The priorities' picker, open, draws each priority's title in its options, which no mark finds.
+  withLongValues(mountNamed("IssuePriorityLine, adding a priority"), {
+    values: [
+      "Evals collecting data now-under-a-title-that-runs-on-past-its-row",
+      "Rocq and Lean speed work restarted-under-a-title-that-runs-on-past-its-row",
+    ],
+  }),
   withLongValues(labelsEmptyAndSaving, {
     node: () => (
       <>
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           issueKey="CORE-1"
           labels={[]}
           onSave={async () => undefined}
@@ -1912,6 +1956,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -1919,6 +1964,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -2014,12 +2060,23 @@ function boxHolds(element: Element, value: string): boolean {
   );
 }
 
+/** The element a holder of a value draws it as: the holder itself, unless the holder is a
+ *  Markdown body's (`MarkdownBody`), which takes no class, so its caller draws the value as the
+ *  element with the author-text mark around the body, whose classes are the value's. A body
+ *  with no such element around it is read as itself. */
+function valueDrawnBy(holder: Element): Element {
+  return (
+    holder.closest(".dispatch-markdown")?.parentElement?.closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`) ??
+    holder
+  );
+}
+
 /**
  * Each value `mount` draws among `drawn`: every element with the author-text mark, and each
- * element holding one of `mount.values` in its own text, or a text box holding it as its value or
- * its placeholder. A value inside `sr-only` is read aloud and drawn in no row, and a native
- * `<option>` is drawn by the browser's own list, which no class wraps, so neither is read.
- * `missing` takes each value of `mount.values` that nothing draws.
+ * element holding one of `mount.values` in its own text (`valueDrawnBy`), or a text box holding
+ * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no row,
+ * and a native `<option>` is drawn by the browser's own list, which no class wraps, so neither is
+ * read. `missing` takes each value of `mount.values` that nothing draws.
  */
 function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[]): Element[] {
   const shown = drawn.filter((element) => element.closest(".sr-only, select") === null);
@@ -2029,7 +2086,7 @@ function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[])
       (element) => ownText(element).includes(value) || boxHolds(element, value)
     );
     if (holders.length === 0) missing.push(`${mount.name}: draws no ${value}`);
-    for (const holder of holders) values.add(holder);
+    for (const holder of holders) values.add(valueDrawnBy(holder));
   }
   return [...values];
 }
@@ -2087,14 +2144,18 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 /**
  * The files whose `ON_PAGE` table holds the page's colours for their elements inside
  * `NoTooltips`. `theme/text-on-background.test.ts` cannot pair those: it reads a class only where
- * it names an export of `classes.ts`, and `ON_PAGE.detail` names none. The case reads each file's
- * source, as that test does, rather than a list of pairs the file exports: which element draws an
- * entry, and on which ground, is a fact of the file's markup, and a list beside it could say other
- * than the markup draws.
+ * it names an export of `classes.ts` or `shell-classes.ts`, and `ON_PAGE.detail` names none. The
+ * case reads each file's source, as that test does, rather than a list of pairs the file exports:
+ * which element draws an entry, and on which ground, is a fact of the file's markup, and a list
+ * beside it could say other than the markup draws.
  */
 const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
+  "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskCard.tsx",
   "features/inbox/AskThread.tsx",
   "features/issue-page/IssueFieldForms.tsx",
@@ -2162,7 +2223,8 @@ function returnedBy(node: ts.Expression): ts.Expression[] {
 }
 
 /** Each entry of the table `name` names: a table of the file (`ON_PAGE`, `PAGE_URGENCY_ACCENT`),
- *  else an object `classes.ts` exports (`pageStateText`), each entry as its class strings. */
+ *  else an object `classes.ts` or `shell-classes.ts` exports (`pageStateText`), each entry as its
+ *  class strings. */
 function tableEntries(
   name: string,
   file: ParsedSource,
@@ -2178,7 +2240,7 @@ function tableEntries(
       }
     }
   }
-  const exported: unknown = (theme as Readonly<Record<string, unknown>>)[name];
+  const exported: unknown = theme[name];
   if (entries.size === 0 && typeof exported === "object" && exported !== null) {
     for (const [key, value] of Object.entries(exported)) {
       if (typeof value === "string") entries.set(key, [value]);
@@ -2190,10 +2252,11 @@ function tableEntries(
 /**
  * Every class string `node` can make at run time, read from its file's source: a ternary, `??`
  * and `||` one for each side, a template one for each combination of its parts, a name what the
- * file's `const` of that name makes or the string `classes.ts` exports under it, `table.key` that
- * entry, `table[key]` each entry, and a call of the file's own function what it returns. Anything
- * else - a prop, a hook's answer, another module's function - makes the empty string, which names
- * no colour: only an element's page colours are read, and those are written in these forms.
+ * file's `const` of that name makes or the string `classes.ts` or `shell-classes.ts` exports
+ * under it, `table.key` that entry, `table[key]` each entry, and a call of the file's own function
+ * what it returns. Anything else - a prop, a hook's answer, another module's function - makes the
+ * empty string, which names no colour: only an element's page colours are read, and those are
+ * written in these forms.
  */
 function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): string[] {
   if (depth > 24) return [""];
@@ -2227,7 +2290,7 @@ function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): strin
   if (ts.isIdentifier(expression)) {
     const declared = file.declarations.get(expression.text);
     if (declared !== undefined) return [...new Set(declared.flatMap(made))];
-    const exported: unknown = (theme as Readonly<Record<string, unknown>>)[expression.text];
+    const exported: unknown = theme[expression.text];
     return typeof exported === "string" ? [exported] : [""];
   }
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
@@ -2285,7 +2348,7 @@ function pageLook(className: string): PageLook | undefined {
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    if (isRawColorUtility(utility)) return undefined;
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
@@ -2302,43 +2365,53 @@ interface DrawnPair {
   readonly text: string;
 }
 
+/** Whether an attribute is a class an element is drawn with: its own `className`, or the class
+ *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`
+ *  and `labelClassName`), which is drawn where the component is. */
+const CLASS_ATTRIBUTE = /^(?:className|[a-z][A-Za-z]*ClassName)$/;
+
+/** The expression an attribute's value is: what its braces hold, or its string. */
+function attributeExpression(attribute: ts.JsxAttribute): ts.Expression | undefined {
+  const value = attribute.initializer;
+  return value === undefined
+    ? undefined
+    : ts.isJsxExpression(value)
+      ? value.expression
+      : ts.isStringLiteral(value)
+        ? value
+        : undefined;
+}
+
 /** Each page colour pair the elements of `file` that read an `ON_PAGE` entry draw, in each state
  *  of theirs and of the elements around them: the text an element's class gives it, else the
  *  nearest around it; on the ground its class gives it, else each ground of the nearest element
  *  around it that draws one in every look it can take, with the grounds of the looks on the way
- *  that draw one; else the page's grounds. */
+ *  that draw one; else the page's grounds. A component's class of one of its parts
+ *  (`CLASS_ATTRIBUTE`) is read as an element of its own where the component is drawn; only its
+ *  `className` is around what the component holds. */
 function onPagePairs(file: ParsedSource): DrawnPair[] {
   const pairs: DrawnPair[] = [];
   const visit = (node: ts.Node, around: readonly (readonly PageLook[])[]) => {
-    const opening = ts.isJsxElement(node)
-      ? node.openingElement
+    const attributes = ts.isJsxElement(node)
+      ? node.openingElement.attributes.properties
       : ts.isJsxSelfClosingElement(node)
-        ? node
-        : undefined;
-    const classAttribute = opening?.attributes.properties.find(
-      (attribute): attribute is ts.JsxAttribute =>
-        ts.isJsxAttribute(attribute) && attribute.name.getText() === "className"
-    );
-    const value = classAttribute?.initializer;
-    const expression =
-      value === undefined
-        ? undefined
-        : ts.isJsxExpression(value)
-          ? value.expression
-          : ts.isStringLiteral(value)
-            ? value
-            : undefined;
-    if (opening === undefined || expression === undefined) {
-      ts.forEachChild(node, (child) => visit(child, around));
-      return;
-    }
-    const looks = classStrings(expression, file).flatMap((className) => {
-      const look = pageLook(className);
-      return look === undefined ? [] : [look];
-    });
-    const entries = onPageEntries(expression, file);
-    if (entries.length > 0) {
-      const line = file.source.getLineAndCharacterOfPosition(opening.getStart()).line + 1;
+        ? node.attributes.properties
+        : [];
+    let held: readonly PageLook[] | undefined;
+    for (const attribute of attributes) {
+      if (!ts.isJsxAttribute(attribute) || !CLASS_ATTRIBUTE.test(attribute.name.getText())) {
+        continue;
+      }
+      const expression = attributeExpression(attribute);
+      if (expression === undefined) continue;
+      const looks = classStrings(expression, file).flatMap((className) => {
+        const look = pageLook(className);
+        return look === undefined ? [] : [look];
+      });
+      if (attribute.name.getText() === "className") held = looks;
+      const entries = onPageEntries(expression, file);
+      if (entries.length === 0) continue;
+      const line = file.source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
       const states = new Set(
         [...looks, ...around.flat()].flatMap((look) => ["", ...look.bg.keys(), ...look.text.keys()])
       );
@@ -2354,7 +2427,7 @@ function onPagePairs(file: ParsedSource): DrawnPair[] {
         }
       }
     }
-    ts.forEachChild(node, (child) => visit(child, [looks, ...around]));
+    ts.forEachChild(node, (child) => visit(child, held === undefined ? around : [held, ...around]));
   };
   visit(file.source, []);
   return pairs;
@@ -2398,10 +2471,10 @@ function groundsOf(
 /** Whether `CONTRAST_CHECKS` holds `text` on `ground` as words, at 4.5:1: a check of the same
  *  swatches at 3:1 is a shape's (a row's twisty), which no word may lean on. */
 function registeredAsText(text: string, ground: string): boolean {
-  const colours: Readonly<Partial<Record<string, theme.ColorPair>>> = PAGE_COLORS;
+  const colours: Readonly<Partial<Record<string, classes.ColorPair>>> = PAGE_COLORS;
   const foreground = colours[text];
   const background = colours[ground];
-  return theme.CONTRAST_CHECKS.some(
+  return classes.CONTRAST_CHECKS.some(
     (check) =>
       check.minRatio === 4.5 &&
       check.foreground.light.name === foreground?.light.name &&
@@ -2733,19 +2806,17 @@ test("inside NoTooltips the repository's clear control is described by what its 
         expect(description).toBeNull();
       }
 
-      // The focus starts the mappings' read, which lands before the refusal is read.
       await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
-      await settleReads();
       const refusal = scope.getByRole("alert");
       expect(refusal.textContent).toBe("Write the repository as owner/name.");
       if (surface === "inside") {
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(theme.pageFailedText)));
+        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classes.pageFailedText)));
         expect(
-          classOf(refusal).filter((token) => tokens(theme.dangerText).includes(token))
+          classOf(refusal).filter((token) => tokens(shellClasses.dangerText).includes(token))
         ).toEqual([]);
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
       } else {
-        expect(refusal.getAttribute("class")).toBe(theme.dangerText);
+        expect(refusal.getAttribute("class")).toBe(shellClasses.dangerText);
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(false);
       }
     } finally {
@@ -2952,45 +3023,38 @@ test("inside NoTooltips the words come from the page's word list and carry their
     (view) => {
       expectMarks(view.container, [
         [PROPERTY_LABELS.advances, "page-chrome"],
-        ["P2 Rocq and Lean speed work restarted", "author-text"],
-        ["P1 Evals collecting data now", "author-text"],
+        ["#2 Rocq and Lean speed work restarted", "author-text"],
+        ["#1 Evals collecting data now", "author-text"],
         [CONTROL_LABELS.advances_inherited, "page-chrome"],
         ["+", "page-chrome"],
       ]);
-      // The Remove draws its cross as a shape, with no text to find it by, so it is read by its
-      // name.
-      const remove = within(view.container).getByRole("button", {
-        name: "Remove P2 Rocq and Lean speed work restarted from CORE-1",
-      });
-      expect(markOf(remove)).toBe("page-chrome");
     }
   );
   await readDrawn(mountNamed("IssuePriorityLine, in a row of Details"), "inside", (view) => {
     // A row of Details draws the label, so the line draws none of its own.
     expectMarks(view.container, [
       [CONTROL_LABELS.add_priority, "page-chrome"],
-      ["P2 Rocq and Lean speed work restarted", "author-text"],
+      ["#2 Rocq and Lean speed work restarted", "author-text"],
     ]);
     expect(within(view.container).queryAllByText(PROPERTY_LABELS.advances)).toHaveLength(0);
+    // The trigger of an issue that advances none is named by the words it draws, then the word
+    // list's joining word and the issue's key (WCAG 2.5.3).
+    const add = within(view.container).getByRole("button", {
+      name: `${CONTROL_LABELS.add_priority} ${CONTROL_LABELS.control_name_to} CORE-2`,
+    });
+    expect(add.textContent).toBe(CONTROL_LABELS.add_priority);
   });
   await readDrawn(mountNamed("IssuePriorityLine, adding a priority"), "inside", (view) => {
-    expectMarks(view.container, [
-      [CONTROL_LABELS.priority_to_advance, "page-chrome"],
-      [CONTROL_LABELS.add, "page-chrome"],
-      [CONTROL_LABELS.cancel, "page-chrome"],
-    ]);
+    expectMarks(view.container, [["+", "page-chrome"]]);
     expect(
-      within(view.container).getByRole("option", { name: CONTROL_LABELS.choose_priority })
+      within(view.baseElement).getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance })
     ).toBeTruthy();
   });
   await readDrawn(priorityLineLoading, "inside", (view) => {
-    expect(
-      within(view.container).getByRole("option", { name: ANSWER_LINES.loading_priorities })
-    ).toBeTruthy();
+    expect(within(view.baseElement).getByText(ANSWER_LINES.loading_priorities)).toBeTruthy();
   });
   await readDrawn(priorityLineAtCap, "inside", (view) => {
     expectMarks(view.container, [
-      [STATE_LINES.advances_at_cap, "page-chrome"],
       [ANSWER_LINES.priorities_unreadable, "page-chrome"],
       ["priority-1", "author-text"],
     ]);
@@ -3014,7 +3078,13 @@ test("inside NoTooltips the words come from the page's word list and carry their
     },
     settle: async (view, user) => {
       await within(view.container).findByRole("link", { name: /Rocq and Lean/ });
-      await user.click(within(view.container).getByRole("button", { name: /^Remove / }));
+      await user.click(
+        within(view.container).getByRole("button", { name: CONTROL_LABELS.edit_priorities })
+      );
+      await user.click(
+        await within(view.baseElement).findByRole("option", { name: /Rocq and Lean/ })
+      );
+      await user.keyboard("{Escape}");
       await within(view.container).findByRole("alert");
     },
   };
@@ -3253,7 +3323,7 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
 // `main`'s link blue; outside, each keeps `main`'s class.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `AgentName.tsx` builds it.
+  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
   const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.

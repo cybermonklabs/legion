@@ -32,6 +32,7 @@ import (
 // of them would be lost at the cost fenceFilterWrite's doc states. The registration sets the
 // filter back to the row the bucket holds before it answers.
 func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStoredRow(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_outrun_filter"
 	// Every pass's plan is outrun by a writer that stores a topic and sets no consumer filter,
@@ -67,6 +68,7 @@ func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStor
 // to the row the bucket holds before it answers, as the confirm of an answered registration
 // does.
 func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRow(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_entry_write_filter"
 	const followed = "notifications.dispatch.issue.ENTRYFAILKEPT.>"
@@ -82,7 +84,7 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 	// stores the session's row in the window between that registration's row and its entry,
 	// which is the window the repair after the entry covers for a registration that is answered.
 	var once sync.Once
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
 			once.Do(func() {
 				if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
@@ -117,6 +119,7 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 // filter of the row that writer replaced, and the session would be left answered for a topic its
 // consumer does not filter on until its next heartbeat.
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_entry_write_settle_fence"
 	const followed = "notifications.dispatch.issue.SETTLEFENCEKEPT.>"
@@ -128,7 +131,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite
 	// that write here: the row this settle is outrun by lands under the settle itself.
 	// The watcher stops before the swap, as in the row above.
 	rig.harness.sessions.StopWatch()
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {}}
 	})
 	// The row of a write that sets no consumer filter - a role claim's - stored between the
@@ -167,6 +170,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite
 // and the connection this listener's registry reads the bucket through is closed once the
 // settle has read it, so nothing of this listener corrects what the settle wrote.
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenceReadsNoFurther(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	other := newSessionConsumerRig(t)
 	const sessionID = "ses_entry_write_settle_read"
@@ -183,7 +187,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	// The session cache's watcher stops before the swap too, as in the first row of this file.
 	rig.harness.sessions.StopWatch()
 	var stored sync.Once
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
 			stored.Do(func() { other.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed, added)) })
 		}}
@@ -215,14 +219,21 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 }
 
 // refusingEntryKV is a session bucket whose writes all fail, after before has run: the write of
-// a registration's session entry, and the window before it where another writer's interest row
-// lands.
+// a registration's session entry, whichever call makes it (Put, or the Create and Update the
+// entry write sends conditionally, session.SessionRegistry.PutWithin), and the window before it
+// where another writer's interest row lands.
 type refusingEntryKV struct {
 	nats.KeyValue
 	before func()
 }
 
-func (kv refusingEntryKV) Put(string, []byte) (uint64, error) {
+func (kv refusingEntryKV) Put(string, []byte) (uint64, error) { return kv.refuse() }
+
+func (kv refusingEntryKV) Create(string, []byte) (uint64, error) { return kv.refuse() }
+
+func (kv refusingEntryKV) Update(string, []byte, uint64) (uint64, error) { return kv.refuse() }
+
+func (kv refusingEntryKV) refuse() (uint64, error) {
 	kv.before()
 	return 0, fmt.Errorf("injected session entry write failure")
 }
@@ -236,7 +247,7 @@ func requireFilteredOnStoredRow(t *testing.T, rig *sessionConsumerRig, sessionID
 	if err != nil {
 		t.Fatalf("read the stored interest row of %s: %v", sessionID, err)
 	}
-	want := bus.SessionConsumerFilters(rig.deps.consumers.sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("the consumer of %s filters on %v, want %v, the topics of the row the bucket holds", sessionID, got, want)
 	}

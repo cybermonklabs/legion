@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import { type ArtifactRebuildReport, MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import type { ArtifactRebuildReport } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus and an Escape that ends an IME composition, neither of which user-event has a form for
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -43,25 +44,27 @@ import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import { mentionOptions } from "../conversation/MentionComposer";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
+import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { badgeSelectWrapper } from "../issue/badge-select";
@@ -70,6 +73,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -79,9 +83,10 @@ import {
 } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { addPriorityControlName, IssuePriorityLine } from "../priorities/IssuePriorityLine";
+import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -193,13 +198,19 @@ interface Stubs {
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
-  readonly listRepoProjects: Mock<typeof api.listRepoProjects>;
+  readonly listProjects: Mock<typeof api.listProjects>;
   readonly listUsers: Mock<typeof api.listUsers>;
   readonly putDocumentRead: Mock<typeof api.putDocumentRead>;
   readonly whoAmI: Mock<typeof api.whoAmI>;
 }
 
 let stubs: Stubs;
+
+// A reviewer's reason and a components reason are drawn by the renderer, which draws a short
+// body in the commit that mounts it once its engine is loaded.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 beforeEach(() => {
   stubs = {
@@ -220,6 +231,7 @@ beforeEach(() => {
       markdown: "The live document",
       token: "sha256:spec-text",
       version: null,
+      unsettled: true,
     }),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
@@ -275,7 +287,7 @@ beforeEach(() => {
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
       source,
     ]),
-    listRepoProjects: spyOn(api, "listRepoProjects").mockResolvedValue([]),
+    listProjects: spyOn(api, "listProjects").mockResolvedValue([]),
     listUsers: spyOn(api, "listUsers").mockResolvedValue([
       { login: "alice@example.com" },
       { login: "bob@example.com" },
@@ -617,12 +629,15 @@ test("the header variant draws the person and the priority bars over the same se
       <PriorityEditor
         issueKey="CORE-1"
         variant="header"
-        write={{ ...idlePriorityWrite, shown: level }}
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
       />,
       "inside"
     );
     const badge = draw(
-      <PriorityEditor issueKey="CORE-1" write={{ ...idlePriorityWrite, shown: level }} />,
+      <PriorityEditor
+        issueKey="CORE-1"
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
+      />,
       "inside"
     );
     try {
@@ -1149,7 +1164,10 @@ function textNode(words: string): string {
 /** The claim's markup in each state as `ClaimChip` drew it before a claim in a row of Details
  *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
  *  and the header's pill inside it. Inside, each of the page's words is built from its list
- *  (`PROPERTY_LABELS`, `CONTROL_LABELS`); outside, each is `main`'s string. */
+ *  (`PROPERTY_LABELS`, `CONTROL_LABELS`); outside, each is `main`'s string, the holder's name
+ *  sits in `TruncatedText` (dispatch://INFRA-5200), whose `title` is the whole name, and the pill
+ *  holds two groups, Holder and Since, in the shape that wraps (the Layout rule of
+ *  `web/src/AGENTS.md`). */
 const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> =
   {
     inside: {
@@ -1228,16 +1246,19 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
     },
     outside: {
       free: [
-        '<span class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
+        '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="shrink-0">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<time class="shrink-0">',
-        '<span class="shrink-0">',
+        '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<span class="shrink-0">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"unresponsive"',
         '<span class="">',
         '" since "',
@@ -1246,47 +1267,59 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '", takeable now"',
       ],
       held: [
-        '<span class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
+        '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="shrink-0">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<time class="shrink-0">',
+        '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       lapsed: [
-        '<span class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
+        '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="shrink-0">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<time class="shrink-0">',
-        '<span class="shrink-0">',
+        '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<span class="shrink-0">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"not running"',
       ],
       unchecked: [
-        '<span class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
+        '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="shrink-0">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<time class="shrink-0">',
+        '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       waiting: [
-        '<span class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
+        '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="shrink-0">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<time class="shrink-0">',
-        '<span class="shrink-0">',
+        '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
-        '<span class="shrink-0">',
+        '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"unresponsive"',
         '<span class="">',
         '" since "',
@@ -1391,10 +1424,11 @@ test("in Details' row every word of the claim wraps, and none is held whole agai
   expect(read.held).toEqual([]);
 });
 
-// Inside `NoTooltips` the priority's add control in a row of Details is, from `md`, as tall as the
-// controls beside it there (the repository's text and the box it opens, `main`'s input, read from
-// a row of Details), and keeps the 44 px below `md`. Outside, its class is `main`'s.
-test("the priority's add control has the height of its siblings in Details", async () => {
+// Inside `NoTooltips` the priorities' picker trigger in a row of Details is, from `md`, as tall as
+// the controls beside it there (the repository's text and the box it opens, `main`'s input, read
+// from a row of Details), and keeps the 44 px below `md`. Outside, it is the 28 px pill of the
+// issue header's details row from `md` (INFRA-2947).
+test("the priorities' trigger has the height of its siblings in Details", async () => {
   const user = userEvent.setup();
   const repository = draw(
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
@@ -1406,8 +1440,6 @@ test("the priority's add control has the height of its siblings in Details", asy
       const text = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
       const textHeight = classOf(text).filter((token) => token.startsWith("md:min-h-"));
       await user.click(text);
-      // The focus in the box starts the mappings' read, which lands before the box is taken off.
-      await settleReads();
       const boxHeight = classOf(
         scope.getByRole("combobox", { name: "Repository of CORE-1" })
       ).filter((token) => token.startsWith("md:min-h-"));
@@ -1422,13 +1454,16 @@ test("the priority's add control has the height of its siblings in Details", asy
     const view = draw(addablePriorityLine(surface), surface);
     try {
       await settleReads();
-      const add = addControlOf(view, surface);
+      const trigger = triggerOf(view, surface);
       if (surface === "inside") {
-        expect(classOf(add).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(add)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
+        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
+        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
       } else {
-        expect(add.getAttribute("class")).toBe(
-          "inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
+        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
+        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
+        expect(trigger.getAttribute("class")).toBe(
+          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
         );
       }
     } finally {
@@ -1443,13 +1478,16 @@ test("the priority's add control has the height of its siblings in Details", asy
 // whole.
 test("chipClassName replaces the chip's class and lets labels wrap", async () => {
   const given = "rounded-[5px] border px-1.5 leading-5";
+  // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
-    "inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
-  const mainRail = "relative flex shrink-0 flex-nowrap items-center gap-1";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+  // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
+  const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
   const labels = (chipClassName: string | undefined) => (
     <IssueLabels
       chipClassName={chipClassName}
       disabled={false}
+      externalLinks={[]}
       labels={["api", "frontend"]}
       onSave={async () => undefined}
       project="CORE"
@@ -1489,17 +1527,18 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   }
 });
 
-// Inside `NoTooltips` a label chip stays within its line and breaks a long label anywhere, with
-// `chipClassName` and without it, because a chip that kept a 40-character label with no space
-// whole (the longest label `IssueLabels` takes) ran past Details. Outside, each chip keeps
-// `main`'s string, and the prefix it keeps before a given `chipClassName`.
+// A label chip stays within its line and breaks a long label anywhere, inside `NoTooltips` with
+// `chipClassName` and without it, and outside without it (today's header, INFRA-5200), because a
+// chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
+// takes) ran past Details and widened the page at 360 px. Outside, a given `chipClassName` keeps
+// the prefix it had.
 test("inside NoTooltips a label chip wraps a long label and is never cut", () => {
   const given = "rounded-[5px] border px-1.5 leading-5";
   const long = "dispatchissuepagedetailslabelwithnospace";
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
   const mainChip =
-    "inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
   for (const chipClassName of [undefined, given]) {
@@ -1509,6 +1548,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
           <IssueLabels
             chipClassName={chipClassName}
             disabled={false}
+            externalLinks={[]}
             labels={[long]}
             onSave={async () => undefined}
             project="CORE"
@@ -1560,6 +1600,7 @@ test("inside NoTooltips the empty labels control says Add a label", () => {
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={[]}
             onSave={async () => undefined}
@@ -1618,6 +1659,7 @@ test("inside NoTooltips the saving labels control is named by its visible words"
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={labels}
             onSave={async () => undefined}
@@ -1920,11 +1962,16 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
   expect(await reads(true, "inside")).toBe(1);
 });
 
-// At its defaults each shared control draws `main`'s classes. Each string below is `main`'s class,
-// its theme's constants written out from `main`'s `theme/classes.ts`, for every class a shared
-// control builds from a template of its own, and `null` where `main` draws the element with no
-// class.
-test("the default shapes keep main's class strings", async () => {
+// At its defaults each shared control draws its recorded classes: `main`'s, or, where a layout
+// fix changed a control (each such entry says so), the class that fix draws. Each string
+// below is that class, its theme's constants written out from `theme/classes.ts`, for every class
+// a shared control builds from a template of its own, and `null` where the element has no class.
+// The reason box of Request changes and the answer box of an ask grow with their text
+// (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
+// an approval for the form of The Spec shows whole. Under 1280 px each is two of its lines tall
+// at least, where the touch floor and `field-sizing: content` would otherwise draw an empty box
+// one line tall.
+test("the default shapes keep their recorded class strings", async () => {
   const want: Record<string, string | null> = {
     "approvalPillClassName approved":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-emerald-700 dark:border-emerald-400 text-emerald-700 dark:text-emerald-400",
@@ -1950,8 +1997,10 @@ test("the default shapes keep main's class strings", async () => {
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
       "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+    // The header's second action in `secondaryButton`'s look, as the
+    // `RefusableButton` it was drew it.
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 md:min-h-8 md:py-1",
     "ApprovalSteps reason":
       "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
 
@@ -1968,20 +2017,25 @@ test("the default shapes keep main's class strings", async () => {
     "ApprovalChip no reviews": "text-sm text-slate-500 dark:text-slate-400",
     "ApprovalChip review": "text-sm font-medium text-slate-900 dark:text-slate-100",
     "ApprovalChip review's reason": "mt-1 text-sm text-slate-700 dark:text-slate-300",
-    // `main`'s features/doc/ApprovalChip.tsx: the Request changes dialog's backdrop, its box, its
+    // The Request changes dialog of features/doc/ApprovalChip.tsx: its backdrop, its box, its
     // heading, its label, the reason box, a refused request's line, Cancel and its Request changes.
+    // Each is `main`'s but the reason box, which `growingField` keeps two of its lines tall at
+    // least under 1280 px.
     "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-slate-950/40",
     "ApprovalChip request dialog":
       "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
     "ApprovalChip request heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
+    // The reason box is the shared field (features/conversation/MentionField.tsx), which draws
+    // the label around the box, then its own classes and the dialog's text size.
     "ApprovalChip request label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "ApprovalChip request reason box":
-      "mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!",
     "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
     "ApprovalChip request Cancel":
       "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+    // A `RefusableButton` in its primary look.
     "ApprovalChip request Request changes":
-      "rounded-lg px-3 py-1.5 text-sm font-medium bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
 
     "AssigneeControl wrapper":
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
@@ -1998,81 +2052,90 @@ test("the default shapes keep main's class strings", async () => {
     "PriorityControl badge, none":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
 
+    // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
+    // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
+    // Since group, whose parts - the dots, the age, "not running", an unresponsive holder's
+    // words - move to the next line whole, so a board card or a table's cell cuts none of them.
     "ClaimChip, held":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1",
+      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1",
+    "ClaimChip holder group": "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap",
     "ClaimChip holder": "min-w-0 [overflow-wrap:anywhere] min-w-0 truncate",
-    "ClaimChip dot": "shrink-0",
-    "ClaimChip age": "shrink-0",
+    "ClaimChip since group": "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1",
+    "ClaimChip dot": "min-w-0 [overflow-wrap:anywhere]",
+    "ClaimChip age": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip, lapsed":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1",
-    "ClaimChip not running": "shrink-0",
-    // `main`'s features/issue/ClaimChip.tsx: the dot before a lapsed claim's "not running", and
-    // an unresponsive holder's dot and words.
-    "ClaimChip lapsed dot": "shrink-0",
-    "ClaimChip unresponsive dot": "shrink-0",
-    "ClaimChip unresponsive": "shrink-0",
+      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1",
+    "ClaimChip not running": "min-w-0 [overflow-wrap:anywhere]",
+    "ClaimChip lapsed dot": "min-w-0 [overflow-wrap:anywhere]",
+    "ClaimChip unresponsive dot": "min-w-0 [overflow-wrap:anywhere]",
+    "ClaimChip unresponsive": "min-w-0 [overflow-wrap:anywhere]",
 
-    // `main`'s features/issue/RepoControl.tsx: the line, its label, the box's wrapper, the box
-    // holding the issue's own repository and the box of an inherited one, the clear control, the
-    // box's description and the refusal of a value that is not owner/name.
+    // features/issue/RepoControl.tsx as today's issue header's Details draws it (INFRA-5200): the
+    // line as wide as its row, wrapping so a refusal moves whole under the box (c-review F3), the
+    // box's wrapper as wide as its row up to 28 rem with the box filling it, so the clear control
+    // laid over the wrapper's right end stays on the box, the box holding the issue's own
+    // repository and the box of an inherited one, the clear control, the box's description and
+    // the refusal of a value that is not owner/name.
     "RepoControl line":
-      "flex shrink-0 items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "RepoControl label": "font-medium",
-    "RepoControl wrapper": "relative inline-flex shrink-0 items-center",
+      "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
+    "RepoControl wrapper": "relative inline-flex w-full min-w-0 max-w-md items-center",
     "RepoControl box, its own":
-      "min-h-11 w-[200px] rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl box, inherited":
-      "min-h-11 w-[200px] rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl clear":
       "absolute inset-y-0 right-0 inline-flex w-8 items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl description": "sr-only",
     "RepoControl refusal": "text-rose-700 dark:text-rose-400",
 
+    // features/issue/IssueComponentsLine.tsx as today's Details draws it: a line that wraps, and
+    // chips and words that break inside themselves.
     "IssueComponentsLine line":
-      "flex shrink-0 items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
+      "flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
     "IssueComponentsLine chip":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "IssueComponentsLine retired chip":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
-    "IssueComponentsLine inherited from": "shrink-0 text-xs text-slate-500 dark:text-slate-400",
+      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
+    "IssueComponentsLine inherited from":
+      "min-w-0 [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400",
     "IssueComponentsLine inherited link":
       "dispatch-inline-link underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "IssueComponentsLine not attached": "text-slate-500 dark:text-slate-400",
     // `main`'s features/issue/IssueComponentsLine.tsx: a none attachment with its reason, and a
     // refused save's line.
     "IssueComponentsLine none": "text-slate-500 dark:text-slate-400",
-    "IssueComponentsLine refusal": "shrink-0 text-xs text-rose-700 dark:text-rose-400",
+    "IssueComponentsLine refusal":
+      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
 
     "IssueLabels line": "relative mt-2 flex flex-wrap items-center gap-2",
+    "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
     "IssueLabels chip":
-      "inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
+      "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
     "IssueLabels trigger":
       "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
-    // `main`'s features/issue/IssueLabels.tsx: the line at `variant="rail"`.
-    "IssueLabels rail line": "relative flex shrink-0 flex-nowrap items-center gap-1",
 
-    "IssuePriorityLine line":
-      "flex shrink-0 items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "IssuePriorityLine entry": "flex shrink-0 items-center gap-1",
+    // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
+    // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
+    // the chip it holds (`PriorityChip.tsx`), an inherited one's, the picker's trigger, a hit area
+    // that draws nothing, and the "+" it draws, a square as tall as the chips, bordered as the
+    // labels' trigger is and lit and dimmed by the trigger's state (`group`); then the refusal of
+    // the priorities' read and that of a save, which wrap within the line, as the row wraps. On a
+    // phone the link is the chip's width with its 44 px target drawn round it.
+    "IssuePriorityLine line": "flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3",
     "IssuePriorityLine link":
-      "dispatch-inline-link shrink-0 whitespace-nowrap underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "IssuePriorityLine inherited": "shrink-0 text-xs text-slate-500 dark:text-slate-400",
-    "IssuePriorityLine remove":
-      "shrink-0 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100",
-    "IssuePriorityLine add":
-      "inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100",
-    "IssuePriorityLine form": "flex shrink-0 items-center gap-2",
-    "IssuePriorityLine picker":
-      "min-h-11 max-w-56 min-w-0 shrink-0 truncate rounded-lg px-2 py-1 text-sm md:min-h-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400",
-    "IssuePriorityLine Add":
-      "min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 refused:text-slate-400 dark:refused:text-slate-600",
-    "IssuePriorityLine Cancel":
-      "min-h-11 rounded px-2 py-1 text-sm font-medium md:min-h-8 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
-    // `main`'s features/priorities/IssuePriorityLine.tsx: the line at the cap, the refusal of the
-    // priorities' read and that of a save.
-    "IssuePriorityLine at the cap": "shrink-0 text-xs text-slate-500 dark:text-slate-400",
-    "IssuePriorityLine priorities unread": "shrink-0 text-xs text-rose-700 dark:text-rose-400",
-    "IssuePriorityLine not saved": "shrink-0 text-xs text-rose-700 dark:text-rose-400",
+      "group inline-flex shrink-0 items-center max-md:relative max-md:min-w-0! max-md:after:absolute max-md:after:inset-y-0 max-md:after:left-1/2 max-md:after:w-11 max-md:after:-translate-x-1/2",
+    "IssuePriorityLine chip":
+      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+    "IssuePriorityLine inherited chip":
+      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400",
+    "IssuePriorityLine trigger":
+      "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+    "IssuePriorityLine trigger square":
+      "inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 group-not-refused:group-hover:border-sky-500 dark:group-not-refused:group-hover:border-sky-400 group-refused:text-slate-400 dark:group-refused:text-slate-600",
+    "IssuePriorityLine priorities unread":
+      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
+    "IssuePriorityLine not saved":
+      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
 
     "AgentName link":
       "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
@@ -2116,10 +2179,12 @@ test("the default shapes keep main's class strings", async () => {
       "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 gap-1.5 font-semibold tracking-wide uppercase",
     "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
 
+    // Both boxes from `components/copy-button-classes.ts`: the same
+    // tokens as `main`'s, `shrink-0` written after the base box both forms share.
     "CopyButton, icon":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 min-w-11 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton, labelled":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton copied": "ml-1 text-xs font-medium text-emerald-700 dark:text-emerald-400",
     "CopyButton failed": "ml-1 text-xs font-medium text-rose-700 dark:text-rose-400",
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
@@ -2144,9 +2209,9 @@ test("the default shapes keep main's class strings", async () => {
     "ConnectionDot notice": "text-xs text-slate-500 dark:text-slate-400",
 
     "MultiSelect trigger":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "MultiSelect panel":
-      "z-50 max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
+      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
     "MultiSelect search's host":
       "sticky top-0 border-b p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
     "MultiSelect search":
@@ -2191,23 +2256,29 @@ test("the default shapes keep main's class strings", async () => {
       "relative rounded-xl border-l-4 shadow-sm px-4 pt-5 pb-4 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-rose-500 dark:border-l-rose-400",
     "AskCard urgency notch":
       "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-300",
-    "AskCard question":
-      "text-[15px] leading-relaxed font-medium text-slate-900 dark:text-slate-100",
-    "AskCard asker line":
-      "@container mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
-    // `main`'s features/inbox/AskCard.tsx: the group of the turn and the asker.
-    "AskCard turn and asker":
-      "flex min-w-0 items-center gap-x-1.5 whitespace-nowrap @max-sm:flex-wrap",
-    "AskCard turn": "shrink-0 font-semibold @max-sm:basis-full text-slate-700 dark:text-slate-300",
-    // `main`'s features/inbox/AskCard.tsx: the turn an agent holds.
-    "AskCard turn, an agent's":
-      "min-w-0 truncate font-semibold @max-sm:basis-full text-slate-700 dark:text-slate-300",
+    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
+    // kind with the asker and the time, and the turn on its own line under the words. The
+    // question's words and the first line's end are read by their type and colour where the card
+    // is drawn below: the first line stands above the words at every width, which the browser
+    // row reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
+    "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
+    "AskCard kind": "shrink-0 font-semibold text-page-question",
+    "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",
+    "AskCard turn": "shrink-0 font-semibold text-slate-700 dark:text-slate-300",
+    // The turn an agent holds.
+    "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-slate-700 dark:text-slate-300",
+    // The card's line of the session's copy handles, under the ask body, which the asker's
+    // control opens. The ask's own reference is the header's, at the end of the first line
+    // (`ask-body/AskHeader.tsx`).
+    "AskCard handles line":
+      "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
+    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx), as tall as the copy control's box
+    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it.
     "AskCard asker's name":
-      "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
+      "min-w-0 [overflow-wrap:anywhere] flex min-h-(--copy-box) min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":
       "mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400",
     "AskCard hand-on badge":
@@ -2215,27 +2286,32 @@ test("the default shapes keep main's class strings", async () => {
     // `main`'s features/inbox/AskCard.tsx: the span that says who handed the question on, which
     // has no class.
     "AskCard handed on": null,
-    "AskCard answer label": "sr-only",
+    // The answer box is the shared field (features/conversation/MentionField.tsx): the label
+    // around the box, whose name is its `aria-label` while it draws no words, then the box with
+    // the field's own classes and the card's weight. The box differs from `main`'s by
+    // `growingField`'s minimum height, which the comment over this test describes.
+    "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
-      "block w-full rounded-lg px-3 py-2 font-normal outline-none border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!",
+    // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
+    // `secondaryButton`.
     "AskCard Answer":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 min-h-11",
     "AskCard Ask back":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
     "AskCard Ask back instead":
       "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
     "AskCard Answer with it anyway":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
     "AskCard compact card":
       "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
     "AskCard compact urgency notch":
       "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300",
-    "AskCard approval requested":
-      "text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400",
+    // An approval request's mark, before the kind on the first line.
+    "AskCard approval requested": "shrink-0 font-semibold",
     "AskCard approval document":
       "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AskCard own words": "min-h-11 text-sm font-medium text-slate-700 dark:text-slate-300",
-    "AskCard reason label": "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300",
+    "AskCard reason label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard submit hint": "text-xs text-slate-500 dark:text-slate-400",
     // `main`'s features/inbox/UnsentText.tsx, as AskCard draws it: the unsent answer's box, its
     // note and its words.
@@ -2254,7 +2330,7 @@ test("the default shapes keep main's class strings", async () => {
       "mt-2 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
     "AskCard Cancel, changing an answer":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
   };
 
   const read: Record<string, string | null> = {};
@@ -2292,13 +2368,16 @@ test("the default shapes keep main's class strings", async () => {
         <AssigneeControl assignee={null} issueKey="CORE-2" />
       </div>
       <div data-case="P0">
-        <PriorityControl issueKey="CORE-1" priority={0} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
       </div>
       <div data-case="P1">
-        <PriorityEditor issueKey="CORE-2" write={{ ...idlePriorityWrite, shown: 1 }} />
+        <PriorityEditor
+          issueKey="CORE-2"
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
+        />
       </div>
       <div data-case="no priority">
-        <PriorityControl issueKey="CORE-3" priority={null} />
+        <PriorityControl issueKey="CORE-3" priority={issuePriority({ priority: null })} />
       </div>
       <div data-case="held">
         <ClaimChip claim={sessionClaim(LIVE_SESSION)} />
@@ -2337,6 +2416,7 @@ test("the default shapes keep main's class strings", async () => {
       <div data-case="labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -2346,6 +2426,7 @@ test("the default shapes keep main's class strings", async () => {
       <div data-case="rail labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -2496,16 +2577,22 @@ test("the default shapes keep main's class strings", async () => {
       caseOf(view, "no priority").querySelector("span[aria-hidden='true']")
     );
 
+    // The chip's two groups are its children, Holder first and Since last.
     const held = within(caseOf(view, "held")).getByTestId("issue-claim");
     classAt("ClaimChip, held", held);
+    classAt("ClaimChip holder group", held.firstElementChild);
     classAt("ClaimChip holder", held.querySelector("[data-agent-name]"));
-    classAt("ClaimChip dot", held.querySelector(":scope > span[aria-hidden='true']"));
-    classAt("ClaimChip age", held.querySelector(":scope > time"));
+    classAt("ClaimChip since group", held.lastElementChild);
+    classAt(
+      "ClaimChip dot",
+      held.lastElementChild?.querySelector(":scope > span[aria-hidden='true']")
+    );
+    classAt("ClaimChip age", held.lastElementChild?.querySelector(":scope > time"));
     const lapsed = within(caseOf(view, "lapsed")).getByTestId("issue-claim");
     classAt("ClaimChip, lapsed", lapsed);
     classAt(
       "ClaimChip lapsed dot",
-      lapsed.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      lapsed.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
     );
     classAt(
       "ClaimChip not running",
@@ -2514,14 +2601,13 @@ test("the default shapes keep main's class strings", async () => {
     const unresponsive = within(caseOf(view, "unresponsive claim")).getByTestId("issue-claim");
     classAt(
       "ClaimChip unresponsive dot",
-      unresponsive.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      unresponsive.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
     );
     classAt("ClaimChip unresponsive", within(unresponsive).getByTestId("issue-claim-unresponsive"));
 
     const ownRepository = within(caseOf(view, "repository"));
     const repository = ownRepository.getByRole("combobox", { name: "Repository of CORE-1" });
     classAt("RepoControl line", repository.parentElement?.parentElement);
-    classAt("RepoControl label", ownRepository.getByText("Repository:"));
     classAt("RepoControl wrapper", repository.parentElement);
     classAt("RepoControl box, its own", repository);
     classAt(
@@ -2535,10 +2621,8 @@ test("the default shapes keep main's class strings", async () => {
     const inheritedRepository = within(caseOf(view, "inherited repository"));
     const inherited = inheritedRepository.getByRole("combobox", { name: "Repository of CORE-2" });
     classAt("RepoControl box, inherited", inherited);
-    // A value that is not owner/name, written with Enter, draws the refusal; the focus starts the
-    // mappings' read, which lands before the next read of the mount.
+    // A value that is not owner/name, written with Enter, draws the refusal.
     await user.type(inherited, "nope{Enter}");
-    await settleReads();
     classAt("RepoControl refusal", inheritedRepository.getByRole("alert"));
 
     const components = within(caseOf(view, "components"));
@@ -2565,18 +2649,15 @@ test("the default shapes keep main's class strings", async () => {
     const advances = within(caseOf(view, "priorities"));
     const priorityLink = advances.getByRole("link", { name: /Rocq and Lean/ });
     classAt("IssuePriorityLine line", advances.getByTestId("issue-advances"));
-    classAt("IssuePriorityLine entry", priorityLink.parentElement);
     classAt("IssuePriorityLine link", priorityLink);
-    classAt("IssuePriorityLine inherited", advances.getByText("inherited"));
-    classAt("IssuePriorityLine remove", advances.getByRole("button", { name: /^Remove / }));
-    const add = advances.getByRole("button", { name: "Add a priority to CORE-1" });
-    classAt("IssuePriorityLine add", add);
-    await user.click(add);
-    const picker = await advances.findByRole("combobox", { name: "Priority to advance" });
-    classAt("IssuePriorityLine form", picker.closest("form"));
-    classAt("IssuePriorityLine picker", picker);
-    classAt("IssuePriorityLine Add", advances.getByRole("button", { name: "Add" }));
-    classAt("IssuePriorityLine Cancel", advances.getByRole("button", { name: "Cancel" }));
+    classAt("IssuePriorityLine chip", priorityLink.firstElementChild);
+    classAt(
+      "IssuePriorityLine inherited chip",
+      advances.getByRole("link", { name: /, inherited$/ }).firstElementChild
+    );
+    const priorityTrigger = advances.getByRole("button", { name: CONTROL_LABELS.edit_priorities });
+    classAt("IssuePriorityLine trigger", priorityTrigger);
+    classAt("IssuePriorityLine trigger square", priorityTrigger.firstElementChild);
 
     classAt("AgentName link", caseOf(view, "running").querySelector("a"));
     classAt("AgentName inline link", caseOf(view, "inline").querySelector("a"));
@@ -2781,20 +2862,17 @@ test("the default shapes keep main's class strings", async () => {
     undraw(pickers);
   }
 
-  // The lines' refusals: an issue at the cap whose priorities could not be read, a save of what
-  // an issue advances that failed, and a none attachment, whose change the server then refused.
+  // The lines' refusals: an issue whose priorities could not be read, a save of what an issue
+  // advances that failed, and a none attachment, whose change the server then refused.
   stubs.listPriorities.mockRejectedValueOnce(new Error("the priorities read failed"));
   const patchIssue = answerIssuePatches().mockRejectedValue(new Error("the connection dropped"));
   const refusals = draw(
     <>
-      <div data-case="at the cap">
+      <div data-case="unread">
         <IssuePriorityLine
           disabled={false}
           issue={{
-            advances: Array.from({ length: MAX_ISSUE_ADVANCES }, (_, index) => ({
-              id: `priority-${index + 1}`,
-              inherited: false,
-            })),
+            advances: [{ id: "priority-1", inherited: false }],
             advances_revision: 1,
             key: "CORE-1",
           }}
@@ -2828,20 +2906,23 @@ test("the default shapes keep main's class strings", async () => {
     "outside"
   );
   try {
-    const atCap = within(caseOf(refusals, "at the cap"));
-    classAt("IssuePriorityLine at the cap", atCap.getByText(/^An issue advances at most/));
     classAt(
       "IssuePriorityLine priorities unread",
-      await atCap.findByText("Could not load the priorities.")
+      await within(caseOf(refusals, "unread")).findByText("Could not load the priorities.")
     );
+    // The line's own priority, unticked in its picker, which closes, and saves, on an Escape its
+    // search box takes.
     const notSaved = within(caseOf(refusals, "not saved"));
-    await user.click(notSaved.getByRole("button", { name: /^Remove / }));
+    await user.click(notSaved.getByRole("button", { name: CONTROL_LABELS.edit_priorities }));
+    await user.click(await within(refusals.baseElement).findByRole("option", { selected: true }));
+    await user.keyboard("{Escape}");
     classAt(
       "IssuePriorityLine not saved",
       await notSaved.findByText("Could not save what this issue advances.")
     );
     const none = within(caseOf(refusals, "none attached"));
-    classAt("IssueComponentsLine none", none.getByText(/^None — /));
+    // The reason is the renderer's, an element of its own, so the line's own words end at "—".
+    classAt("IssueComponentsLine none", none.getByText(/^None —$/));
     await user.click(await none.findByRole("button", { name: "Edit components of CORE-3" }));
     const body = within(refusals.baseElement);
     await user.click(
@@ -3099,14 +3180,51 @@ test("the default shapes keep main's class strings", async () => {
     const article = card.getByRole("article");
     classAt("AskCard card", article);
     classAt("AskCard urgency notch", article.querySelector(":scope > span[aria-hidden='true']"));
-    classAt("AskCard question", article.querySelector(".dispatch-markdown")?.parentElement);
+    // The question's words and the first line's end, which stand in one row, by their type and
+    // colour alone (the comment over `want` says why).
+    const markdown = article.querySelector(".dispatch-markdown");
+    if (markdown === null) throw new Error("the card drew no question");
+    const words = parentOf(markdown);
+    expect(classOf(words)).toEqual(
+      expect.arrayContaining([
+        "text-[15px]",
+        "leading-relaxed",
+        "font-medium",
+        "text-slate-900",
+        "dark:text-slate-100",
+      ])
+    );
+    classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
+    const kind = card.getByText("question", { exact: true });
+    classAt("AskCard kind", kind);
+    // The line's end holds what leads it and who asked in a part of their own, beside the label
+    // and the copy control (`CardAskHeader`), so it is found by its own mark.
+    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
+    if (end === null) throw new Error("the kind stands in no line");
+    expect(parentOf(end)).toBe(parentOf(words));
+    // Its lines are as tall as the copy control's box (`--copy-box`), so its words stand on one
+    // baseline beside it.
+    expect(classOf(end)).toEqual(
+      expect.arrayContaining([
+        "text-xs",
+        "leading-(--copy-box)",
+        "text-slate-500",
+        "dark:text-slate-400",
+      ])
+    );
     const turn = card.getByTestId("turn-ask-1");
     classAt("AskCard turn", turn);
-    classAt("AskCard asker line", turn.parentElement?.parentElement);
-    classAt("AskCard turn and asker", turn.parentElement);
+    classAt("AskCard turn line", turn.parentElement);
     const asker = card.getByRole("button", { expanded: false, name: /Implementer/ });
     classAt("AskCard asker", asker);
     classAt("AskCard asker's name", asker.closest("[data-agent-name]"));
+    // The session's handles stand on their own line once the asker's control opens them.
+    await user.click(asker);
+    classAt(
+      "AskCard handles line",
+      card.getByRole("button", { name: /^Copy session ID/ }).parentElement
+    );
+    await user.click(asker);
     const handOn = card.getByRole("combobox", { name: "Hand this question to" });
     classAt("AskCard hand-on line", handOn.parentElement?.parentElement);
     classAt(
@@ -3115,7 +3233,7 @@ test("the default shapes keep main's class strings", async () => {
     );
     classAt("AskCard handed on", card.getByText(/^handed on by bob@example\.com/));
     const answerBox = card.getByRole("textbox", { name: "Your answer" });
-    classAt("AskCard answer label", answerBox.previousElementSibling);
+    classAt("AskCard answer label", answerBox.closest("label"));
     classAt("AskCard answer box", answerBox);
     classAt("AskCard Answer", card.getByRole("button", { name: "Answer" }));
     classAt("AskCard Ask back", card.getByRole("button", { name: "Ask back" }));
@@ -3191,8 +3309,8 @@ test("the default shapes keep main's class strings", async () => {
     undraw(unsentReply);
   }
 
-  // A compact approval request: its label, its document, the disclosure of the reader's own
-  // words, and the reason Request changes asks for.
+  // A compact approval request: its label, its document, and the reason Request changes asks
+  // for.
   const approval = openAsk({
     approval: {
       artifact_id: "artifact-1",
@@ -3222,16 +3340,9 @@ test("the default shapes keep main's class strings", async () => {
     const card = within(approvalCard.container);
     const article = card.getByRole("article");
     classAt("AskCard compact card", article);
-    classAt(
-      "AskCard compact urgency notch",
-      article.querySelector(":scope > span[aria-hidden='true']")
-    );
+    classAt("AskCard compact urgency notch", article.querySelector("[data-ask-urgency-notch]"));
     classAt("AskCard approval requested", card.getByText("Approval requested"));
     classAt("AskCard approval document", card.getByRole("link", { name: /spec\.md/ }).closest("p"));
-    classAt(
-      "AskCard own words",
-      card.getByRole("button", { name: "Add a note or answer in your own words" })
-    );
     await user.click(await card.findByRole("radio", { name: /Request changes/ }));
     classAt("AskCard reason label", await card.findByText("Reason (required)"));
     classAt("AskCard submit hint", card.getByText(/^Add a reason to send/));
@@ -3387,7 +3498,7 @@ function recordEscapes(): { readonly presses: KeyboardEvent[]; readonly stop: ()
   return { presses, stop: () => document.removeEventListener("keydown", record, true) };
 }
 
-/** The priority line of an issue that advances none on `surface`: `main`'s line outside
+/** The priority line of an issue that advances none on `surface`: today's header's line outside
  *  `NoTooltips`, and the value of a row of Details inside it. */
 function addablePriorityLine(surface: Surface): ReactNode {
   return (
@@ -3399,40 +3510,49 @@ function addablePriorityLine(surface: Surface): ReactNode {
   );
 }
 
-/** The line's add control, checked to be the one `surface` draws: `main`'s "+" outside
- *  `NoTooltips`, and the words of Details inside it. */
-function addControlOf(view: RenderResult, surface: Surface): HTMLElement {
-  const add = within(view.container).getByRole("button", {
-    name: addPriorityControlName("CORE-1"),
-  });
-  expect(add.textContent).toBe(surface === "inside" ? CONTROL_LABELS.add_priority : "+");
-  return add;
+/** The name of the line's picker trigger on `surface` while the issue advances none: inside
+ *  `NoTooltips`, in a row of Details, the words it draws, then the word list's joining word and
+ *  the issue's key; outside, `edit_priorities`. */
+function triggerName(surface: Surface): string {
+  return surface === "inside"
+    ? `${CONTROL_LABELS.add_priority} ${CONTROL_LABELS.control_name_to} CORE-1`
+    : CONTROL_LABELS.edit_priorities;
 }
 
-/** The add form's first field, the priority picker, once the form is open. */
+/** The line's picker trigger, checked to be the one `surface` draws: the header's "+" outside
+ *  `NoTooltips`, and the words of Details inside it. */
+function triggerOf(view: RenderResult, surface: Surface): HTMLElement {
+  const trigger = within(view.container).getByRole("button", { name: triggerName(surface) });
+  expect(trigger.textContent).toBe(surface === "inside" ? CONTROL_LABELS.add_priority : "+");
+  return trigger;
+}
+
+/** The picker's search box, once the picker is open: its popover is portalled under
+ *  `document.body`. */
 function pickerOf(view: RenderResult): Promise<HTMLElement> {
-  return within(view.container).findByRole("combobox", {
+  return within(view.baseElement).findByRole("combobox", {
     name: CONTROL_LABELS.priority_to_advance,
   });
 }
 
 function pickerShown(view: RenderResult): boolean {
   return (
-    within(view.container).queryByRole("combobox", { name: CONTROL_LABELS.priority_to_advance }) !==
-    null
+    within(view.baseElement).queryByRole("combobox", {
+      name: CONTROL_LABELS.priority_to_advance,
+    }) !== null
   );
 }
 
-// The ruling that focus handling may only improve: the add control the form replaces leaves the
-// page, so opening the form puts the focus in its first field rather than leaving it on the body.
-// On both sides of `NoTooltips`.
-test("the priority's add control puts the focus in its form", async () => {
+// Opening the priorities' picker by the keyboard puts the focus in its search box, as every
+// `MultiSelect` does, rather than leaving it on the trigger behind the popover. On both sides of
+// `NoTooltips`.
+test("the priorities' trigger puts the focus in its picker", async () => {
   const user = userEvent.setup();
   for (const surface of ["outside", "inside"] as const) {
     const view = draw(addablePriorityLine(surface), surface);
     try {
-      // A keyboard reaches the control and presses Enter on it.
-      addControlOf(view, surface).focus();
+      // A keyboard reaches the trigger and presses Enter on it.
+      triggerOf(view, surface).focus();
       await user.keyboard("{Enter}");
       expect(document.activeElement).toBe(await pickerOf(view));
     } finally {
@@ -3441,29 +3561,11 @@ test("the priority's add control puts the focus in its form", async () => {
   }
 });
 
-// The same ruling: Cancel leaves the page with the form, so the focus returns to the add control
-// drawn again in its place rather than dropping to the body.
-test("Cancel in the priority's form returns the focus to its add control", async () => {
-  const user = userEvent.setup();
-  for (const surface of ["outside", "inside"] as const) {
-    const view = draw(addablePriorityLine(surface), surface);
-    try {
-      await user.click(addControlOf(view, surface));
-      expect(document.activeElement).toBe(await pickerOf(view));
-      await user.click(within(view.container).getByRole("button", { name: CONTROL_LABELS.cancel }));
-      expect(pickerShown(view)).toBe(false);
-      expect(document.activeElement).toBe(addControlOf(view, surface));
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
-// Escape in the form is the form's: it closes the form, returns the focus to the add control and
-// reaches nothing around the line - neither a listener on `document`, where a panel listens, nor
-// the dialog binding that closes Details on a phone. Only a second Escape, pressed on the add
-// control, reaches them.
-test("Escape in the priority's form closes the form alone and returns the focus to its add control", async () => {
+// Escape in the picker is the picker's: it closes the picker, returns the focus to its trigger
+// and reaches nothing around the line - neither a listener on `document`, where a panel listens,
+// nor the dialog binding that closes Details on a phone. Only a second Escape, pressed on the
+// trigger, reaches them.
+test("Escape in the priorities' picker closes the picker alone and returns the focus to its trigger", async () => {
   const user = userEvent.setup();
   for (const surface of ["outside", "inside"] as const) {
     // What each Escape reached past the line, in order.
@@ -3483,14 +3585,14 @@ test("Escape in the priority's form closes the form alone and returns the focus 
     );
     try {
       // The sheet's first focus lands on its one control before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(addControlOf(view, surface)));
-      await user.click(addControlOf(view, surface));
+      await waitFor(() => expect(document.activeElement).toBe(triggerOf(view, surface)));
+      await user.click(triggerOf(view, surface));
       expect(document.activeElement).toBe(await pickerOf(view));
 
       await user.keyboard("{Escape}");
       expect(pickerShown(view)).toBe(false);
-      const add = addControlOf(view, surface);
-      expect(document.activeElement).toBe(add);
+      const trigger = triggerOf(view, surface);
+      expect(document.activeElement).toBe(trigger);
       expect(reached).toEqual([]);
       expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
 
@@ -3510,7 +3612,7 @@ test("Escape in the priority's form closes the form alone and returns the focus 
 // or leaving the box with nothing typed, draws "None" again, Escape with the focus on it; a
 // refused draft keeps the box; a repository written with Enter is written once, and the box
 // stays while its write is out and gives the row back to "None" once the write lands, since the
-// issue still resolves to none. Outside, the row is `main`'s box.
+// issue still resolves to none. Outside, the row is today's Details' box, which the row names.
 test("inside NoTooltips the repository row with no repository reads None and opens the box", async () => {
   const user = userEvent.setup();
   const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
@@ -3532,7 +3634,7 @@ test("inside NoTooltips the repository row with no repository reads None and ope
       if (surface === "outside") {
         expect(scope.queryByRole("button", { name: noneName })).toBeNull();
         expect(scope.queryByText(CONTROL_LABELS.none)).toBeNull();
-        expect(scope.getByText("Repository:")).toBeInTheDocument();
+        expect(scope.queryByText("Repository:")).toBeNull();
         expect(box()).toHaveAccessibleDescription("No repository");
         expect(box().getAttribute("placeholder")).toBe("owner/name");
         continue;
@@ -3661,7 +3763,7 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
         await settleReads();
         expect(box().value).toBe(LONG_REPOSITORY);
         expect(scope.queryByRole("button", { name: textName })).toBeNull();
-        expect(scope.getByText("Repository:")).toBeInTheDocument();
+        expect(scope.queryByText("Repository:")).toBeNull();
         continue;
       }
       await scope.findByRole("button", { name: textName });
@@ -3700,8 +3802,6 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
       expect(box().getAttribute("aria-describedby")).toBe(described);
       expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
       expect(scope.queryByRole("button", { name: textName })).toBeNull();
-      // The focus in the box starts the mappings' read, which lands before what follows.
-      await settleReads();
 
       // Escape draws the text again, with the focus on it.
       await user.keyboard("{Escape}");
@@ -3778,7 +3878,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
 // box with a list and which takes some of a narrow row's room from the name, shrinks within its
 // place, and keeps no right padding for the clear control: the control is not laid over the box
 // but drawn after it in the box's place, which wraps, so it goes onto the line under the box.
-// Outside, the box is `main`'s 200 px box with its arrow, and the line as wide as what it holds.
+// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem: the
+// box fills its wrapper, and the wrapper, which holds the box and the clear control laid over its
+// right end, takes the row's width up to 28 rem, so the control stays on the box. The line is as
+// wide as its row.
 test("inside NoTooltips the repository box fills its row's value and keeps no room a name needs", async () => {
   const user = userEvent.setup();
   const noArrow = "[&::-webkit-calendar-picker-indicator]:hidden";
@@ -3803,18 +3906,21 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
       const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
       if (surface === "outside") {
         await settleReads();
-        expect(classOf(box())).toContain("w-[200px]");
+        const place = box().parentElement;
+        if (place === null) throw new Error("the box has no place");
+        expect(classOf(box())).toContain("w-full");
+        expect(classOf(place)).toEqual(expect.arrayContaining(["w-full", "max-w-md"]));
+        expect(
+          place.contains(scope.getByRole("button", { name: "Clear the repository of CORE-1" }))
+        ).toBe(true);
         expect(classOf(box())).not.toContain(noArrow);
-        expect(classOf(box())).not.toContain("w-full");
-        expect(classOf(line)).not.toContain("w-full");
+        expect(classOf(line)).toContain("w-full");
         continue;
       }
-      // The press of the repository's text draws the box in its place; the focus in the box
-      // starts the mappings' read, which lands before the box is read.
+      // The press of the repository's text draws the box in its place.
       await user.click(
         scope.getByRole("button", { name: "cybermonklabs/legion, Repository of CORE-1" })
       );
-      await settleReads();
       expect(document.activeElement).toBe(box());
       expect(classOf(line)).toContain("w-full");
       const narrower: string[] = [];
@@ -3899,8 +4005,6 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
         await settleReads();
         await user.keyboard("{Enter}");
         expect(document.activeElement).toBe(box());
-        // The focus in the box starts the mappings' read, which lands before what follows.
-        await settleReads();
 
         await user.keyboard("{Escape}");
         expect(scope.queryByRole("combobox")).toBeNull();
@@ -3971,8 +4075,6 @@ test("inside NoTooltips Escape on the repository box's clear control closes the 
       await act(async () => text().focus());
       await user.keyboard("{Enter}");
       expect(document.activeElement).toBe(box());
-      // The focus in the box starts the mappings' read, which lands before what follows.
-      await settleReads();
       await user.tab();
       expect(document.activeElement).toBe(clear());
 
@@ -4033,8 +4135,6 @@ test("inside NoTooltips the repository box's clear control is reached by Tab in 
     // Tab from the box opened from the text puts the focus on the clear control, and both stay.
     await user.click(text());
     expect(document.activeElement).toBe(box());
-    // The focus in the box starts the mappings' read, which lands before what follows.
-    await settleReads();
     await user.tab();
     expect(document.activeElement).toBe(clear());
     expect(box()).toBeInTheDocument();
@@ -4179,8 +4279,6 @@ test("inside NoTooltips a repository box keeps itself and its focus when the win
       await user.click(scope.getByRole("button", { name }));
       const box = scope.getByRole("combobox", { name: "Repository of CORE-1" });
       expect(document.activeElement).toBe(box);
-      // The focus in the box starts the mappings' read, which lands before what follows.
-      await settleReads();
 
       await blurWithTheWindow(box);
       expect(scope.queryByRole("combobox", { name: "Repository of CORE-1" })).toBe(box);
@@ -4202,165 +4300,105 @@ test("inside NoTooltips a repository box keeps itself and its focus when the win
   }
 });
 
-// Add closes the priority's form and draws the add control in its place, refused while Add's
-// write is out, and inside `NoTooltips` until the read of the issue after it is drawn as well:
-// there the write returns its reads, and it stops pending only once they land. Inside, the add
-// control is `aria-disabled` in place of `disabled`, which holds no focus, so it takes the focus
-// at once and keeps it, and a press of it opens no form, while the write is out and while its
-// read is. Outside `NoTooltips` it is `disabled` while the write alone is out, as on `main`, so
-// the focus waits on the body and moves to it once the write settles. On both sides the focus is
-// on the add control once the read is drawn, and a focus the reader moved elsewhere while the
-// write was out stays where they put it.
-test("inside NoTooltips Add in the priority form keeps the focus on the add control until the issue is read", async () => {
+// A close of the priorities' picker that changed the set writes it, and the trigger takes back
+// the focus the picker held. The trigger is `aria-disabled` while that write is out, on both
+// sides of `NoTooltips`, so it keeps the focus and a press of it opens no picker; inside
+// `NoTooltips` it stays so until the read of the issue after the write is drawn as well: there
+// the write returns its reads, and it stops pending only once they land. Outside, the write stops
+// pending as it lands, before its read, as on `main`. A write that fails leaves the set as it was
+// and says why on the line. On both sides the focus is on the trigger once the read is drawn, and
+// a focus the reader moved elsewhere while the write was out stays where they put it.
+test("inside NoTooltips a close of the priorities' picker keeps the focus on its trigger until the issue is read", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     for (const reader of ["waits", "moves on"] as const) {
-      const unemulate = emulateChromiumFocusFixup();
-      const reads = issueReads([]);
-      const written = Promise.withResolvers<Issue>();
-      const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
-      const view = draw(
-        <>
-          <button type="button">Elsewhere</button>
-          <ReadPriorityLine inRow={surface === "inside"} read={reads.read} />
-        </>,
-        surface
-      );
-      try {
-        const scope = within(view.container);
-        await scope.findByRole("button", { name: addPriorityControlName("CORE-1") });
-        addControlOf(view, surface).focus();
-        await user.keyboard("{Enter}");
-        const picker = await pickerOf(view);
-        await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(3));
-        await user.selectOptions(picker, "evals-now");
-        scope.getByRole("button", { name: CONTROL_LABELS.add }).focus();
-        await user.keyboard("{Enter}");
-        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-        await settleReads();
-        expect(pickerShown(view)).toBe(false);
-        const add = addControlOf(view, surface);
-        if (surface === "inside") {
-          expectRefusedHoldingFocus(add);
+      for (const write of ["lands", "fails"] as const) {
+        const unemulate = emulateChromiumFocusFixup();
+        const reads = issueReads([]);
+        const written = Promise.withResolvers<Issue>();
+        const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
+        const view = draw(
+          <>
+            <button type="button">Elsewhere</button>
+            <ReadPriorityLine inRow={surface === "inside"} read={reads.read} />
+          </>,
+          surface
+        );
+        try {
+          const scope = within(view.container);
+          await scope.findByRole("button", { name: triggerName(surface) });
+          const trigger = triggerOf(view, surface);
+          trigger.focus();
+          await user.keyboard("{Enter}");
+          await pickerOf(view);
+          const listbox = within(view.baseElement).getByRole("listbox", {
+            name: "Priorities options",
+          });
+          await waitFor(() => expect(within(listbox).getAllByRole("option")).toHaveLength(2));
+          // Enter ticks the active row, the first priority, and Escape closes the picker.
+          await user.keyboard("{Enter}");
+          await user.keyboard("{Escape}");
+          await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+          expect(patchIssue.mock.calls[0]?.[1].advances).toEqual(["evals-now"]);
+          await settleReads();
+          expect(pickerShown(view)).toBe(false);
+          expectRefusedHoldingFocus(trigger);
           await user.keyboard("{Enter}");
           await settleReads();
           expect(pickerShown(view)).toBe(false);
-          expectRefusedHoldingFocus(add);
-        } else {
-          expectDisabledAsOnMain(add);
-          expect(document.activeElement).toBe(document.body);
-        }
-        const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
-        if (reader === "moves on") elsewhere.focus();
+          expectRefusedHoldingFocus(trigger);
+          const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
+          if (reader === "moves on") elsewhere.focus();
 
-        // The write lands, and the read after it is held.
-        const answerReread = await landHeld(reads.read, () => {
-          reads.advances = ["evals-now"];
+          // The write lands, or fails, and the read after it is held.
+          const answerReread = await landHeld(reads.read, () => {
+            if (write === "fails") {
+              written.reject(new Error("the connection dropped"));
+              return;
+            }
+            reads.advances = ["evals-now"];
+            written.resolve({} as Issue);
+          });
+          expect(trigger.isConnected).toBe(true);
+          if (surface === "inside" && reader === "waits") {
+            // A press while the read is out opens no picker, and the trigger is still refused.
+            await user.keyboard("{Enter}");
+            await settleReads();
+            expect(pickerShown(view)).toBe(false);
+            expectRefusedHoldingFocus(trigger);
+          } else if (surface === "outside") {
+            // The write stopped pending as it landed, before its read.
+            expect(trigger.hasAttribute("aria-disabled")).toBe(false);
+            expect(document.activeElement).toBe(reader === "waits" ? trigger : elsewhere);
+          }
+
+          answerReread(reads.answer());
+          if (write === "lands") {
+            await scope.findByRole("link", { name: "#1 Evals collecting data now" });
+          } else {
+            await scope.findByRole("alert");
+          }
+          await settleReads();
+          expect(trigger.isConnected).toBe(true);
+          expect(trigger.hasAttribute("aria-disabled")).toBe(false);
+          expect(trigger.hasAttribute("disabled")).toBe(false);
+          expect(document.activeElement).toBe(reader === "waits" ? trigger : elsewhere);
+          expect(patchIssue).toHaveBeenCalledTimes(1);
+        } finally {
           written.resolve({} as Issue);
-        });
-        expect(add.isConnected).toBe(true);
-        if (surface === "inside" && reader === "waits") {
-          // A press while the read is out opens no form, and the add control is still refused.
-          await user.keyboard("{Enter}");
-          await settleReads();
-          expect(pickerShown(view)).toBe(false);
-          expectRefusedHoldingFocus(add);
-        } else if (surface === "outside") {
-          // The write stopped pending as it landed, before its read, and a focus left on the body
-          // moved to the add control then.
-          expect(add.hasAttribute("disabled")).toBe(false);
-          expect(document.activeElement).toBe(reader === "waits" ? add : elsewhere);
+          patchIssue.mockRestore();
+          undraw(view);
+          unemulate();
         }
-
-        answerReread(reads.answer());
-        await scope.findByRole("link", { name: "P1 Evals collecting data now" });
-        await settleReads();
-        expect(add.isConnected).toBe(true);
-        expect(add.hasAttribute("aria-disabled")).toBe(false);
-        expect(add.hasAttribute("disabled")).toBe(false);
-        expect(document.activeElement).toBe(reader === "waits" ? add : elsewhere);
-        expect(patchIssue).toHaveBeenCalledTimes(1);
-      } finally {
-        written.resolve({} as Issue);
-        patchIssue.mockRestore();
-        undraw(view);
-        unemulate();
       }
     }
   }
 });
 
-// The priority's form stays open while a Remove's write is out, and its Add is refused then, and
-// inside `NoTooltips` until the read of the issue after the write is drawn as well. Inside it is
-// `aria-disabled` in place of `disabled`, so it keeps the focus, and a press of it sends nothing
-// and leaves the form open; once the read is drawn it takes the next press. Outside `NoTooltips`
-// it is `disabled` while the write is out, as on `main`.
-test("inside NoTooltips the priority form's Add is refused while a Remove's write and its read are out", async () => {
-  const user = userEvent.setup();
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    const reads = issueReads(["rocq-lean"]);
-    const written = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
-    const view = draw(<ReadPriorityLine read={reads.read} />, surface);
-    try {
-      const scope = within(view.container);
-      const remove = await scope.findByRole("button", {
-        name: "Remove P2 Rocq and Lean speed work restarted from CORE-1",
-      });
-      await user.click(scope.getByRole("button", { name: addPriorityControlName("CORE-1") }));
-      const picker = await pickerOf(view);
-      await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(2));
-      await user.selectOptions(picker, "evals-now");
-      await user.click(remove);
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      await settleReads();
-      const submit = scope.getByRole("button", { name: CONTROL_LABELS.add });
-      if (surface === "outside") {
-        expectDisabledAsOnMain(submit);
-        continue;
-      }
-
-      submit.focus();
-      expectRefusedHoldingFocus(submit);
-      await user.keyboard("{Enter}");
-      await settleReads();
-      expect(patchIssue).toHaveBeenCalledTimes(1);
-      expect(pickerShown(view)).toBe(true);
-      expectRefusedHoldingFocus(submit);
-
-      // The write lands, and the read after it is held: a press then sends nothing either.
-      const answerReread = await landHeld(reads.read, () => {
-        reads.advances = [];
-        written.resolve({} as Issue);
-      });
-      await user.keyboard("{Enter}");
-      await settleReads();
-      expect(patchIssue).toHaveBeenCalledTimes(1);
-      expect(pickerShown(view)).toBe(true);
-      expectRefusedHoldingFocus(submit);
-
-      answerReread(reads.answer());
-      await waitFor(() => expect(remove.isConnected).toBe(false));
-      await settleReads();
-      expect(document.activeElement).toBe(submit);
-      expect(submit.hasAttribute("aria-disabled")).toBe(false);
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
-      expect(patchIssue.mock.calls[1]?.[1].advances).toEqual(["evals-now"]);
-    } finally {
-      written.resolve({} as Issue);
-      patchIssue.mockRestore();
-      undraw(view);
-      unemulate();
-    }
-  }
-});
-
-// The line's own `disabled`, which today's header sets on a closed issue, disables the add
-// control on both sides of `NoTooltips`. Inside, `aria-disabled` holds the control only while a
-// write of the line is out, and never stands in for the line's `disabled`: a press opens no form.
-test("inside NoTooltips the add control of a disabled priority line is disabled and opens no form", async () => {
+// The line's own `disabled`, which today's header sets on a closed issue, disables the picker's
+// trigger on both sides of `NoTooltips`. `aria-disabled` holds the trigger only while a write of
+// the line is out, and never stands in for the line's `disabled`: a press opens no picker.
+test("inside NoTooltips the trigger of a disabled priority line is disabled and opens no picker", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(
@@ -4372,10 +4410,10 @@ test("inside NoTooltips the add control of a disabled priority line is disabled 
       surface
     );
     try {
-      const add = addControlOf(view, surface);
-      expect(add).toBeDisabled();
-      expect(add.hasAttribute("aria-disabled")).toBe(false);
-      await user.click(add);
+      const trigger = triggerOf(view, surface);
+      expect(trigger).toBeDisabled();
+      expect(trigger.hasAttribute("aria-disabled")).toBe(false);
+      await user.click(trigger);
       await settleReads();
       expect(pickerShown(view)).toBe(false);
     } finally {
@@ -4452,12 +4490,12 @@ function expectDisabledAsOnMain(control: HTMLElement): void {
 
 // Approve is refused while its write is out, and inside `NoTooltips` until the read after it is
 // drawn as well: there the write returns its reads, and it stops pending only once they land.
-// Inside, Approve is `aria-disabled` in place of `disabled`, which drops the focus to the body in a
-// browser, so it keeps the focus, and a press sends no second approval, while the write is out and
-// while its read is. Once that read draws the approval approved, Approve leaves the page, and the
-// focus that fell with it goes to the chip that replaces it. Outside `NoTooltips` Approve is
-// `disabled` while the write alone is out, as on `main`: the focus falls to the body, and nothing
-// moves it.
+// On both sides Approve is `aria-disabled` in place of `disabled`, which drops the focus to the
+// body in a browser, so it keeps the focus and a press sends no second approval while the write is
+// out: a reader whose approval Dispatch refuses for the form of The Spec meets the refusal with the
+// focus where they pressed. Outside `NoTooltips` the write stops pending as it lands, before its
+// read. Once that read draws the approval approved, Approve leaves the page: inside, the focus that
+// fell with it goes to the chip that replaces it; outside, it falls to the body, as on `main`.
 test("inside NoTooltips Approve pressed by Enter keeps the focus until the approval is read, then hands it to the chip", async () => {
   const user = userEvent.setup();
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
@@ -4476,15 +4514,10 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(approve);
-        await user.keyboard("{Enter}");
-        await settleReads();
-        expect(createArtifactReview).toHaveBeenCalledTimes(1);
-      } else {
-        expectDisabledAsOnMain(approve);
-        expect(document.activeElement).toBe(document.body);
-      }
+      expectRefusedHoldingFocus(approve);
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
       // The approval lands, and the read after it is held.
       const answerReread = await landHeld(stubs.getArtifact, () =>
@@ -4498,9 +4531,10 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
         expect(createArtifactReview).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(approve);
       } else {
-        // The write stopped pending as it landed, before its read.
+        // The write stopped pending as it landed, before its read, and Approve kept the focus.
+        expect(approve.hasAttribute("aria-disabled")).toBe(false);
         expect(approve.hasAttribute("disabled")).toBe(false);
-        expect(document.activeElement).toBe(document.body);
+        expect(document.activeElement).toBe(approve);
       }
 
       answerReread(approved);
@@ -4518,11 +4552,9 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
   }
 });
 
-// A refused approval leaves Approve on the page. Inside `NoTooltips` Approve held the focus all
-// along, since it was never `disabled`, keeps it once the write fails, and takes the next press,
-// which sends the approval again. Outside `NoTooltips` its `disabled` dropped the focus to the
-// body while the write was out, nothing moves it back, and Approve takes a press again, as on
-// `main`.
+// A refused approval leaves Approve on the page. On both sides of `NoTooltips` Approve held the
+// focus all along, since it was never `disabled`, keeps it once the write fails, and takes the
+// next press, which sends the approval again.
 test("inside NoTooltips Approve keeps the focus when its write fails and takes the next press", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -4540,19 +4572,16 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") expectRefusedHoldingFocus(approve);
-      else expectDisabledAsOnMain(approve);
+      expectRefusedHoldingFocus(approve);
 
       written.reject(new Error("the connection dropped"));
-      const refusal = surface === "inside" ? "aria-disabled" : "disabled";
-      await waitFor(() => expect(approve.hasAttribute(refusal)).toBe(false));
+      await waitFor(() => expect(approve.hasAttribute("aria-disabled")).toBe(false));
       await settleReads();
       expect(approve.isConnected).toBe(true);
       expect(approve.hasAttribute("aria-disabled")).toBe(false);
       expect(approve.hasAttribute("disabled")).toBe(false);
-      expect(document.activeElement).toBe(surface === "inside" ? approve : document.body);
+      expect(document.activeElement).toBe(approve);
 
-      if (surface === "outside") approve.focus();
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
     } finally {
@@ -4617,9 +4646,11 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 // press sends no second request. Its Cancel reads Close then and is not refused, since a press of
 // it closes the dialog as Escape does and leaves the write going. Once the new approval is read
 // the dialog closes and gives the focus back to the header's Request changes, which opened it and
-// is `aria-disabled` too while the write is out. Outside `NoTooltips` the text box, both buttons
-// and the header's Request changes are `disabled` while the write is out, and Escape closes the
-// dialog then, as on `main`.
+// is `aria-disabled` too while the write is out. Outside `NoTooltips` the dialog's Request
+// changes, a `RefusableButton`, is held by its `busy` while the write is
+// out, as `main` holds a press (`components/held-press.ts`): `aria-disabled`, never `disabled`, it
+// keeps the focus, and a press of it sends no second request. The text box, Cancel and the
+// header's Request changes are `disabled` then, and Escape closes the dialog, as on `main`.
 test("inside NoTooltips the Request changes dialog keeps its focus until the change request is read", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4652,17 +4683,24 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       await user.type(box, reason);
       const submit = dialog.getByRole("button", { name: "Request changes" });
       const cancel = dialog.getByRole("button", { name: "Cancel" });
-      submit.focus();
+      act(() => {
+        submit.focus();
+      });
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(submit.textContent).toBe("Submitting…"));
       await settleReads();
 
       if (surface === "outside") {
-        for (const control of [box, submit, cancel, requestChanges]) {
+        for (const control of [box, cancel, requestChanges]) {
           expectDisabledAsOnMain(control);
         }
         expect(box.hasAttribute("readonly")).toBe(false);
+        expectRefusedHoldingFocus(submit);
+        await user.keyboard("{Enter}");
+        await settleReads();
+        expect(createArtifactReview).toHaveBeenCalledTimes(1);
+        expectRefusedHoldingFocus(submit);
         await user.keyboard("{Escape}");
         await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
         continue;
@@ -4732,7 +4770,9 @@ async function sendChangeRequest(
   await user.keyboard("{Enter}");
   const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
   await user.type(dialog.getByRole("textbox", { name: "Reason" }), reason);
-  dialog.getByRole("button", { name: "Request changes" }).focus();
+  act(() => {
+    dialog.getByRole("button", { name: "Request changes" }).focus();
+  });
   await user.keyboard("{Enter}");
   await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
   await settleReads();
@@ -4946,11 +4986,12 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 });
 
 // A change request Dispatch refuses while its dialog is open leaves the dialog open with its error
-// and the reason the reader wrote. Inside `NoTooltips` nothing in it was `disabled`, so the focus
-// stays on its Request changes, and the next press there sends the change request again. Once
-// nothing is out Escape closes the dialog and gives the focus back to the header's Request
-// changes. Outside `NoTooltips` the `disabled` submit dropped the focus to the body while the
-// write was out, and nothing puts it back, as on `main`.
+// and the reason the reader wrote. On both sides of `NoTooltips` nothing in it was `disabled`:
+// inside the dialog refuses with `aria-disabled`, and outside its Request changes, a
+// `RefusableButton`, is held by its `busy` while the write is out, as
+// `main` holds a press (`components/held-press.ts`). So the focus stays on its Request changes,
+// and the next press there sends the change request again. Once nothing is out Escape closes the
+// dialog and gives the focus back to the header's Request changes.
 test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4977,8 +5018,6 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
       const submit = dialog.getByRole("button", { name: "Submitting…" });
       for (const sent of [1, 2]) {
         if (sent === 2) {
-          // Outside, the focus the `disabled` submit dropped is put back on it by hand.
-          if (surface === "outside") submit.focus();
           await user.keyboard("{Enter}");
           await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
           await settleReads();
@@ -4992,7 +5031,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
         expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
         expect(submit.hasAttribute("disabled")).toBe(false);
         expect(submit.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(surface === "inside" ? submit : document.body);
+        expect(document.activeElement).toBe(submit);
       }
 
       await user.keyboard("{Escape}");
@@ -5171,7 +5210,9 @@ test("inside NoTooltips a change request whose read removes Request changes hand
       await user.keyboard("{Enter}");
       const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
       await user.type(dialog.getByRole("textbox", { name: "Reason" }), "The plan names no owner");
-      dialog.getByRole("button", { name: "Request changes" }).focus();
+      act(() => {
+        dialog.getByRole("button", { name: "Request changes" }).focus();
+      });
       await user.keyboard("{Enter}");
       const chip = await scope.findByRole("button", { name: "Changes requested" });
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
@@ -5459,261 +5500,6 @@ function issueReads(advances: readonly string[]): IssueReads {
   return reads;
 }
 
-/** Has the priorities read name a third priority, `P3 Lean proofs checked`, after the
- *  fixture's two. */
-function listThreePriorities(): void {
-  const rows = priorities.priorities ?? [];
-  const first = rows[0];
-  if (first === undefined) throw new Error("the fixture lists no priority");
-  stubs.listPriorities.mockResolvedValue({
-    ...priorities,
-    priorities: [
-      ...rows,
-      { ...first, id: "lean-proofs", rank: "lean-proofs", title: "Lean proofs checked" },
-    ],
-  });
-}
-
-// A priority's Remove is refused while its write is out, and inside `NoTooltips` until the read
-// of the issue after it is drawn as well: there the write returns its reads, and it stops pending
-// only once they land. Inside, each Remove is `aria-disabled` in place of `disabled`, which drops
-// the focus to the body in a browser, so the pressed Remove keeps the focus, and a press sends no
-// second write, while the write is out and while its read is. Once that read draws the issue
-// without the entry, the focus that fell with its Remove goes to the Remove of the entry after
-// it, else of the entry before it, else to the add control; once the write failed, the entry
-// stays, and its Remove keeps the focus it held all along. Outside `NoTooltips` each Remove is
-// `disabled` while the write alone is out, as on `main`: the focus falls to the body, and the
-// line moves none.
-test("inside NoTooltips a priority's Remove pressed by Enter keeps the focus until the issue is read, then hands it to the next priority's Remove", async () => {
-  const user = userEvent.setup();
-  listThreePriorities();
-  const evals = "Remove P1 Evals collecting data now from CORE-1";
-  const rocq = "Remove P2 Rocq and Lean speed work restarted from CORE-1";
-  const lean = "Remove P3 Lean proofs checked from CORE-1";
-  for (const surface of ["inside", "outside"] as const) {
-    for (const write of ["lands", "fails"] as const) {
-      const unemulate = emulateChromiumFocusFixup();
-      const reads = issueReads(["evals-now", "rocq-lean", "lean-proofs"]);
-      const patchIssue = answerIssuePatches();
-      const view = draw(<ReadPriorityLine read={reads.read} />, surface);
-      try {
-        const scope = within(view.container);
-        // Presses Enter on the Remove named `name`, holds its write and then the read after it,
-        // and lets both land; answers the Remove.
-        const press = async (name: string) => {
-          const remove = await scope.findByRole("button", { name });
-          const calls = patchIssue.mock.calls.length;
-          const written = Promise.withResolvers<Issue>();
-          patchIssue.mockImplementation(() => written.promise);
-          remove.focus();
-          await user.keyboard("{Enter}");
-          await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(calls + 1));
-          await settleReads();
-          if (surface === "inside") {
-            expectRefusedHoldingFocus(remove);
-            await user.keyboard("{Enter}");
-            await settleReads();
-            expect(patchIssue).toHaveBeenCalledTimes(calls + 1);
-          } else {
-            expectDisabledAsOnMain(remove);
-            expect(document.activeElement).toBe(document.body);
-          }
-
-          // The write lands, or fails, and the read after it is held.
-          const sent = patchIssue.mock.calls[calls]?.[1].advances ?? [];
-          const answerReread = await landHeld(reads.read, () => {
-            if (write === "fails") {
-              written.reject(new Error("the connection dropped"));
-              return;
-            }
-            reads.advances = sent;
-            written.resolve({} as Issue);
-          });
-          expect(remove.isConnected).toBe(true);
-          if (surface === "inside") {
-            // A press while the read is out sends no second write, and the Remove is still
-            // refused.
-            await user.keyboard("{Enter}");
-            await settleReads();
-            expect(patchIssue).toHaveBeenCalledTimes(calls + 1);
-            expectRefusedHoldingFocus(remove);
-          } else {
-            // The write stopped pending as it landed, before its read.
-            expect(remove.hasAttribute("disabled")).toBe(false);
-            expect(document.activeElement).toBe(document.body);
-          }
-
-          answerReread(reads.answer());
-          if (write === "lands") {
-            await waitFor(() => expect(remove.isConnected).toBe(false));
-          } else {
-            await scope.findByRole("alert");
-          }
-          await settleReads();
-          expect(patchIssue).toHaveBeenCalledTimes(calls + 1);
-          return remove;
-        };
-        if (write === "lands") {
-          // The first of three: the focus goes to the Remove of the entry after it.
-          await press(evals);
-          expect(document.activeElement).toBe(
-            surface === "inside" ? scope.getByRole("button", { name: rocq }) : document.body
-          );
-          // The last of two: the focus goes to the Remove of the entry before it.
-          await press(lean);
-          expect(document.activeElement).toBe(
-            surface === "inside" ? scope.getByRole("button", { name: rocq }) : document.body
-          );
-          // The only one left: the focus goes to the add control.
-          await press(rocq);
-          expect(document.activeElement).toBe(
-            surface === "inside"
-              ? scope.getByRole("button", { name: addPriorityControlName("CORE-1") })
-              : document.body
-          );
-        } else {
-          // The write failed and the entry stays: its Remove takes a press again, and inside it
-          // kept the focus.
-          const remove = await press(rocq);
-          expect(remove.isConnected).toBe(true);
-          expect(remove.hasAttribute("aria-disabled")).toBe(false);
-          expect(remove.hasAttribute("disabled")).toBe(false);
-          expect(document.activeElement).toBe(surface === "inside" ? remove : document.body);
-        }
-      } finally {
-        patchIssue.mockRestore();
-        undraw(view);
-        unemulate();
-      }
-    }
-  }
-});
-
-// The line takes the focus from the body alone. A reader who moves on while a Remove's write is
-// out keeps the focus where they put it once the write and the read after it land and the entry
-// leaves the page, on both sides of `NoTooltips`.
-test("inside NoTooltips a priority's Remove leaves a focus the reader moved elsewhere where it is", async () => {
-  const user = userEvent.setup();
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    const reads = issueReads(["evals-now", "rocq-lean"]);
-    const written = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
-    const view = draw(
-      <>
-        <ReadPriorityLine read={reads.read} />
-        <button type="button">Elsewhere</button>
-      </>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const remove = await scope.findByRole("button", {
-        name: "Remove P1 Evals collecting data now from CORE-1",
-      });
-      remove.focus();
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
-      elsewhere.focus();
-
-      const answerReread = await landHeld(reads.read, () => {
-        reads.advances = ["rocq-lean"];
-        written.resolve({} as Issue);
-      });
-      expect(document.activeElement).toBe(elsewhere);
-      answerReread(reads.answer());
-      await waitFor(() => expect(remove.isConnected).toBe(false));
-      await settleReads();
-      expect(document.activeElement).toBe(elsewhere);
-      expect(patchIssue).toHaveBeenCalledTimes(1);
-    } finally {
-      written.resolve({} as Issue);
-      patchIssue.mockRestore();
-      undraw(view);
-      unemulate();
-    }
-  }
-});
-
-// The Remove of an entry with entries on both sides hands its focus to the Remove of the entry
-// after it, not of the entry before it. The case above presses a first and a last entry only,
-// where the two orders agree. Outside `NoTooltips` the focus stays on the body.
-test("inside NoTooltips the Remove of a middle priority hands its focus to the entry after it", async () => {
-  const user = userEvent.setup();
-  listThreePriorities();
-  const rocq = "Remove P2 Rocq and Lean speed work restarted from CORE-1";
-  const lean = "Remove P3 Lean proofs checked from CORE-1";
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    const reads = issueReads(["evals-now", "rocq-lean", "lean-proofs"]);
-    const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => {
-      reads.advances = input.advances ?? reads.advances;
-      return {} as Issue;
-    });
-    const view = draw(<ReadPriorityLine read={reads.read} />, surface);
-    try {
-      const scope = within(view.container);
-      const remove = await scope.findByRole("button", { name: rocq });
-      remove.focus();
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(scope.queryByRole("button", { name: rocq })).toBeNull());
-      await settleReads();
-      expect(patchIssue.mock.calls[0]?.[1].advances).toEqual(["evals-now", "lean-proofs"]);
-      expect(document.activeElement).toBe(
-        surface === "inside" ? scope.getByRole("button", { name: lean }) : document.body
-      );
-    } finally {
-      patchIssue.mockRestore();
-      undraw(view);
-      unemulate();
-    }
-  }
-});
-
-// Inside `NoTooltips` a priority's Remove draws its cross as an inline svg in its own text size
-// and colour, since the page's typeface lacks "✕", and keeps its name; it draws no text. Outside,
-// it draws "✕" as on `main`.
-test("inside NoTooltips a priority's Remove draws its cross as an inline svg and keeps its name", async () => {
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(
-      <IssuePriorityLine
-        disabled={false}
-        issue={{
-          advances: [{ id: "rocq-lean", inherited: false }],
-          advances_revision: 1,
-          key: "CORE-1",
-        }}
-      />,
-      surface
-    );
-    try {
-      const remove = await within(view.container).findByRole("button", {
-        name: "Remove P2 Rocq and Lean speed work restarted from CORE-1",
-      });
-      const crosses = [...remove.querySelectorAll("svg")];
-      if (surface === "inside") {
-        expect(remove.textContent).toBe("");
-        expect(crosses).toHaveLength(1);
-        const [cross] = crosses;
-        if (cross === undefined) throw new Error("the Remove draws no svg");
-        expect(cross.getAttribute("aria-hidden")).toBe("true");
-        expect(cross.hasAttribute("data-remove-glyph")).toBe(true);
-        expect(classOf(cross)).toContain("size-[1em]");
-        const paths = [...cross.querySelectorAll("path")];
-        expect(paths).toHaveLength(1);
-        expect(paths[0]?.getAttribute("stroke")).toBe("currentColor");
-      } else {
-        expect(remove.textContent).toBe("✕");
-        expect(crosses).toHaveLength(0);
-      }
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
 /** What Dispatch answers a rebuild that restored the document's latest saved version. */
 const rebuiltReport: ArtifactRebuildReport = {
   head: 1,
@@ -5808,6 +5594,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             markdown: "The live document",
             token: "sha256:spec-text",
             version: null,
+            unsettled: true,
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
           await settleReads();
@@ -6074,8 +5861,8 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors, the repository box opened from a row of Details, and the priority's form, whose
- *  Escape is the form's on both sides of `NoTooltips`. */
+ *  parent editors. The repository box opened from a row of Details takes the same keys in
+ *  `RepoControl.test.tsx`, marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -6092,48 +5879,6 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
         return box;
       },
       surface: "inside",
-    })
-  ),
-  {
-    draft: "acme/web",
-    fieldOf: (view) =>
-      within(view.container).queryByRole("combobox", { name: "Repository of CORE-1" }),
-    node: <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-    open: async (view, user, draft) => {
-      const scope = within(view.container);
-      const none = scope.getByRole("button", {
-        name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
-      });
-      // The sheet's first focus lands on the row's text before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(none));
-      await settleReads();
-      await user.keyboard("{Enter}");
-      const box = scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-      // The focus in the box starts the mappings' read, which lands before what follows.
-      await settleReads();
-      await user.keyboard(draft);
-      return box;
-    },
-    surface: "inside",
-  },
-  ...(["inside", "outside"] as const).map(
-    (surface): DraftControl => ({
-      draft: "evals-now",
-      fieldOf: (view) =>
-        within(view.container).queryByRole("combobox", {
-          name: CONTROL_LABELS.priority_to_advance,
-        }),
-      node: addablePriorityLine(surface),
-      open: async (view, user, draft) => {
-        // The sheet's first focus lands on the add control before the case presses anything.
-        await waitFor(() => expect(document.activeElement).toBe(addControlOf(view, surface)));
-        await user.click(addControlOf(view, surface));
-        const picker = (await pickerOf(view)) as HTMLSelectElement;
-        await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(3));
-        await user.selectOptions(picker, draft);
-        return picker;
-      },
-      surface,
     })
   ),
 ];
@@ -6167,8 +5912,7 @@ test("an Escape that ends an IME composition leaves each open control and its dr
       expect(field.value).toBe(control.draft);
       expect(document.activeElement).toBe(field);
 
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
+      pressInputMethodKey(field, "Escape", COMPOSING);
       await settleReads();
       expect(control.fieldOf(view)).toBe(field);
       expect(field.value).toBe(control.draft);
@@ -6336,6 +6080,16 @@ interface AskCardControl {
   readonly changing?: boolean;
   /** The write the press sends. */
   readonly write: "answer" | "clarification";
+  /** Whether the control is still drawn, and drawn refusing with its reason, once its write has
+   *  landed: a `RefusableButton` refused stays in the tab order, so it
+   *  keeps the focus the press gave it, on both sides of `NoTooltips`. */
+  readonly keepsFocusOnLanding?: boolean;
+  /** Outside `NoTooltips`, the send that holds the focus while the write is out, given the
+   *  pressed control: a `RefusableButton` that its `busy` holds as `main` holds a press
+   *  (`components/held-press.ts`), `aria-disabled` and never `disabled`, a press of it sending
+   *  nothing. Absent where the write `disabled` the control, and the card handed the focus to the
+   *  row. */
+  readonly heldOutside?: (scope: CardScope, pressed: HTMLElement) => HTMLElement;
   /** Brings the card to the press, sends the write by the keyboard, and answers the control,
    *  which inside `NoTooltips` holds the focus then. */
   readonly press: (scope: CardScope, user: UserEvent, surface: Surface) => Promise<HTMLElement>;
@@ -6405,6 +6159,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Answer",
     press: async (scope, user) => {
       await user.click(await radioOf(scope, "Ship"));
@@ -6419,6 +6174,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Save answer",
     press: async (scope, user) => {
       const save = await scope.findByRole("button", { name: "Save answer" });
@@ -6432,6 +6188,8 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
+    // Save answer, held by its `busy`, keeps the focus outside `NoTooltips`.
+    heldOutside: (scope) => scope.getByRole("button", { name: "Saving…" }),
     name: "Cancel of a change",
     // Save answer sends the change, and the reader moves to Cancel while it is out: outside
     // `NoTooltips` Cancel is `disabled` then, and takes no focus.
@@ -6447,11 +6205,16 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
+    // The clarification empties the box, and Ask back then refuses for want of text.
+    keepsFocusOnLanding: true,
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
       const askBack = scope.getByRole("button", { name: "Ask back" });
-      askBack.focus();
+      act(() => {
+        askBack.focus();
+      });
       await user.keyboard("{Enter}");
       return askBack;
     },
@@ -6469,6 +6232,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Answer with it anyway",
     press: async (scope, user) => {
       const { anyway } = await offerToAskBack(scope, user);
@@ -6496,7 +6260,9 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
       const other = await radioOf(scope, "Other");
       await user.click(other);
       await user.type(answerBoxOf(scope), "Stage it first");
-      other.focus();
+      act(() => {
+        other.focus();
+      });
       await user.keyboard("{Enter}");
       return other;
     },
@@ -6570,12 +6336,17 @@ function AskRow({
 // nothing. Once the write lands, and inside `NoTooltips` once the read of the ask that a
 // clarification starts is drawn as well, what it takes off the page - the form, which the answer
 // replaces with its record, or the choice a question-shaped answer offers - hands the focus on as
-// it goes, to the row the card is drawn in, and a clarification that empties the box leaves Ask
-// back `disabled`, which hands it on too; once the write fails, the pressed control is still drawn
-// and kept the focus all along. Outside `NoTooltips` each is `disabled` while the write is out, as
-// on `main`, and the card hands the focus to the row as it disables the control.
+// it goes, to the row the card is drawn in; a clarification that empties the box leaves Ask back
+// refusing with its reason, in the tab order, so it keeps the focus (`keepsFocusOnLanding`); once
+// the write fails, the pressed control is still drawn and kept the focus all along. Outside
+// `NoTooltips` a send that is a `RefusableButton` - Answer, Save answer, Ask back, Answer with it
+// anyway - is held by its `busy` while the write is out, as `main` holds a press
+// (`components/held-press.ts`): `aria-disabled`, never `disabled`, it keeps the focus, and a press
+// of it sends nothing; while a change is out Save answer holds the focus so, and Cancel is
+// `disabled` (`heldOutside`). Every other control is `disabled` while the write is out, as on
+// `main`, and the card hands the focus to the row as it disables the control.
 for (const control of ASK_CARD_CONTROLS) {
-  test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row`, async () => {
+  test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row unless the control stays drawn`, async () => {
     const user = userEvent.setup();
     for (const surface of ["inside", "outside"] as const) {
       for (const write of ["lands", "fails"] as const) {
@@ -6594,12 +6365,20 @@ for (const control of ASK_CARD_CONTROLS) {
           const pressed = await control.press(scope, user, surface);
           await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
           await settleReads();
+          const held = surface === "outside" ? control.heldOutside?.(scope, pressed) : undefined;
           if (surface === "inside") {
             expectAskControlRefusedHoldingFocus(pressed);
             await control.again(scope, user, pressed);
             await settleReads();
             expect(sent).toHaveBeenCalledTimes(1);
             expectAskControlRefusedHoldingFocus(pressed);
+          } else if (held !== undefined) {
+            if (held !== pressed) expectAskControlDisabledAsOnMain(pressed);
+            expectRefusedHoldingFocus(held);
+            await control.again(scope, user, held);
+            await settleReads();
+            expect(sent).toHaveBeenCalledTimes(1);
+            expectRefusedHoldingFocus(held);
           } else {
             expectAskControlDisabledAsOnMain(pressed);
             expect(document.activeElement).toBe(row);
@@ -6613,6 +6392,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await settleReads();
             expectAskControlFree(pressed);
             if (surface === "inside") expect(document.activeElement).toBe(pressed);
+            else if (held !== undefined) expect(document.activeElement).toBe(held);
             continue;
           }
           if (control.write === "answer") {
@@ -6625,7 +6405,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await waitFor(() => expect(answerBoxOf(scope).value).toBe(""));
           }
           await settleReads();
-          expect(document.activeElement).toBe(row);
+          expect(document.activeElement).toBe(control.keepsFocusOnLanding === true ? pressed : row);
           expect(sent).toHaveBeenCalledTimes(1);
         } finally {
           answerAsk.mockRestore();
@@ -6727,12 +6507,14 @@ function expectAnswerBoxReadOnly(scope: CardScope): void {
 
 // An answer Dispatch made and lost its answer to (`409 KEY_COMMITTED`) lands with no body: the
 // card has no record to draw, so it reads the ask again, and until that read is drawn the form
-// stays on the page with its option still picked. Inside `NoTooltips` the card stays refused until
-// then: Answer keeps the focus and is `aria-disabled`, the box is read-only, and a press of Answer
-// sends no second answer, which Dispatch would refuse, the ask being closed. Once the read draws
-// the recorded answer, the form leaves the page and hands the focus to the row, the one move of
-// the focus. Outside `NoTooltips` Answer is `disabled` while the write is out, and the focus goes
-// to the row then, as on `main`.
+// stays on the page with its option still picked. While the write is out Answer keeps the focus
+// and is `aria-disabled`, and a press of it sends no second answer: inside `NoTooltips` by the
+// card's refusal, outside by Answer's `busy`, as `main` holds a press (`components/held-press.ts`).
+// Inside the card stays refused until the read is drawn: Answer keeps the focus and is
+// `aria-disabled`, the box is read-only, and a press of Answer sends no second answer, which
+// Dispatch would refuse, the ask being closed. Outside the write stops pending as it lands, before
+// its read, and Answer keeps the focus. Once the read draws the recorded answer, the form leaves
+// the page and hands the focus to the row, the one move of the focus, on both sides.
 test("inside NoTooltips an answer that lands with no answer body keeps the ask card refused until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6753,12 +6535,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await user.keyboard("{Enter}");
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(answer);
-      } else {
-        expectAskControlDisabledAsOnMain(answer);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(answer);
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+      expectRefusedHoldingFocus(answer);
 
       // The answer lands with no body, and the read of the ask after it is held.
       focus.start();
@@ -6776,10 +6557,10 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
         expectRefusedHoldingFocus(answer);
         expectAnswerBoxReadOnly(scope);
       } else {
-        // The write stopped pending as it landed, before its read.
+        // The write stopped pending as it landed, before its read, and Answer kept the focus.
         expect(answer.hasAttribute("disabled")).toBe(false);
         expect(answer.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(row);
+        expect(document.activeElement).toBe(answer);
       }
       expect(focus.moved).toHaveLength(0);
 
@@ -6787,7 +6568,9 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expect(document.activeElement).toBe(row);
+      expect(focus.moved).toHaveLength(1);
+      expect(focus.moved[0]).toBe(row);
       expect(answerAsk).toHaveBeenCalledTimes(1);
     } finally {
       answerAsk.mockRestore();
@@ -6798,13 +6581,16 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
   }
 });
 
-// A clarification empties the box as it lands and reads the ask again. Inside `NoTooltips`, until
-// that read is drawn, Ask back is drawn as it stood at the press: refused with `aria-disabled`, and
-// not `disabled` for the text the landing took, which would drop the focus in a browser; it keeps
-// the focus, and a press of it sends nothing; the box stays read-only. Once the read is drawn Ask
-// back, with no text to send, is `disabled`, and the card hands the focus to the row, the one move
-// of the focus. Outside `NoTooltips` Ask back is `disabled` while the write is out, and the focus
-// goes to the row then, as on `main`.
+// A clarification empties the box as it lands and reads the ask again. While the write is out Ask
+// back keeps the focus and is `aria-disabled`, and a press of it sends nothing: inside
+// `NoTooltips` by the card's refusal, outside by its `busy`, as `main` holds a press
+// (`components/held-press.ts`). Inside, until the read is drawn, Ask back is drawn as it stood at
+// the press: refused with `aria-disabled`, and not refused for the text the landing took; it keeps
+// the focus, and a press of it sends nothing; the box stays read-only. Outside the landing ends
+// the write. Once the read is drawn Ask back, with no text to send, refuses and says why, as it
+// does on both sides: a `RefusableButton` that stays in the tab order, never `disabled`.
+// So it keeps the focus the press gave it, on both sides, and nothing
+// moves the focus at all.
 test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6817,20 +6603,20 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
-      const row = scope.getByTestId("ask-row");
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
       const askBack = scope.getByRole("button", { name: "Ask back" });
-      askBack.focus();
+      act(() => {
+        askBack.focus();
+      });
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(askBack);
-      } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(askBack);
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(createComment).toHaveBeenCalledTimes(1);
+      expectRefusedHoldingFocus(askBack);
 
       // The clarification lands and empties the box, and the read of the ask after it is held.
       focus.start();
@@ -6844,16 +6630,27 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expectRefusedHoldingFocus(askBack);
         expectAnswerBoxReadOnly(scope);
       } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
+        // Outside the landing ends the write, and Ask back, with no text to send, refuses and
+        // says why at once, `aria-disabled` and not `disabled`; it keeps
+        // the focus.
+        expect(askBack.hasAttribute("disabled")).toBe(false);
+        expect(askBack.getAttribute("aria-disabled")).toBe("true");
+        expect(askBack.hasAttribute("readonly")).toBe(false);
+        expect(askBack.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
+        expect(document.activeElement).toBe(askBack);
       }
       expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
-      await waitFor(() => expect(askBack.hasAttribute("disabled")).toBe(true));
+      await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
-      expect(askBack.hasAttribute("aria-disabled")).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expect(askBack.hasAttribute("disabled")).toBe(false);
+      expect(askBack.getAttribute("aria-disabled")).toBe("true");
+      expect(
+        document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
+      ).toBe(EMPTY_DRAFT_REFUSAL);
+      expect(document.activeElement).toBe(askBack);
+      expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
       createComment.mockRestore();

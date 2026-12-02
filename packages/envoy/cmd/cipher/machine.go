@@ -61,16 +61,8 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 	// (redact.OneLine): as it came, or Go-quoted where a control character in it would start a
 	// line of its own or rewrite this one.
 	fmt.Fprintf(stdout, "machine login code: %s\n", redact.OneLine(resp.Code))
-	if base := approveURL(); base != "" {
-		// The page prints as internal/redact's URL prints it - whole when it is a plain http(s)
-		// URL, redact.NotPrinted otherwise - beside the setting that names its origin, which is
-		// where a person who pasted a credential in place of Dispatch's address finds it.
-		fmt.Fprintf(stdout, "enter it at %s (AGENT_SECRETS_APPROVE_URL names its origin) — approve only if the code matches this terminal\n", redact.URL(base+"/credentials/machine"))
-	} else if resp.VerificationURI != "" {
-		// The broker's page, as the helper relayed it, prints as the page above does: whole
-		// when it is a plain http(s) URL, redact.NotPrinted otherwise, so a user, a password, a
-		// query or a control character in it does not print.
-		fmt.Fprintf(stdout, "enter it at %s — approve only if the code matches this terminal\n", redact.URL(resp.VerificationURI))
+	if page := approvePage(resp.VerificationURI); page != "" {
+		fmt.Fprintf(stdout, "enter it at %s — approve only if the code matches this terminal\n", page)
 	} else {
 		fmt.Fprintln(stdout, "enter it on the Dispatch credential page")
 	}
@@ -89,7 +81,11 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 		case "issued":
 			return 0
 		case "denied", "expired":
-			fmt.Fprintf(stderr, "agent-secrets machine login: %s\n", resp.LoginState)
+			said := resp.LoginState
+			if resp.LoginReason != "" {
+				said += "; " + resp.LoginReason
+			}
+			fmt.Fprintf(stderr, "agent-secrets machine login: %s\n", said)
 			return 1
 		}
 		time.Sleep(backoff)
@@ -154,13 +150,17 @@ func cmdMachineLoginStatus(args []string, stdout, stderr io.Writer) int {
 		case "denied":
 			fmt.Fprintf(stderr, "agent-secrets machine login-status: the most recent machine login (code %s) was denied; %s\n", code, held)
 		case "expired":
-			fmt.Fprintf(stderr, "agent-secrets machine login-status: the most recent machine login (code %s) expired before anyone approved it; %s\n", code, held)
+			expired := "expired before anyone approved it"
+			if resp.LoginReason != "" {
+				expired += " (" + resp.LoginReason + ")"
+			}
+			fmt.Fprintf(stderr, "agent-secrets machine login-status: the most recent machine login (code %s) %s; %s\n", code, expired, held)
 		}
 		fmt.Fprintln(stderr, "agent-secrets machine login-status: "+credentialExpiry(resp.CredentialExpiresAt, time.Now(), resp.NoCredentialFailure()))
 		return 0
 	}
 	fmt.Fprintln(stdout, state)
-	reason := helper.NoCredentialReason(resp.LoginState, resp.LoginRefused, resp.CredentialDropped)
+	reason := helper.NoCredentialReason(resp.LoginState, resp.LoginReason, resp.LoginRefused, resp.CredentialDropped)
 	if state == "pending" {
 		fmt.Fprintf(stderr, "agent-secrets machine login-status: %s (code %s)\n", reason, redact.OneLine(resp.Code))
 	} else {

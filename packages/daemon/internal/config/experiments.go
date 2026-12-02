@@ -14,10 +14,11 @@ import (
 )
 
 // ExperimentMode is `projects.<KEY>.experiments.<name>.mode`: what the daemon draws for each unit
-// the experiment covers. ExperimentOff draws for no unit, ExperimentOn gives every new unit the
-// variant `on_variant` names, and ExperimentRandom draws among the variants by their weights. An
-// experiment whose block names no mode is off, so an operator writes the variants first and turns
-// the experiment on in one key, as a `memory` block moves from off to on in one key.
+// the experiment covers. ExperimentOff gives every new unit no arm, ExperimentOn gives every
+// new unit the variant `on_variant` names, and ExperimentRandom draws among the variants by
+// their weights. An experiment whose block names no mode is off, so an operator writes the
+// variants first and turns the experiment on in one key, as a `memory` block moves from off to
+// on in one key.
 type ExperimentMode string
 
 const (
@@ -48,6 +49,25 @@ const (
 // experimentUnits are the words `unit` takes, in the order its refusal names them.
 var experimentUnits = []ExperimentUnit{ExperimentTree, ExperimentIssue}
 
+// PlanGroup is `projects.<KEY>.experiments.<name>.variants[].plan`: how the issues drawn into an
+// arm are done. PlanGroupOwner runs an issue as an issue of no experiment runs: its owner gives
+// the plan with register_plan, and an issue whose owner gives none runs the project's default
+// steps. PlanGroupDefault runs the project's default steps (Project.RunsByDefault), and Legion
+// takes from the issue's owner only a version that changes nothing but the text of its running
+// task default. PlanGroupOwnerAlone is the owner doing the whole issue
+// itself in one step, which this release refuses at load. The zero value is an arm that names no
+// plan, whose issues run as with no experiment.
+type PlanGroup string
+
+const (
+	PlanGroupOwner      PlanGroup = "owner"
+	PlanGroupDefault    PlanGroup = "default"
+	PlanGroupOwnerAlone PlanGroup = "owner-alone"
+)
+
+// planGroups are the words `plan` takes, in the order its refusal names them.
+var planGroups = []PlanGroup{PlanGroupOwner, PlanGroupDefault, PlanGroupOwnerAlone}
+
 // experimentNamePattern is what an experiment's name and a variant's name must match: 1 to 32
 // characters of a-z, 0-9 and `-`. A draw records both names, which the state's wire carries back
 // (api.Issue.Assignments), which name the directory and the file of an `experiments` arm's
@@ -65,8 +85,8 @@ type Experiment struct {
 	// Name is the mapping key the experiment is declared under, and the name every draw of it
 	// records; it is unique within the project, so a record names one experiment of it.
 	Name string
-	// Mode is `mode`: off draws for no unit, on gives every new unit OnVariant, and random draws
-	// among Variants by their weights. A block that names no mode is ExperimentOff.
+	// Mode is `mode`: off gives every new unit no arm, on gives every new unit OnVariant, and random
+	// draws among Variants by their weights. A block that names no mode is ExperimentOff.
 	Mode ExperimentMode
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
@@ -87,6 +107,11 @@ type Experiment struct {
 	// named once. Order is kept because a draw's files are read in the file's order, and a weight
 	// is read against its siblings' in that order.
 	Variants []Variant
+	// place is the experiment's place among its project's `experiments`, `[n]` in the file's
+	// order, where its name holds a token's run (tokenShaped), which experimentNamePattern takes,
+	// as a 32-hex key that fits it; "" where a refusal names the experiment by its name
+	// (memberField). readExperiments sets it.
+	place string
 }
 
 // Reaches is whether a launch of role loads this experiment's arms: every issue role where the
@@ -113,16 +138,18 @@ type Variant struct {
 	// the operator's own and the role's own (role_config_files), in the file's order; nil where
 	// the arm names none.
 	ConfigFiles []string
-	// InstructionsPath is `instructions`, the one markdown file the daemon reads at boot and
-	// appends to the system prompt of each role the experiment reaches of a unit drawn into this
-	// arm, after the deployment's own instructions; empty where the arm names none.
+	// InstructionsPath is `instructions`, the one markdown file the daemon reads at boot, and
+	// again at each launch, and appends to the system prompt of each role the experiment reaches
+	// of a unit drawn into this arm, after the deployment's own instructions; empty where the arm
+	// names none.
 	InstructionsPath string
 	// ConfigFilesField is the key the operator wrote ConfigFiles under, whole:
 	// `projects.<KEY>.memory.config_files` for the arm the `memory` block declares, and
 	// `projects.<KEY>.experiments.<name>.variants.<arm>.config_files` for an arm of the
-	// `experiments` key. It is what a refusal and a pod's drift name the arm's overlays by, so
-	// the one spelling the operator can find in the file is carried from here rather than
-	// rebuilt, differently, by each reader.
+	// `experiments` key, with the place of a project, an experiment or an arm in place of a name
+	// that holds a token's run (`experiments[0]`, `variants[1]`, memberField). It is what a refusal
+	// and a pod's drift name the arm's overlays by, so the one spelling the operator can find in
+	// the file is carried from here rather than rebuilt, differently, by each reader.
 	//
 	// Project.ExperimentsDeclared fills it, which is where the project key it begins with is
 	// known, so it stands on the arms of that list and on none of the arms Project.Experiments
@@ -135,6 +162,14 @@ type Variant struct {
 	// ConfigFilesField, Project.ExperimentsDeclared sets it as it builds the list, so a reader of
 	// the declared list takes it from the arm rather than asking Project.MemoryIsBlock again.
 	MemoryBlock bool
+	// Plan is `plan`: how the issues drawn into this arm are done, or "" where the arm names
+	// none. A draw records it beside the arm (record.Assignment.Plan), and the issue keeps that
+	// word for its whole life, whatever the file says later.
+	Plan PlanGroup
+	// place is the variant's place in its experiment's `variants`, `[n]`, where its name holds a
+	// token's run (tokenShaped), as Experiment.place is; "" where a refusal names the variant by its
+	// name. readVariants sets it.
+	place string
 }
 
 // MemoryExperimentName is the name of the experiment the `memory` block is: the block and the key
@@ -232,13 +267,25 @@ func (project Project) ExperimentsDeclared(key string) []Experiment {
 	for _, experiment := range project.Experiments {
 		variants := make([]Variant, len(experiment.Variants))
 		for i, variant := range experiment.Variants {
-			variant.ConfigFilesField = key + ".experiments." + experiment.Name + ".variants." + variant.Name + ".config_files"
+			variant.ConfigFilesField = variant.field(experiment.field(key)) + ".config_files"
 			variants[i] = variant
 		}
 		experiment.Variants = variants
 		declared = append(declared, experiment)
 	}
 	return declared
+}
+
+// field is the experiment's path under key, its project's (memberField): `key.experiments.<name>`,
+// or `key.experiments[n]` where its name holds a token's run.
+func (experiment Experiment) field(key string) string {
+	return memberField(key+".experiments", experiment.Name, experiment.place)
+}
+
+// field is the variant's path under experiment, its experiment's path (memberField):
+// `experiment.variants.<name>`, or `experiment.variants[n]` where its name holds a token's run.
+func (variant Variant) field(experiment string) string {
+	return memberField(experiment+".variants", variant.Name, variant.place)
 }
 
 // MemoryIsBlock is whether the project's experiment named memory is its `memory` block: true
@@ -253,18 +300,29 @@ func (project Project) MemoryIsBlock() bool {
 	})
 }
 
+// SetsPlan is whether the experiment sets how its issues are done: true where any arm names
+// `plan`. The loader holds such an experiment to three rules (checkExperimentPlans,
+// checkExperiments): every arm of it names `plan`, it draws for each issue, and no other experiment
+// of its project sets `plan`, so an issue holds at most one draw that says how it is done.
+func (experiment Experiment) SetsPlan() bool {
+	return slices.ContainsFunc(experiment.Variants, func(variant Variant) bool { return variant.Plan != "" })
+}
+
 // ExperimentsDeclared is the experiments the project this daemon serves declares, under the key
 // that project is written at (Project.ExperimentsDeclared): the one list every reader of a
 // loaded file asks, which is what names that key once rather than at each of those readers.
 func (cfg Config) ExperimentsDeclared() []Experiment {
-	return cfg.Projects[cfg.Project].ExperimentsDeclared("projects." + cfg.Project)
+	project := cfg.Projects[cfg.Project]
+	return project.ExperimentsDeclared(projectField(cfg.Project, project))
 }
 
 // readExperiments is a project's `experiments`: a mapping of an experiment's name to its block,
 // read in the file's order and kept in that order, since a later reader loads a drawn unit's files
 // in the order the project's file declares the experiments and a mapping's iteration order is no
 // contract. A name is 1 to 32 characters of a-z, 0-9 and `-` (experimentNamePattern) and is named
-// once, because every draw records it.
+// once, because every draw records it. A name that holds a token's run (tokenShaped), which the
+// pattern takes, is named by the experiment's place (`experiments[1]`, Experiment.place) in every
+// refusal of it, a name given twice among them.
 func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping of an experiment's name to its block", key)
@@ -280,15 +338,26 @@ func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 		keyNode, blockNode := value.Content[index], value.Content[index+1]
 		name := keyNode.Value
 		if keyNode.Kind != yaml.ScalarNode || !experimentNamePattern.MatchString(name) {
+			if !keyShape(name) {
+				return nil, fmt.Errorf("%s: an experiment's name must match %s, since it is recorded with every draw it makes", unknownKeyAt(keyNode, key), experimentNamePattern)
+			}
 			return nil, fmt.Errorf("%s key %q must match %s: an experiment's name is recorded with every draw it makes", key, name, experimentNamePattern)
 		}
-		if slices.ContainsFunc(experiments, func(e Experiment) bool { return e.Name == name }) {
+		place := ""
+		if tokenShaped(name) {
+			place = fmt.Sprintf("[%d]", index/2)
+		}
+		if earlier := slices.IndexFunc(experiments, func(e Experiment) bool { return e.Name == name }); earlier >= 0 {
+			if place != "" {
+				return nil, fmt.Errorf("%s%s names the experiment %s[%d] names: an experiment is named once, since every draw records its name", key, place, key, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, name)
 		}
-		experiment, err := readExperiment(blockNode, key+"."+name, name)
+		experiment, err := readExperiment(blockNode, memberField(key, name, place), name)
 		if err != nil {
 			return nil, err
 		}
+		experiment.place = place
 		experiments = append(experiments, experiment)
 	}
 	return experiments, nil
@@ -299,7 +368,13 @@ func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 // arms (absent is every one); `variants`, the arms it draws among, which it must have; and
 // `on_variant`, the arm mode on gives every unit, which that mode requires and which must name an
 // arm of this experiment. A mode other than off over one variant is refused: a draw among one arm
-// measures nothing, so the file is missing the arm it compares against.
+// measures nothing, so the file is missing the arm it compares against. A `mode` or `unit` the
+// block does not take, and an `on_variant` that names no arm, are named as written only where they
+// have a key's shape (keyShape), and by their line otherwise (shapelessWord, lineOf): such a word
+// can be a token pasted where the word goes.
+//
+// The rules of `plan` are checkExperimentPlans', which runs after checkExperimentMemory, so the one
+// experiment that may never set `plan`, `memory`, is refused by its own rule first.
 func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 	if value.Kind != yaml.MappingNode {
 		return Experiment{}, fmt.Errorf("%s must be a mapping", key)
@@ -322,6 +397,9 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 	}
 	if unit != "" {
 		if experiment.Unit = ExperimentUnit(unit); !slices.Contains(experimentUnits, experiment.Unit) {
+			if !keyShape(unit) {
+				return Experiment{}, shapelessWord(lineOf(key+".unit", fields["unit"]), "tree or issue")
+			}
 			return Experiment{}, fmt.Errorf("%s.unit must be tree or issue (got %q)", key, unit)
 		}
 	}
@@ -343,12 +421,14 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 	if experiment.Mode != ExperimentOff && len(experiment.Variants) == 1 {
 		return Experiment{}, fmt.Errorf("%s is %s and lists one variant: a draw among one arm measures nothing, so list the arm it is compared against, or set mode: off", key, experiment.Mode)
 	}
-	names := variantNames(experiment.Variants)
+	names, listed := variantNames(experiment.Variants), variantsListed(experiment.Variants)
 	switch {
 	case experiment.Mode == ExperimentOn && experiment.OnVariant == "":
-		return Experiment{}, fmt.Errorf("%s is on and names no on_variant: mode on gives every unit one variant, so name the one it gives (%s)", key, strings.Join(names, ", "))
+		return Experiment{}, fmt.Errorf("%s is on and names no on_variant: mode on gives every unit one variant, so name the one it gives (%s)", key, listed)
+	case experiment.OnVariant != "" && !slices.Contains(names, experiment.OnVariant) && !keyShape(experiment.OnVariant):
+		return Experiment{}, fmt.Errorf("%s names no variant of the experiment (%s)", lineOf(key+".on_variant", fields["on_variant"]), listed)
 	case experiment.OnVariant != "" && !slices.Contains(names, experiment.OnVariant):
-		return Experiment{}, fmt.Errorf("%s.on_variant names %q, which is no variant of the experiment (%s)", key, experiment.OnVariant, strings.Join(names, ", "))
+		return Experiment{}, fmt.Errorf("%s.on_variant names %q, which is no variant of the experiment (%s)", key, experiment.OnVariant, listed)
 	}
 	return experiment, nil
 }
@@ -357,7 +437,8 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 // (claim.Roles), each named once. The controller is no word of it, since a controller runs in no
 // experiment. An empty list is refused rather than read as every role: it reads as no role, and an
 // experiment whose arms reach no launch treats nothing, so the file would say the opposite of what
-// the daemon did.
+// the daemon did. An entry outside the role grammar (roleWordShape) is refused by its place alone
+// (roleEntryAt), never as written; a name of the grammar that is no issue role is named.
 func readExperimentRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence of Legion issue roles, e.g. [planner, implementer]", key)
@@ -366,9 +447,12 @@ func readExperimentRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 		return nil, fmt.Errorf("%s names no role: an experiment whose arms reach no launch treats nothing, so name the roles its arms reach, or leave the key out for every role", key)
 	}
 	roles := make([]claim.Role, 0, len(value.Content))
-	for _, entry := range value.Content {
+	for i, entry := range value.Content {
+		if entry.Kind != yaml.ScalarNode || !roleWordShape(entry.Value) {
+			return nil, roleEntryAt(key, i, "a role's name is")
+		}
 		role := claim.Role(entry.Value)
-		if entry.Kind != yaml.ScalarNode || !slices.Contains(claim.Roles, role) {
+		if !slices.Contains(claim.Roles, role) {
 			return nil, fmt.Errorf("%s names %q, which is not a Legion issue role (%s)", key, entry.Value, runtime.JoinRoles(claim.Roles))
 		}
 		if slices.Contains(roles, role) {
@@ -382,7 +466,8 @@ func readExperimentRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 // readMode is the `mode` of an experiment's block or of a project's `memory` block: one of the
 // three words, or the empty mode for a block that names none, which each caller leaves at the
 // word its own absent key stands for. The two keys are one mode (Memory.Mode is an
-// ExperimentMode), so they are read once here and refuse a fourth word in the same words.
+// ExperimentMode), so they are read once here and refuse a fourth word in the same words, naming
+// it as written only where it has a key's shape (keyShape) and by its line otherwise.
 func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 	word, err := stringOf(value, key)
 	if err != nil || word == "" {
@@ -390,6 +475,9 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 	}
 	mode := ExperimentMode(word)
 	if !slices.Contains(experimentModes, mode) {
+		if !keyShape(word) {
+			return "", shapelessWord(lineOf(key, value), "off, on, or random")
+		}
 		return "", fmt.Errorf("%s must be off, on, or random (got %q)", key, word)
 	}
 	return mode, nil
@@ -398,8 +486,16 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 // readVariants is an experiment's `variants`: a sequence of at least one arm, each a mapping with
 // a `name` the experiment names once, an optional `weight` (a whole number above zero, 1 where the
 // arm names none), optional `config_files` read as `role_config_files`' lists are
-// (readOverlayFiles), and an optional `instructions` path the daemon reads at boot. Neither file
-// key is required: the arm that names no file is the control the others are measured against.
+// (readOverlayFiles), an optional `instructions` path the daemon reads at boot, and an optional
+// `plan`, one of the words of PlanGroup. Neither file key is required: the arm that names no file
+// is the control the others are measured against. `plan: owner-alone` is refused: this release
+// does not carry it out. A name outside experimentNamePattern and a `plan` that is no word of
+// PlanGroup are named as written only where they have a key's shape (keyShape), as an
+// experiment's name is (readExperiments), and by their place otherwise; a name the pattern takes
+// that holds a token's run (tokenShaped) is named by the variant's place (`variants[1]`,
+// Variant.place) in every refusal of it, a name given twice among them. A weight below 1 is
+// refused with its number only where the number's text holds no such run; where it holds one the
+// number is left out, and the variant is named as every other refusal of it names it.
 func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence of variant blocks", key)
@@ -421,13 +517,17 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 		if variant.Name, err = stringOf(fields["name"], field+".name"); err != nil {
 			return nil, err
 		}
-		switch {
+		switch earlier := slices.Index(variantNames(variants), variant.Name); {
 		case variant.Name == "":
 			return nil, fmt.Errorf("%s names no name: a draw records the variant it drew by name", field)
 		case !experimentNamePattern.MatchString(variant.Name):
-			return nil, fmt.Errorf("%s name %q must match %s: a draw records the variant it drew by name", field, variant.Name, experimentNamePattern)
-		case slices.Contains(variantNames(variants), variant.Name):
+			return nil, fmt.Errorf("%s must match %s: a draw records the variant it drew by name", wordNamed(field+" name", variant.Name), experimentNamePattern)
+		case earlier >= 0 && tokenShaped(variant.Name):
+			return nil, fmt.Errorf("%s names the variant %s[%d] names: a draw records the variant it drew by name, so a variant is named once", field, key, earlier)
+		case earlier >= 0:
 			return nil, fmt.Errorf("%s names %s twice", key, variant.Name)
+		case tokenShaped(variant.Name):
+			variant.place = fmt.Sprintf("[%d]", index)
 		}
 		if weight := fields["weight"]; weight != nil {
 			read, err := readInt(weight, field+".weight")
@@ -435,7 +535,11 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 				return nil, err
 			}
 			if *read < 1 {
-				return nil, fmt.Errorf("%s.weight must be a whole number above zero (got %d): a variant of no weight is never drawn, so take it out of the list instead", field, *read)
+				got := fmt.Sprintf(" (got %d)", *read)
+				if tokenShaped(got) {
+					got = ""
+				}
+				return nil, fmt.Errorf("%s.weight must be a whole number above zero%s: a variant of no weight is never drawn, so take it out of the list instead", field, got)
 			}
 			variant.Weight = *read
 		}
@@ -451,25 +555,53 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 				return nil, err
 			}
 		}
+		plan, err := stringOf(fields["plan"], field+".plan")
+		if err != nil {
+			return nil, err
+		}
+		switch variant.Plan = PlanGroup(plan); {
+		case plan == "":
+		case !slices.Contains(planGroups, variant.Plan) && !keyShape(plan):
+			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), "owner or default")
+		case !slices.Contains(planGroups, variant.Plan):
+			return nil, fmt.Errorf("%s.plan must be owner or default (got %q)", field, plan)
+		case variant.Plan == PlanGroupOwnerAlone:
+			return nil, fmt.Errorf("%s.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.", field)
+		}
 		variants = append(variants, variant)
 	}
 	return variants, nil
 }
 
 // variantKey is the field name a variant's refusals carry: the variant's own name where its block
-// names one the rules take, and its place in the list where it does not, since an arm whose name
-// is missing or malformed has nothing else an operator could find it by.
+// names one the rules take that holds no token's run (tokenShaped), and its place in the list
+// where it does not, since an arm whose name is missing or malformed has nothing else an operator
+// could find it by, and one whose name holds a token's run is named by its place
+// (Variant.field).
 func variantKey(key string, index int, value *yaml.Node) string {
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		if value.Content[i].Value != "name" {
 			continue
 		}
-		if name := value.Content[i+1].Value; experimentNamePattern.MatchString(name) {
+		if name := value.Content[i+1].Value; experimentNamePattern.MatchString(name) && !tokenShaped(name) {
 			return key + "." + name
 		}
 		break
 	}
 	return fmt.Sprintf("%s[%d]", key, index)
+}
+
+// variantsListed are the variants as a refusal lists them, in their order: each by its name, or
+// by its place (`variants[1]`) where its name holds a token's run (Variant.place).
+func variantsListed(variants []Variant) string {
+	listed := make([]string, len(variants))
+	for i, variant := range variants {
+		listed[i] = variant.Name
+		if variant.place != "" {
+			listed[i] = "variants" + variant.place
+		}
+	}
+	return strings.Join(listed, ", ")
 }
 
 // variantNames are the variants' names, in their order.
@@ -485,13 +617,18 @@ func variantNames(variants []Variant) []string {
 // and every other name of the key allows, which is why they are read here rather than in
 // readExperiments, which reads every name alike: a project that writes the `memory` block and
 // declares the experiment too, since the two are one experiment spelled twice and the daemon would
-// draw for it twice; an `experiments.memory` whose variants are not exactly memory and none, which
-// would serve every pod of the project a state body it refuses (MemoryVariantNames); and one whose
-// unit is not the tree. A draw of the experiment named memory is served as the issue state's
-// three memory fields (internal/projection's memoryOf), which are the draw of the issue's tree and
-// the same for every issue of it (packages/contracts/src/legion-api.ts, legionIssue's
-// memoryGroup), so an issue unit would serve each issue an answer of its own under fields that
-// promise its tree's. Every other name of the key declares whatever variants and unit it likes.
+// draw for it twice; an `experiments.memory` whose variants name `plan`, since its draw is the
+// tree's memory group and never says how an issue is done; an `experiments.memory` whose variants
+// are not exactly memory and none, which would serve every pod of the project a state body it
+// refuses (MemoryVariantNames); and one whose unit is not the tree. A draw of the experiment named
+// memory is served as the issue state's three memory fields (internal/projection's memoryOf),
+// which are the draw of the issue's tree and the same for every issue of it
+// (packages/contracts/src/legion-api.ts, legionIssue's memoryGroup), so an issue unit would serve
+// each issue an answer of its own under fields that promise its tree's. It runs before
+// checkExperimentPlans, so `plan` on `experiments.memory` gets this one refusal and never that
+// check's advice to write `unit: issue`, which the unit rule here would refuse. Every other name of
+// the key declares whatever variants and unit it likes, but for one whose arms name `plan`, which
+// draws for each issue (checkExperimentPlans).
 func checkExperimentMemory(experiments []Experiment, blockWritten bool, key string) error {
 	index := slices.IndexFunc(experiments, func(e Experiment) bool { return e.Name == MemoryExperimentName })
 	if index < 0 {
@@ -500,17 +637,44 @@ func checkExperimentMemory(experiments []Experiment, blockWritten bool, key stri
 	if blockWritten {
 		return fmt.Errorf("%s.memory and %s.experiments.memory are one experiment written twice: the memory block is the experiment named memory, so write the block or the key, not both", key, key)
 	}
+	if experiments[index].SetsPlan() {
+		return fmt.Errorf("%s.experiments.memory names plan: the memory experiment never sets how an issue is done, since a draw of it is the tree's memory group, so take plan out of its variants and set it on an experiment of its own", key)
+	}
 	// The two names, in whichever order the operator wrote them: the key declares the same
 	// experiment either way round, so both sides are sorted rather than this comparison resting
 	// on MemoryVariantNames happening to be in alphabetical order.
 	names := variantNames(experiments[index].Variants)
 	if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(MemoryVariantNames))) {
 		return fmt.Errorf("%s.experiments.memory names the variants %s: its variants must be exactly %s, since a draw of it is served to every pod as the issue state's memoryGroup, whose wire enum is those two words, and a third makes the whole body fail to parse",
-			key, strings.Join(names, ", "), strings.Join(MemoryVariantNames, " and "))
+			key, variantsListed(experiments[index].Variants), strings.Join(MemoryVariantNames, " and "))
 	}
 	if unit := experiments[index].Unit; unit != ExperimentTree {
 		return fmt.Errorf("%s.experiments.memory is unit %s: its unit must be tree, since a draw of it is served to every pod as the issue state's memoryGroup, memoryDrawMode and memoryDrawnAt, which are the draw of the issue's tree, one answer for every issue of it",
 			key, unit)
+	}
+	return nil
+}
+
+// checkExperimentPlans refuses an experiment that sets `plan` in a shape no issue could be drawn
+// into: an arm that names no `plan` beside one that does, since an arm with none would leave its
+// issues' way of working to no word; and a unit other than the issue, since how an issue is done is
+// read from the draw recorded against that issue itself, and a tree's draw is recorded against the
+// tree's root alone. It runs after checkExperimentMemory (stage3's project reader), whose own rule
+// refuses `plan` on `experiments.memory`.
+func checkExperimentPlans(experiments []Experiment, key string) error {
+	for _, experiment := range experiments {
+		if !experiment.SetsPlan() {
+			continue
+		}
+		block := experiment.field(key)
+		for _, variant := range experiment.Variants {
+			if variant.Plan == "" {
+				return fmt.Errorf("%s names no plan: each variant of an experiment that sets plan names how its issues are done", variant.field(block))
+			}
+		}
+		if experiment.Unit != ExperimentIssue {
+			return fmt.Errorf("%s sets plan and is unit %s: an experiment that sets how an issue is done draws for each issue, so write unit: issue", block, experiment.Unit)
+		}
 	}
 	return nil
 }
@@ -541,15 +705,26 @@ func checkExperimentMemory(experiments []Experiment, blockWritten bool, key stri
 // Before those, each project's whole declared list is held to the bound of the attribute that
 // names a launch's arms (checkSpendArms), which the `memory` block's experiment counts toward too,
 // since every launch drawn into it names its arm there.
+//
+// It also refuses a project two of whose experiments set `plan` (Experiment.SetsPlan): each draws
+// for every new issue, so each issue would hold two words on how it is done, which may disagree,
+// and one experiment's measurement would run under the other's arms.
 func checkExperiments(cfg Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		project := cfg.Projects[name]
-		block := project.MemoryIsBlock()
-		declared := project.ExperimentsDeclared("projects." + name)
-		if err := checkSpendArms(declared, "projects."+name); err != nil {
+		block, field := project.MemoryIsBlock(), projectField(name, project)
+		declared := project.ExperimentsDeclared(field)
+		if err := checkSpendArms(declared, field); err != nil {
 			return err
 		}
+		setsPlan := ""
 		for _, experiment := range declared {
+			if experiment.SetsPlan() {
+				if setsPlan != "" {
+					return fmt.Errorf("%s and %s both set plan: one experiment sets how an issue is done", setsPlan, experiment.field(field))
+				}
+				setsPlan = experiment.field(field)
+			}
 			if block && experiment.Name == MemoryExperimentName {
 				continue
 			}

@@ -3,8 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -12,8 +11,10 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -49,54 +50,41 @@ func (m *fakeMinter) minted() []mintCall {
 }
 
 // passwordRole creates a login role on the BROKER_TEST_DATABASE_URL server whose password is
-// password, dropped when t ends, and returns its name, the name of the schema a test may create
-// for it, which the cleanup drops too, and a URL that signs in as it with no password, as an
-// IAM-form URL does. Postgres asks the role for a password over TCP (the test server's pg_hba),
-// so only a connection that brings one signs in.
+// password, and a database of the test's own there (testdb.DatabaseOn) in whose public schema the
+// role may create tables, both dropped when t ends. It returns the role's name, that database's
+// URL as the server's own login (adminURL), and the same URL signing in as the role with no
+// password (databaseURL), as an IAM-form URL does. Postgres asks the role for a password over TCP
+// (the test server's pg_hba), so only a connection that brings one signs in. The role's tables are
+// in a database of their own because a row that makes migrate wait out a lock timeout holds the
+// broker's migration lock, which is database-wide, for all of that wait (emptySchemaStore).
 //
 // The server's login need not be a superuser. One with CREATEROLE is given ADMIN alone on a role
-// it creates (Postgres 16 and later), so it grants the role to itself with SET, which `create
-// schema ... authorization` of the role needs, and INHERIT, which the cleanup's `drop owned by`
-// needs. A role spans the server, and these tests share the database BROKER_TEST_DATABASE_URL
-// names, so no database of the test's own goes and takes what the role owns with it. The cleanup
-// is registered as soon as the role exists, and drops the schema with everything in it first,
-// then what else the role owns and the grants it holds, then the role, each a statement of its
-// own, each run whatever the ones before it did.
-func passwordRole(t *testing.T, password string) (role, schema, databaseURL string) {
+// it creates (Postgres 16 and later), so it grants the role to itself with INHERIT, which a holder
+// signed in as the login needs to lock a table the role owns. A role spans the server, so a
+// statement that makes, grants or drops one does the same in any of its databases: those run in a
+// first database of the test's own, made empty before the role, never in the one the server's URL
+// names. The role's drop is registered as soon as the role exists, after that first database's
+// drop and before the role's tables' database is created, and cleanups run last registered first:
+// the tables' database's drop runs first and takes what the role owns and was granted there with
+// it, so nothing then holds the role; then the role's drop, over the first database, in which the
+// role owns nothing and was granted nothing; then the first database's drop.
+func passwordRole(t *testing.T, password string) (role, adminURL, databaseURL string) {
 	t.Helper()
-	raw := testDatabaseURL(t)
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatalf("random role name: %v", err)
-	}
-	role = "broker_iam_test_" + hex.EncodeToString(suffix[:])
-	schema = "broker_iam_schema_" + hex.EncodeToString(suffix[:])
-	adminExec(t, raw, "create role "+role+" login password '"+password+"'")
-	t.Cleanup(func() {
-		ctx := context.Background()
-		conn, err := pgx.Connect(ctx, raw)
-		if err != nil {
-			t.Errorf("connect to BROKER_TEST_DATABASE_URL to drop the schema %s and the role %s: %v", schema, role, err)
-			return
-		}
-		defer conn.Close(ctx)
-		for _, statement := range []string{
-			"drop schema if exists " + schema + " cascade",
-			"drop owned by " + role + " cascade",
-			"drop role if exists " + role,
-		} {
-			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Errorf("%s: %v", statement, err)
-			}
-		}
-	})
-	adminExec(t, raw, "grant "+role+" to current_user with set true, inherit true")
-	parsed, err := url.Parse(raw)
+	raw := testServerURL(t)
+	roleURL := testdb.DatabaseOn(t, raw, "", "broker_iam_role")
+	role = "broker_iam_test_" + randomSuffix(t)
+	adminExec(t, roleURL, "create role "+role+" login password '"+password+"'")
+	t.Cleanup(func() { adminExec(t, roleURL, "drop role if exists "+role) })
+	adminExec(t, roleURL, "grant "+role+" to current_user with inherit true")
+	adminURL = testdb.DatabaseOn(t, raw, "", "broker_iam_test")
+	adminExec(t, adminURL, "grant create on schema public to "+role)
+	parsed, err := url.Parse(adminURL)
 	if err != nil {
-		t.Fatalf("parse BROKER_TEST_DATABASE_URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's URL does not parse")
 	}
 	parsed.User = url.User(role)
-	return role, schema, parsed.String()
+	return role, adminURL, parsed.String()
 }
 
 // endpointOf is the host:port pgx dials for databaseURL, which RDS signs a token for.
@@ -104,7 +92,8 @@ func endpointOf(t *testing.T, databaseURL string) string {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's URL does not parse")
 	}
 	return net.JoinHostPort(parsed.Hostname(), cmp.Or(parsed.Port(), "5432"))
 }
@@ -167,33 +156,25 @@ func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 // before, longer than an RDS token lasts. Here the role's password moves on after the migration's
 // connection signed in, as a token's expiry would: a watch that reused that connection's token is
 // refused and cannot say which lock the migration waited for, while one that mints its own names
-// the lock and its holder.
+// the lock and its holder. The Store migrates under a 200 ms lock_timeout of its Locking, on the
+// real clock, so the row waits out none of production's 5 s, and the watch, which reads every 8 ms
+// (a 25th of the Timeout), still dials and reads within the wait; the error's Timeout says the
+// bound was the Store's.
 func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 	ctx := context.Background()
-	raw := testDatabaseURL(t)
-	role, schema, databaseURL := passwordRole(t, "fake-iam-token-1")
-	adminExec(t, raw, "create schema "+schema+" authorization "+role)
-	withSchema := func(databaseURL string) string {
-		parsed, err := url.Parse(databaseURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		query := parsed.Query()
-		query.Set("search_path", schema)
-		parsed.RawQuery = query.Encode()
-		return parsed.String()
-	}
+	role, adminURL, databaseURL := passwordRole(t, "fake-iam-token-1")
 
 	minter := &fakeMinter{token: "fake-iam-token-1"}
-	s, err := Open(ctx, withSchema(databaseURL), WithTokenMinter(minter.mint))
+	s, err := Open(ctx, databaseURL, WithTokenMinter(minter.mint))
 	if err != nil {
 		t.Fatalf("Open with the token minter: %v", err)
 	}
 	t.Cleanup(s.Pool.Close)
+	s.locking = pgmigrate.Locking{Timeout: 200 * time.Millisecond}
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
-	holder, err := pgx.Connect(ctx, withSchema(raw))
+	holder, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect the holder: %v", err)
 	}
@@ -207,7 +188,7 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatalf("hold the table: %v", err)
 	}
 
-	adminExec(t, raw, "alter role "+role+" password 'fake-iam-token-2'")
+	adminExec(t, adminURL, "alter role "+role+" password 'fake-iam-token-2'")
 	minter.set("fake-iam-token-2")
 	if got := len(minter.minted()); got != 1 {
 		t.Fatalf("the minter minted %d tokens before the migration, want 1: the migration must run on the connection that signed in with the token since rotated", got)
@@ -220,6 +201,13 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatal("migrate applied a migration whose lock another transaction held")
 	}
 	t.Logf("migrate gave up: %v", err)
+	var lockTimeout *pgmigrate.LockTimeoutError
+	switch {
+	case !errors.As(err, &lockTimeout):
+		t.Errorf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout of the Store's Locking", err, s.locking.Timeout)
+	case lockTimeout.Timeout != s.locking.Timeout:
+		t.Errorf("migrate gave up under a lock_timeout of %s; want %s, the Timeout of the Store's Locking", lockTimeout.Timeout, s.locking.Timeout)
+	}
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
 	for _, want := range []string{"AccessExclusiveLock", "guard_held", "pid " + holderPID} {
 		if !strings.Contains(err.Error(), want) {

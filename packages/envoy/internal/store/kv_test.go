@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,19 +35,35 @@ import (
 // --- Unit Tests (no NATS needed — test Match() against pre-populated cache) ---
 
 // holding is a registry with no watcher whose cache holds interests, each delivered as a read
-// delivers it (interestCache.Apply).
+// delivers it (interestCache.Apply) and each a row of its key (interestFixture).
 func holding(t *testing.T, interests map[string]Interest) *Registry {
 	t.Helper()
 	r := &Registry{index: newSubjectIndex()}
 	r.cache = newInterestCopy(r)
 	for sessionID, item := range interests {
-		value, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("encode %s: %v", sessionID, err)
-		}
-		interestCache{r}.Apply(kvwatch.Entry{Key: sessionID, Value: value, Revision: 1}, kvwatch.Read{})
+		interestCache{r}.Apply(kvwatch.Entry{Key: sessionID, Value: interestFixture(t, sessionID, item), Revision: 1}, kvwatch.Read{})
 	}
 	return r
+}
+
+// interestFixture is item encoded as the row the registry writes under key: one naming key, a
+// machine and the time of its write (boundInterest). A fixture naming no time is stamped now, the
+// time a write made now carries; one naming a time keeps it, which is how a case states the row's
+// age. A fixture that is still no row of key fails the test here, so a case written over a
+// session's row never runs over a record every reader drops.
+func interestFixture(t testing.TB, key string, item Interest) []byte {
+	t.Helper()
+	if item.UpdatedAt == 0 {
+		item.UpdatedAt = time.Now().UnixMilli()
+	}
+	value, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode %s's interest row: %v", key, err)
+	}
+	if _, err := boundInterest(key, value); err != nil {
+		t.Fatalf("the fixture stored under %s is no row of its key: %v", key, err)
+	}
+	return value
 }
 
 func TestMatch_FiltersByMachineID(t *testing.T) {
@@ -84,7 +101,7 @@ func TestMatchAllMachinesReturnsEachMatchingSessionOnceWhateverItsMachine(t *tes
 	r := holding(t, map[string]Interest{
 		"ses_a":     {SessionID: "ses_a", MachineID: "machine-A", Topics: []string{"notifications.team.x.>"}},
 		"ses_b":     {SessionID: "ses_b", MachineID: "machine-B", Topics: []string{"notifications.team.x.>", "notifications.team.*.update"}},
-		"ses_c":     {SessionID: "ses_c", MachineID: "", Topics: []string{"notifications.team.x.update"}},
+		"ses_c":     {SessionID: "ses_c", MachineID: "machine-C", Topics: []string{"notifications.team.x.update"}},
 		"ses_other": {SessionID: "ses_other", MachineID: "machine-A", Topics: []string{"notifications.team.y.>"}},
 	})
 
@@ -442,6 +459,30 @@ func TestMergeForUpsertKeepsTheStoredMachineIDForARequestThatCarriesNone(t *test
 	}
 }
 
+// A plan's Withheld topics leave the stored row, and every other stored topic is kept beside the
+// plan's own: the write merges into the row it read, less what the caller's rule withheld.
+func TestMergeForUpsertTakesAPlansWithheldTopicsOutOfTheStoredRow(t *testing.T) {
+	cur := Interest{
+		SessionID: "ses_withheld",
+		MachineID: "m1",
+		Topics:    []string{"notifications.agent.ses_withheld", "notifications.github.acme.other.issues", "notifications.team.kept"},
+	}
+	item := Interest{SessionID: "ses_withheld", MachineID: "m1"}
+	plan := InterestPlan{
+		Topics:   []string{"notifications.agent.ses_withheld", "notifications.team.added"},
+		Withheld: []string{"notifications.github.acme.other.issues"},
+	}
+
+	result, err := mergeForUpsert(cur, nil, item, 303, plan)
+	if err != nil {
+		t.Fatalf("mergeForUpsert returned unexpected error: %v", err)
+	}
+	want := []string{"notifications.agent.ses_withheld", "notifications.team.added", "notifications.team.kept"}
+	if !slices.Equal(result.Topics, want) {
+		t.Errorf("Topics = %v, want %v: the withheld topic out, the stored and the planned ones in", result.Topics, want)
+	}
+}
+
 // --- Integration Tests (a real NATS server) ---
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
@@ -452,13 +493,11 @@ func connectNATS(t *testing.T) (*natsgo.Conn, func()) {
 	return conn, conn.Close
 }
 
+// putInterest stores item under its own session's key, straight to the bucket, as the row the
+// registry writes (interestFixture).
 func putInterest(t *testing.T, kv natsgo.KeyValue, item Interest) {
 	t.Helper()
-	buf, err := json.Marshal(item)
-	if err != nil {
-		t.Fatalf("failed to marshal interest: %v", err)
-	}
-	if _, err := kv.Put(item.SessionID, buf); err != nil {
+	if _, err := kv.Put(item.SessionID, interestFixture(t, item.SessionID, item)); err != nil {
 		t.Fatalf("failed to put interest: %v", err)
 	}
 }
@@ -679,6 +718,7 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	r := &Registry{roleKV: roles, now: time.Now, index: newSubjectIndex()}
 	r.cache = newInterestCopy(r)
+	r.chunks = kvchunk.NewChunks(r.now)
 	handle, err := bus.WrapKeyValue(conn, kv)
 	if err != nil {
 		t.Fatalf("wrap the KV bucket: %v", err)
@@ -1728,14 +1768,14 @@ func TestInterestReaper(t *testing.T) {
 
 	// Reap with 0 grace window: a dead session's row older than InterestRefreshAge (this
 	// one is 10 minutes old) is reaped, and the live session's row is kept.
-	count, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
 		return sessionID == "ses_alive", nil
 	}, 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 reaped, got %d", count)
+	if sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, want one delete", sweep)
 	}
 
 	// ses_alive should still exist in KV
@@ -1779,12 +1819,12 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 	}
 	interestCache{reg}.Apply(kvwatch.Entry{Key: sessionID, Value: raw, Revision: revision}, kvwatch.Read{})
 
-	count, err := reg.Reap(func(string) (bool, error) { return false, nil }, 0)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, 0)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("reaped interests = %d, want 1", count)
+	if sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, want one delete", sweep)
 	}
 	assertRoleHolder(t, reg, role, sessionID)
 }
@@ -1950,12 +1990,12 @@ func TestReaperGraceWindow(t *testing.T) {
 		}
 	}
 
-	count, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 reaped (only the 16-minute row), got %d", count)
+	if sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, want only the 16-minute row deleted", sweep)
 	}
 
 	for _, sid := range []string{"ses_14m", "ses_15m"} {
@@ -1971,9 +2011,11 @@ func TestReaperGraceWindow(t *testing.T) {
 // A session that heartbeats every 90 seconds and then pauses keeps its interest row as it did when
 // every heartbeat wrote the row: the unchanged row is not rewritten for up to InterestRefreshAge,
 // so its UpdatedAt lags the last heartbeat, but the listener's reaper (InterestReapGrace, plus
-// InterestRefreshAge in Reap) deletes nothing within InterestReapGrace of that heartbeat, long
+// InterestRefreshAge in Reap) changes nothing within InterestReapGrace of that heartbeat, long
 // after the session row's 5-minute TTL has made the session dead. A session back under the same
-// id at 6 or at 9 minutes finds its row and topics.
+// id at 6 or at 9 minutes finds its row and topics. The one that does not come back has its
+// row stopped past the allowance and finds its kept topic when it comes back 55 minutes after
+// its last heartbeat.
 func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	const sessionTTL = 5 * time.Minute // the session bucket's MaxAge, the liveness clock
 	start := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
@@ -1992,12 +2034,12 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	}
 	reapNothing := func(when string) {
 		t.Helper()
-		count, err := reg.Reap(isAlive, InterestReapGrace)
+		sweep, err := reg.Reap(isAlive, InterestReapGrace)
 		if err != nil {
 			t.Fatalf("%s: Reap: %v", when, err)
 		}
-		if count != 0 {
-			t.Fatalf("%s: Reap deleted %d interests, want none", when, count)
+		if sweep != (InterestSweep{}) {
+			t.Fatalf("%s: Reap = %+v, want no changes", when, sweep)
 		}
 		if _, err := kv.Get("ses_gone"); err != nil {
 			t.Fatalf("%s: ses_gone's interest row is gone: %v", when, err)
@@ -2045,18 +2087,30 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 		}
 	}
 
-	// The reaper does take the row that never came back, once it is InterestReapGrace plus
-	// InterestRefreshAge past its last write.
+	// The reaper stops the row that never came back once it is InterestReapGrace plus
+	// InterestRefreshAge past its last write. It clears the machine and keeps the topic.
 	clock.Set(start.Add(InterestReapGrace + InterestRefreshAge + time.Millisecond))
-	count, err := reg.Reap(isAlive, InterestReapGrace)
+	sweep, err := reg.Reap(isAlive, InterestReapGrace)
 	if err != nil {
 		t.Fatalf("final Reap: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("final Reap deleted %d interests, want ses_gone's alone", count)
+	if sweep != (InterestSweep{Stopped: 1}) {
+		t.Fatalf("final Reap = %+v, want only ses_gone stopped", sweep)
 	}
-	if _, err := kv.Get("ses_gone"); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("ses_gone should be reaped, got %v", err)
+	entry, err := kv.Get("ses_gone")
+	if err != nil {
+		t.Fatalf("ses_gone's row after the final Reap: %v, want it kept", err)
+	}
+	var stopped Interest
+	if err := json.Unmarshal(entry.Value(), &stopped); err != nil {
+		t.Fatalf("decode ses_gone's row: %v", err)
+	}
+	if !stopped.Stopped || stopped.MachineID != "" || stopped.Dir != "/work/ses_gone" || stopped.UpdatedAt != start.UnixMilli() || !slices.Equal(stopped.Topics, []string{github}) {
+		t.Fatalf("ses_gone after the final Reap = %+v, want it stopped with %s, its directory and its last write's time", stopped, github)
+	}
+	clock.Set(last.Add(55 * time.Minute))
+	if got, want := heartbeat("ses_gone", "notifications.agent.ses_gone"), []string{"notifications.agent.ses_gone", github}; !slices.Equal(got.Topics, want) || got.Stopped || got.MachineID != "m1" {
+		t.Fatalf("ses_gone back 55 minutes on has %+v, want topics %v on m1", got, want)
 	}
 }
 
@@ -2094,7 +2148,7 @@ func TestReapCallsIsAliveWithoutHoldingTheInterestLock(t *testing.T) {
 	}
 
 	upserted := false
-	count, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
 		if sessionID == "ses_dead" {
 			upserted = upsertWithin(t, reg, Interest{SessionID: "ses_other", MachineID: "m1"}, []string{"notifications.agent.ses_other"})
 		}
@@ -2106,8 +2160,8 @@ func TestReapCallsIsAliveWithoutHoldingTheInterestLock(t *testing.T) {
 	if !upserted {
 		t.Fatal("isAlive never upserted ses_other")
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 reaped, got %d", count)
+	if sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, want one delete", sweep)
 	}
 	if _, err := kv.Get("ses_dead"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("ses_dead should be deleted, got err: %v", err)
@@ -2128,7 +2182,7 @@ func TestReapKeepsAnInterestReupsertedDuringThePass(t *testing.T) {
 	}
 
 	// The session heartbeats again while the pass is deciding it is dead.
-	count, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
 		if sessionID == "ses_back" {
 			upsertWithin(t, reg, Interest{SessionID: "ses_back", MachineID: "m1"}, []string{"notifications.agent.ses_back"})
 		}
@@ -2137,8 +2191,8 @@ func TestReapKeepsAnInterestReupsertedDuringThePass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("expected 0 reaped, got %d", count)
+	if sweep != (InterestSweep{}) {
+		t.Fatalf("Reap = %+v, want no changes", sweep)
 	}
 	if _, err := kv.Get("ses_back"); err != nil {
 		t.Fatalf("ses_back, re-upserted during the pass, should exist: %v", err)
@@ -2166,12 +2220,12 @@ func TestReapKeepsAnInterestWrittenAfterItsRecheck(t *testing.T) {
 		beforeDelete: func() { putInterest(t, kv, fresh) },
 	}, current.WatchHandle(), current.Streams()), interestCache{reg})
 
-	count, err := reg.Reap(func(string) (bool, error) { return false, nil }, 0)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("expected 0 reaped, got %d", count)
+	if sweep != (InterestSweep{}) {
+		t.Fatalf("Reap = %+v, want no changes", sweep)
 	}
 	entry, err := kv.Get("ses_raced")
 	if err != nil {
@@ -3510,7 +3564,7 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 	} {
 		t.Run(ending.name, func(t *testing.T) {
 			handle := bus.NewKeyValue(rawRoles, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: ending.ended}, roles.Streams())
-			revisions, err := roleRevisions(handle, idle, slog.Default())
+			revisions, _, err := roleRevisions(t.Context(), handle, idle, slog.Default(), nil)
 			if err == nil {
 				t.Fatalf("a scan that ended after 1 of 4 claims returned %d revisions and no error", len(revisions))
 			}

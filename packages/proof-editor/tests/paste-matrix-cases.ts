@@ -19,11 +19,9 @@ import type { Clipboard } from "./paste";
  * this `stored` string.
  */
 
-/** Where the paste lands, as the e2e row placed it. */
 export type PasteTarget =
   /** The caret collapsed after the first occurrence of this text (`openWithCaret(..., "end")`). */
   | { readonly caretAfter: string }
-  /** That text selected, as `selectEditorText` selects it. */
   | { readonly selectText: string }
   /** Every cell of the rectangle between the cells reading these two texts; one cell when both
    *  name it, which the e2e row selects by dragging out of the cell and back into it. */
@@ -54,26 +52,7 @@ export interface PasteCase {
   /** The cells the editor must draw, row by row: the editor-side reading of a row that read them
    *  out of the DOM. */
   readonly rows?: readonly (readonly string[])[];
-  /** A per-test timeout in milliseconds, for a case whose regression is slow rather than wrong.
-   *  Bun reports a case that overruns it only once the case returns; EMPTY_ROW_TIMEOUT_MS says
-   *  what that does and does not buy. */
-  readonly timeoutMs?: number;
 }
-
-/**
- * The limit the cases a missing prosemirror-tables patch would hang in carry. A full editor boot
- * and one paste is milliseconds here, so five seconds is a hang - but Bun interrupts nothing. A
- * case that overruns its limit is reported, by name, only after it returns: a three-second
- * synchronous spin under a 500 ms limit runs all three seconds and is then failed. The hang
- * these cases guard against is prosemirror-tables' `fixTables` looping inside
- * `appendTransaction`, which is synchronous and never returns, so nothing is reported at all and
- * the whole `proof-editor` test step hangs until the job's own timeout kills it.
- *
- * So the limit buys a named failure for a case that merely grew slow, or one that waits on a
- * promise that never settles. It buys nothing against that loop, and five seconds is Bun's own
- * default per-test timeout, so it states the intent rather than tightening anything.
- */
-const EMPTY_ROW_TIMEOUT_MS = 5_000;
 
 /** The same wording the e2e file's own `targetName` gives a row. */
 function targetName(target: PasteTarget): string {
@@ -84,8 +63,6 @@ function targetName(target: PasteTarget): string {
   return from === to ? `onto the cell ${from}` : `onto ${from} to ${to}`;
 }
 
-/** The target a row writes as either the text its caret lands after or the two cells of its
- *  rectangle, which is how the rows of the loops below name where they paste. */
 function targetAt(target: string | readonly [string, string]): PasteTarget {
   return typeof target === "string" ? { caretAfter: target } : { cells: target };
 }
@@ -458,9 +435,8 @@ for (const [clipboard, target, stored] of [
     stored,
     target: where,
     // Without the prosemirror-tables patch an empty row sends fixTables round forever. That loop
-    // is synchronous, so Bun interrupts nothing and names nothing: the step hangs until the job's
-    // own timeout. The limit below reports this case only if it grows slow and returns.
-    timeoutMs: EMPTY_ROW_TIMEOUT_MS,
+    // is synchronous, so Bun interrupts nothing and names nothing, and neither its `--timeout`
+    // nor the row-deadline preload can end it: the step hangs until the job's own timeout.
   });
 }
 
@@ -473,7 +449,6 @@ cases.push({
   spec: table,
   stored: "|  |  |\n| :--- | :--- |\n|  |  |\n",
   target: { cells: ["alpha one", "delta four"] },
-  timeoutMs: EMPTY_ROW_TIMEOUT_MS,
 });
 
 // Cells copied inside the editor paste back as the same cells, at a caret in another row's cell
@@ -550,7 +525,7 @@ for (const [shape, spec, quote, clipboard, stored] of [
     ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?\n\n- X\n- Y\n:::\n',
     "Which here?",
     { html: "", text: "First\nSecond" },
-    ':::ask{#q1 urgency="med" multiple="false" state="open"}\nWhich here?First\\\nSecond\n\n- X\n- Y\n:::\n',
+    ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?First\\\nSecond\n\n- X\n- Y\n:::\n',
   ],
   [
     "a markdown hard break into a paragraph",
@@ -623,10 +598,9 @@ for (const [row, clipboard, header, body] of [
       target: { caretAfter: "Intro" },
       // The hang this row exists for: without the prosemirror-tables patch fixTables runs forever
       // on a cell-less header row, inside appendTransaction and synchronously, so the case never
-      // returns. Bun cannot interrupt it, so `bun test` reports nothing and the whole
-      // `proof-editor` step hangs until the job's own timeout; the limit below reports only a
-      // case that grew slow and returned.
-      timeoutMs: EMPTY_ROW_TIMEOUT_MS,
+      // returns. Bun cannot interrupt it, so `bun test` reports nothing, neither its `--timeout`
+      // nor the row-deadline preload ends it, and the whole `proof-editor` step hangs until the
+      // job's own timeout.
     });
   }
 }

@@ -2,10 +2,9 @@ package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
 // holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the conditional reads of an open
-// pull request's head a background pass fills Envoy's listener records in from (its check runs,
-// its check suites, its commit statuses, the repository's open pull requests and the repository's
-// own identity).
+// commit sits on a branch, a repository's default branch, and the reads of one pull request's
+// head a background pass fills Envoy's listener records in from (its check runs, its check suites
+// and its commit statuses).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -20,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -32,7 +32,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	if err != nil {
 		return nil, status, err
 	}
-	if err := CheckRepositoryResponse(status, header, body, repoFull, c.base+path, handled...); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), handled...); err != nil {
 		return nil, status, err
 	}
 	return body, status, nil
@@ -63,7 +63,7 @@ func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path,
 	if err != nil {
 		return nil, status, "", err
 	}
-	if err := CheckRepositoryResponse(status, header, body, repoFull, c.base+path, http.StatusNotModified); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), http.StatusNotModified); err != nil {
 		return nil, status, "", err
 	}
 	// GitHub repeats the ETag on a 304; when it does not, the empty value travels to the caller,
@@ -77,32 +77,42 @@ func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path,
 // results read takes as unknown, never as a commit it placed elsewhere. A rate limit behind
 // either status is the *RateLimitError instead. Any other status is the error CheckResponse
 // makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
+// A rate limit's wait is read against time.Now; the client's own reads take it against its clock
+// (checkRepositoryResponseAt, limitNow).
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
+	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
+}
+
+// checkRepositoryResponseAt is CheckRepositoryResponse with a rate limit's wait read against now.
+func checkRepositoryResponseAt(status int, header http.Header, body []byte, repoFull, target string, now time.Time, handled ...int) error {
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
 	if status == http.StatusForbidden || status == http.StatusNotFound {
-		if limited := RateLimit(status, header, body); limited != nil {
+		if limited := rateLimitAt(status, header, body, now); limited != nil {
 			return limited
 		}
 		return fmt.Errorf("%w: %s", ErrRepositoryUnreadable, repoFull)
 	}
-	if err := CheckResponse(status, header, body); err != nil {
+	if err := checkResponseAt(status, header, body, now); err != nil {
 		return fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	return nil
 }
 
-// CommitOnBranch answers whether sha is an ancestor of branch's head, or is that head
-// (`GET /repos/{owner}/{repo}/compare/{branch}...{sha}`, whose `status` is `behind` when sha is
-// behind the branch — that is, the branch holds it — and `identical` when it is the branch's
-// head; `ahead` and `diverged` both mean the branch does not hold it). Only `status` is decoded:
-// the comparison's commit list, which an unpaginated answer carries up to 250 of, is asked for
-// one page of one so the body stays small, and `status` is a field of every page. A 403 or 404
-// is ErrRepositoryUnreadable, which the results read takes as unknown about the repository's
-// default branch and as "not on it" about an after-merge check's base branch, which GitHub no
-// longer holding is the usual reason for; a 404 is also GitHub's answer for a commit the
-// repository does not have, which is likewise no proof that the branch lacks it.
+// CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
+// GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
+// "ahead" and "diverged" both mean the branch does not contain sha.
+//
+// This request asks for page 2 with one commit per page and decodes only status.
+// [GitHub's compare documentation] says the list of changed files appears only on page 1: up
+// to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
+// every page carries status.
+//
+// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable. GitHub also returns
+// 404 for a missing commit, so a 404 does not prove that the branch lacks the commit.
+//
+// [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
@@ -110,7 +120,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	// The three dots are the comparison's own syntax and travel unescaped; each side is escaped
 	// on its own so a `/` in a branch name travels as %2F.
 	path := repoPath(owner, repo) +
-		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1"
+		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
 	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
 		return false, err
@@ -162,7 +172,7 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
 		return false, nil
 	}
-	if err := CheckRepositoryResponse(status, header, body, owner+"/"+repo, target); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -327,84 +337,4 @@ func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag
 		return ObjectPage{}, err
 	}
 	return ObjectPage{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
-}
-
-// PullRequestHead is one open pull request of a repository: its number and its head commit.
-type PullRequestHead struct {
-	Number  int64
-	HeadSHA string
-}
-
-// PullRequestPage is one page of GET /repos/{owner}/{repo}/pulls?state=open&per_page=100, read
-// conditionally as ObjectPage is.
-type PullRequestPage struct {
-	PullRequests []PullRequestHead
-	ETag         string
-	NotModified  bool
-	Full         bool
-}
-
-// OpenPullRequests reads page page (1-based) of the repository's open pull requests, conditional
-// on etag: the heads a pass reads the check runs and suites of. GitHub's answer is a bare array,
-// each item carrying number and head.sha.
-func (c *Client) OpenPullRequests(ctx context.Context, token, owner, repo string, page int, etag string) (PullRequestPage, error) {
-	if c == nil {
-		return PullRequestPage{}, ErrNoAppKey
-	}
-	path := repoPath(owner, repo) + "/pulls?state=open&per_page=" + strconv.Itoa(objectsPerPage) +
-		"&page=" + strconv.Itoa(pageNumber(page))
-	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, path, owner+"/"+repo, etag)
-	if err != nil {
-		return PullRequestPage{}, err
-	}
-	if status == http.StatusNotModified {
-		return PullRequestPage{ETag: answerETag, NotModified: true}, nil
-	}
-	var answer []struct {
-		Number int64 `json:"number"`
-		Head   struct {
-			SHA string `json:"sha"`
-		} `json:"head"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return PullRequestPage{}, fmt.Errorf("decode the open pull requests of %s/%s: %w", owner, repo, ShownErr(err))
-	}
-	pulls := make([]PullRequestHead, len(answer))
-	for i, pull := range answer {
-		pulls[i] = PullRequestHead{Number: pull.Number, HeadSHA: pull.Head.SHA}
-	}
-	return PullRequestPage{PullRequests: pulls, ETag: answerETag, Full: len(answer) == objectsPerPage}, nil
-}
-
-// RepositoryAnswer is GET /repos/{owner}/{repo} read conditionally for the two fields a poller
-// keys its records by: the name GitHub itself gives the repository, and its id.
-type RepositoryAnswer struct {
-	FullName    string
-	ID          int64
-	ETag        string
-	NotModified bool
-}
-
-// RepositoryIdentity reads owner/repo itself, conditional on etag, for the name and id a poller
-// keys its records by. A repository the App cannot see is ErrRepositoryUnreadable, as every read
-// here is.
-func (c *Client) RepositoryIdentity(ctx context.Context, token, owner, repo, etag string) (RepositoryAnswer, error) {
-	if c == nil {
-		return RepositoryAnswer{}, ErrNoAppKey
-	}
-	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, repoPath(owner, repo), owner+"/"+repo, etag)
-	if err != nil {
-		return RepositoryAnswer{}, err
-	}
-	if status == http.StatusNotModified {
-		return RepositoryAnswer{ETag: answerETag, NotModified: true}, nil
-	}
-	var repository struct {
-		FullName string `json:"full_name"`
-		ID       int64  `json:"id"`
-	}
-	if err := json.Unmarshal(body, &repository); err != nil {
-		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
-	}
-	return RepositoryAnswer{FullName: repository.FullName, ID: repository.ID, ETag: answerETag}, nil
 }

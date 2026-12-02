@@ -49,6 +49,13 @@ func All() ([]Migration, error) {
 // block names.
 const StepRecordsRollForward = 20261117064152
 
+// TaskCopies is the version of 20261202072600_task_copies.up.sql, which gives each task of a plan
+// its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
+// and whose header carries that release's way back (WayBack). It stands above every
+// other migration that writes outbox_kind_check, 20261201223438_merged_new_work the newest of
+// them, so a test that builds the database of a release below it leaves this version out too.
+const TaskCopies = 20261202072600
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,
@@ -56,14 +63,7 @@ const StepRecordsRollForward = 20261117064152
 // comment among the migration's statements. The paragraph is a block when its last line ends with
 // ";"; a header whose last paragraph is prose, and a version not embedded, are errors, so no caller
 // runs an empty block, or prose, against a store. That test is all this reads: what the block
-// does is held by the test of the migration that runs it, and its text by internal/textcheck,
-// which holds it to the block docs/kubernetes.md gives under the migration's rollback. The
-// headers of 20261117023932_outbox_kinds_with_the_plan_record.up.sql and of
-// StepRecordsRollForward carry one. The header of
-// 20261120055717_dispatch_issue_value_sequences.up.sql carries a third, one statement that
-// docs/kubernetes.md gives too: internal/store's
-// TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack runs it, and no textcheck holds its
-// text to the guide's.
+// does is held by the test of the migration that runs it.
 func WayBack(version int) (string, error) {
 	all, err := All()
 	if err != nil {

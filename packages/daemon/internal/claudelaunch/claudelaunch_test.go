@@ -1,6 +1,9 @@
 package claudelaunch
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +18,7 @@ var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/
 // the system prompt as the path of the file the runtime wrote it to, never its text.
 func TestArgv(t *testing.T) {
 	session := "11111111-2222-4333-8444-555555555555"
-	got := Argv(testPaths, "/state/claude-mcp.json", session, false, "/state/system-prompt.md")
+	got := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: session, PromptFile: "/state/system-prompt.md"})
 	want := []string{
 		"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -31,9 +34,18 @@ func TestArgv(t *testing.T) {
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("fresh:\n%q\nwant\n%q", got, want)
 	}
-	resumed := Argv(testPaths, "/state/claude-mcp.json", session, true, "/state/system-prompt.md")
-	if resume := resumed[len(resumed)-4 : len(resumed)-2]; resume[0] != "--resume" || resume[1] != session {
-		t.Errorf("resumed carries %q before its prompt file, want --resume %s", resume, session)
+	resumed := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: session, Resume: true, PromptFile: "/state/system-prompt.md"})
+	if at := slices.Index(resumed, "--resume"); at < 0 || at+1 == len(resumed) || resumed[at+1] != session || slices.Contains(resumed, "--session-id") {
+		t.Errorf("resumed = %q, want --resume %s and no --session-id", resumed, session)
+	}
+}
+
+// A role whose spec names a model runs it on Claude Code: the command names `--model <model>`.
+func TestClaudeCodeRunsADeploymentRoleWithItsModel(t *testing.T) {
+	got := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: "11111111-2222-4333-8444-555555555555",
+		PromptFile: "/state/system-prompt.md", Model: "checker-model"})
+	if at := slices.Index(got, "--model"); at < 0 || at+1 == len(got) || got[at+1] != "checker-model" {
+		t.Errorf("Argv with the model checker-model = %q, want it to hold --model checker-model", got)
 	}
 }
 
@@ -47,6 +59,29 @@ func TestEnvironment(t *testing.T) {
 	}
 	if strings.Contains(got, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") {
 		t.Errorf("Environment = %s, want nothing turning Claude Code's background tasks off", got)
+	}
+}
+
+// The MCP document configures one server, under the key `legion`, which Claude Code puts in the
+// name of each tool the server serves: the Legion tool is `mcp__legion__legion` only while both the
+// server and the tool are `legion` (claude-envoy's legion-tool.ts names the tool). The key is read
+// from the document's raw JSON and spelled here, not taken from MCPServer, so a change of that
+// constant alone fails.
+func TestMCPConfigNamesItsOneServerLegion(t *testing.T) {
+	document, err := MCPConfig("/usr/local/bin/bun", "/opt/legion/claude-envoy", "/state/claude/c")
+	if err != nil {
+		t.Fatalf("MCPConfig: %v", err)
+	}
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(document, &config); err != nil {
+		t.Fatalf("MCPConfig = %s, which is no JSON object: %v", document, err)
+	}
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(config["mcpServers"], &servers); err != nil {
+		t.Fatalf("MCPConfig = %s, whose mcpServers is no JSON object: %v", document, err)
+	}
+	if names := slices.Sorted(maps.Keys(servers)); !slices.Equal(names, []string{"legion"}) {
+		t.Errorf("MCPConfig configures the servers %q, want the one server legion: %s", names, document)
 	}
 }
 

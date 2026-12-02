@@ -8,15 +8,20 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# for crane, changie, elan and the Pulumi CLI the row is the pin itself, since install-crane,
-# install-changie, install-elan and install-pulumi hold no version of their own and install the
-# version this row names,
-# `ARG MISE_VERSION` of packages/daemon/docker/worker.Dockerfile for mise,
-# `ARG JJ_TOOL` of that same file for jj,
-# `ARG UV_VERSION` of that same file for uv, whose `primary_digest` is that file's
-# `ARG UV_SHA256`, because the image's own toolchain stage builds uv from those two,
-# `const DockerPluginVersion` of packages/envoy/infra/internal/pulumitest/pulumitest.go for the
+# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# Their installers read the row and hold no version of their own.
+#
+# The other rows read their pins from these files:
+# the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
+# `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
+# `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
+# `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
+# `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
+# stage builds uv from those two,
+# `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
 # docker provider plugin the envoy-infra live tests install,
+# the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
+# an installed helm only where that helm answers the version the line names,
 # and .bun-version for the three bun rows.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
@@ -24,7 +29,7 @@
 # Bun's own assets do, and answer to .bun-version each.
 # .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
 # shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
-# ci.yaml's `ci-images` job, the one copy path this repository has.
+# `.github/workflows/ci.yaml#ci-images` job, the one copy path this repository has.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
 # answer to move together.
@@ -35,13 +40,14 @@
 # second one, with .bun-version. That raise takes two because it moves a container image as
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# .bun-version, `ARG BUN_VERSION`, every `FROM` and these three rows follow in the second
+# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
 # commit. What a tool row cannot do is go ahead of its pin the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
 # reason.
 #
-# One commit races nothing: ci.yaml's `tool-fallback` and `tool-fallback-arm` jobs each declare
+# One commit races nothing: `.github/workflows/ci.yaml#tool-fallback` and
+# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each declare
 # `needs: [changes, ci-images]`, so the copy of the new row is filled before either reads it, and
 # no other job waits on that copy, because an install reaches the copy only where its primary did
 # not serve the bytes.
@@ -50,10 +56,9 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, mise and jj publish the exact bytes nowhere but GitHub release assets, so their
-# second source is a copy in the package this repository already publishes and already reads with
-# no login, ghcr.io/cybermonklabs/legion/ci, which every CI job of this repository reaches for its
-# container images already.
+# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
+# already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -78,6 +83,11 @@
 # holds these exact bytes, which .github/scripts/mirror-ci-tools.sh's read-back after the push
 # and the `tool-fallback` job's blob check (.github/workflows/ci-job-tool-fallback.yaml) are what
 # decide.
+# helm takes a copy for the same reason, and its primary is the vendor's own host and not a
+# GitHub release: get.helm.sh is the one publisher of helm's release tarballs. Helm's GitHub
+# release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and
+# the three that name linux-amd64 each end in .asc. So the second source is the copy, filled from
+# get.helm.sh, and `helm-releases` is the word that host is read with.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
@@ -93,23 +103,26 @@
 # able to state that rather than force a fiction (dispatch://INFRA-1974).
 # A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
 # a row is the statement that two sources serve these bytes, which is the one thing a decline
-# denies. The gate reads that statement as a shape — ci.yaml's `tool-fallback` job fails for a
+# denies. The gate reads that statement as a shape — `.github/workflows/ci.yaml#tool-fallback` job fails for a
 # row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
-# none of the five words .github/scripts/ci-tools.sh reads a source with, before the row is read
+# none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
 # at all — so a row of one source is refused whichever way it is written.
 # So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
 # .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`, and
 # read by the gate alone.
 # The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
 # its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
-# test's fixture, no row already covers its repository, and its `why` is a sentence.
+# test's fixture, an entry a Dockerfile pins names the ARG that holds its digest in `pinned_as`
+# and that ARG's value is its digest, no row already covers its repository, and its `why` is a
+# sentence.
 # WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
 # are the whole of what a program can check.
-# THE LIST HOLDS ONE ENTRY TODAY, the release lane's gitleaks. It held elan, uv and the docker
-# provider plugin as well, and dispatch://INFRA-1986 gave each of those three a row with a second
-# source, which is what made each of those entries false and deleted it. The one that is left
-# waits on something else: not a copy of those bytes, but a way for a job holding the release
-# credentials to read one, which its own `why` sets out. The next entry is for the next install
+# THE LIST HOLDS TWO ENTRIES TODAY, the release lane's gitleaks and the Oh My Pi archive
+# .github/actions/install-omp fetches. It held elan, uv and the docker provider plugin as well,
+# and dispatch://INFRA-1986 gave each of those three a row with a second source, which is what
+# made each of those entries false and deleted it. gitleaks waits on something else: not a copy
+# of those bytes, but a way for a job holding the release credentials to read one, which its own
+# `why` sets out; Oh My Pi's `why` says why it has no copy. The next entry is for the next install
 # whose bytes one publisher serves and no other: it is written when that install lands, and it is
 # deleted the day a second address for those bytes is found and can be reached, as the three were.
 
@@ -118,8 +131,6 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
-  # crane, the registry client .github/scripts/mirror-ci-images.sh copies images with.
-  # .github/actions/install-crane installs it.
   - # The row's key: what a call site names, and what every log line and refusal says.
     name: crane
     # The version string, without the leading `v` its release tag carries.
@@ -127,28 +138,21 @@ tools:
     # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one
     # literal goes into a `sha256sum` line and into a ghcr blob URL alike.
     digest: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
-    # The bytes that digest is of.
     digest_of: the release tarball go-containerregistry_Linux_x86_64.tar.gz, whole
     # The word the row's primary is read with, which every log line and every refusal of it
     # says: `github-release` for a release asset, `pypi` for a wheel, `pulumi-releases` for a
-    # tarball get.pulumi.com serves. A copy this repository fills is no origin of the bytes, so
-    # `ghcr-mirror` and `npm` are second sources and no row's primary.
+    # tarball get.pulumi.com serves, `helm-releases` for a tarball get.helm.sh serves. A copy
+    # this repository fills is no origin of the bytes, so `ghcr-mirror` and `npm` are second
+    # sources and no row's primary.
     primary_source: github-release
-    # The URL the primary path fetches, empty where a third party fetches the bytes for us.
     primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
-    # The sha256 of the bytes the primary URL serves, for a row whose own `digest` is of
-    # something inside them, and "" where the primary serves exactly the bytes this row pins,
-    # which is every row but uv.
     primary_digest: ""
-    # The prose saying what `primary_digest` is of, which a refusal of a mismatch on it names.
-    # "" where unused.
     primary_digest_of: ""
-    # The member to take out of the primary's archive before the row's own `digest` is checked,
-    # and "" where the primary serves the pinned bytes themselves.
     primary_member: ""
     # Where the bytes come from when the primary does not serve them: `ghcr-mirror` for a copy in
-    # the package `registry:` names, `npm` for the npm registry, and `github-release`, `pypi` or
-    # `pulumi-releases` for a service that serves this row's bytes at an address of its own.
+    # the package `registry:` names, `npm` for the npm registry, and `github-release`, `pypi`,
+    # `pulumi-releases` or `helm-releases` for a service that serves this row's bytes at an
+    # address of its own.
     # It is the one word every log line and every refusal of that source says, so a row that
     # moves to another source moves every sentence about it with one edit.
     second_source: ghcr-mirror
@@ -209,6 +213,37 @@ tools:
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
     mirror_member: ""
 
+  # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
+  - name: gotestsum
+    version: 1.13.0
+    digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
+    digest_of: the release tarball gotestsum_1.13.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # gotestsum for an arm64 runner: the release of the row above, built for aarch64. The
+  # release's gotestsum-1.13.0-checksums.txt gives the digest of each tarball.
+  - name: gotestsum-aarch64
+    version: 1.13.0
+    digest: 7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d
+    digest_of: the release tarball gotestsum_1.13.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
   # stage installs the same way. The version and the digest are the `ARG MISE_VERSION` and
   # `ARG MISE_SHA256` pair of packages/daemon/docker/worker.Dockerfile, without the tag's `v`.
@@ -248,14 +283,16 @@ tools:
   # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
   # `v` that tool spec does not.
   # `primary` is empty because mise fetches the primary bytes: .github/actions/install-jj runs
-  # `mise x github:sjawhar/jj@<version>`, and nothing of this repository reaches that asset.
+  # `mise x github:sjawhar/jj@<version>`, and no CI job of this repository reaches that asset
+  # itself. (The worker image's tools stage fetches the same archive and holds it to its own
+  # `ARG JJ_SHA256`, a digest of the archive and not of the binary this row pins.)
   # The digest is of the binary mise installs, so the second source and the primary path are held
   # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
   # it, which is what the copy holds.
   - name: jj
-    version: 0.45.1-sami.20260910-043938
-    digest: fe32ffcd64432000027c87030af074eb48e55181ca389e09d3ab4b44200aba7a
-    digest_of: the jj binary itself, the 24424232-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
+    digest_of: the jj binary itself, the 25953792-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -263,7 +300,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.45.1-sami.20260910-043938/jj-v0.45.1-sami.20260910-043938-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
@@ -271,9 +308,9 @@ tools:
   # of the binary mise installs; the release's own asset digest answers for the tarball
   # `mirror_from` names, and this one was read out of it.
   - name: jj-aarch64
-    version: 0.45.1-sami.20260910-043938
-    digest: 0bbd6fd2a342def6b376afcb07594e41451f8b19178a15779f08a454690da339
-    digest_of: the jj binary itself, the 20982448-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
+    digest_of: the jj binary itself, the 22146016-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -281,7 +318,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.45.1-sami.20260910-043938/jj-v0.45.1-sami.20260910-043938-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
@@ -374,8 +411,122 @@ tools:
     mirror_from: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-aarch64-unknown-linux-gnu.tar.gz
     mirror_member: ""
 
+  # Quint, the standalone Linux amd64 CLI that .github/actions/install-model-tools installs.
+  - name: quint
+    version: 0.35.0
+    # Read QUINT_EVALUATOR_VERSION in dist/src/rust/binaryManager.js and
+    # DEFAULT_APALACHE_VERSION_TAG in dist/src/apalache.js when raising Quint.
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
+    digest: 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
+    digest_of: the release binary quint-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    mirror_member: ""
+
+  # Quint for arm64 runners, which .github/actions/install-model-tools installs there.
+  - name: quint-aarch64
+    version: 0.35.0
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
+    digest: 2f0cb3f6715303114b2a36f8c1fbe99bf7163929fd4caea754f5518249bd8ee4
+    digest_of: the release binary quint-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    mirror_member: ""
+
+  # Quint's Rust evaluator for amd64, which .github/actions/install-model-tools installs.
+  - name: quint-evaluator
+    version: 0.8.0
+    digest: 774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
+    digest_of: the release tarball quint_evaluator-x86_64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Quint's Rust evaluator for arm64, which .github/actions/install-model-tools installs there.
+  - name: quint-evaluator-aarch64
+    version: 0.8.0
+    digest: bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef
+    digest_of: the release tarball quint_evaluator-aarch64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Apalache, whose jar Quint uses for TLC. .github/actions/install-model-tools installs it with Java.
+  - name: apalache
+    version: 0.62.4
+    digest: 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+    digest_of: the release tarball apalache.tgz, whole, which is the file Quint 0.35.0 downloads; Apalache's sha256sum.txt gives the same digest
+    primary_source: github-release
+    primary: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    mirror_member: ""
+
+  # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache.
+  - name: temurin-jre
+    version: 21.0.13.1
+    digest: 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
+    digest_of: the release tarball OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    mirror_member: ""
+
+  # Temurin's Java runtime for arm64, which .github/actions/install-model-tools installs there.
+  - name: temurin-jre-aarch64
+    version: 21.0.13.1
+    digest: 52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72
+    digest_of: the release tarball OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+    mirror_member: ""
+
   # uv, which .github/actions/install-uv installs: the uv the worker image ships, pinned by
-  # `ARG UV_VERSION` and `ARG UV_SHA256` of packages/daemon/docker/worker.Dockerfile, which the
+  # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` and
+  # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, which the
   # image's own toolchain stage builds uv from.
   # This is the one row whose `digest` is of a member. PyPI's wheel and GitHub's tarball are two
   # archives of one binary, so the binary is the only literal both sources can be held to:
@@ -392,16 +543,16 @@ tools:
     primary_member: uv-x86_64-unknown-linux-gnu/uv
     second_source: pypi
     max_time: 60
-    # github-release, pypi and pulumi-releases second sources only. The whole address that
-    # service serves this row's bytes at, written out, because such a service has no one prefix
-    # every row of it begins with the way a release asset has https://github.com.
+    # github-release, pypi, pulumi-releases and helm-releases second sources only. The whole
+    # address that service serves this row's bytes at, written out, because such a service has
+    # no one prefix every row of it begins with the way a release asset has https://github.com.
     second_url: https://files.pythonhosted.org/packages/py3/u/uv/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
 
-  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is the
-  # `const DockerPluginVersion` of packages/envoy/infra/internal/pulumitest/pulumitest.go the
+  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
+  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
   # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
   # that address and no copy.
   - name: pulumi-docker
@@ -436,6 +587,30 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-x64.tar.gz
     second_member: ""
 
+  # helm, which .github/actions/install-helm installs for the envoy-go-checks job, whose cluster
+  # suite renders the load test's NATS manifests with
+  # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
+  # it answers the version the script's `HELM=` line names, and builds helm with `go run`
+  # otherwise, so this row's version is that line's.
+  # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
+  # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
+  # this tarball, and the tarball holds the binary at linux-amd64/helm. The envoy-go-checks job
+  # and the `tool-fallback` job, which proves this row's two sources, both run on ubuntu-24.04,
+  # so no job installs an arm64 build and this row has no -aarch64 row beside it.
+  - name: helm
+    version: 3.20.2
+    digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
+    digest_of: the release tarball helm-v3.20.2-linux-amd64.tar.gz, whole
+    primary_source: helm-releases
+    primary: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    mirror_member: ""
+
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
@@ -445,11 +620,8 @@ no_second_source:
   # runs and the library the daemon links are one release.
   - # The URL exactly as the file that fetches it writes it.
     url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-    # The 64-hex sha256 that file checks the bytes against, written bare.
     digest: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    # The file that pins them. The gate refuses an entry whose digest that file does not hold.
     pinned_in: .github/scripts/release-push.sh
-    # Which second source was looked for, why there is none today, and what building one takes.
     why: >-
       Nothing copies these bytes anywhere else today, and a copy alone would not be reachable
       from the job that fetches them: that job is a publish job holding the release credentials,
@@ -459,3 +631,22 @@ no_second_source:
       source in this manifest is read. release-push.sh fetches and checks these bytes itself,
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
+
+  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the jobs
+  # whose tests run it. The URL is built from the pin (`github:<owner>/<repo>@<version>`, the tag
+  # being `v` and the version), and the digest is `ARG OMP_SHA256` of the worker image's
+  # Dockerfile, which its tools stage checks the same archive against. `pinned_as` names that ARG,
+  # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
+  # this digest in one commit.
+  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+    digest: d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
+    pinned_in: packages/daemon/docker/worker.Dockerfile
+    pinned_as: ARG OMP_SHA256
+    why: >-
+      The fork publishes this archive as a release asset of its own repository and nowhere else,
+      and no copy is kept on purpose: a ghcr copy, as jj has, is one more set of bytes to fill and
+      hold in step with every bump of .omp-pin, and the failure it would have answered on
+      2026-11-21 was not this address at all but the GitHub API budget mise spent resolving the
+      pin, which this fetch, from the release's download address with no token, does not spend.
+      An outage of release assets fails this install by name; the job is then re-run, as any job
+      a GitHub outage failed is.

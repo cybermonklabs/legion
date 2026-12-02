@@ -75,15 +75,17 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // does not linger and the root is not itself waiting in the line, the rule record.TreeRuns applies
 // — nothing will wake it, and it is suspended, failed or retired and one of:
 //
-//   - A worker of its issue's phase: the role phase.RoleFor gives the phase its worker works
-//     (record.Issue.WorkingPhase), which a held issue keeps from the phase it left. Only a start
+//   - A worker of one of its issue's steps: the role of a running step of the issue
+//     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
+//     issue is the phase its hold is from, or of the step a stop of its task ended
+//     (record.Store.StoppedStep), held there with its issue. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
-//     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when an
-//     operator suspended it, or when its suspension was recorded before migration 0038 (unknown)
-//     and no start is queued for it: the boot resumes neither, and a start queued for an unknown
-//     one resumes it. The daemon resumes one it or its own exit suspended by rule (supervise's
-//     ByRule), at boot (DaemonBooted) and at the phase's next start, so the report leaves those
-//     sources out.
+//     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
+//     operator or the controller suspended it, or when its suspension was recorded
+//     before migration 0038 (unknown) and no start is queued for it: the boot resumes neither,
+//     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
+//     suspended by rule (supervise's ByRule), at boot (DaemonBooted) and at the phase's next
+//     start, so the report leaves those sources out.
 //   - Its tree's architect: only its tree's admission starts it, whoever suspended it. A notice to a
 //     suspended one is held until it holds its role again, which nothing in the daemon brings
 //     about, and a notice to a failed or a retired one finishes undelivered (the notice executor).
@@ -98,10 +100,10 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // (internal/supervise/table.go), so the kept session relaunches with fresh budgets, or a new one
 // once supervise's Machine.forgetSession has dropped it. What nothing does by itself is queue that
 // start: no rule the daemon runs starts a retired claim this report names, the boot's repair reads
-// only a suspension, and the operator's retry, which reaches a retired claim as well as a failed
-// one, is a person's move, not a rule's (supervise.RequestOperatorRetry). So the rule this report
-// states is unchanged in meaning — a claim no queued start will reach — and what was wrong was the
-// states it read.
+// only a suspension, and a caller's retry — the operator's or the controller's — which reaches an
+// agent a stop retired as well as one that failed, is a person's or an agent's move, not a
+// rule's (supervise.RequestAskedRetry). So the rule this report states is unchanged in meaning — a
+// claim no queued start will reach — and what was wrong was the states it read.
 //
 // Two shapes of retired worker reach the report through record.Issue.WorkingPhase. One is a
 // retired claim of the issue's own phase: the worker that left the phase it still owns. The
@@ -112,11 +114,12 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // role switch: a running tree whose architect a close retired has nothing but its own tree's
 // admission to start it, so it is stranded while no admission start is queued.
 //
-// A suspension that holds for the operator is stranded whatever starts are queued for it: each one
-// waits, on its row's backoff, until the operator resumes the claim (the outbox's start answers
-// supervise.ErrHeldByOperator), so a queued start wakes nothing. The claim is held by the hold
-// itself, whatever task it kept: the stop timeout takes a confirmed task back for the resume, and
-// an unconfirmed phase task stays through the suspension (supervise's settle).
+// A claim under a suspension that holds — the operator's or the controller's
+// (supervise.SuspendSource.Holds) — is stranded whatever starts are queued for it: each one waits,
+// on its row's backoff, until a resume lifts that suspension (the outbox's start answers its
+// holder's wait, supervise.Claim.RuleHoldError), so a queued start wakes nothing. The claim is
+// held by the hold itself, whatever task it kept: the stop timeout takes a confirmed task back for
+// the resume, and an unconfirmed phase task stays through the suspension (supervise's settle).
 //
 // The move that brings each one back is api.StrandedClaim.Move's.
 //
@@ -171,6 +174,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
+	stopped := map[string]stoppedStep{}
 	for _, c := range claims {
 		if c.State != supervise.StateSuspended && c.State != supervise.StateFailed && c.State != supervise.StateRetired {
 			continue
@@ -207,18 +211,31 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// to the architect above it (Engine.claimFailed), and the daemon starts it again at its
 		// child's next phase start (Engine.reviveArchitect). A stranded claim goes to the
 		// controller, whose remedy is an operator's retry, which a claim the daemon starts again
-		// does not need. One an operator stopped or suspended is that operator's own move, which
-		// its retry or resume undoes. One the child's leave suspended or retired comes back at the
-		// child's next first phase start. One that its own exit retired is reported nowhere, as
-		// Stranded's comment says.
+		// does not need. A claim whose agent the operator or the controller stopped or suspended
+		// is that caller's own move: a retry undoes the stop, and the suspension waits for its
+		// holder's resume or one that outranks it (supervise.Claim.HeldAgainst). One the
+		// child's leave suspended or retired comes back at the child's next first phase start. One
+		// that its own exit retired is reported nowhere, as Stranded's comment says.
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-		case c.Role != claim.RoleArchitect && phase.RoleFor(issue.WorkingPhase()) == c.Role:
+		case c.Role != claim.RoleArchitect:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
 			}
+			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
+			if err != nil {
+				return nil, err
+			}
+			if !works {
+				continue
+			}
+			// The start that would wake a worker of a running step names the phase its step runs
+			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
 			current = issue.Phase
+			if issue.Hold == nil && step.Phase != "" {
+				current = step.Phase
+			}
 		default:
 			continue
 		}
@@ -248,4 +265,37 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role))
 	})
 	return stranded, nil
+}
+
+// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
+// record.Store.StoppedStep answers it.
+type stoppedStep struct {
+	step record.RunningStep
+	ok   bool
+}
+
+// strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
+// a running step of the role (record.Issue.Running), held or not, the first in task id order, and
+// where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
+// s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
+// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
+// made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
+	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	if step, ok := openStepIn(issue.Running, role); ok {
+		return step, true, nil
+	}
+	read, seen := stopped[issue.Key]
+	if !seen {
+		step, ok, err := s.StoppedStep(ctx, tx, issue)
+		if err != nil {
+			return record.RunningStep{}, false, err
+		}
+		read = stoppedStep{step: step, ok: ok}
+		stopped[issue.Key] = read
+	}
+	if !read.ok || read.step.Role != role {
+		return record.RunningStep{}, false, nil
+	}
+	return read.step, true, nil
 }

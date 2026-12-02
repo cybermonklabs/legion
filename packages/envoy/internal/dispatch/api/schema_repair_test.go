@@ -151,9 +151,17 @@ func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifac
 // tree after its review began would have them. A text embed holding a string is text, so a
 // document holding one reads.
 func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
+	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{})
+			// Each case builds a server and a database of its own, so the cases run beside each
+			// other. settle: past any run (pastTheRun), so no background settlement of the
+			// corrupted document runs between the routes below and fails its room: a failed room
+			// answers 503 DOC_SERVICE_UNAVAILABLE whatever failed it, which is a different path from
+			// the one this test asks each route about (job 137399725401, where the default 20 ms
+			// timer fired before the comment reply under load).
+			t.Parallel()
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createBeforeDocument(t, handler, issue.Key, "routes.md")
 			open := createAnchoredComment(t, handler, issue.Key, artifact.ID, "open thread")
@@ -202,7 +210,13 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	}
 
 	t.Run("a paragraph whose text holds a string embed", func(t *testing.T) {
-		handler, database, deps := newTestServer(t, testServerOptions{})
+		// This case builds a server and a database of its own, so it runs beside the cases above.
+		// settle: past any run (pastTheRun), so the settlement /text arms when it loads the
+		// document's room never fires within the run: under load the default 20 ms timer fired
+		// before /text answered and versioned the document as version 2, where this case reads
+		// version 1.
+		t.Parallel()
+		handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 		issue := createArtifactIssue(t, handler)
 		artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "routes.md", appendStringEmbed)
 		base := "/api/v1/artifacts/" + artifact.ID
@@ -231,9 +245,16 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 // outsideSchemaCorruptions lists, one whose text holds an embed among them, which the upload
 // replaces whole rather than diffing against.
 func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
+	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{})
+			// Each case builds a server and a database of its own, so the cases run beside each
+			// other. settle: past any run, so the settlement the 409 read arms by loading the
+			// corrupted document's room never fires within the run: under load the default 20 ms
+			// timer fired between that read and the repair upload and failed the room, which then
+			// answered the upload 503 in place of 201.
+			t.Parallel()
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 

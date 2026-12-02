@@ -28,7 +28,7 @@ const returnIssue = "LEGION-208"
 // seedReturningWorker records the claim of role as a worker between turns is left: live, holding
 // no task, and still serving the phase entry it last worked. A claim in that state is what the
 // return's start row finds, and what a completion of the earlier entry would be weighed against
-// (api/handoff.go).
+// (intake.EntryFence).
 func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -198,9 +198,9 @@ func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token 
 // assertTheSlotDeliversOnce is A3's fifth assertion: the slot's grant makes the owed row runnable
 // and nothing else of the issue, so one task is delivered however many transitions wrote it, and
 // that task is the last transition's. The row that carries it is of the later entry while the
-// claim has served only the earlier one, which is the pair api/handoff.go refuses a completion
-// on (internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases drives that
-// refusal through the route).
+// claim has served only the earlier one, which is the pair the entry fence refuses a completion
+// on (intake.EntryFence; internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases
+// drives that refusal through the route).
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: returnIssue, Index: 0, AdmittedAt: now})
@@ -226,13 +226,13 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 // A3. Every return the daemon makes for a worker applies its transition at once and owes that
 // worker one start, which waits for the issue's admission slot and for nothing else.
 //
-// The cap counts the issues whose change is still to write, so a worker's start into a phase up
-// to the review is the one thing a transition may not do before its issue holds a slot.
-// Everything else is written in the fact's own transaction: the phase, the role's phase entry and
-// the work of it on its phases row, the Dispatch status and the notices. The start is one row
-// (StartOrOwe), which carries the worker's task and which the outbox holds unclaimable while the
-// slots table names no slot of the issue (store.go's outboxInOrder), so the worker comes back
-// with its work rather than ahead of it.
+// The cap counts the issues whose change is still to write, so a worker's start into a phase that
+// keeps a slot (record.PhaseKeepsSlot) is the one thing a transition may not do before its issue
+// holds a slot. Everything else is written in the fact's own transaction: the phase, the role's
+// phase entry and the work of it on its phases row, the Dispatch status and the notices. The
+// start is one row (StartOrOwe), which carries the worker's task and which the outbox holds
+// unclaimable while the slots table names no slot of the issue (store.go's outboxInOrder), so the
+// worker comes back with its work rather than ahead of it.
 //
 // The rows are the returns the spec names that start a worker on the change again, each of
 // which starts a worker on an issue that held a slot before: a red head, the merge queue's
@@ -241,14 +241,16 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 // (TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward). The last, a re-admitted tree's
 // mid-phase children, is admission's own start and is proven where it lives (internal/admit's
 // TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot). A sign-off's start into the
-// retro waits for no slot, since the work is past its review there (record.KeepsSlot), and is
-// proven in internal/admit's TestAPhasePastReviewRunsWithNoSlot.
+// retro waits for no slot, since retro keeps none (record.KeepsSlot), and is proven in
+// internal/admit's TestAcceptingRetroAndMergingRunWithNoSlot; a sign-off into a later step whose phase
+// keeps a slot owes a start that waits for one, as these returns do.
 //
 // Two transitions before the slot start the worker once: the second takes out the pending row
 // and writes its own in its place (record.Store.EnqueueStart), carrying that row's creation time
 // — the waiting line's ordering key — and the later task, so one task is delivered when the slot
 // comes.
 func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
+	t.Parallel()
 	readyRoot := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 		t.Helper()
 		seedIssue(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -279,9 +281,9 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 	}{
 		{
 			// Two transitions before the slot, each into a phase that keeps a row, which is
-			// what the coalescing is for: a sign-off's start waits for no row at all now
-			// (record.KeepsSlot), so it coalesces with nothing and is proven where it runs
-			// (internal/admit's TestAPhasePastReviewRunsWithNoSlot).
+			// what the coalescing is for: a sign-off's start into retro waits for no row at all
+			// now (record.KeepsSlot), so it coalesces with nothing and is proven where it runs
+			// (internal/admit's TestAcceptingRetroAndMergingRunWithNoSlot).
 			name: "a backward move, and a second one before the slot comes",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")

@@ -196,7 +196,7 @@ describe("the key-file model route installer", () => {
   test("removing --key-dir (the caller's own unconditional cleanup) leaves nothing under --dest that can serve the key", async () => {
     const { dest, keyDir, keyContents } = install();
     rmSync(keyDir, { recursive: true, force: true });
-    expect(existsSync(dest)).toBe(true); // the call record survives, as evidence does
+    expect(existsSync(dest)).toBe(true);
     for (const entry of readdirSync(dest)) {
       expect(entry).not.toBe("anthropic-key");
       expect(readFileSync(join(dest, entry), "utf8")).not.toContain(keyContents);
@@ -218,5 +218,14 @@ describe("the key-file model route installer", () => {
       readFileSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"), "utf8")
     ) as { extensionHandlers?: { toolCallTimeoutMs?: unknown } };
     expect(config.extensionHandlers?.toolCallTimeoutMs).toBe(120_000);
+  });
+
+  test("config.yml shuts Oh My Pi's first-run setup wizard, which would hold an interactive session", () => {
+    const { home, result } = install();
+    expect(result.exitCode).toBe(0);
+    const config = Bun.YAML.parse(
+      readFileSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"), "utf8")
+    ) as { startup?: unknown };
+    expect(config.startup).toEqual({ setupWizard: false });
   });
 });

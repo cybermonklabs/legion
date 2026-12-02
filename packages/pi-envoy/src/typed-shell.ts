@@ -1,6 +1,8 @@
 import { basename } from "node:path";
 import { SHELL_COMMAND_REPORT_SEPARATOR } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
+import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
 import { procmgr } from "@oh-my-pi/pi-utils";
 
 /**
@@ -81,7 +83,34 @@ export interface ShellCommandResult {
   /** One sentence naming the exit status of a command that failed, was killed or was stopped;
    *  undefined for one that exited 0. */
   readonly status: string | undefined;
+  /** Bytes of what the command printed this module held when it ended, which is the most it held
+   *  at any moment: what it keeps only grows, and stops at `SHELL_OUTPUT_BYTES`. The module's own
+   *  count of what a command cost the session, which nothing here decides on. */
+  readonly keptBytes: number;
 }
+
+/** Tests only: the file `runShellCommand` appends one `ShellCommandRecord` to as each command it
+ *  started ends, one JSON line each, so a test across the process boundary reads the limit the
+ *  session armed for a command and what ended it rather than timing the reply. Unset, as every
+ *  deployment runs, nothing is written. */
+export const SHELL_RECORD_FILE = "ENVOY_SHELL_RECORD_FILE";
+
+/** One command's line in `SHELL_RECORD_FILE`: which command of this process it was (`index`, 0 for
+ *  the first `runShellCommand` started), the delay its limit was armed for, and what ended it: the
+ *  limit's timer (`limit`), a stop before it (`stop`), or its own end (`exit`). It holds no text
+ *  of the command, which a person typed and may carry a credential: a test finds its command's
+ *  line by that order. */
+export interface ShellCommandRecord {
+  readonly index: number;
+  readonly armedMs: number;
+  readonly endedBy: "limit" | "stop" | "exit";
+}
+
+/** How many commands `runShellCommand` has started in this process: the next one's `index`. */
+let commandsStarted = 0;
+
+/** Appends each command's line to the file `SHELL_RECORD_FILE` names, where it names one. */
+const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL_RECORD_FILE);
 
 /** The command a person's message says to run, or undefined for a message that is no command: the
  *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
@@ -142,34 +171,9 @@ function shellInvocation(command: string): {
 /** The shell this module starts: no standard input and no pty, and a pipe of its own for each
  *  output stream, which this module reads to its end so the command is never blocked by a full
  *  one. The CLI gives a zsh or fish bang command a pty; these two are what answering through a
- *  Dispatch reply needs, where the answer is text and there is no terminal and nobody at one. */
-type ShellSubprocess = Bun.Subprocess<"ignore", "pipe", "pipe">;
-
-/** Kills every process the command started, which its own process group holds. */
-function killGroup(pid: number): void {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // The group is already gone.
-  }
-}
-
-/** The process groups of the commands running now. A command's group is its own, so nothing but
- *  a kill ends it: this process holds the only handle on it, and a group left behind when the
- *  process goes is a `!while :; do :; done` nobody stops. The kill runs as this process exits,
- *  for every way out that is not a signal it cannot handle. The CLI leaves a bang command in the
- *  session's own group, under the eye of the person who typed it; the group and this kill are
- *  what answering through a Dispatch reply needs, where a command nobody is watching must not
- *  outlive the session or fill the pod's disk. */
-const runningGroups = new Set<number>();
-let killsGroupsOnExit = false;
-function killGroupsOnExit(): void {
-  if (killsGroupsOnExit) return;
-  killsGroupsOnExit = true;
-  process.on("exit", () => {
-    for (const pid of runningGroups) killGroup(pid);
-  });
-}
+ *  Dispatch reply needs, where the answer is text and there is no terminal and nobody at one. Its
+ *  stdin is the pipe its group's watch reads (`spawnWatched`); the command itself reads nothing. */
+type ShellSubprocess = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
 /**
  * The first `SHELL_OUTPUT_BYTES` the command printed, from both of its streams in the order they
@@ -187,6 +191,11 @@ class BoundedOutput {
     const keep = chunk.length <= room ? chunk : chunk.subarray(0, room);
     this.#kept.set(keep, this.#length);
     this.#length += keep.length;
+  }
+
+  /** How many bytes are kept. */
+  get bytes(): number {
+    return this.#length;
   }
 
   text(): string {
@@ -254,10 +263,12 @@ async function drained(reads: readonly StreamRead[]): Promise<void> {
  * Dispatch reply needs: nobody watches a terminal for this command, and the CLI's own bash
  * timeout (300 s by default) does not reach it. It runs in a process group of its own for the
  * same reason, so nothing it left running outlives it or holds the session: the group is killed
- * when the command ends, when `stop` is called before it ends, and as this process exits, which
- * is the only handle anything has on a detached group. A `stop` that arrives after the command
- * ended is nothing: the command answered for itself, and a session shutting down in that moment
- * must not report it stopped.
+ * when the command ends and when `stop` is called before it ends, and it ends with this process
+ * however this process ends (`spawnWatched`): the CLI leaves a bang command in the session's
+ * own group, under the eye of the person who typed it, and a command answered through a Dispatch
+ * reply, which nobody watches, must not outlive the session or fill the pod's disk. A `stop` that
+ * arrives after the command ended is nothing: the command answered for itself, and a session
+ * shutting down in that moment must not report it stopped.
  *
  * Both streams are pipes this module reads to their end, keeping the first `SHELL_OUTPUT_BYTES`
  * and throwing the rest away, so `!yes` or `!cat /dev/urandom` costs the session those bytes of
@@ -279,8 +290,8 @@ export async function runShellCommand(
   }
 ): Promise<ShellCommandResult> {
   let child: ShellSubprocess;
+  let endGroup: () => void;
   try {
-    killGroupsOnExit();
     // Inside the try with the spawn: the host's own configuration is what answers here, and a
     // shell it cannot resolve is a command that did not start rather than a throw at the caller.
     // Nothing is awaited before this spawn, and nothing may be. The caller reads the session the
@@ -290,22 +301,22 @@ export async function runShellCommand(
     // anywhere on that path lets a `/new` or a `/resume` land inside it, and the whole command
     // then runs for the conversation the host moved to, in its directory.
     const invocation = shellInvocation(command);
-    child = Bun.spawn(invocation.argv, {
+    ({ child, endGroup } = spawnWatched(invocation.argv, {
       cwd: options.cwd,
-      detached: true,
       env: invocation.env,
       stderr: "pipe",
-      stdin: "ignore",
       stdout: "pipe",
-    });
+    }));
   } catch (error) {
     return {
       cut: false,
       output: "",
       status: `The command could not start: ${messageFor(error)}.`,
+      keptBytes: 0,
     };
   }
-  runningGroups.add(child.pid);
+  const index = commandsStarted;
+  commandsStarted += 1;
   // The reads start before the wait: a pipe nobody empties fills, and a command blocked on a
   // full one would never reach its own end.
   const printed = new BoundedOutput();
@@ -329,9 +340,9 @@ export async function runShellCommand(
     clearTimeout(limit);
     // Whatever the outcome, nothing the command started outlives it - and the pipes close with
     // the last process holding them, which is what ends the reads.
-    killGroup(child.pid);
-    runningGroups.delete(child.pid);
+    endGroup();
   }
+  recordShellCommand?.({ index, armedMs: options.limitMs, endedBy: ended ?? "exit" });
   await drained(reads);
   const output = printable(printed.text());
   const cut = output.length > SHELL_OUTPUT_MAX;
@@ -339,6 +350,7 @@ export async function runShellCommand(
     cut,
     output: output.slice(0, SHELL_OUTPUT_MAX).trimEnd(),
     status: statusOf(child, ended, options.limitMs),
+    keptBytes: printed.bytes,
   };
 }
 

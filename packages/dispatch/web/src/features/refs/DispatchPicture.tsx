@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
@@ -125,7 +125,11 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
-    return <RefLink route={route} text={caption} />;
+    // A picture names its artifact and nothing else - its caption is the alt text, not words
+    // standing in for the artifact - so what is left when no picture can be drawn reads as the
+    // artifact's own name, with the caption standing until that name resolves. A picture names
+    // its artifact by its address.
+    return <RefLink address reads="name" route={route} text={caption} />;
   }
   return variant === "inline" ? (
     <>

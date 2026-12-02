@@ -3,7 +3,8 @@
 #
 # The --clients reader of the developer box and of its versions, which daemon-release-gate.sh
 # sources; it is not run on its own. It reads the gate's dotfiles (--dotfiles, default ~/.dotfiles),
-# work, unknown, printable, first_line and last_line, and its compare_revision. Text it reads from
+# work, unknown, printable, first_line and last_line, its compare_revision, and its python3 reader
+# (gate_python for a program, gate_reader_call for a question about a path). Text it reads from
 # the dotfiles, a marketplace or npm is printed through printable.
 # shellcheck disable=SC2154 # dotfiles and work are the gate's
 
@@ -62,15 +63,15 @@ judge_release() {
   compare_revision "$label" "$package $version from $tag at $tag_commit" "$tag_commit" "$note"
 }
 
-# installed_claude_envoy <installed_plugins.json> [<configuration>]: one `<plugin>\t<version>` line
-# per install of a claude-envoy@<marketplace> the Claude Code plugin record holds, in either of its
-# two shapes (a plugin's value an install, or a list of them). Given the Claude Code configuration
-# the record is its own, each install's installPath must be a directory inside it holding the
+# installed_claude_envoy <out> <installed_plugins.json> [<configuration>]: writes one line
+# (`<plugin>\t<version>`) per install of a claude-envoy@<marketplace> the plugin record holds, in
+# either of its two shapes (a plugin's value an install, or a list of them). Given the Claude Code
+# configuration the record is its own, each install's installPath must be a directory inside it holding the
 # @sjawhar/claude-envoy manifest, and the version printed is that manifest's, the copy a session
 # loads, not the record's word for it; the record's follows when the two differ. A record or an
 # install that cannot be read as one fails, naming why.
 installed_claude_envoy() {
-  python3 - "$@" <<'PY'
+  gate_python "$1" "${@:2}" <<'PY'
 import json
 import os
 import re
@@ -121,62 +122,68 @@ PY
 # entry_state <path>: prints present when something is at <path>, a link whose target is gone
 # included; absent when nothing is and the directory that would hold it was searched; and unknown
 # and why otherwise, as for an ancestor the gate may not search or a link along the way whose target
-# is gone, so a surface the gate cannot see is never read as one that is not there.
+# is gone, so a surface the gate cannot see is never read as one that is not there. A name that is
+# no UTF-8, a link's target among them, is written with its bytes escaped, as Python writes an
+# error, never a write that fails and stops the gate with no verdict.
 entry_state() {
-  python3 - "$1" <<'PY'
-import os
-import stat
-import sys
+  if ! gate_reader_call state "$1" || [ "${reader_answer[0]-}" != ok ]; then
+    printf 'unknown %s: the gate'"'"'s path reader did not answer\n' "$1"
+    return 0
+  fi
+  printf '%s\n' "${reader_answer[1]}"
+}
 
-path = sys.argv[1]
-try:
-    os.lstat(path)
-    print("present")
-    sys.exit(0)
-except FileNotFoundError:
-    pass
-except OSError as error:
-    print(f"unknown {path}: {error.strerror}")
-    sys.exit(0)
-# Nothing is at path, and the deepest ancestor that is decides why: a link there whose target is
-# gone hides what would be beneath it.
-parent = path
-while True:
-    parent = os.path.dirname(parent) or "."
-    try:
-        mode = os.lstat(parent).st_mode
-    except FileNotFoundError:
-        continue
-    except OSError as error:
-        print(f"unknown {parent}: {error.strerror}")
-        sys.exit(0)
-    break
-if stat.S_ISLNK(mode) and not os.path.exists(parent):
-    print(f"unknown {parent} is a link to {os.readlink(parent)}, which does not exist")
-else:
-    print("absent")
-PY
+# utf8 <text>: true when <text> is UTF-8. It is false too when the reader does not answer, which is
+# no proof either way, so the caller reads reader_answer: no when the reader answered that <text> is
+# no UTF-8, and anything else when it gave no such answer.
+utf8() {
+  gate_reader_call utf8 "$1" && [ "${reader_answer[0]-}" = yes ]
+}
+
+# unresolved <link>: sets why to how resolving <link>, a link something is at, fails, as the words
+# after "a link to <its target>, which", and to nothing when <link> resolves. When nothing is at the
+# end of its chain, it does not exist when nothing is at its target either, read from the link's own
+# directory, and does not resolve when its target is there (a link whose target is gone). Any other
+# error, such as a directory along the way the gate may not search or a loop, is named: does not
+# resolve: <error>. A test of what is at the target reads each such error as nothing there. It
+# fails when the reader does not answer, so the caller names the link UNKNOWN and reads no silence
+# as either answer.
+unresolved() {
+  why=
+  gate_reader_call unresolved "$1" || return 1
+  case ${reader_answer[0]-} in
+    no) ;;
+    yes) why=${reader_answer[1]} ;;
+    *) return 1 ;;
+  esac
 }
 
 # plugin_trees <out>: the Oh My Pi plugin trees of this box, ~/.omp/plugins and each profile's, one
-# per NUL-terminated entry, into <out>; a profiles directory it cannot list fails, naming why.
+# per NUL-terminated entry, into <out>; a profiles directory it cannot list, a link there whose
+# target is gone among them, fails, naming why. The reader sends each tree back as its own bytes;
+# it still refuses a profile whose name is no UTF-8, as the gate did when it handed paths to its
+# programs as arguments, so the gate's output for such a box is unchanged. A failure still writes
+# the trees found before it, ~/.omp/plugins, so the caller reads that tree too and names every
+# surface it could not see in one line.
 plugin_trees() {
-  python3 - "$HOME" >"$1" <<'PY'
-import os
-import sys
-
-omp = os.path.join(sys.argv[1], ".omp")
-profiles = os.path.join(omp, "profiles")
-print(os.path.join(omp, "plugins"), end="\0")
-try:
-    entries = sorted(os.listdir(profiles))
-except FileNotFoundError:
-    entries = []
-except OSError as error:
-    sys.exit(f"{profiles} cannot be listed: {error.strerror}")
-for entry in entries:
-    print(os.path.join(profiles, entry, "plugins"), end="\0")
-PY
+  local tree failed=0 trees=()
+  : >"$1"
+  if ! gate_reader_call trees "$HOME"; then
+    echo "the gate's path reader did not answer" >&2
+    return 1
+  fi
+  if [ "${reader_answer[0]}" = ok ]; then
+    trees=("${reader_answer[@]:1}")
+  else
+    failed=1
+    trees=("${reader_answer[@]:2}")
+  fi
+  for tree in "${trees[@]}"; do
+    printf '%s\0' "$tree" >>"$1"
+  done
+  [ "$failed" = 1 ] || return 0
+  printf '%s\n' "${reader_answer[1]}" >&2
+  return 1
 }
 
 # dotfiles_clients: the pi-envoy and claude-envoy of this developer box's dotfiles: the pins, and
@@ -188,7 +195,34 @@ dotfiles_clients() {
     unknown=$((unknown + 1))
     return
   fi
-  local root=$dotfiles tree state own home outside="" unread="" pin installed label problem
+  local root=$dotfiles tree state own home outside="" unread="" pin installed label problem name path why
+  # The Python reader gets each path name unchanged over its pipe, the records under HOME and
+  # CLAUDE_CONFIG_DIR among them (entry_state, installed_claude_envoy). jq gets paths under the
+  # dotfiles directory and "$work/marketplace.json" in the gate's temporary directory. A launcher
+  # that reads its arguments as text (a mise shim) hands on each byte that is no UTF-8 as U+FFFD:
+  # jq then fails on a path where nothing is, and the gate prints UNKNOWN. printable's python3
+  # still takes non-ASCII text as an argument. A HOME, dotfiles directory or CLAUDE_CONFIG_DIR
+  # whose name is no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile,
+  # as when the gate handed every path to its programs as arguments, so the gate's output for such
+  # a box is unchanged. Under that launcher with a TMPDIR whose name is no UTF-8, python3 cannot
+  # open its reader program, "$work/gate-reader.py". No question gets an answer. Each is UNKNOWN
+  # naming the reader, and python3's own error goes to the gate's stderr.
+  for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
+    case "$name" in
+      HOME) path=$HOME ;;
+      CLAUDE_CONFIG_DIR) path=${CLAUDE_CONFIG_DIR:-} ;;
+      *) path=$root ;;
+    esac
+    if [ -n "$path" ] && ! utf8 "$path"; then
+      if [ "${reader_answer[0]-}" = no ]; then
+        printf 'UNKNOWN: dotfiles: %s is no UTF-8, so a python3 or jq that reads its arguments as text may read another path: %s\n' "$name" "$(printable "$path")"
+      else
+        printf 'UNKNOWN: dotfiles: the gate'"'"'s path reader did not answer whether %s is UTF-8: %s\n' "$name" "$(printable "$path")"
+      fi
+      unknown=$((unknown + 1))
+      return
+    fi
+  done
   local package="$root/omp/plugins/node_modules/@sjawhar/pi-envoy"
   label="dotfiles omp/plugins/package.json"
   # Each copy an Oh My Pi plugin tree holds must be the dotfiles' own, a directory inside the
@@ -197,8 +231,10 @@ dotfiles_clients() {
   home=$(readlink -f "$root" || true)
   own=$(readlink -f "$package" || true)
   state=$(entry_state "$package")
-  if [ "$state" = present ] && [ ! -e "$package" ]; then
-    outside="$root/omp/plugins, a link to $(readlink "$package"), which does not exist"
+  if [ "$state" = present ] && ! unresolved "$package"; then
+    unread="$package: the gate's path reader did not answer"
+  elif [ "$state" = present ] && [ -n "$why" ]; then
+    outside="$root/omp/plugins, a link to $(readlink "$package"), which $why"
   elif [ "$state" = present ] && [[ $own != "$home"/* ]]; then
     outside="$root/omp/plugins, a link to ${own:-a path that does not resolve}"
   elif [ "$state" != present ] && [ "$state" != absent ]; then
@@ -253,7 +289,8 @@ dotfiles_clients() {
 # ~/.claude or the CLAUDE_CONFIG_DIR this run is given, is UNKNOWN.
 dotfiles_claude_envoy() {
   local root=$1 label="dotfiles .claude/settings.json" record state own_record=absent name version enabled others marketplace repo ref query plugin range packed served
-  local extra file shown_file shown_range shown_plugin registry kind
+  local extra blank_key unread_value file shown_file shown_range shown_plugin registry kind
+  local marketplace_source marketplace_types path_ok path_json plugin_source plugin_package registry_type
   local -a registry_args=()
   for record in "$HOME/.claude/plugins/installed_plugins.json" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"} "$root/.claude/plugins/installed_plugins.json"; do
     state=$(entry_state "$record")
@@ -268,8 +305,13 @@ dotfiles_claude_envoy() {
       own_record=present
       continue
     fi
-    [ "$(readlink -f "$record")" != "$(readlink -f "$root/.claude/plugins/installed_plugins.json" || true)" ] || continue
-    if ! installed_claude_envoy "$record" >"$work/claude.outside" 2>"$work/err"; then
+    # A record is the dotfiles' own only when something is there and both paths resolve to it. A
+    # link that loops, or whose target is gone, is read below and fails naming why, even one that
+    # names the dotfiles' own path: two paths that resolve to one name where nothing is are no record.
+    if [ -e "$record" ] && [ "$(readlink -f "$record")" = "$(readlink -f "$root/.claude/plugins/installed_plugins.json" || true)" ]; then
+      continue
+    fi
+    if ! installed_claude_envoy "$work/claude.outside" "$record"; then
       printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
       unknown=$((unknown + 1))
       return
@@ -292,7 +334,7 @@ dotfiles_claude_envoy() {
     return
   fi
   if [ "$own_record" = present ]; then
-    if ! installed_claude_envoy "$root/.claude/plugins/installed_plugins.json" "$root/.claude" >"$work/claude.installed" 2>"$work/err"; then
+    if ! installed_claude_envoy "$work/claude.installed" "$root/.claude/plugins/installed_plugins.json" "$root/.claude"; then
       printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
       unknown=$((unknown + 1))
       return
@@ -320,14 +362,61 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  if [ "$(jq -r '.source // ""' <<<"$marketplace")" != github ] || ! repo=$(jq -er '.repo | strings' <<<"$marketplace") ||
+  # Bash drops NULs and trailing newlines from jq -r output in a command substitution. The path
+  # rule and the type checks read raw values. The path rule itself refuses a path the shell would
+  # change. Other field checks read the shell form, so they print the same lines as when each
+  # field had its own jq -r. The gate refuses any other value the shell would change, or a key it
+  # would read as empty, just before the fetch. NULs delimit the fields.
+  local jq_fields='
+    # Start only at the first newline of a run to avoid rescanning it.
+    def shell_value: if type == "string" then split("\u0000") | join("") | sub("(?<!\n)\n+\\z"; "") else . end;
+    def field: shell_value, "\u0000";
+    def changed_by_shell: . != shell_value;
+    def unread_value($keys):
+      first($keys[] as $key | .[$key] | strings | select(changed_by_shell) | "\($key) \(tojson)") // "";
+    def extra_key($known):
+      (keys_unsorted - $known | first) |
+      if . == null or shell_value == "" then "" else . end;
+    def blank_key($known):
+      (keys_unsorted - $known | first) |
+      if . != null and shell_value == "" then tojson else "" end;
+  '
+  if ! {
+    IFS= read -r -d '' marketplace_source &&
+      IFS= read -r -d '' repo &&
+      IFS= read -r -d '' marketplace_types &&
+      IFS= read -r -d '' unread_value &&
+      IFS= read -r -d '' extra &&
+      IFS= read -r -d '' blank_key &&
+      IFS= read -r -d '' path_ok &&
+      IFS= read -r -d '' path_json &&
+      IFS= read -r -d '' ref &&
+      IFS= read -r -d '' file
+  } < <(jq -j "$jq_fields"'
+    (.source // "" | field),
+    (if type == "object" then
+      ["source", "repo", "ref", "path"] as $known |
+      (.ref // "") as $ref | (.path // ".claude-plugin/marketplace.json") as $path |
+      (.repo | strings // "" | field),
+      ($ref | type == "string" and ($path | type == "string") | field),
+      (unread_value(["source", "repo", "ref"]) | field),
+      (extra_key($known) | field),
+      (blank_key($known) | field),
+      ($path | if type == "string" then
+        (changed_by_shell | not) and length > 0 and (split("/") | all(. != "" and . != "." and . != ".."))
+      else false end | field),
+      (.path | tojson | field),
+      ($ref | field),
+      ($path | field)
+    else empty end)
+  ' <<<"$marketplace") ||
+    [ "$marketplace_source" != github ] ||
     ! [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
-    ! jq -e '(.ref // "" | type == "string") and (.path // "" | type == "string")' <<<"$marketplace" >/dev/null; then
+    [ "$marketplace_types" != true ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names is %s, which is no GitHub repository this gate reads\n' "$label" "$(printable "$marketplace")"
     unknown=$((unknown + 1))
     return
   fi
-  extra=$(jq -r 'keys_unsorted - ["source", "repo", "ref", "path"] | first // ""' <<<"$marketplace")
   if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which this gate does not read\n' "$label" "$(printable "$extra")"
     unknown=$((unknown + 1))
@@ -335,13 +424,21 @@ dotfiles_claude_envoy() {
   fi
   # A `..` or `.` segment, or an empty one, would let GitHub's API (or the URL it is sent as) read a
   # file the path does not name in the repository Claude Code clones.
-  if ! jq -e '.path // ".claude-plugin/marketplace.json" | split("/") | all(. != "" and . != "." and . != "..")' <<<"$marketplace" >/dev/null; then
-    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets path %s, which is no plain path inside its repository\n' "$label" "$(printable "$(jq -c '.path' <<<"$marketplace")")"
+  if [ "$path_ok" != true ]; then
+    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets path %s, which is no plain path inside its repository\n' "$label" "$(printable "$path_json")"
     unknown=$((unknown + 1))
     return
   fi
-  ref=$(jq -r '.ref // ""' <<<"$marketplace")
-  file=$(jq -r '.path // ".claude-plugin/marketplace.json"' <<<"$marketplace")
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$blank_key" ]; then
+    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which this gate does not read\n' "$label" "$(printable "$blank_key")"
+    unknown=$((unknown + 1))
+    return
+  fi
   shown_file=$(printable "$file")
   # The ref is one query value and each segment of the path one path segment, so every character a
   # URL reserves in them is percent-encoded.
@@ -353,23 +450,41 @@ dotfiles_claude_envoy() {
     return
   fi
   if ! plugin=$(jq -ec '[.plugins[] | select(.name == "claude-envoy")] | if length == 1 then .[0].source else error("\(length) entries name claude-envoy") end' "$work/marketplace.json" 2>"$work/err") ||
-    [ "$(jq -r '.source? // ""' <<<"$plugin")" != npm ] ||
-    [ "$(jq -r '.package? // ""' <<<"$plugin")" != "@sjawhar/claude-envoy" ] ||
-    ! jq -e '.registry // "" | type == "string"' <<<"$plugin" >/dev/null; then
+    ! {
+      IFS= read -r -d '' plugin_source &&
+        IFS= read -r -d '' plugin_package &&
+        IFS= read -r -d '' registry_type &&
+        IFS= read -r -d '' unread_value &&
+        IFS= read -r -d '' extra &&
+        IFS= read -r -d '' blank_key &&
+        IFS= read -r -d '' range &&
+        IFS= read -r -d '' registry
+    } < <(jq -j "$jq_fields"'
+      objects |
+      ["source", "package", "version", "registry"] as $known |
+      (.source // "" | field),
+      (.package // "" | field),
+      (.registry // "" | type == "string" | field),
+      (unread_value($known) | field),
+      (extra_key($known) | field),
+      (blank_key($known) | field),
+      (.version // "latest" | field),
+      (.registry // "" | field)
+    ' <<<"$plugin") ||
+    [ "$plugin_source" != npm ] ||
+    [ "$plugin_package" != "@sjawhar/claude-envoy" ] ||
+    [ "$registry_type" != true ]; then
     if [ -n "$plugin" ]; then shown_plugin=$(printable "$plugin"); else shown_plugin=$(first_line "$work/err"); fi
     printf 'UNKNOWN: %s: %s %s serves claude-envoy as %s, not as one entry of the npm package @sjawhar/claude-envoy\n' "$label" "$repo" "$shown_file" "$shown_plugin"
     unknown=$((unknown + 1))
     return
   fi
-  extra=$(jq -r 'keys_unsorted - ["source", "package", "version", "registry"] | first // ""' <<<"$plugin")
   if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: %s %s serves claude-envoy with %s, which this gate does not read\n' "$label" "$repo" "$shown_file" "$(printable "$extra")"
     unknown=$((unknown + 1))
     return
   fi
-  range=$(jq -r '.version // "latest"' <<<"$plugin")
   shown_range=$(printable "$range")
-  registry=$(jq -r '.registry // ""' <<<"$plugin")
   registry_args=()
   # Claude Code takes a registry other than the box's default only over https, and npm answers from
   # its default registry, with a warning on stderr, for a value it cannot read as a URL.
@@ -403,6 +518,16 @@ dotfiles_claude_envoy() {
       return
       ;;
   esac
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: %s %s serves claude-envoy with %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$repo" "$shown_file" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$blank_key" ]; then
+    printf 'UNKNOWN: %s: %s %s serves claude-envoy with %s, which this gate does not read\n' "$label" "$repo" "$shown_file" "$(printable "$blank_key")"
+    unknown=$((unknown + 1))
+    return
+  fi
   # npm picks the version, as an install on this box does: `npm pack <spec> --dry-run --json` runs
   # npm's own pick (npm-pick-manifest) under this box's npm configuration — the dist-tag its `tag`
   # setting names, `before` (and on npm 11 `min-release-age`), deprecation, and the engines of the

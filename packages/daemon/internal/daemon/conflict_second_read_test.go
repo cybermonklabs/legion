@@ -95,7 +95,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = base, "legion/CAPTURE-1", "code"
 	github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: base, HeadSHA: "code"}
-	if err := w.applyMergeability(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
+	if _, err := w.applyMergeability(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
 		t.Fatalf("apply the read: %v", err)
 	}
 	applied := facts.facts()
@@ -120,6 +120,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 // why. A base whose name holds `#` and `/` reads its own rules, each segment escaped. A read that
 // finds the head mergeable reads no rules at all.
 func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	const (
 		rules    = "/repos/acme/widgets/rules/branches/main"
@@ -270,18 +271,26 @@ func secondReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts int,
 // the base main requiring lint (green nowhere) and pr-checks-result; the runtime that reads it, its
 // waits cut to readRigWait through its own seam (mergeStateRetry) and its log kept; and the runner
 // of its second read (secondReadRunner). The second read's tests and the merge-state reads' share
-// it, so a read of either kind meets the same GitHub.
+// it, so a read of either kind meets the same GitHub. A batch's GraphQL query that asks for pull
+// request 86 by number (readBase) is a read of it too: it takes the next answer and counts as a
+// read, answered as GraphQL answers the same pull request (graphQLAnswerOf). refuseREST, once set,
+// has the next GET /pulls/86 answered refusedPull, whatever its count, and counted as a read, while
+// a batch's query takes its answer as before: a test sets it to refuse a climb's read and no
+// other, whichever reaches GitHub first.
 type readRig struct {
-	pool   *store.Pool
-	w      *workflowRuntime
-	runner *outbox
-	logs   *syncBuffer
-	reads  atomic.Int32
+	pool       *store.Pool
+	w          *workflowRuntime
+	runner     *outbox
+	logs       *syncBuffer
+	reads      atomic.Int32
+	refuseREST atomic.Bool
 }
 
-// pullAnswer is GitHub's answer to one read of pull request 86: a status, and a body.
+// pullAnswer is GitHub's answer to one read of pull request 86: a status, the headers GitHub sends
+// with it beside the stand-in's own, and a body.
 type pullAnswer struct {
 	status int
+	header http.Header
 	body   string
 }
 
@@ -292,11 +301,27 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
-			got := answer(rig.reads.Add(1))
+			read := rig.reads.Add(1)
+			got := refusedPull
+			if !rig.refuseREST.CompareAndSwap(true, false) {
+				got = answer(read)
+			}
+			for name, values := range got.header {
+				w.Header()[name] = values
+			}
 			if got.status != 0 {
 				w.WriteHeader(got.status)
 			}
 			_, _ = io.WriteString(w, got.body)
+		case "/graphql":
+			asked := readBatchRequest(t, r)
+			if !slices.Equal(asked, []int{86}) {
+				http.Error(w, `{"message":"a query of pull requests other than 86 alone"}`, http.StatusBadRequest)
+				return
+			}
+			status, body := graphQLAnswerOf(t, answer(rig.reads.Add(1)), asked)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 		case "/repos/acme/widgets/pulls/86/reviews":
 			_, _ = io.WriteString(w, `[]`)
 		case "/repos/acme/widgets/rules/branches/main":
@@ -316,10 +341,21 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 // readRigWait is the runtime's wait between reads in a readRig (workflowRuntime.mergeStateRetry).
 const readRigWait = 10 * time.Millisecond
 
-// captureInTesting seeds CAPTURE-1 in testing, where a second read's tests stand it.
+// captureInTesting seeds CAPTURE-1 in testing, where a confirmed conflict asks nobody whatever the
+// base's rules (classify.ConflictNeedsMerge).
 func captureInTesting(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	seedCapture(t, pool, phase.Testing, "testing")
+}
+
+// captureInImplementing seeds CAPTURE-1 in implementing, where a second read whose answer confirms
+// the conflict stands it. There R0's decision on the conflict asks the implementer to merge the
+// base forward when a check the base requires is not green (classify.ConflictNeedsMerge), so the
+// record's ask shows that the second read reached the decision. In testing the decision asks
+// nobody whatever the base's rules, which would show nothing.
+func captureInImplementing(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	seedCapture(t, pool, phase.Implementing, "in_progress")
 }
 
 // firstRead applies a first read of the head that found it conflicting with main, read at at, as
@@ -341,26 +377,33 @@ func (rig *readRig) lines(t *testing.T, msg string) []map[string]any {
 }
 
 // GitHub answers for pull request 86 at head code: `mergeable` null (unknown), false (conflicting)
-// or true, with the merge state that goes with each.
+// or true (clean), with the merge state that goes with each; a 502 (unavailable); and refusedPull,
+// GitHub's answer once the implement App installation's REST budget is spent: 403, with the
+// budget's remaining count at 0.
 var (
 	unknownPull     = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"unknown"}`}
 	conflictingPull = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`}
+	cleanPull       = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"clean"}`}
 	unavailablePull = pullAnswer{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}
+	refusedPull     = pullAnswer{status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}},
+		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
 )
 
 // One CONFLICTING read acts on nothing (dispatch://INFRA-4374 R2): it queues a second read of the
 // same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
-// decides on with the base's rules that read carried. GitHub's UNKNOWN is read again, the runtime's
-// wait later, five attempts in all, and so is a read that failed; after the last, the row releases
-// the first read, so the next conflicting read starts the two reads again. A row whose head the
-// record has left, or whose first read a later read already released, reads nothing.
+// decides on with the base's rules that read carried, asking the implementer of an issue in
+// implementing to merge the base forward (captureInImplementing). GitHub's UNKNOWN is read again,
+// the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
+// row releases the first read, so the next conflicting read starts the two reads again. A row whose
+// head the record has left, or whose first read a later read already released, reads nothing.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
+	t.Parallel()
 	// The record keeps the times to the microsecond.
 	first := time.Now().UTC().Truncate(time.Microsecond)
 
 	t.Run("a first read queues it a minute on, and it reads once", func(t *testing.T) {
-		rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return conflictingPull })
+		rig := newReadRig(t, captureInImplementing, func(int32) pullAnswer { return conflictingPull })
 		rig.firstRead(t, first)
 		if due, _, found := secondReadRow(t, rig.pool); !found || !due.Equal(first.Add(time.Minute)) {
 			t.Fatalf("the second read is due at %s (queued %t), want a minute after the first read, %s", due, found, first.Add(time.Minute))
@@ -381,8 +424,8 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 			t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 		}
-		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Testing {
-			t.Fatalf("the record holds merge forward %+v, want one asked of code in testing for %s: lint is required and green nowhere",
+		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
+			t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 				asked, record.ConflictCheckNotGreen)
 		}
 		if lines := rig.lines(t, secondReadLine); len(lines) != 1 || lines[0]["msg"] != secondReadAnswered || lines[0]["mergeable"] != string(record.MergeabilityConflicting) {
@@ -478,13 +521,16 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // same head after that is a newer first read, with a row of its own. The released first read's
 // row then reads nothing and leaves the newer first read standing: neither the read it would make
 // nor the release its last attempt applies is about that first read. The newer first read's own
-// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict.
+// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
+// R0 decides on: the issue stands in implementing (captureInImplementing), so the implementer is
+// asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
+	t.Parallel()
 	// The reads are timed below the microsecond, as the daemon's clock times them: the row and the
 	// record keep a first read's time in jsonb, whole, so the newer first read's own row still
 	// finds the record holding its first read.
 	first := time.Now().UTC().Truncate(time.Microsecond).Add(789 * time.Nanosecond)
-	rig := newReadRig(t, captureInTesting, func(read int32) pullAnswer {
+	rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
 		if read == 1 {
 			return unknownPull
 		}
@@ -542,8 +588,8 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 	if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 		t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 	}
-	if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Testing {
-		t.Fatalf("the record holds merge forward %+v, want one asked of code in testing for %s: lint is required and green nowhere",
+	if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
+		t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 			asked, record.ConflictCheckNotGreen)
 	}
 	if got := rig.reads.Load(); got != 2 {
@@ -552,12 +598,21 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 }
 
 // recordCapture writes CAPTURE-1's pull request record as change leaves it, as no fact would: the
-// state a test reads a row against.
+// state a test reads a row against. It writes under the lock every fact the daemon applies takes
+// (intake.SerializeFacts), as each of the daemon's own writes of the record does. Without it, a
+// fact the daemon applies meanwhile — a merge state read's, which reads the row and writes the
+// whole row back (record.PutPullRequest) — can read the row before this write commits and write it
+// back after, putting the change out of the record again; a moved head lost that way leaves the
+// reads after the ladder following the old head for ever: the likely cause of the one time
+// TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown ran out its wait in twenty parallel runs.
 func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullRequest)) {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
 		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
 		if err != nil {
 			return err

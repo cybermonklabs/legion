@@ -33,8 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The steps the rows below record, written as an operator reads them in a failure message.
@@ -144,8 +145,9 @@ const narrowedOwner = "ada@example.com"
 //
 // The named revert: remove the Catchup call from boot.
 func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
-	secretStore := secrets.NewLocal(policytest.Secret(retaggedWhileBooting, policy.OwnerShared, policy.TierAgent, "v1"))
+	secretStore := memory.New(policytest.Secret(retaggedWhileBooting, policy.OwnerShared, policy.TierAgent, "v1"))
 	loader := policytest.Loader(secretStore)
 
 	readTheStore := make(chan struct{})    // the first load has read the secret store
@@ -219,7 +221,7 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 		done <- finished{started, err}
 	}()
 
-	<-readTheStore
+	testwait.Receive(t, "the boot's first policy load to read the secret store", readTheStore)
 	// Both of these commit while the first load is held, which puts both of them before this
 	// process's LISTEN: the retag in the secret store, and the notification the pod that served
 	// that retag sends. This is the state a second pod's boot really meets during a rolling
@@ -240,7 +242,7 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		started.EndServing()
-		<-listenerStopped
+		testwait.Receive(t, "the policy listener's run to return once serving ended", listenerStopped)
 	})
 	defer started.Listener.Close()
 	defer started.MetricsListener.Close()
@@ -274,6 +276,7 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 // The named revert: move the bind above the catch-up (Listen called before Catchup returns, the
 // catch-up kept).
 func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	started, err := boot(t.Context(), brokerBoot{
 		LoadPolicy: func(context.Context) (*policy.Current, error) {
@@ -319,6 +322,7 @@ func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 //
 // The named revert: call Shutdown at the first signal, before the drain.
 func TestStopDrainsBeforeShutdown(t *testing.T) {
+	t.Parallel()
 	var shutdownRan bool
 	var shutdownAfter time.Duration
 	began := time.Now()
@@ -354,6 +358,7 @@ func TestStopDrainsBeforeShutdown(t *testing.T) {
 //
 // The named revert: call EndServing at the first signal.
 func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	stop(t.Context(), brokerStop{
 		Drain:    stopDrain,
@@ -389,6 +394,7 @@ func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 //
 // The named revert: call CloseStore before EndServing.
 func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
+	t.Parallel()
 	serving, endServing := context.WithCancel(context.Background())
 	defer endServing()
 	var ran steps
@@ -423,6 +429,7 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 //
 // The named revert: bind the airlock in main, after boot has returned.
 func TestBootBindsTheAirlockPortAfterTheAPIAndInsideTheBoot(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	started, err := boot(t.Context(), brokerBoot{
 		LoadPolicy: func(context.Context) (*policy.Current, error) {
@@ -473,6 +480,7 @@ func TestBootBindsTheAirlockPortAfterTheAPIAndInsideTheBoot(t *testing.T) {
 //
 // The named revert: log the airlock bind's error and return the booted API listener anyway.
 func TestBootRefusesWhenTheAirlockPortCannotBeBound(t *testing.T) {
+	t.Parallel()
 	var apiListener net.Listener
 	refusal := errors.New("the proxy port is already held")
 	started, err := boot(t.Context(), brokerBoot{
@@ -512,6 +520,7 @@ func TestBootRefusesWhenTheAirlockPortCannotBeBound(t *testing.T) {
 //
 // The named revert: drop ShutdownAirlock from stop, or call it after EndServing.
 func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	stop(t.Context(), brokerStop{
 		Drain:    stopDrain,
@@ -549,6 +558,7 @@ func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 //
 // The named revert: bind the metrics port in main, after boot has returned.
 func TestBootBindsTheMetricsPortAfterTheOtherTwoAndInsideTheBoot(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	bind := func(step string) func() (net.Listener, error) {
 		return func() (net.Listener, error) {
@@ -599,6 +609,7 @@ func TestBootBindsTheMetricsPortAfterTheOtherTwoAndInsideTheBoot(t *testing.T) {
 //
 // The named revert: leave the airlock's socket open when the metrics bind fails.
 func TestBootRefusesWhenTheMetricsPortCannotBeBound(t *testing.T) {
+	t.Parallel()
 	var bound []net.Listener
 	bind := func() (net.Listener, error) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -641,6 +652,7 @@ func TestBootRefusesWhenTheMetricsPortCannotBeBound(t *testing.T) {
 //
 // The named revert: drop the check of ListenMetrics at the top of boot.
 func TestBootRefusesWithNoMetricsPort(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	started, err := boot(t.Context(), brokerBoot{
 		LoadPolicy: func(context.Context) (*policy.Current, error) {
@@ -673,11 +685,12 @@ func TestBootRefusesWithNoMetricsPort(t *testing.T) {
 // TestStopDrainsTheMetricsPortBesideTheAPI pins the metrics port's drain: it closes out of the
 // one shutdown budget beside the API rather than after it, and before the work that outlived the
 // drain stops. The API's fake shutdown here returns only once the metrics port's has begun, so a
-// stop that drained the metrics port after the API's is caught by the hang guard rather than
-// read as an order.
+// stop that drained the metrics port after the API's is caught by the shared wait for that
+// beginning, which names it, rather than read as an order.
 //
 // The named revert: drop ShutdownMetrics from stop, or call it after Shutdown has returned.
 func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
+	t.Parallel()
 	var ran steps
 	metricsBegan := make(chan struct{})
 	stop(t.Context(), brokerStop{
@@ -686,11 +699,7 @@ func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
 		Draining: func(bool) {},
 		Shutdown: func(context.Context) error {
 			ran.record(theShutdownBegan)
-			select {
-			case <-metricsBegan:
-			case <-time.After(bootListenWait):
-				t.Errorf("the API's shutdown waited %s and the metrics port's never began beside it: a stop that drains the ports one after another hands the second whatever the first left of the budget", bootListenWait)
-			}
+			testwait.Receive(t, "the metrics port's shutdown to begin beside the API's: a stop that drains the ports one after another hands the second whatever the first left of the budget", metricsBegan)
 			ran.record(theShutdownReturned)
 			return nil
 		},

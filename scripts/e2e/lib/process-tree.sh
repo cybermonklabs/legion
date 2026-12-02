@@ -306,6 +306,24 @@ env_length() {
   done
   printf '0\n'
 }
+# environ_laid_out PID succeeds once PID's environment holds a variable, and fails until then. Linux
+# names the program an exec starts (/proc/PID/exe) before it has laid out that program's arguments
+# and environment: in Linux 7.0, begin_new_exec sets the exe and installs the new memory
+# (fs/exec.c), load_elf_binary then maps the program, and create_elf_tables lays out the arguments,
+# sets the environment's bounds to an empty range, lays out the environment and only then sets its
+# end (fs/binfmt_elf.c). /proc/PID/cmdline reads nothing until those bounds are first set, and
+# /proc/PID/environ reads nothing until that end is (fs/proc/base.c). On a devbox at load 1065, a
+# poll saw an exe naming the program and an empty environment in 91 of 200 starts of a copy of
+# sleep, for up to 62 ms. So a caller that found PID by the program it runs (launched, a wait on
+# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of, env_has
+# and env_length answer 2, an environment that could not be read, for a process that will run with
+# a full one. Read the exe first: before that exec, PID runs another program (env, a shell) with an
+# environment of its own. It fails, too, for a process that has gone, and for one started with an
+# empty environment, which no wait makes readable.
+environ_laid_out() {
+  local -a entries=()
+  process_environ "$1" entries
+}
 
 # incarnation_pid INCARNATION prints the pid of the tmux runtime's incarnation `<pid>:<start ticks>`
 # (a claim's .locator.incarnation, packages/daemon/internal/runtime/tmux/tmux.go) while that pid is
@@ -487,7 +505,7 @@ proc_walk_complaint() {
 # should be, or one whose pid entries this user cannot see), it makes procs_naming print why and
 # fail with 2, so no caller reads an unread machine as one with nothing left.
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name
+  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name naming
   local -a names=("${@:2}") naming_patterns=() naming_files=() entries=()
   # An empty DIR would match `NAME=` followed by any absolute path (names_dir).
   [ -n "$dir" ] || {
@@ -500,10 +518,16 @@ procs_naming() {
     return 2
   }
   for name in "${names[@]}"; do naming_patterns+=(-e "$name=$dir"); done
-  # `|| exit` keeps xargs's status for the wait below, and keeps a caller's ERR trap (`set -E`) from
-  # firing inside the substitution for the batches every walk has with no match.
-  mapfile -t naming_files < <(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit)
-  wait "$!" || status=$?
+  # The names are read through a command substitution, whose status bash gives as the command's;
+  # a process substitution's status read with `wait "$!"` is not: bash 5.2 answers it with -1
+  # about once in 2,000 reads (.github/scripts/release-push.sh, at its shopt line). `|| exit "$?"`
+  # keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the batches every
+  # walk has with no match. It names the status, since inside an EXIT trap a bare `exit` exits with
+  # the status from before the trap: in a sweep that an EXIT trap runs after `exit 1`, the walk read
+  # 1 and the sweep stopped no process.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  naming=$(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?") || status=$?
+  [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   case $status in
     0 | 123) ;;
     *)

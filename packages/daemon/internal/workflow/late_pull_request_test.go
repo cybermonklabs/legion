@@ -99,6 +99,7 @@ func lateClosed(head string, at time.Time) intake.Fact {
 // the round ends. An event at the same clock applies (GitHub's clock is to the second, so two real
 // events can share one), and so does one that carries no clock.
 func TestALatePullRequestEventChangesNothing(t *testing.T) {
+	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
 	kept := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}
 	closed := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestClosed}
@@ -141,6 +142,7 @@ func TestALatePullRequestEventChangesNothing(t *testing.T) {
 // lowers the pull request's clock: the stored clock stays the latest one known, so an older
 // timestamped event redelivered afterwards is still late and changes nothing.
 func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
+	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
 	for _, tc := range []struct {
 		name  string
@@ -170,6 +172,7 @@ func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
 // reopened and closed again, with the reopen delivered last, the second close records its head and
 // clock, so the reopen changes nothing.
 func TestACloseOrReopenCarriesItsHead(t *testing.T) {
+	t.Parallel()
 	synchronized, finished := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
 	reopened, resynchronized := lateApplied.Add(time.Minute), lateApplied.Add(90*time.Second)
 	for _, tc := range []struct {
@@ -195,12 +198,51 @@ func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	}
 }
 
+// A reopen the daemon applies from GitHub's REST answer (daemon's issuePullRequest and
+// intake.OpenedRead, which copy the answer's head unchecked) can name no head, which the webhook's
+// reopened never does (intake's decodePullRequest drops one). Such a reopen moves no head
+// (classify.Reopen): the pull request reopens at the head it was closed at, and a head run it
+// carries replays to that head, so the push the run waits for leaves the head there too.
+func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
+	t.Parallel()
+	synchronized, closed, reopened := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute), lateApplied.Add(3*time.Minute)
+	t.Run("a pull request closed at its head", func(t *testing.T) {
+		t.Parallel()
+		want := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}
+		if got := afterEvents(t, record.PullRequestClosed, lateReopened("", reopened)); got != want {
+			t.Fatalf("pull request %+v, want %+v", got, want)
+		}
+	})
+	t.Run("a pull request closed while a head run waits for a push", func(t *testing.T) {
+		t.Parallel()
+		pool := appliedEvents(t, record.PullRequestOpen, lateSync("head-d", synchronized), lateClosed("head-d", closed), lateReopened("", reopened))
+		if got, want := pullRequestAt(t, pool), (pullRequestView{head: "head-d", decision: "approved", state: record.PullRequestOpen}); got != want {
+			t.Fatalf("after the reopen the pull request is %+v, want %+v", got, want)
+		}
+		if _, err := intake.ApplyFact(context.Background(), pool, "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
+			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatal(err)
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+			if err != nil || pr == nil {
+				return fmt.Errorf("read pull request: %v", err)
+			}
+			if pr.HeadSHA != "head-d" || pr.Run != nil {
+				t.Errorf("after the push the run waited for, the pull request is at %q with a head run open %t, want head-d and none", pr.HeadSHA, pr.Run != nil)
+			}
+			return nil
+		})
+	})
+}
+
 // A branch can carry a second pull request: after a merge, or once park and rerun open a new one
 // from the same branch. A late opened or reopened of the earlier pull request, older than the
 // newer one's clock, is a redelivery and changes nothing: the record stays the newer pull request,
 // whose later events still apply. The same holds for an older pull request's late opened while the
 // newer one is open.
 func TestALateEventOfAnEarlierPullRequestLeavesTheNewerOne(t *testing.T) {
+	t.Parallel()
 	opened43, synced43 := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
 	pr43 := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-e", UpdatedAt: opened43}
 	sync43 := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-f", UpdatedAt: synced43}
@@ -230,4 +272,90 @@ func TestALateEventOfAnEarlierPullRequestLeavesTheNewerOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A new generation of the issue deletes its pull request when it is not open (record.Store's
+// ClearGeneration), and keeps the clock of the newest event that pull request applied
+// (cleared_pull_requests). An opened or reopened of that pull request no newer than the clock -
+// late, or replayed from a message the intake gave up on, however late - records nothing: it
+// neither brings the pull request back open at the head it had then nor moves the issue, under
+// the name the pull request was recorded with or the other name of a configured rename. A reopen
+// newer than the clock is a person reopening it since, and records it open, as before.
+func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		seed   record.PullRequestState
+		engine *Engine
+		fact   intake.Fact
+		// reopened is whether the fact records the pull request open again.
+		reopened bool
+	}{
+		{name: "a closed pull request's late opened", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+			fact: lateOpened("head-a", lateApplied.Add(-time.Hour))},
+		{name: "a merged pull request's late opened", seed: record.PullRequestMerged, engine: testEngine(config.DesignGateRootIssues, nil),
+			fact: lateOpened("head-a", lateApplied.Add(-time.Hour))},
+		{name: "a closed pull request's late reopen", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+			fact: lateReopened("head-b", lateApplied.Add(-30*time.Minute))},
+		{name: "a late opened under the name the repository moved to", seed: record.PullRequestClosed, engine: renamedEngine(renamedLegion),
+			fact: intake.PullRequestOpened{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)}},
+		{name: "a reopen after the clear", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
+			fact: lateReopened("head-d", lateApplied.Add(time.Hour)), reopened: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := appliedEvents(t, tc.seed)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return clearLateGeneration(t, tx, lateApplied.Add(2*time.Hour))
+			})
+			apply := githubFacts(t, pool, tc.engine)
+			if !tc.reopened {
+				lateChangesNothing(t, pool, apply, "late", tc.fact)
+				return
+			}
+			apply("reopened", tc.fact)
+			if got := latePullRequest(t, pool); got.Number != 42 || got.State != record.PullRequestOpen || got.HeadSHA != "head-d" {
+				t.Fatalf("the record after the reopen is #%d at %s, %s; want #42 open at head-d", got.Number, got.HeadSHA, got.State)
+			}
+		})
+	}
+}
+
+// The one-time rename pass writes a configured pair's `to` over its `from` on a cleared pull
+// request's row (cleared_pull_requests), as on the issue's other rows (record.RenameIssueRepository),
+// so once it has run no row names the `from` and the pair can leave `repository_renames`. A late
+// opened of a pull request a new generation cleared under the `from`, delivered under the `to` with
+// the pair no longer configured, then finds the clock under the name it carries and records
+// nothing. Control: with the pass leaving the cleared row on the `from`, the opened records the
+// pull request again, at the head it had.
+func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothingOnceThePassRan(t *testing.T) {
+	t.Parallel()
+	const from, to = "sjawhar/legion", "cybermonklabs/legion"
+	pool := appliedEvents(t, record.PullRequestClosed)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := clearLateGeneration(t, tx, lateApplied.Add(2*time.Hour)); err != nil {
+			return err
+		}
+		if _, err := record.RenameIssueRepository(t.Context(), tx, "LEGION-208", from, to); err != nil {
+			return err
+		}
+		left, err := record.RenameCandidates(t.Context(), tx, "LEGION", from, nil)
+		if err != nil || len(left) != 0 {
+			return fmt.Errorf("the issues with rows on %s after the pass = %+v, %v; want none, so the pair can go", from, left, err)
+		}
+		return nil
+	})
+	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	lateChangesNothing(t, pool, apply, "late", intake.PullRequestOpened{Repo: to, Number: 42, Branch: "legion/LEGION-208",
+		HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)})
+}
+
+// clearLateGeneration clears the generation of LEGION-208, the issue these tests seed, as every
+// clear of the workflow does (Engine.ClearGeneration), with at as the engine's moment.
+func clearLateGeneration(t *testing.T, tx pgx.Tx, at time.Time) error {
+	t.Helper()
+	issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
+	if err != nil {
+		return err
+	}
+	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue, at)
 }

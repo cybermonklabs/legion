@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -11,7 +12,42 @@ import (
 // Interest is one session's persisted interest record, the value the interest bucket stores and
 // the listener's interest routes answer, which the listener's wire package declares
 // (listenerwire.Interest).
+//
+// A row is the session's subscriptions for the session's life, not for one of its processes. A
+// session whose process ends keeps them: the interest reaper stops the row of a session gone past
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
+// registration merges into the stopped row as into any other (mergeForUpsert), so a process
+// that resumes the session follows them again without naming them. The row goes when the session
+// unsubscribes the last of them or is deregistered (Registry.Remove), or when the row's last
+// write is more than StoppedInterestRetention plus InterestRefreshAge in the past. A partial
+// unsubscribe from a stopped row does not restart that clock.
 type Interest = listenerwire.Interest
+
+// keepsTopic reports whether a stopped row keeps topic (keptTopics).
+func keepsTopic(sessionID, topic string) bool {
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.StreamCaptures(topic) &&
+		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+}
+
+// keptTopics returns, in their original order, the topics that the stream captures, that are
+// not agent subjects, and that reach no private stream subject when judged with no role. This
+// includes deployment topics for a role (ENVOY_ROLE_TOPICS) and topics a controller watches,
+// which a process registered while it held the role.
+//
+// The row drops agent subjects because every registration's filter already includes its inbox.
+// The row drops topics the stream does not capture because the stream stores nothing on them.
+// A role lane is one of these topics and goes with the role claim. The row drops topics that
+// reach a private stream subject. This includes a controller notice lane, which belongs to the
+// holder only while it holds the role.
+func keptTopics(sessionID string, topics []string) []string {
+	var kept []string
+	for _, topic := range topics {
+		if keepsTopic(sessionID, topic) {
+			kept = append(kept, topic)
+		}
+	}
+	return kept
+}
 
 func Merge(item Interest, topics []string) Interest {
 	seen := map[string]bool{}
@@ -91,15 +127,15 @@ func dropPrivateStreamTopics(sessionID string, roles []string, topics []string) 
 
 // MergedTopics is the topic set an upsert of topics into a row of sessionID holding cur stores:
 // their union (Merge), without a topic reaching a private stream subject that is not the session's
-// own (dropPrivateStreamTopics), sorted. mergeForUpsert stores exactly this, and the listener's
-// registration route filters the session's consumer on it before the write (cmd/listener's
-// subscribeHandler, through Registry.PlanInterest), so the filter and the row it stores name one
-// set: a filter naming a topic the row does not would carry that topic into a session no interest
-// of its own follows, and a row holding one the filter does not would say a session follows a
-// topic its consumer never delivers. roles is the controller roles the session holds, each read
-// from its claim record and not from the role claim copy (Registry.controllerLaneRoles), so the
-// set keeps a controller notice lane exactly while the store gives the session that project's
-// controller role.
+// own (dropPrivateStreamTopics), sorted. mergeForUpsert stores exactly this, less a plan's LeftOut
+// (InterestPlan.LeftOut), and the listener's registration route filters the session's consumer on
+// the same set before the write (cmd/listener's subscribeHandler, through Registry.PlanInterest
+// and planWithoutLeftOut), so the filter and the row it stores name one set: a filter naming a
+// topic the row does not would carry that topic into a session no interest of its own follows,
+// and a row holding one the filter does not would say a session follows a topic its consumer
+// never delivers. roles is the controller roles the session holds, each read from its claim record
+// and not from the role claim copy (Registry.controllerLaneRoles), so the set keeps a controller
+// notice lane exactly while the store gives the session that project's controller role.
 func MergedTopics(sessionID string, roles []string, cur []string, topics []string) []string {
 	merged := dropPrivateStreamTopics(sessionID, roles, Merge(Interest{Topics: cur}, topics).Topics)
 	slices.Sort(merged)
@@ -112,6 +148,9 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 // subject (dropPrivateStreamTopics). Registry.PlanInterest reads the roles once and merges once;
 // the listener's registration route builds the filter from the plan and hands the same plan back
 // to Registry.UpsertPlanned, so no second read can decide the row differently from the filter.
+// Withheld is the topics of the stored row a caller's rule of its own takes out of the row
+// (cmd/listener's edge hold): they are out of Topics, and the write takes them out of the row it
+// reads before it merges Topics in (mergeForUpsert).
 //
 // Revision is the bucket revision of the row the plan merged its topics into, 0 for a session
 // with no row: Registry.UpsertPlanned writes at that revision and refuses the write when another
@@ -122,5 +161,23 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string
+	Withheld []string
+	// LeftOut is topics the plan keeps out of the row although the merge holds them. The
+	// listener's registration route lists there each topic the session's consumer filter leaves
+	// out as no topic it can follow, one that does not begin with the literal notifications. and
+	// a wildcard that fed a merge of the filter reaching another session's subjects (cmd/listener's
+	// planWithoutLeftOut), and names each in its answer, so the row holds no topic the session's
+	// consumer never delivers and no publish counts the session as a recipient for one. The write
+	// takes each out of the row it merges (mergeForUpsert), an earlier build's row that holds one
+	// included. A plan with none leaves the merge as it is. A row or a known-session record that
+	// still holds one, until the session's next registration, counts the session as no recipient
+	// for it (cmd/listener's recipientCounts).
+	LeftOut  []string
 	Revision uint64
+	// WasStopped reports whether the stored row this plan merged was stopped.
+	WasStopped bool
+	// read is where the row this plan was built over was read from (interestRead): readLeader for a
+	// plan PlanInterestAfterConflict made over the stream's leader, so UpsertPlanned reads the row it
+	// fences the write on the same way; readCache otherwise.
+	read interestRead
 }

@@ -1,0 +1,298 @@
+/** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
+ *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
+ *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
+ *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
+ *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
+ *  look runs, the reads of what the stand-ins recorded, and the environment a look runs in. It
+ *  starts no process; each test file runs its look itself, through `runBounded`, so
+ *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that
+ *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { masked } from "./bounded-subprocess";
+
+/** The directory each look runs from. */
+export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+
+/** MERGE_SHA, and the commit production's fleet serves in every row that names none of its own. */
+export const mergeSha = "4f1c2b9e8d7a6c5b4a39281706f5e4d3c2b1a090";
+export const fleetSha = "9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3";
+/** DISPATCH_URL in every row: a host no row reaches. */
+export const dispatchUrl = "https://dispatch.internal.example";
+/** The arguments of `gh` for GitHub's compare of MERGE_SHA with `fleetSha`. */
+export const fleetCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}...${fleetSha} --jq .status`;
+/** LOGGING_PROJECT in every row, a made-up project. */
+const loggingProject = "example-logging-project";
+
+/** The inputs both looks require. */
+export const requiredInputs: Readonly<Record<string, string>> = {
+  DISPATCH_URL: dispatchUrl,
+  MERGE_SHA: mergeSha,
+  LOGGING_PROJECT: loggingProject,
+};
+
+/** What one look printed: its exit code and output, and the lines of its stdout but the empty
+ *  ones. */
+export interface Printed {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly lines: readonly string[];
+}
+
+/** What `run`, one look's run, printed. */
+export function printed(run: {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}): Printed {
+  return {
+    code: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    lines: run.stdout.split("\n").filter((line) => line !== ""),
+  };
+}
+
+/** What a row's failure says of a look: its exit code and all it printed. */
+export function said({ code, stdout, stderr }: Printed): string {
+  return ` The script exited ${code}. Its stdout read:\n${stdout || "(nothing)"}\nIts stderr read:\n${masked(stderr) || "(nothing)"}`;
+}
+
+/** The environment of one look: the stand-ins `standIns` carries (`standInFunctions`), this
+ *  process's HOME and TMPDIR, each of `inputs` but an undefined one, and `label` as
+ *  DISPATCH_E2E_CASE, which the script never reads and which tells the cost lines apart. */
+export function lookEnv(
+  label: string,
+  standIns: Readonly<Record<string, string>>,
+  inputs: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const env: Record<string, string> = {
+    DISPATCH_E2E_CASE: label,
+    HOME: process.env.HOME ?? "",
+    ...standIns,
+    ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+  };
+  for (const [name, value] of Object.entries(inputs)) {
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+/** /healthz's answer: its `fleet_commit` is `fleetCommit`, `fleetSha` where that is undefined,
+ *  and null where no one build serves. */
+export function healthz(fleetCommit: string | null | undefined): string {
+  const fleet = fleetCommit === undefined ? fleetSha : fleetCommit;
+  return JSON.stringify({ ok: true, commit: fleet, fleet_commit: fleet });
+}
+
+/** The head of a stand-in `curl`: it reads its arguments into `out` (-o), `agent` (-A) and `url`,
+ *  each local to the call, and skips the value of each other option a look passes with one. */
+export const curlArguments: readonly string[] = [
+  "local out='' agent='' url=''",
+  'while [ "$#" -gt 0 ]; do',
+  "  case $1 in",
+  "    -o) out=$2; shift ;;",
+  "    -A) agent=$2; shift ;;",
+  "    -w | -H | --max-time) shift ;;",
+  "    -*) ;;",
+  "    *) url=$1 ;;",
+  "  esac",
+  "  shift",
+  "done",
+];
+
+/** A stand-in `gh` that records its arguments in `dir`/gh-calls, runs `before`, and answers
+ *  GitHub's compare with `compare`, `ahead` where that is undefined, or fails as a 502 of GitHub's
+ *  does where it is `unanswered`. */
+export function gh(
+  dir: string,
+  compare: string | undefined,
+  before: readonly string[] = []
+): string[] {
+  return [
+    `printf '%s\\n' "$*" >>'${join(dir, "gh-calls")}'`,
+    ...before,
+    compare === "unanswered"
+      ? "echo 'HTTP 502: Bad Gateway (https://api.github.com/repos/cybermonklabs/legion/compare)' >&2; return 1"
+      : `echo '${compare ?? "ahead"}'`,
+  ];
+}
+
+/** The line of a stand-in `gcloud` that records its arguments in `dir`/gcloud-calls: `call`,
+ *  then each argument, each ended by a NUL, which `gcloudCalls` reads back. */
+export function gcloudRecord(dir: string): string {
+  return `{ printf 'call\\0'; printf '%s\\0' "$@"; } >>'${join(dir, "gcloud-calls")}'`;
+}
+
+/** Writes `log` into `dir`/log, a line each, and answers the environment that carries each
+ *  stand-in of `bodies`, which is the lines of a bash function: a `BASH_FUNC_<name>%%` variable,
+ *  the form in which bash exports a function, so the script's bash imports it and runs it in place
+ *  of the program of that name, in the shell that calls it, starting no process. So a body ends
+ *  with `return`, never `exit`, which would end the script's own shell, and declares `local` each
+ *  variable it sets. Executables of the same names, in `dir`/bin, come first on PATH and only fail,
+ *  so a shell that did not import a function reaches nothing past this host. */
+export function standInFunctions(
+  dir: string,
+  bodies: Readonly<Record<string, readonly string[]>>,
+  log: readonly string[] = []
+): Record<string, string> {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  const unreached = [
+    "#!/bin/sh",
+    `echo "$0: this row's stand-in function of that name did not reach the script's shell" >&2`,
+    "exit 127",
+    "",
+  ].join("\n");
+  const env: Record<string, string> = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+  for (const [name, body] of Object.entries(bodies)) {
+    writeFileSync(join(bin, name), unreached, { mode: 0o755 });
+    env[`BASH_FUNC_${name}%%`] = ["() {", ...body.map((line) => `  ${line}`), "}"].join("\n");
+  }
+  writeFileSync(join(dir, "log"), log.map((line) => `${line}\n`).join(""));
+  return env;
+}
+
+/** The text of a file of `dir`, empty where the file is missing. Any other failure to read it
+ *  throws. */
+function recordedText(dir: string, name: string): string {
+  try {
+    return readFileSync(join(dir, name), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+/** The lines a file of `dir` holds, none where the file is missing. */
+export function recorded(dir: string, name: string): string[] {
+  return recordedText(dir, name).split("\n").slice(0, -1);
+}
+
+/** The arguments of each run of the stand-in `gcloud` of `dir`, as `gcloudRecord` wrote them. */
+export function gcloudCalls(dir: string): string[][] {
+  return recordedText(dir, "gcloud-calls")
+    .split("call\0")
+    .slice(1)
+    .map((call) => call.split("\0").slice(0, -1));
+}
+
+/** The arguments of the `gcloud logging read` a look runs, with each of `flags`, for the entries of
+ *  the container logs in Dispatch's namespace that each of `terms` matches, as `container_log` of
+ *  `e2e/acceptance/lib.sh` builds them. */
+export function containerLogRead(flags: readonly string[], ...terms: readonly string[]): string[] {
+  const resource = ['resource.type="k8s_container"', 'resource.labels.namespace_name="dispatch"'];
+  const filter = [...resource, ...terms].join(" AND ");
+  return ["logging", "read", filter, "--project", loggingProject, ...flags];
+}
+
+/** The arguments of the `gcloud logging read` a look runs for the access log lines that each of
+ *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter. */
+export function accessLogRead(...terms: readonly string[]): string[] {
+  return containerLogRead(
+    ["--format=value(textPayload)"],
+    'textPayload:"msg=\\"dispatch: request\\""',
+    ...terms
+  );
+}
+
+/** One access log line as Dispatch's server writes it through slog's text handler (the example of
+ *  "Access log" in `packages/envoy/cmd/dispatch/README.md`). */
+export function requestLine(line: {
+  readonly method: string;
+  readonly route: string;
+  readonly path: string;
+  readonly callerKind: string;
+  readonly caller: string;
+  readonly agent: string;
+  readonly status: number;
+  readonly elapsed: number;
+  readonly bytes: number;
+}): string {
+  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
+}
+
+/** `count` of `value`. */
+export function times<T>(count: number, value: T): T[] {
+  return Array.from({ length: count }, () => value);
+}
+
+/** 200 distinct times from 200 down to 1 ms: their p90, the 180th in ascending order, is 180. */
+export const distinct = Array.from({ length: 200 }, (_, index) => 200 - index);
+
+/** The epoch seconds of a time as a look prints one, and the reverse. */
+export function secondsOf(time: string): number {
+  return Date.parse(time) / 1000;
+}
+export function stamp(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/** A commit that is not the fleet's. */
+export const anotherSha = "1234567890abcdef1234567890abcdef12345678";
+
+/** The message Dispatch's server writes once, when every live server process serves one build
+ *  (`packages/envoy/internal/dispatch/startup/started.go`), as slog's text handler writes it. */
+export const announcedMsg =
+  'msg="dispatch: every live server process serves one build; announced it"';
+
+/** That message with each of its quotes escaped: as a term of a Logging filter holds it, and as
+ *  the quoted text of another line's field does. */
+export const announcedMsgEscaped = announcedMsg.replaceAll('"', '\\"');
+
+/** The term of the Logging filter a look reads the newest such line with. */
+const announcedTerm = `textPayload:"${announcedMsgEscaped}"`;
+
+/** The arguments of the `gcloud logging read` a look runs for the newest such line of the 7 days
+ *  before now: the entry's own time, then its line. */
+export const announcementRead = containerLogRead(
+  ["--freshness=7d", "--order=desc", "--limit=1", "--format=value(timestamp,textPayload)"],
+  announcedTerm
+);
+
+/** The time of a log entry as Logging writes it: the whole second `seconds` after the epoch, and
+ *  the fraction of a second `nanoseconds` after it where that is not 0. */
+export function entryTime(seconds: number, nanoseconds = 0): string {
+  const whole = stamp(seconds);
+  return nanoseconds === 0
+    ? whole
+    : `${whole.slice(0, -1)}.${String(nanoseconds).padStart(9, "0")}Z`;
+}
+
+/** One entry of the read of the fleet's announcement as gcloud prints it: the entry's own time
+ *  (`entryTime`), a tab, and the line as the server writes it through slog's text handler, whose
+ *  own time holds the milliseconds of the entry's and whose `commit` field names `commit`. */
+export function announcementEntry(seconds: number, commit: string, nanoseconds = 0): string {
+  const written = `${stamp(seconds).slice(0, -1)}.${String(Math.floor(nanoseconds / 1e6)).padStart(3, "0")}Z`;
+  return `${entryTime(seconds, nanoseconds)}\ttime=${written} level=INFO ${announcedMsg} commit=${commit} seq=31 processes=2`;
+}
+
+/** What a `gcloud logging read` over logs the look's account may not read prints on stderr. */
+const refusal =
+  "ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.";
+
+/** The lines of a stand-in `gcloud` whose `logging read` is refused, and the reason the look then
+ *  prints. */
+export const logReadRefused: readonly string[] = [`echo '${refusal}' >&2`, "return 1"];
+export const logReadRefusedReason = `gcloud logging read failed: ${refusal}`;
+
+/** What `gcloud logging read` answers the read of the fleet's announcement in one row: the
+ *  entries it prints (`announcementEntry`), none where a row names none, or `refused` where that
+ *  read fails as a refused read does. */
+export type Announcement = readonly string[] | "refused";
+
+/** The lines of a stand-in `gcloud` that answer the read of the fleet's announcement with
+ *  `announcement` and return, so no row's count of the reads after it holds that one. */
+export function announcementAnswer(announcement: Announcement | undefined): string[] {
+  return [
+    `if [[ "$*" == *'${announcedTerm}'* ]]; then`,
+    ...(announcement === "refused"
+      ? logReadRefused.map((line) => `  ${line}`)
+      : [...(announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`), "  return 0"]),
+    "fi",
+  ];
+}

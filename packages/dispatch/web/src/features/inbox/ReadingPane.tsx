@@ -1,24 +1,47 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { getAskThread } from "../ask-body/ask-writes";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
+import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { textSourceOf } from "../refs/text-references";
+import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
+import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
-import { artifactQueryOptions, DocumentPane, PaneFrame, useSettled } from "./PaneDocument";
+import {
+  artifactQueryOptions,
+  DocumentPane,
+  PaneFrame,
+  useSettledOnDocument,
+} from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
+import { useAskThreadRead } from "./useAskThreadRead";
 
 /** What the selected question is, which is what the column shows. */
 type PaneSubject =
@@ -42,6 +65,9 @@ function subjectOf(ask: InboxRow): PaneSubject {
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
   onAnswered: (askId: string) => void;
+  /** The reader's own Assign to me from the head started, or has stopped being in flight or
+   *  refused (`ReadingPaneHead`). */
+  onAssignWrite: (askId: string, live: boolean) => void;
   /** The head's Snooze write is in flight or refused, or has stopped being either: the Inbox
    *  keeps a live row listed, which is what keeps this column on it long enough for a refusal
    *  to be read. */
@@ -55,6 +81,7 @@ export interface ReadingPaneProps {
 interface PaneFlowProps {
   ask: InboxRow;
   onAnswered: (askId: string) => void;
+  onAssignWrite: (askId: string, live: boolean) => void;
   onSnoozeLive: (askId: string, live: boolean) => void;
   viewer: string | undefined;
 }
@@ -77,7 +104,13 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
 
 /** An anchored question, and a question in no document: the card the Inbox has always drawn,
  *  under the head's own controls. */
-function CardBody({ ask, onAnswered, onSnoozeLive, viewer }: PaneFlowProps): ReactNode {
+function CardBody({
+  ask,
+  onAnswered,
+  onAssignWrite,
+  onSnoozeLive,
+  viewer,
+}: PaneFlowProps): ReactNode {
   return (
     <PaneFrame
       head={
@@ -86,6 +119,7 @@ function CardBody({ ask, onAnswered, onSnoozeLive, viewer }: PaneFlowProps): Rea
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
+          onAssignWrite={onAssignWrite}
           onNextChange={undefined}
           onSkipToAnswer={undefined}
           onSnoozeLive={onSnoozeLive}
@@ -128,13 +162,130 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
+/** The replies on an approval request's own ask and the box a reply is written in, which the
+ *  column draws under the request's question through the inline thread every ask card draws
+ *  (`AskThread`), from the same read of the ask's thread (`useAskThreadRead`), in the reader's
+ *  own order. The read is the row's own, seeded as the card the column falls back to seeds it
+ *  (`QuestionCard`), so drawing it asks the server for nothing; once it reads the ask settled, it
+ *  is the ask the thread stands under, as a card's is. The reply box stands while the ask is
+ *  open too, since nothing else the column draws posts to the thread (`repliesWhileOpen`). No
+ *  reply is marked read here, as none is by the Inbox's other cards.
+ *
+ *  It stands above the version the reader reads. One box for each request, so the next
+ *  request's replies are a box of their own, and where the column stands is the placement's to
+ *  say. */
+export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
+  const thread = useAskThreadRead({
+    ask,
+    getAskThread,
+    initialThread: { ask, ...ask.thread },
+  });
+  const [order] = useThreadOrder();
+  const threadAsk = thread.data?.ask;
+  const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
+  return (
+    // `flow-root`, so a margin inside the box stays inside it rather than collapsing out through
+    // its top.
+    <div className={`mb-3 flow-root border-b pb-3 ${borderDefault}`}>
+      <AskThread
+        ask={current}
+        embedded
+        order={order}
+        owner={ask.document}
+        repliesWhileOpen
+        thread={thread}
+        uploadOwner={askUploadOwner(current, ask.document)}
+      />
+    </div>
+  );
+}
+
+/**
+ * The box under an approval's question and the replies on its ask, held to the tallest it has
+ * drawn, so nothing above a reader's place in the column moves while a read of what it draws is
+ * out (point 6 of "Layout", `web/src/AGENTS.md`). The box draws its loading skeleton, then the
+ * document's own loading line, then the document, and each is shorter than another on some
+ * document: a reader at the foot of a long question was pulled up at every step. Its
+ * `data-approval-held` attribute names it: the unit and browser rows find it by that.
+ *
+ * The box holds one block, what it draws. The observer watches that block, whose height is what
+ * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
+ * the block draws changes no size, since the box already stands that tall, so it is written at
+ * once, inside the notification: nothing can lay out a shorter box, nor clamp the column's scroll
+ * to one, before it lands. A floor lowered - only after a width the reader set - shrinks the box,
+ * which can take the column's scrollbar away and widen the watched block; written inside the
+ * notification, that change can end the browser's observer loop with an error on the window, so
+ * it is written on the next frame, and a newer reading of the block replaces it. The floor is
+ * measured rather than named, so no height is written down twice. It holds at one width: a width
+ * the reader sets reflows the block freely, and the floor starts again from what the block draws
+ * there. It holds for one request (`per`), and the next request starts afresh: a later version of
+ * the same document that draws shorter than the one before it leaves blank space under it until
+ * the reader opens another request, which is the cost of never pulling a reader up while a read
+ * they cannot see is out.
+ *
+ * The observer starts when the box mounts and stops when it unmounts or `per` changes, through
+ * the box's own ref, so a box that mounts late - after a document read that failed is read again
+ * - is held as one that mounted first is.
+ */
+function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
+  const hold = useCallback(
+    (box: HTMLDivElement | null) => {
+      const drawn = box?.firstElementChild;
+      if (box === null || drawn === null || drawn === undefined) {
+        return;
+      }
+      /** The tallest the block has drawn at its present width. */
+      let held = 0;
+      /** The floor written on the box. */
+      let written = 0;
+      let width = 0;
+      let lowering = 0;
+      const write = (floor: number) => {
+        written = floor;
+        box.style.minHeight = `${floor}px`;
+      };
+      const watching = new ResizeObserver(() => {
+        const size = drawn.getBoundingClientRect();
+        if (size.width !== width) {
+          width = size.width;
+          held = 0;
+        }
+        held = Math.max(held, size.height);
+        cancelAnimationFrame(lowering);
+        if (held >= written) {
+          write(held);
+        } else {
+          const floor = held;
+          lowering = requestAnimationFrame(() => write(floor));
+        }
+      });
+      watching.observe(drawn);
+      return () => {
+        cancelAnimationFrame(lowering);
+        watching.disconnect();
+        box.style.minHeight = "";
+      };
+    },
+    [per]
+  );
+  return (
+    <div className="min-w-0" data-approval-held="" ref={hold}>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /** An approval request: the document's latest version - the version Approve approves - with
- *  every word changed since the last approval marked, and "Next change" stepping the marks. */
+ *  every word changed since the last approval marked, and "Next change" stepping the marks;
+ *  above it the request's own question, and under the question the replies on its ask with the
+ *  box a reply is written in (`ApprovalExchange`). */
 function ApprovalBody({
   approval,
   artifactId,
   ask,
   onAnswered,
+  onAssignWrite,
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
@@ -151,10 +302,13 @@ function ApprovalBody({
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettled(artifactId);
+  const settled = useSettledOnDocument(artifactId);
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
+  // A phone's reading view has a strip of one line and puts the head's controls under More, so
+  // the item draws the request's state itself, where it wraps.
+  const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
@@ -198,6 +352,35 @@ function ApprovalBody({
     },
     queryKey: ["artifact", artifactId, "version", latestVersion],
   });
+  // The server's read of the ask each block of the version shows, read as the document page reads
+  // it (`ProofDocument`'s `servedAsk`), under its keys: the asks of the document's owner, and then
+  // what the live text answers for the block in its asks. A version this build writes keeps an
+  // answered block's state, and who answered it and when, but not the words or the options
+  // chosen: the server holds those on the ask alone, so the block's card reads them from here.
+  // Both reads wait for the version and start only where it holds an ask block, by the test the
+  // server makes of a text before it reads its asks (docs.holdsAskOpener): whether it holds
+  // `:ask{`, which every ask block's opener holds from its fence's last colon on and the opener
+  // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
+  // ask block of that version.
+  const issueKey = artifact?.issue_key ?? null;
+  const readsAsks =
+    settled &&
+    artifact !== undefined &&
+    isText(versionQuery.data) &&
+    versionQuery.data.markdown.includes(":ask{");
+  const asksQuery = useQuery({
+    ...ownerAsksQueryOptions(artifactId, issueKey),
+    enabled: readsAsks,
+  });
+  const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
+  const servedAsk = (blockId: string): ServedAsk | undefined =>
+    servedAskOfBlock(
+      asksQuery.data ?? [],
+      liveTextQuery.data,
+      artifactId,
+      blockId,
+      issueKey === null ? artifact?.project : undefined
+    );
   /** The request the column has read a version for, which is what the start of the column is
    *  written for: the one scroller outlives the row, so a second request on a document opens
    *  where the first one was left unless the column is sent back. The write waits for the
@@ -234,8 +417,10 @@ function ApprovalBody({
     //
     // The start is written straight rather than through `scrollElementToTop`: that one measures
     // the move against the drawn rects, and where nothing is laid out every rect is zero and
-    // the move computes to nothing.
-    column.scrollTop = 0;
+    // the move computes to nothing. It goes through `putTheBoxAt` all the same, so the write is
+    // recorded as the page's own place-keeping and no landing correction watching this column
+    // reads it as the reader (`readers-place.ts`).
+    putTheBoxAt(column, 0);
     // Once for each request, and the hold is what says so: let go here, it answers no to every
     // later pass of this request - a new version of the document, or a read that failed and
     // recovered - and the next request the reader opens arms a hold of its own.
@@ -275,11 +460,18 @@ function ApprovalBody({
      *  reads as it was written, and a rule tells it from the document's first paragraph. */
     const question = (
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
-        <MarkdownBody markdown={ask.question} tree={ask.question_tree} />
+        <MarkdownBody
+          markdown={ask.question}
+          source={textSourceOf("ask", ask.id, ask.issue_key)}
+          surface="approval-ask-question"
+          tree={ask.question_tree}
+        />
       </div>
     );
     /** Whether the document below the question is still opening: every read `VersionView` needs
-     *  has to have landed before the column can draw it. */
+     *  has to have landed before the column can draw it. The version's own text is not among
+     *  them: the view draws its own line while that read is out, and holding the skeleton for it
+     *  instead would tie the pane to the read's retries, which hung this pane's own unit rows. */
     const opening =
       !settled ||
       artifact === undefined ||
@@ -287,33 +479,47 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads.
+    // on none of the document's reads. So do the replies under it, which the row carries. On a
+    // phone the request's state comes with the document, under the replies. Below them stands
+    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
+    // for that while the reader is on the request.
     return (
       <>
         {question}
-        {opening ? (
-          <LoadingSkeleton label={`Opening ${approval.name}`} />
-        ) : (
-          <VersionView
-            artifactId={artifact.id}
-            // The pane draws no ask row over a stored version: the blocks of the version carry
-            // what was decided in them, and a column the reader flips through with `j` reads no
-            // list of the document's asks to name their askers.
-            asks={[]}
-            changeBaseline={changeBaseline}
-            createdAt={
-              (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                ?.created_at
-            }
-            highlight={undefined}
-            owner={
-              artifact.issue_key === null
-                ? { project: artifact.project, slug: artifact.slug }
-                : undefined
-            }
-            version={latestVersion}
-          />
-        )}
+        <ApprovalExchange ask={ask} key={ask.id} />
+        <FloorHeld per={ask.id}>
+          {opening ? (
+            <LoadingSkeleton label={`Opening ${approval.name}`} />
+          ) : (
+            <>
+              {onPhone ? (
+                <div className="mb-3 flex flex-wrap">
+                  <ApprovalChip artifact={artifact} size="compact" />
+                </div>
+              ) : null}
+              <VersionView
+                artifactId={artifact.id}
+                // The pane names no asker over a stored version, so it passes no ask rows. Each
+                // block's answer is the server's read of its ask (`servedAsk`).
+                asks={[]}
+                changeBaseline={changeBaseline}
+                createdAt={
+                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                    ?.created_at
+                }
+                highlight={undefined}
+                issueKey={artifact.issue_key}
+                owner={
+                  artifact.issue_key === null
+                    ? { project: artifact.project, slug: artifact.slug }
+                    : undefined
+                }
+                servedAsk={servedAsk}
+                version={latestVersion}
+              />
+            </>
+          )}
+        </FloorHeld>
       </>
     );
   };
@@ -327,6 +533,7 @@ function ApprovalBody({
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
+          onAssignWrite={onAssignWrite}
           onNextChange={marked ? nextChange : undefined}
           onSkipToAnswer={undefined}
           onSnoozeLive={onSnoozeLive}
@@ -349,6 +556,7 @@ function DecisionBody({
   ask,
   blockId,
   onAnswered,
+  onAssignWrite,
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
@@ -364,6 +572,7 @@ function DecisionBody({
           ask={ask}
           key={ask.id}
           onAnswered={onAnswered}
+          onAssignWrite={onAssignWrite}
           onNextChange={undefined}
           onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
           onSnoozeLive={onSnoozeLive}
@@ -395,6 +604,7 @@ function DecisionBody({
  */
 export function ReadingPane({
   onAnswered,
+  onAssignWrite,
   onSnoozeLive,
   row,
   viewer,
@@ -404,7 +614,7 @@ export function ReadingPane({
   }
   const ask = row.ask;
   const subject = subjectOf(ask);
-  const flow = { ask, onAnswered, onSnoozeLive, viewer };
+  const flow = { ask, onAnswered, onAssignWrite, onSnoozeLive, viewer };
   if (subject.kind === "approval") {
     return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
   }

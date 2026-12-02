@@ -12,7 +12,9 @@
 # production. DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its
 # own: the key is the same in every pod of the run, so HOME keeps nothing a pod recreated between
 # steps needs, and HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the
-# pprof sidecar forwards :6061 to it for loadgen's -pprof.
+# pprof sidecar forwards :6061 to it for loadgen's -pprof. DISPATCH_METRICS_ADDR asks Dispatch
+# to serve /metrics on :6062 for loadgen's -metrics. A build that does not read the variable
+# serves nothing there.
 apiVersion: v1
 kind: Service
 metadata:
@@ -49,6 +51,24 @@ spec:
       port: 6061
       targetPort: 6061
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dispatch-metrics
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: dispatch
+  ports:
+    - name: metrics
+      port: 6062
+      targetPort: 6062
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -71,6 +91,7 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: dispatch
+        theorem.dev/omp-session: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
@@ -110,6 +131,8 @@ spec:
               value: http://dispatch.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
+            - name: DISPATCH_METRICS_ADDR
+              value: 0.0.0.0:6062
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
@@ -124,14 +147,17 @@ spec:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
             # Dispatch's identity at the listener, the one it takes a send's role mark from: the
-            # namespace's default ServiceAccount's token for the listener's audience, which the
-            # kubelet mints below and rewrites before it expires. Without it Dispatch refuses every
-            # send for a role route, which the replay's role-routed issues make.
+            # token cluster.sh up minted for the namespace's default ServiceAccount, for the
+            # listener's audience and the copy's own issuer (manifests/oidc-issuer.yaml), mounted
+            # below from the run's Secret. Without it Dispatch refuses every send for a role
+            # route, which the replay's role-routed issues make.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
           ports:
             - name: http
               containerPort: 8766
+            - name: metrics
+              containerPort: 6062
           readinessProbe:
             exec:
               command: [curl, -fsS, http://127.0.0.1:8766/healthz]
@@ -177,10 +203,12 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 1Gi
+        # The kubelet's projected token would name the cluster's issuer, which no pod of the copy
+        # can reach; the minted one names the copy's own and outlives the run (cluster.sh,
+        # ACCOUNT_TOKEN_LIFETIME), so nothing rewrites it.
         - name: envoy-listener-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: envoy-listener-loadtest
-                  expirationSeconds: 3600
-                  path: token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: ENVOY_ACCOUNT_TOKEN
+                path: token

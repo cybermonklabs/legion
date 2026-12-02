@@ -33,7 +33,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -81,32 +83,33 @@ type Options struct {
 	// dispatch_url is set.
 	DispatchURL       string
 	DispatchTokenFile string
-	// GitHubCredential is the daemon's function for a role's gh bundle (runtime.GitHubCredential):
-	// one directory of gh files per GitHub owner of the project. A launch calls it for the pane's
-	// role and its repository's owner and writes the bundle under the claim's root
-	// (runtime.GHConfigDir), the pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the
-	// pane's GH_CONFIG_DIR, and the refresher started by Observe (refreshGitHubCredentials) calls it
-	// again for every tracked tree pane's own repository and rewrites each directory's hosts.yml when
-	// its render changed. The controller's pane is no caller of it at all: its launch and its refresh
+	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
+	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
+	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
+	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
+	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
 	// both ask ControllerCredential, since it works no repository; it acts as the review App either
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
-	GitHubCredential runtime.GitHubCredential
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
-	// is the default it then records. Required with GitHubCredential.
+	// is the default it then records. Required with GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GH is the real gh's absolute path, which the daemon resolves at boot and every pane is told
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
-	// directory of the repository a command names, or of its owner. Required with GitHubCredential.
+	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
-	// workflow does not record): the repository whose write token a pane's gh bundle holds, in
-	// its owner's directory. The refresher asks it for a tree pane the runtime adopted after a
-	// restart, whose launch's repository it never saw, and never reads that from the pane's gh
-	// directory, which the pane's own user can write. Required with GitHubCredential.
+	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
+	// (ghconfig.RouteDir) is the bundle's default. The refresher asks it for a tree pane the
+	// runtime adopted after a restart, whose launch's repository it never saw, and never reads that
+	// from the pane's gh directory, which the pane's own user can write. Required with GitHubBundles.
 	ClaimRepository func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
@@ -173,6 +176,13 @@ type Options struct {
 	Executable func() (string, error)
 	// Now stamps observations and ages orphans; time.Now when nil.
 	Now func() time.Time
+	// Clock is what the runtime's own bounds are measured on: the sweep's period (ProbeInterval),
+	// each tmux invocation's CommandTimeout, a launch's wait for its pane to run the pane's
+	// command (CommandTimeout again) and a stop's grace (StopGrace). The pause between two reads of
+	// a pane in those waits, the adoption timeout (AdoptTimeout, which the agent's connection
+	// measures) and Now's stamps stay the machine's. clock.Real when nil; a test hands it a
+	// clocktest.Fake and moves it.
+	Clock clock.Clock
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
 	Log *slog.Logger
 }
@@ -187,9 +197,9 @@ type Runtime struct {
 	natsURLs         []string
 	dispatchURL      string
 	dispatchToken    string
-	gitHubCredential runtime.GitHubCredential
+	newGitHubBundles func() *appauth.Bundles
 	// controllerCredential is the controller pane's bundle by default owner
-	// (Options.ControllerCredential), set with gitHubCredential and nil without it.
+	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
 	gh                   string
 	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
@@ -208,10 +218,12 @@ type Runtime struct {
 	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries
 	// neither the operator's XDG_CONFIG_HOME nor any name off the allow list, so it is no
 	// environment to resolve that check in.
-	ownEnviron      []string
-	tmuxPath        string
-	legion          string
-	now             func() time.Time
+	ownEnviron []string
+	tmuxPath   string
+	legion     string
+	now        func() time.Time
+	// clock is Options.Clock, clock.Real when that is nil (New).
+	clock           clock.Clock
 	log             *slog.Logger
 	providerEnvDir  string
 	providerKeys    []string
@@ -250,13 +262,14 @@ type Runtime struct {
 
 // trackedProcess is one watched process: its locator, the issue it works on when the runtime
 // opened it (empty for one it adopted, whose window is then not offered to later panes),
-// ghRepo, the repository its launch minted the gh bundle's write token for: its spec's, or the
-// zero Repository for a launch on no repository and for the controller, whose bundle is
-// read-only throughout; and ghDefault, the default owner its launch wrote, whose directory is
-// the pane's GH_CONFIG_DIR, which is what a controller's refresh asks its bundle for
-// (Options.ControllerCredential). An adopted tree pane's repository is the daemon's record of
-// its claim (Options.ClaimRepository); an adopted controller's default is the first owner,
-// sorted, as its launch took it, since the launch this runtime never saw recorded nothing here.
+// ghRepo, the repository its launch built the gh bundle for, whose directory (ghconfig.RouteDir)
+// is the bundle's default: its spec's, or the zero Repository for a launch on no repository and
+// for the controller, whose bundle is asked for by owner; and ghDefault, the default owner its
+// launch wrote, whose directory is the pane's GH_CONFIG_DIR, which is what a controller's refresh
+// asks its bundle for (Options.ControllerCredential). An adopted tree pane's repository is the
+// daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
+// first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
+// nothing here.
 type trackedProcess struct {
 	locator   runtime.Locator
 	issue     string
@@ -287,13 +300,14 @@ func New(opts Options) (*Runtime, error) {
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
-		return nil, fmt.Errorf("tmux runtime: Dispatch token file %q is not an absolute path", opts.DispatchTokenFile)
-	case opts.GitHubCredential != nil && !filepath.IsAbs(opts.GH):
+		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
+		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
+	case opts.GitHubBundles != nil && !filepath.IsAbs(opts.GH):
 		return nil, fmt.Errorf("tmux runtime: the real gh a pane's `legion gh` runs is %q, not an absolute path", opts.GH)
-	case opts.GitHubCredential != nil && opts.ClaimRepository == nil:
-		return nil, errors.New("tmux runtime: a GitHub credential function needs the daemon's record of each claim's repository (ClaimRepository)")
-	case opts.GitHubCredential != nil && opts.ControllerCredential == nil:
-		return nil, errors.New("tmux runtime: a GitHub credential function needs the controller's own, which answers by default owner (ControllerCredential)")
+	case opts.GitHubBundles != nil && opts.ClaimRepository == nil:
+		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's repository (ClaimRepository)")
+	case opts.GitHubBundles != nil && opts.ControllerCredential == nil:
+		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	}
@@ -352,7 +366,7 @@ func New(opts Options) (*Runtime, error) {
 		natsURLs:                opts.NatsURLs,
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
-		gitHubCredential:        opts.GitHubCredential,
+		newGitHubBundles:        opts.GitHubBundles,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,
@@ -369,6 +383,7 @@ func New(opts Options) (*Runtime, error) {
 		tmuxPath:                tmuxPath,
 		legion:                  legion,
 		now:                     opts.Now,
+		clock:                   opts.Clock,
 		log:                     opts.Log,
 		providerEnvDir:          opts.ProviderEnvDir,
 		providerKeys:            providerKeys,
@@ -386,6 +401,9 @@ func New(opts Options) (*Runtime, error) {
 	}
 	if r.now == nil {
 		r.now = time.Now
+	}
+	if r.clock == nil {
+		r.clock = clock.Real()
 	}
 	if r.log == nil {
 		r.log = slog.Default()
@@ -424,7 +442,24 @@ func (r *Runtime) LaunchBound() time.Duration { return 0 }
 // PodDrift is nil: a pane is not a place built from a configuration — it has no pod, no image and
 // no template — so no process of this runtime ever drifts from one, and no update round is ever
 // opened over a pane.
-func (r *Runtime) PodDrift(context.Context, runtime.Known) ([]string, error) { return nil, nil }
+func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
+	return nil, nil
+}
+
+// PodRepository is "": a pane shares no place with the other processes of its issue — there is
+// no pod here, and nothing a repository was cloned into once and for all — so this runtime
+// states nothing about what any process of it was built from.
+//
+// So a correction of an issue's repository replaces nothing under this runtime and opens no
+// update round: the daemon reads no drift it could open one over, and ReplacePod below would do
+// nothing if it did. What a correction reaches a pane through is its next launch, which
+// provisions a workspace of the new repository under the daemon's state directory, that
+// directory being the repository's own (workspace.Location), and tells the worker both
+// repositories (daemon's addressingFragment). docs/deployment.md says that ("How workspaces are
+// provisioned on the host"), as do the running and troubleshooting guides under
+// docs/site/src/content/docs/legion; docs/kubernetes.md says the pod replacement is its own
+// runtime's.
+func (r *Runtime) PodRepository(context.Context, runtime.Known) (string, error) { return "", nil }
 
 // ReplacePod does nothing and returns nil: this runtime has no pod to replace, and a pane is
 // ended by the claim's own Suspend and Release. due is never asked, because nothing here waits
@@ -459,7 +494,7 @@ type result struct {
 // open past the timeout for a server still holding the client's pipes, and the client's exit is
 // then its answer.
 func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
-	bounded, cancel := context.WithTimeout(ctx, r.commandTimeout)
+	bounded, cancel := r.clock.WithTimeout(ctx, r.commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
@@ -604,9 +639,10 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-// track watches the process a launch opened: the issue it works, the repository its gh bundle's
-// write token was minted for, and the default owner that bundle was written with. A record this
-// runtime already made of the same incarnation stands, since it is the launch's own.
+// track watches the process a launch opened: the issue it works, the repository its launch
+// built the gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default, and the
+// default owner that bundle was written with. A record this runtime already made of the same
+// incarnation stands, since it is the launch's own.
 func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -809,9 +845,10 @@ func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarna
 
 // awaitNotRunning re-verifies the pane until the recorded process no longer verifies, or grace
 // is spent, and returns the last verdict. A verdict that cannot be reached — tmux not answering
-// — keeps the wait going; it proves nothing either way.
+// — keeps the wait going; it proves nothing either way. The grace runs on the runtime's clock
+// (Options.Clock); the pace between verifications stays the machine's.
 func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnation, grace time.Duration) (verdict, error) {
-	deadline := time.NewTimer(grace)
+	deadline := r.clock.NewTimer(grace)
 	defer deadline.Stop()
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
@@ -819,7 +856,7 @@ func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnat
 		select {
 		case <-ctx.Done():
 			return verdict{}, ctx.Err()
-		case <-deadline.C:
+		case <-deadline.C():
 			return r.verifyPane(ctx, pane, inc)
 		case <-tick.C:
 			v, err := r.verifyPane(ctx, pane, inc)
@@ -833,27 +870,60 @@ func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnat
 	}
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of its working copy — the shared
-// `jj metaedit --update-author` run in the pane's own workspace — over the claim's connection,
-// bounded by the adoption timeout. The recorded process must still verify: the connection is its.
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+// verifiedConn checks that pane still runs the recorded process and returns the claim's worker
+// stream connection: the one check shared by requests the daemon asks the pane's shim for
+// (AdoptWorkingCopy, StartAtBranch).
+func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane string, inc incarnation) (runtime.Conn, error) {
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return nil, err
+	}
+	if !v.verified() {
+		return nil, errors.New(describeVerdict(pane, inc, v))
+	}
+	conn, ok := r.conns.Conn(loc.Claim)
+	if !ok {
+		return nil, errors.New("the claim has no connection to ask over")
+	}
+	return conn, nil
+}
+
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that working
+// copy — over the claim's connection, bounded by the adoption timeout. The recorded process must
+// still verify: the connection is its. This release's shim refuses a task's branch, and its daemon
+// sends none (shimwire.AdoptWorkingCopy).
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
 	}
-	v, err := r.verifyPane(ctx, pane, inc)
+	conn, err := r.verifiedConn(ctx, loc, pane, inc)
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if !v.verified() {
-		return fmt.Errorf("adopt %s's working copy: %s", loc.Claim, describeVerdict(pane, inc, v))
-	}
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return fmt.Errorf("adopt %s's working copy: the claim has no connection to ask over", loc.Claim)
-	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
+}
+
+// StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the
+// issue's branch (workspace.StartAtBranch, which the shim runs) over the claim's connection,
+// bounded by runtime.StartAtBranchTimeout. The recorded process must still verify, as for an
+// adoption: the connection is its.
+func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return runtime.StartedAt{}, err
+	}
+	conn, err := r.verifiedConn(ctx, loc, pane, inc)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	return started, nil
 }

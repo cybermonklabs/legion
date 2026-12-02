@@ -4,18 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fakeLiveKind stands in for the events and agent views, which a live socket starts as it starts
@@ -39,16 +44,23 @@ func (k *fakeLiveKind) kind(resumes bool) liveKind {
 
 func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
-	running := &fakeLiveSubscription{sub: sub, view: view, resume: resume, holdsPerson: stream.Holds(model.ScopePerson), cancel: cancel, done: make(chan struct{})}
+	running := &fakeLiveSubscription{
+		sub: sub, view: view, resume: resume, holdsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
+		done: make(chan struct{}), firstQueued: make(chan struct{}), goroutine: make(chan uint64, 1),
+	}
 	event := json.RawMessage(`{"pad":"` + strings.Repeat("x", k.pad) + `"}`)
 	go func() {
 		defer close(running.done)
+		running.goroutine <- goroutinetest.ID()
 		for n := 1; k.frames < 0 || n <= k.frames; n++ {
 			if err := stream.SendWait(ctx, LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}); err != nil {
 				running.err = err
 				return
 			}
 			running.sent.Add(1)
+			if n == 1 {
+				close(running.firstQueued)
+			}
 		}
 		<-ctx.Done()
 	}()
@@ -56,25 +68,25 @@ func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub strin
 	return running, nil
 }
 
-// next is the next subscription the kind starts, within within.
-func (k *fakeLiveKind) next(t *testing.T, within time.Duration, what string) *fakeLiveSubscription {
+// next is the next subscription the kind starts. Its one bound is the test binary's deadline
+// (testwait.Receive).
+func (k *fakeLiveKind) next(t *testing.T, what string) *fakeLiveSubscription {
 	t.Helper()
-	select {
-	case running := <-k.started:
-		return running
-	case <-time.After(within):
-		t.Fatalf("no subscription started within %s, waiting for %s", within, what)
-		return nil
-	}
+	return testwait.Receive(t, "a subscription started: "+what, k.started)
 }
 
-// none fails when the kind starts a subscription within within.
-func (k *fakeLiveKind) none(t *testing.T, within time.Duration, what string) {
+// none fails when the kind has started a subscription the test has not taken. It reads started
+// without a wait, so its caller calls it only once the socket has answered a frame the page sent
+// after the ones that must start nothing (sendMarker): the read loop handles the page's frames one
+// at a time, and a kind's start hands what it started to started before it returns (subscribeLive
+// calls other.start as it handles the frame; fakeLiveKind.start), so by then started holds every
+// subscription those frames started.
+func (k *fakeLiveKind) none(t *testing.T, what string) {
 	t.Helper()
 	select {
 	case running := <-k.started:
 		t.Fatalf("%s: started %q", what, running.sub)
-	case <-time.After(within):
+	default:
 	}
 }
 
@@ -91,6 +103,11 @@ type fakeLiveSubscription struct {
 	err   error
 	sent  atomic.Int64
 	stops atomic.Int32
+	// firstQueued closes once the subscription's first frame is on the stream queue: its first
+	// SendWait has answered nil.
+	firstQueued chan struct{}
+	// goroutine receives the id of the subscription's goroutine (goroutinetest.ID) as it starts.
+	goroutine chan uint64
 }
 
 func (f *fakeLiveSubscription) stop() {
@@ -99,17 +116,12 @@ func (f *fakeLiveSubscription) stop() {
 	<-f.done
 }
 
-// ended waits within within for the subscription's goroutine to return, and answers what SendWait
-// answered that ended its sending.
-func (f *fakeLiveSubscription) ended(t *testing.T, within time.Duration) error {
+// ended waits for the subscription's goroutine to return, and answers what SendWait answered that
+// ended its sending. Its one bound is the test binary's deadline (testwait.Receive).
+func (f *fakeLiveSubscription) ended(t *testing.T) error {
 	t.Helper()
-	select {
-	case <-f.done:
-		return f.err
-	case <-time.After(within):
-		t.Fatalf("subscription %q still running after %s", f.sub, within)
-		return nil
-	}
+	testwait.Receive(t, fmt.Sprintf("subscription %q to stop running", f.sub), f.done)
+	return f.err
 }
 
 // liveSubscribe is a page's subscribe frame for view, with resume as its raw JSON when not empty.
@@ -141,7 +153,22 @@ func hubSubs(hub *deliveryHub) int {
 	return held
 }
 
+// sendMarker sends the page's marker, a frame the socket refuses having done nothing else (an
+// unsubscribe that names no sub, which liveSocketFrame answers INVALID_FRAME for ""), and reads its
+// refusal as the next frame but a heartbeat. The read loop handles the page's frames one at a time,
+// in order (serveLiveSocket's loop returns from liveSocketFrame before it reads the next frame),
+// and queues the marker's refusal on the hub's queue (Send) as it handles the marker. So once the
+// refusal has arrived, the read loop had finished with every frame the page sent before the marker
+// when it queued the refusal: whatever those frames started has started, the hub holds what they
+// left it, and every frame on the hub's queue ahead of the refusal has arrived ahead of it.
+func sendMarker(t *testing.T, client *socketClient) {
+	t.Helper()
+	client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
+	client.refusal(t, "", "INVALID_FRAME")
+}
+
 func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
+	t.Parallel()
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	client := rig.dial(t, asUser("alice"))
@@ -158,66 +185,76 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	running := map[string]*fakeLiveSubscription{}
 	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
 		client.send(t, liveSubscribe("e"+strconv.Itoa(n), eventsView(), ""))
-		started := events.next(t, 5*time.Second, "events subscription "+strconv.Itoa(n))
+		started := events.next(t, "events subscription "+strconv.Itoa(n))
 		running[started.sub] = started
 	}
-	client.refusals(t, 10*time.Second, "DELIVERY_NOT_CONFIGURED", delivery...)
+	client.refusals(t, "DELIVERY_NOT_CONFIGURED", delivery...)
 
-	// One more, of either kind, is refused, and starts nothing.
+	// One more, of either kind, is refused, and starts nothing: once the marker that follows them
+	// is answered, the read loop has handled both.
 	client.send(t, deliverySubscribe("over-d", livePipelineView(nil)))
-	client.refusal(t, 3*time.Second, "over-d", "TOO_MANY_SUBSCRIPTIONS")
+	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 	client.send(t, liveSubscribe("over-e", eventsView(), ""))
-	client.refusal(t, 3*time.Second, "over-e", "TOO_MANY_SUBSCRIPTIONS")
-	events.none(t, 200*time.Millisecond, "a subscribe past the cap")
+	client.refusal(t, "over-e", "TOO_MANY_SUBSCRIPTIONS")
+	sendMarker(t, client)
+	events.none(t, "a subscribe past the cap")
 	if held := hubSubs(rig.served.deliveryHub); held != deliveryViews {
 		t.Fatalf("the hub holds %d subscriptions, want the %d under the cap", held, deliveryViews)
 	}
 
 	// A sub the socket holds is replaced at the cap, not refused.
 	client.send(t, liveSubscribe("e0", eventsView(), ""))
-	events.next(t, 5*time.Second, "e0's replacement")
-	if err := running["e0"].ended(t, 5*time.Second); !errors.Is(err, context.Canceled) && err != nil {
+	events.next(t, "e0's replacement")
+	if err := running["e0"].ended(t); !errors.Is(err, context.Canceled) && err != nil {
 		t.Fatalf("the replaced e0 ended with %v", err)
 	}
 
 	// An unsubscribe makes room for one more, and only one.
 	client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "e1"})
-	running["e1"].ended(t, 5*time.Second)
+	running["e1"].ended(t)
 	client.send(t, liveSubscribe("over-e", eventsView(), ""))
-	events.next(t, 5*time.Second, "over-e, once e1 left")
+	events.next(t, "over-e, once e1 left")
 	client.send(t, deliverySubscribe("over-d", livePipelineView(nil)))
-	client.refusal(t, 3*time.Second, "over-d", "TOO_MANY_SUBSCRIPTIONS")
+	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
 func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
+	t.Parallel()
 	events := newFakeLiveKind(-1, 512)
 	held := &heldWrites{}
-	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+	// The page reads nothing until the writer is let go, so it would answer no ping until then. The
+	// heartbeat's ping and the pong deadline, two heartbeats after the open, run on fakes no one
+	// moves (liveSocketPingClock, liveSocketClock): no ping goes out, and no pong deadline ends the
+	// socket on the wall clock, however long that takes.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+	}, held.listen)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 
 	// The writer is held inside its first write of x's events, as a page that reads nothing holds
 	// it, while x's events subscription fills the stream queue.
 	held.hold(t)
 	client.send(t, liveSubscribe("x", eventsView(), ""))
-	first := events.next(t, 5*time.Second, "x's events subscription")
+	first := events.next(t, "x's events subscription")
 	socket := rig.sockets(t, 1)[0]
 	held.waitHeld(t, socket)
 
 	// A delivery view in its place stops it, and the hub's answer waits behind the held writer with
 	// x's last frames still on the stream queue. None of them follows the answer.
 	client.send(t, deliverySubscribe("x", livePipelineView(nil)))
-	if err := first.ended(t, 5*time.Second); !errors.Is(err, context.Canceled) {
+	if err := first.ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
-	pollUntil(t, 10*time.Second, "the hub answers x", func() bool { return len(socket.queue) == 1 })
+	recomputes.awaitQueued(t, "the hub answers x", socket, 1)
 	if len(socket.stream) == 0 {
 		t.Fatal("no frame of x's was left on the stream queue for the answer to overtake")
 	}
 	held.release()
 	client.read()
-	deadline := time.Now().Add(10 * time.Second)
 	for {
-		frame := decodeSocketFrame(t, client.takeBy(t, deadline, 10*time.Second, "the hub's answer for x"))
+		frame := decodeSocketFrame(t, client.take(t, "the hub's answer for x"))
 		if refusal, ok := frame.(LiveError); ok {
 			if refusal.Sub != "x" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 				t.Fatalf("refusal = %+v, want DELIVERY_NOT_CONFIGURED for x", refusal)
@@ -225,23 +262,31 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 			break
 		}
 	}
-	client.quiet(t, 500*time.Millisecond, "after the delivery view took x's place")
+	// x's subscription has ended (first.ended), so the frames it left on the stream queue are the
+	// last of x's. The writer takes each off that queue and writes it, or passes over it, before it
+	// picks its next frame, and keeps none back for a hub frame, since the hub's queue holds nothing
+	// once the hub's answer is written. So once the stream queue is empty, every frame of x's the
+	// writer wrote is on the connection ahead of the marker's refusal, which the read loop queues
+	// only after that: a frame of x's that followed the hub's answer arrives where the marker's
+	// refusal is due.
+	waitUntil(t, "the writer takes x's last frames off the stream queue", func() bool { return len(socket.stream) == 0 })
+	sendMarker(t, client)
 	if held := hubSubs(rig.served.deliveryHub); held != 1 {
 		t.Fatalf("the hub holds %d subscriptions, want x's", held)
 	}
 
 	// An events subscription in a delivery view's place leaves the hub.
 	client.send(t, liveSubscribe("x", eventsView(), ""))
-	second := events.next(t, 5*time.Second, "x's second events subscription")
-	client.event(t, 5*time.Second, "x")
+	second := events.next(t, "x's second events subscription")
+	client.event(t, "x")
 	if held := hubSubs(rig.served.deliveryHub); held != 0 {
 		t.Fatalf("the hub holds %d subscriptions once an events subscription took x's place, want none", held)
 	}
 
 	// And an events subscription in another's place stops it.
 	client.send(t, liveSubscribe("x", eventsView(), ""))
-	events.next(t, 5*time.Second, "x's third events subscription")
-	if err := second.ended(t, 5*time.Second); !errors.Is(err, context.Canceled) {
+	events.next(t, "x's third events subscription")
+	if err := second.ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
 	if stops := second.stops.Load(); stops != 1 {
@@ -256,14 +301,27 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 // replacing subscription's first event is on the stream. Both are then ready at once, and Go's
 // select picks among ready cases at random, so a writer that trusts its earlier look writes the
 // event first in about half of the rounds and passes all of them one time in 2^rounds.
+//
+// One more delivery view, held through every round, keeps the hub's generation running between
+// the rounds: without it each round's replacement dropped the hub's last sub, which stops the
+// generation (dropLocked), and the next round's subscribe started another, which dials a listener
+// connection of its own before it answers. Each wait reads again at the change it waits for, not at
+// the shared wait's pace: the hub's queue at each recompute's end (hubRecomputes), and the stream
+// at the replacing subscription's first send (firstQueued).
 func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing.T) {
+	t.Parallel()
 	const rounds = 40
 	events := newFakeLiveKind(1, 0)
 	rig := newLiveSocketRig(t, testServerOptions{
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
-		// No heartbeat takes one of the writer's turns while the test holds it.
-		streamHeartbeat: time.Hour,
+		// The heartbeat's ping runs on a fake no one moves (liveSocketPingClock), so no heartbeat
+		// takes one of the writer's turns while the test holds it, however long the rounds take.
+		// With no ping the page sends no pong, so the pong deadline, two heartbeats after the open,
+		// runs on a fake no one moves too (liveSocketClock), and never ends the socket on the wall
+		// clock.
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	writer := newIdleWriterHold(t)
 	rig.served.liveWriterBeforePick = writer.beforePick
 	writer.holdNext()
@@ -271,16 +329,27 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	socket := rig.sockets(t, 1)[0]
 	writer.waitHeld(t)
 
+	// The delivery view held through every round, answered and written before the first.
+	client.send(t, deliverySubscribe("kept", livePipelineView(nil)))
+	recomputes.awaitQueued(t, "the hub answers kept", socket, 1)
+	writer.holdNext()
+	writer.release()
+	writer.waitHeld(t)
+	client.refusal(t, "kept", "DELIVERY_NOT_CONFIGURED")
+
 	for round := range rounds {
 		sub := "x" + strconv.Itoa(round)
 		// The writer is held after a look that found nothing waiting. The hub answers a delivery
 		// view under sub (delivery is not configured), and then an events subscription takes sub
 		// and queues its first event.
 		client.send(t, deliverySubscribe(sub, livePipelineView(nil)))
-		pollUntil(t, 10*time.Second, "the hub answers "+sub, func() bool { return len(socket.queue) == 1 })
+		recomputes.awaitQueued(t, "the hub answers "+sub, socket, 1)
 		client.send(t, liveSubscribe(sub, eventsView(), ""))
-		running := events.next(t, 5*time.Second, sub+"'s events subscription")
-		pollUntil(t, 5*time.Second, sub+"'s first event on the stream", func() bool { return len(socket.stream) == 1 })
+		running := events.next(t, sub+"'s events subscription")
+		testwait.Receive(t, sub+"'s first event on the stream", running.firstQueued)
+		if streamed := len(socket.stream); streamed != 1 {
+			t.Fatalf("round %d: the stream holds %d frames once %s's events subscription queued its first event, want that event alone", round, streamed, sub)
+		}
 		if queued := len(socket.queue); queued != 1 {
 			t.Fatalf("round %d: the hub's queue holds %d frames when the writer picks, want its answer to %s", round, queued, sub)
 		}
@@ -290,16 +359,16 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		writer.holdNext()
 		writer.release()
 		writer.waitHeld(t)
-		first := client.next(t, 5*time.Second, "the first frame for "+sub)
+		first := client.next(t, "the first frame for "+sub)
 		if event, ok := first.(LiveEventFrame); ok {
 			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the delivery view it replaced", round, sub, event)
 		}
 		if refusal, ok := first.(LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 			t.Fatalf("round %d: the first frame for %s = %+v, want DELIVERY_NOT_CONFIGURED", round, sub, first)
 		}
-		client.event(t, 5*time.Second, sub)
+		client.event(t, sub)
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
-		running.ended(t, 5*time.Second)
+		running.ended(t)
 	}
 	// A writer that holds back a stream frame its pick took while the hub's answer waited looks
 	// once with that answer waiting and the stream empty. None in every round would mean the pick
@@ -356,18 +425,59 @@ func (writer *idleWriterHold) beforePick(socket *liveSocket, takesStream bool) {
 
 func (writer *idleWriterHold) holdNext() { writer.armed.Store(true) }
 
+// waitHeld waits until the writer is held at a look that found nothing waiting. Its one bound is
+// the test binary's deadline (testwait.Receive).
 func (writer *idleWriterHold) waitHeld(t *testing.T) {
 	t.Helper()
-	select {
-	case <-writer.held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer was not held at a look that found nothing waiting within 5s")
-	}
+	testwait.Receive(t, "the writer held at a look that found nothing waiting", writer.held)
 }
 
 func (writer *idleWriterHold) release() { writer.resume <- struct{}{} }
 
+// hubRecomputes is told of the end of each of the hub's recomputes (deliveryHub.observe's
+// "recompute end", which the hub notes once the recompute's answers are on their sockets' queues),
+// so a wait for an answer on a socket's hub queue reads that queue again at each end. A subscribe
+// to a view the hub holds no answer for, as for one whose read it refused, is answered so:
+// Subscribe marks the view, and its recompute sends the snapshot, or the refusal its read
+// answered, such as DELIVERY_NOT_CONFIGURED.
+type hubRecomputes struct {
+	mu sync.Mutex
+	// ended closes at the next recompute's end.
+	ended chan struct{}
+}
+
+// observeHubRecomputes sets hub's observe. A test calls it before its first socket opens: the hub's
+// goroutines, which read observe, start at its first subscribe.
+func observeHubRecomputes(hub *deliveryHub) *hubRecomputes {
+	recomputes := &hubRecomputes{ended: make(chan struct{})}
+	hub.observe = func(note deliveryHubNote) {
+		if note.what != "recompute end" {
+			return
+		}
+		recomputes.mu.Lock()
+		defer recomputes.mu.Unlock()
+		close(recomputes.ended)
+		recomputes.ended = make(chan struct{})
+	}
+	return recomputes
+}
+
+// awaitQueued waits until socket's hub queue holds n frames, reading it again at each recompute's
+// end (testwait.UntilChanged). Its one bound is the test binary's deadline, and its failure names
+// the count it last read.
+func (recomputes *hubRecomputes) awaitQueued(t *testing.T, what string, socket *liveSocket, n int) {
+	t.Helper()
+	testwait.UntilChanged(t, what, func() (int, bool, <-chan struct{}) {
+		recomputes.mu.Lock()
+		ended := recomputes.ended
+		recomputes.mu.Unlock()
+		queued := len(socket.queue)
+		return queued, queued == n, ended
+	})
+}
+
 func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
+	t.Parallel()
 	events := newFakeLiveKind(0, 0)
 	agent := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{
@@ -391,10 +501,12 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 		{"a resume that is not an object", liveSubscribe("e", eventsView(), `"7"`)},
 	} {
 		client.send(t, test.frame)
-		client.refusal(t, 3*time.Second, test.frame.Sub, "INVALID_FRAME")
+		client.refusal(t, test.frame.Sub, "INVALID_FRAME")
 	}
-	events.none(t, 200*time.Millisecond, "an events view with a resume of another shape")
-	agent.none(t, 0, "an agent view with a resume")
+	// Once the marker that follows them is answered, the read loop has handled every one.
+	sendMarker(t, client)
+	events.none(t, "an events view with a resume of another shape")
+	agent.none(t, "an agent view with a resume")
 	if held := hubSubs(rig.served.deliveryHub); held != 0 {
 		t.Fatalf("the hub holds %d subscriptions after a delivery view with an events resume", held)
 	}
@@ -402,20 +514,21 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	// Each kind takes its own: an events view its since, an agent view none (null is none), and a
 	// delivery view its seq and revisions.
 	client.send(t, liveSubscribe("f", eventsView(), eventsResume))
-	if started := events.next(t, 5*time.Second, "an events view with its resume"); started.resume == nil || started.resume.Since != "7" {
+	if started := events.next(t, "an events view with its resume"); started.resume == nil || started.resume.Since != "7" {
 		t.Fatalf("the events subscription started with resume %+v, want since 7", started.resume)
 	}
 	client.send(t, liveSubscribe("g", agentView(session), ""))
-	if started := agent.next(t, 5*time.Second, "an agent view"); started.resume != nil || started.view.SessionID == nil || *started.view.SessionID != session {
+	if started := agent.next(t, "an agent view"); started.resume != nil || started.view.SessionID == nil || *started.view.SessionID != session {
 		t.Fatalf("the agent subscription started with resume %+v and view %+v", started.resume, started.view)
 	}
 	client.sendText(t, []byte(`{"type":"subscribe","sub":"h","view":{"kind":"agent","session_id":"`+session+`"},"resume":null}`))
-	agent.next(t, 5*time.Second, "an agent view with a null resume")
+	agent.next(t, "an agent view with a null resume")
 	client.send(t, liveSubscribe("i", pipeline, deliveryResume))
-	client.refusal(t, 10*time.Second, "i", "DELIVERY_NOT_CONFIGURED")
+	client.refusal(t, "i", "DELIVERY_NOT_CONFIGURED")
 }
 
 func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
+	t.Parallel()
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	for name, test := range map[string]struct {
@@ -427,7 +540,7 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	} {
 		client := rig.dial(t, test.header)
 		client.send(t, liveSubscribe("e", eventsView(), ""))
-		if started := events.next(t, 5*time.Second, name+"'s events subscription"); started.holdsPerson != test.holdsPerson {
+		if started := events.next(t, name+"'s events subscription"); started.holdsPerson != test.holdsPerson {
 			t.Errorf("%s: the subscription's stream says Holds(person) = %t, want %t", name, started.holdsPerson, test.holdsPerson)
 		}
 	}
@@ -435,29 +548,60 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 
 // A page that reads nothing holds back an events subscription, which waits for room in the stream
 // queue rather than dropping frames or closing the socket; once the page reads again it is sent
-// every frame, in order.
+// every frame, in order. The writer is held inside its first write, as a page that reads nothing
+// holds it (heldWrites, whose held write's deadline moves on by the hold), so no write deadline
+// runs out while the page reads nothing, however long the steps before its read take.
 func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
+	t.Parallel()
 	const frames = 400
 	events := newFakeLiveKind(frames, 512)
-	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}},
-		func(listener net.Listener) net.Listener { return smallSendBuffers{listener} })
-	client := rig.open(t, smallReadDialer(), asUser("alice"))
+	held := &heldWrites{}
+	// The page answers no ping while it reads nothing. The heartbeat's ping and the pong deadline,
+	// two heartbeats after the open, run on fakes no one moves (liveSocketPingClock,
+	// liveSocketClock): no ping goes out, and no pong deadline ends the socket on the wall clock,
+	// however long the steps before its read take.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+	}, held.listen)
+	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	held.hold(t)
 	client.send(t, liveSubscribe("slow", eventsView(), ""))
-	running := events.next(t, 5*time.Second, "the slow events subscription")
+	running := events.next(t, "the slow events subscription")
+	goroutine := testwait.Receive(t, "the slow subscription's goroutine id", running.goroutine)
 	socket := rig.sockets(t, 1)[0]
-	pollUntil(t, 5*time.Second, "the stream queue fills while the page reads nothing", func() bool { return streamFull(socket) })
+	held.waitHeld(t, socket)
 
-	time.Sleep(300 * time.Millisecond)
-	if sent := running.sent.Load(); sent >= frames {
-		t.Fatalf("the subscription queued all %d frames while the page read nothing: it never waited", sent)
+	// The held writer took the first frame, and the stream queue holds as many after it as it can:
+	// a subscription that waits for room has queued those and no more, and its goroutine is parked
+	// in SendWait's select for the next, which it leaves only once the writer takes a frame, the
+	// subscription stops or the socket ends. One that did not wait would go on queueing, and the
+	// wait fails at once on a count past that room, or on the goroutine's return.
+	holds := 1 + int64(cap(socket.stream))
+	awaitParked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
+		select {
+		case <-running.done:
+			return fmt.Sprintf("the slow subscription's goroutine returned, SendWait answering %v, where it was to wait for room", running.err)
+		default:
+		}
+		if sent := running.sent.Load(); sent > holds {
+			return fmt.Sprintf("the subscription queued %d frames while the page read nothing, past the %d the held writer and the stream queue hold: it never waited", sent, holds)
+		}
+		return ""
+	})
+	if sent := running.sent.Load(); sent > holds {
+		t.Fatalf("the subscription queued %d frames while the page read nothing, past the %d the held writer and the stream queue hold: it never waited", sent, holds)
+	} else if sent < holds {
+		t.Fatalf("the subscription waited for room having queued %d frames, short of the %d the held writer and the stream queue hold", sent, holds)
 	}
 	if socket.overflowed() {
 		t.Fatal("a full stream queue overflowed the socket")
 	}
 
 	client.read()
+	held.release()
 	for n := 1; n <= frames; n++ {
-		if event := client.event(t, 10*time.Second, "slow"); event.ID != strconv.Itoa(n) {
+		if event := client.event(t, "slow"); event.ID != strconv.Itoa(n) {
 			t.Fatalf("event %s arrived where %d was due", event.ID, n)
 		}
 	}
@@ -470,62 +614,77 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 }
 
 func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
+	t.Parallel()
 	t.Run("the page unsubscribes", func(t *testing.T) {
 		events := newFakeLiveKind(-1, 512)
 		held := &heldWrites{}
-		rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+		// The page never reads, so it would answer no ping. The heartbeat's ping and the pong
+		// deadline, two heartbeats after the open, run on fakes no one moves (liveSocketPingClock,
+		// liveSocketClock): no ping goes out, and no pong deadline ends the socket on the wall clock,
+		// however long the steps take.
+		rig := newLiveSocketRig(t, testServerOptions{
+			liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+		}, held.listen)
 		client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 		held.hold(t)
 		client.send(t, liveSubscribe("x", eventsView(), ""))
-		running := events.next(t, 5*time.Second, "x's events subscription")
+		running := events.next(t, "x's events subscription")
 		socket := rig.sockets(t, 1)[0]
 		held.waitHeld(t, socket)
 
 		// The queue never drains, and the page's unsubscribe still ends the wait.
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "x"})
-		if err := running.ended(t, 3*time.Second); !errors.Is(err, context.Canceled) {
+		if err := running.ended(t); !errors.Is(err, context.Canceled) {
 			t.Fatalf("SendWait answered %v once x was unsubscribed, want its context's end", err)
 		}
 	})
 
+	// The next two do no socket I/O and start no goroutine but SendWait's, so each runs in a
+	// testing/synctest bubble, where an absence is read once every goroutine of the bubble is
+	// durably blocked.
 	t.Run("its context ends", func(t *testing.T) {
-		stream := &liveSubscriptionStream{socket: &liveSocket{stream: make(chan liveStreamFrame, 1), closed: make(chan struct{})}}
-		requireSendWaitWaits(t, stream, context.Background())
-		ctx, cancel := context.WithCancel(context.Background())
-		returned := sendWaitInBackground(stream, ctx)
-		requireNoReturn(t, returned)
-		cancel()
-		if err := awaitReturn(t, returned); !errors.Is(err, context.Canceled) {
-			t.Fatalf("SendWait answered %v once its context ended, want context.Canceled", err)
-		}
+		testwait.Bubble(t, func(t testing.TB) {
+			stream := &liveSubscriptionStream{socket: &liveSocket{stream: make(chan liveStreamFrame, 1), closed: make(chan struct{})}}
+			requireSendWaitWaits(t, stream, context.Background())
+			ctx, cancel := context.WithCancel(context.Background())
+			returned := sendWaitInBackground(stream, ctx)
+			requireNoReturn(t, returned)
+			cancel()
+			if err := awaitReturn(t, returned); !errors.Is(err, context.Canceled) {
+				t.Fatalf("SendWait answered %v once its context ended, want context.Canceled", err)
+			}
+		})
 	})
 
 	t.Run("the socket ends", func(t *testing.T) {
-		// The socket's end ends the subscription's context too, which derives from the socket's, and
-		// SendWait answers the socket's end whichever of the two it sees first.
-		socket := newLiveSocket(context.Background(), nil, nil)
-		socket.stream = make(chan liveStreamFrame, 1)
-		stream := &liveSubscriptionStream{socket: socket}
-		ctx, cancel := context.WithCancel(socket.ctx)
-		defer cancel()
-		requireSendWaitWaits(t, stream, ctx)
-		returned := sendWaitInBackground(stream, ctx)
-		requireNoReturn(t, returned)
-		socket.ended()
-		if err := awaitReturn(t, returned); !errors.Is(err, errLiveSocketClosed) {
-			t.Fatalf("SendWait answered %v once the socket ended, want errLiveSocketClosed", err)
-		}
-		if ctx.Err() == nil {
-			t.Fatal("the socket ended and the subscription's context did not")
-		}
-		if err := stream.SendWait(ctx, "after the end"); !errors.Is(err, errLiveSocketClosed) {
-			t.Fatalf("SendWait after the socket ended answered %v, want errLiveSocketClosed", err)
-		}
+		testwait.Bubble(t, func(t testing.TB) {
+			// The socket's end ends the subscription's context too, which derives from the socket's,
+			// and SendWait answers the socket's end whichever of the two it sees first.
+			socket := newLiveSocket(context.Background(), nil, nil, nil)
+			socket.stream = make(chan liveStreamFrame, 1)
+			stream := &liveSubscriptionStream{socket: socket}
+			ctx, cancel := context.WithCancel(socket.ctx)
+			defer cancel()
+			requireSendWaitWaits(t, stream, ctx)
+			returned := sendWaitInBackground(stream, ctx)
+			requireNoReturn(t, returned)
+			socket.ended()
+			if err := awaitReturn(t, returned); !errors.Is(err, errLiveSocketClosed) {
+				t.Fatalf("SendWait answered %v once the socket ended, want errLiveSocketClosed", err)
+			}
+			if ctx.Err() == nil {
+				t.Fatal("the socket ended and the subscription's context did not")
+			}
+			if err := stream.SendWait(ctx, "after the end"); !errors.Is(err, errLiveSocketClosed) {
+				t.Fatalf("SendWait after the socket ended answered %v, want errLiveSocketClosed", err)
+			}
+		})
 	})
 }
 
 // requireSendWaitWaits fills stream's one slot, which SendWait takes at once.
-func requireSendWaitWaits(t *testing.T, stream *liveSubscriptionStream, ctx context.Context) {
+func requireSendWaitWaits(t testing.TB, stream *liveSubscriptionStream, ctx context.Context) {
 	t.Helper()
 	if err := stream.SendWait(ctx, "fills the queue"); err != nil {
 		t.Fatalf("SendWait with room answered %v", err)
@@ -538,22 +697,36 @@ func sendWaitInBackground(stream *liveSubscriptionStream, ctx context.Context) <
 	return returned
 }
 
-func requireNoReturn(t *testing.T, returned <-chan error) {
+// sendWaitIdleWhy is why requireNoReturn leaves the bubble idle for twice liveSocketWriteWait.
+const sendWaitIdleWhy = "SendWait arms no timer of its own, and the socket's timer that ends a full stream queue is the " +
+	"writer's write deadline, liveSocketWriteWait: a page that reads nothing holds the queue full until a write gives up " +
+	"there and the socket ends. A SendWait that gave up at a timer of its own up to that wait would end a slow page's " +
+	"subscription while its socket lives, and twice that wait outlasts such a timer"
+
+// requireNoReturn fails when SendWait, called with no room in the queue, has returned once the
+// test's synctest bubble has been left to itself for twice liveSocketWriteWait on its clock
+// (testwait.Idle). It runs on a goroutine of the bubble.
+func requireNoReturn(t testing.TB, returned <-chan error) {
 	t.Helper()
+	testwait.Idle(t, 2*liveSocketWriteWait, sendWaitIdleWhy)
 	select {
 	case err := <-returned:
 		t.Fatalf("SendWait returned %v with no room in the queue", err)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 }
 
-func awaitReturn(t *testing.T, returned <-chan error) error {
+// awaitReturn answers what SendWait returned once every other goroutine of the test's synctest
+// bubble is durably blocked or has returned (synctest.Wait), and fails when SendWait has not
+// returned by then. It runs on a goroutine of the bubble.
+func awaitReturn(t testing.TB, returned <-chan error) error {
 	t.Helper()
+	synctest.Wait()
 	select {
 	case err := <-returned:
 		return err
-	case <-time.After(time.Second):
-		t.Fatal("SendWait never returned")
+	default:
+		t.Fatal("SendWait had not returned once every other goroutine of the bubble was blocked")
 		return nil
 	}
 }
@@ -569,10 +742,13 @@ func (s *contextBoundSubscription) stop() { <-s.done }
 // subscriptions run on before the socket waits for them, so a subscription that ends on that
 // context alone ends, and the socket's handler returns.
 func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
+	t.Parallel()
 	for name, end := range map[string]func(t *testing.T, rig *liveSocketRig, client *socketClient){
 		"the page closes it": func(t *testing.T, _ *liveSocketRig, client *socketClient) {
 			closing := gws.FormatCloseMessage(gws.CloseGoingAway, "")
-			if err := client.conn.WriteControl(gws.CloseMessage, closing, time.Now().Add(time.Second)); err != nil {
+			// A zero deadline is none: the close frame's write waits for the connection alone, and
+			// the test binary's deadline bounds it.
+			if err := client.conn.WriteControl(gws.CloseMessage, closing, time.Time{}); err != nil {
 				t.Fatalf("the page's close: %v", err)
 			}
 		},
@@ -604,11 +780,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 			t.Cleanup(func() { close(release) })
 			client := rig.dial(t, asUser("alice"))
 			client.send(t, liveSubscribe("e", eventsView(), ""))
-			select {
-			case <-started:
-			case <-time.After(5 * time.Second):
-				t.Fatal("no subscription started within 5s")
-			}
+			testwait.Receive(t, "the events subscription's start", started)
 
 			end(t, rig, client)
 			returned := make(chan struct{})
@@ -616,11 +788,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				rig.served.liveSockets.wait()
 				close(returned)
 			}()
-			select {
-			case <-returned:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the socket's handler had not returned 5s after the socket ended: its subscription's context had not ended, so its stop never returned")
-			}
+			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)
 		})
 	}
 }

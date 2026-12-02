@@ -9,12 +9,14 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rows every test here serves: PRIV is private, owned by carol and listing bob; PUB is
@@ -22,7 +24,7 @@ import (
 func standIn(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		"PRIV": {Visibility: "private", Owner: "carol@example.com", Listed: []string{"bob@example.com"}, Repositories: []string{"example/priv", "example/priv-old"}},
+		"PRIV": {Visibility: "private", Owner: "carol@example.com", Listed: []string{"bob@example.com"}},
 		"PUB":  {Visibility: "public", Owner: "carol@example.com"},
 	}, map[string]string{"bob@example.com": projectaccess.MemberRestricted, "carol@example.com": projectaccess.MemberFull})
 }
@@ -31,22 +33,68 @@ func clientOf(server *projectaccesstest.Server) *projectaccess.Client {
 	return projectaccess.New(server.URL, server.Account, nil)
 }
 
+// TestTheReadNamesItself: every call names the project-access check and the broker's build in
+// its User-Agent, so Dispatch's access log tells the check's calls from other callers'; a
+// broker whose build names no commit sends `(devel)`. The calls stay on /api/v1.
+func TestTheReadNamesItself(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ commit, want string }{
+		{commit, "envoy-broker-project-access/" + commit},
+		{"", "envoy-broker-project-access/(devel)"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []string
+			recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, r.URL.Path+" "+r.UserAgent())
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(r.URL.Path, "/api/v1/access/person") {
+					_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"repositories":[]}`))
+			}))
+			t.Cleanup(recorder.Close)
+			client := projectaccess.New(recorder.URL, projectaccesstest.StaticAccount("token"), nil)
+			client.Commit = tc.commit
+			if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.MemberKind(t.Context(), "carol@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{"/api/v1/access/projects/PRIV " + tc.want, "/api/v1/access/person " + tc.want}
+			if !reflect.DeepEqual(sent, want) {
+				t.Fatalf("the client asked %q, want %q", sent, want)
+			}
+		})
+	}
+}
+
 // TestAccessReadsTheK3Answer: every field of Dispatch's answer reaches Answer, for a person the
-// project's list names and for one it does not.
+// project's list names and for one it does not. The answer names no repositories, as Dispatch's
+// does not (GET /api/v1/access/projects/{key}).
 func TestAccessReadsTheK3Answer(t *testing.T) {
 	client := clientOf(standIn(t))
-	before := time.Now()
+	// The client reads AskedAt on its own clock (UseClock), so the moment it stamps is the one
+	// the row set.
+	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
+	client.UseClock(clock.read)
 	got, err := client.Access(t.Context(), "PRIV", "carol@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AskedAt.Before(before) || got.AskedAt.After(time.Now()) {
-		t.Fatalf("Access(PRIV, carol).AskedAt = %v, want the moment the question was asked", got.AskedAt)
+	if !got.AskedAt.Equal(clock.read()) {
+		t.Fatalf("Access(PRIV, carol).AskedAt = %v, want %v, the client's clock when the question was asked", got.AskedAt, clock.read())
 	}
 	got.AskedAt = time.Time{}
 	want := projectaccess.Answer{
 		Project: "PRIV", Visibility: "private", Owner: "carol@example.com", Person: "carol@example.com",
-		MemberKind: projectaccess.MemberFull, Visible: true, Repositories: []string{"example/priv", "example/priv-old"},
+		MemberKind: projectaccess.MemberFull, Visible: true,
 		// The stand-in answers as a Dispatch with dispatch://INFRA-3862's #t-a-31 does: the key is
 		// always there, empty for a project naming no channel.
 		SlackChannels: []string{}, SlackChannelsPresent: true,
@@ -90,7 +138,7 @@ func TestAccessCachesThirtySeconds(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
 	now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	projectaccess.SetClock(client, func() time.Time { return now })
+	client.UseClock(func() time.Time { return now })
 	ask := func() {
 		t.Helper()
 		if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil {
@@ -174,7 +222,7 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 			_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"repositories":[]}`))
+		_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"slack_channels":[]}`))
 	}))
 	t.Cleanup(recorder.Close)
 	client := projectaccess.New(recorder.URL+"/", projectaccesstest.StaticAccount("the-broker-account-token-not-a-secret"), nil)
@@ -308,6 +356,28 @@ func TestListAllowedRefusesAnEmptyListOnlyForARestrictedMember(t *testing.T) {
 	}
 }
 
+// TestRestrictedRefusesAKindItDoesNotKnow: Restricted decides from the three kinds alone, whatever
+// Access answers: full and none are no restricted member, restricted is one, and any other kind is
+// a MemberKindUncheckable naming the person, ErrUnknownMemberKind, in the words that say Dispatch
+// answered a kind the broker does not know. So a check that cannot decide refuses even through an
+// Access that is not this package's Client.
+func TestRestrictedRefusesAKindItDoesNotKnow(t *testing.T) {
+	recording := &recordingAccess{kinds: map[string]string{
+		"bob@example.com": projectaccess.MemberRestricted, "carol@example.com": projectaccess.MemberFull, "gus@example.com": "guest",
+	}}
+	for person, want := range map[string]bool{"bob@example.com": true, "carol@example.com": false, "alice@example.com": false} {
+		if restricted, err := projectaccess.Restricted(t.Context(), recording, person); err != nil || restricted != want {
+			t.Errorf("Restricted(%s) = %t, %v; want %t", person, restricted, err, want)
+		}
+	}
+	restricted, err := projectaccess.Restricted(t.Context(), recording, "gus@example.com")
+	var uncheckable *projectaccess.MemberKindUncheckable
+	if restricted || !errors.As(err, &uncheckable) || uncheckable.Person != "gus@example.com" || !errors.Is(err, projectaccess.ErrUnknownMemberKind) ||
+		err.Error() != "whether Dispatch calls gus@example.com a restricted member cannot be read: Dispatch answered a member kind this broker does not know" {
+		t.Fatalf("Restricted(gus, answered %q) = %t, %v; want a MemberKindUncheckable naming gus, ErrUnknownMemberKind", "guest", restricted, err)
+	}
+}
+
 // TestStatesAnswersOneEntryPerProject: States answers each project Dispatch holds, as it is to a
 // caller naming no person, and Missing for the one it does not, asked at a time of its own so a
 // caller can age it as it ages any other answer.
@@ -430,7 +500,7 @@ func TestAnAnswerIsAgedFromBeforeItsQuestion(t *testing.T) {
 		return true
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	projectaccess.SetClock(client, clock.read)
+	client.UseClock(clock.read)
 	ask := func() {
 		t.Helper()
 		if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil {
@@ -463,7 +533,7 @@ func TestVisibleAsksAgainForAnAnswerThatAgedDuringTheCheck(t *testing.T) {
 		return true
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	projectaccess.SetClock(client, clock.read)
+	client.UseClock(clock.read)
 	if _, err := client.Access(t.Context(), "AGED", "carol@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +562,7 @@ func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 			return true
 		})
 		client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-		projectaccess.SetClock(client, clock.read)
+		client.UseClock(clock.read)
 		if _, err := client.Access(t.Context(), "AGED", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -517,7 +587,7 @@ func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 			return true
 		})
 		client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-		projectaccess.SetClock(client, clock.read)
+		client.UseClock(clock.read)
 		states, err := client.States(t.Context(), []string{"ONE", "TWO"})
 		if err == nil {
 			t.Fatalf("States, each answer taking 20 s, answered %+v; want a failure, since each pass leaves one answer older than %s", states, projectaccess.CacheTTL)
@@ -549,27 +619,311 @@ func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	projectaccess.SetClock(client, clock.read)
+	client.UseClock(clock.read)
 	first := make(chan error, 1)
 	go func() {
 		_, err := client.Access(context.Background(), "PRIV", "carol@example.com")
 		first <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first question never reached Dispatch")
-	}
+	testwait.Receive(t, "the first question to reach Dispatch", entered)
 	clock.advance(time.Second)
 	if answer, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil || answer.Visible {
 		t.Fatalf("the later question = %+v, %v; want not visible", answer, err)
 	}
 	free()
-	if err := <-first; err != nil {
+	if err := testwait.Receive(t, "the first question to answer once it is let go", first); err != nil {
 		t.Fatal(err)
 	}
 	if answer, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil || answer.Visible {
 		t.Fatalf("the cached answer after both arrived = %+v, %v; want the later question's, not visible", answer, err)
+	}
+}
+
+// TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall: reads of one person's member kind
+// that are in flight together make one call to Dispatch, and each gets its answer. No clock
+// decides it: the stand-in holds the first call until every other read has joined it (SetJoined)
+// or, where reads do not share, until a second call reaches it, and answers only then; the shared
+// wait's bound is for a box too stalled to get there at all, and can only fail the test.
+func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
+	const readers = 8
+	var mu sync.Mutex
+	calls := 0
+	called := func() int { mu.Lock(); defer mu.Unlock(); return calls }
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted"}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(free)
+	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	var joined atomic.Int32
+	projectaccess.SetJoined(client, func() { joined.Add(1) })
+	type read struct {
+		kind string
+		err  error
+	}
+	reads := make(chan read, readers)
+	for range readers {
+		go func() {
+			kind, err := client.MemberKind(context.Background(), "bob@example.com")
+			reads <- read{kind, err}
+		}()
+	}
+	testwait.Until(t, fmt.Sprintf("the other %d reads to join the one in flight, or a second call to reach Dispatch", readers-1), func() (string, bool) {
+		joinedReads, made := joined.Load(), called()
+		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, readers-1, made), joinedReads == readers-1 || made > 1
+	})
+	free()
+	for range readers {
+		if got := testwait.Receive(t, "a read in flight with others to answer", reads); got.err != nil || got.kind != projectaccess.MemberRestricted {
+			t.Fatalf("a read in flight with others = %q, %v; want restricted", got.kind, got.err)
+		}
+	}
+	if n := called(); n != 1 {
+		t.Fatalf("%d reads of one person's member kind in flight together made %d calls to Dispatch, want one", readers, n)
+	}
+}
+
+// TestOnePersonsCallInFlightIsNoOtherPersonsAnswer: a read of one person's member kind never
+// joins another person's call in flight. bob, a restricted member, is asked first and his call is
+// held at the stand-in; carol, a full member, is asked while it is held, and makes a call of her
+// own; each gets their own kind. A key shared between people would hand carol bob's
+// "restricted", or, the other way round, a restricted member a full member's "full". No clock
+// decides it: bob's call is released only once carol's read has answered or joined his (SetJoined),
+// and the shared wait's bound is for a box too stalled to get there at all, which can only fail the
+// test.
+func TestOnePersonsCallInFlightIsNoOtherPersonsAnswer(t *testing.T) {
+	kinds := map[string]string{"bob@example.com": projectaccess.MemberRestricted, "carol@example.com": projectaccess.MemberFull}
+	var mu sync.Mutex
+	calls := map[string]int{}
+	called := func(person string) int { mu.Lock(); defer mu.Unlock(); return calls[person] }
+	bobHeld, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		person := r.URL.Query().Get("person")
+		mu.Lock()
+		calls[person]++
+		first := calls[person] == 1
+		mu.Unlock()
+		if person == "bob@example.com" && first {
+			close(bobHeld)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":%q}`, person, kinds[person])
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(free)
+	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	var joined atomic.Int32
+	projectaccess.SetJoined(client, func() { joined.Add(1) })
+	type read struct {
+		kind string
+		err  error
+	}
+	bob, carol := make(chan read, 1), make(chan read, 1)
+	go func() {
+		kind, err := client.MemberKind(context.Background(), "bob@example.com")
+		bob <- read{kind, err}
+	}()
+	testwait.Receive(t, "bob's call to reach the stand-in", bobHeld)
+	go func() {
+		kind, err := client.MemberKind(context.Background(), "carol@example.com")
+		carol <- read{kind, err}
+	}()
+	var carolRead read
+	carolAnswered := false
+	testwait.Until(t, "carol's read to answer or to join a call in flight", func() (string, bool) {
+		select {
+		case carolRead = <-carol:
+			carolAnswered = true
+		default:
+		}
+		return fmt.Sprintf("calls: bob %d, carol %d; joined %d", called("bob@example.com"), called("carol@example.com"), joined.Load()), carolAnswered || joined.Load() > 0
+	})
+	free()
+	bobRead := testwait.Receive(t, "bob's read to answer once his call is let go", bob)
+	if !carolAnswered {
+		carolRead = testwait.Receive(t, "carol's read to answer", carol)
+	}
+	if bobRead.err != nil || bobRead.kind != projectaccess.MemberRestricted || carolRead.err != nil || carolRead.kind != projectaccess.MemberFull ||
+		joined.Load() != 0 || called("bob@example.com") != 1 || called("carol@example.com") != 1 {
+		t.Fatalf("bob = %q, %v; carol = %q, %v (calls: bob %d, carol %d; joined %d); want bob restricted and carol full, each from a call of their own",
+			bobRead.kind, bobRead.err, carolRead.kind, carolRead.err, called("bob@example.com"), called("carol@example.com"), joined.Load())
+	}
+}
+
+// TestAFailedMemberKindReadIsTheAnswerForTwoSecondsAndNoLonger: while Dispatch does not answer, a
+// person's member-kind read that failed is the answer to the next reads of that person for
+// FailureTTL from when it came back, and they ask Dispatch nothing; once FailureTTL has passed a
+// read asks again and gets Dispatch's answer. It is the one person's: another person's read asks
+// Dispatch at once. The client reads a fake clock, so no wait decides it.
+func TestAFailedMemberKindReadIsTheAnswerForTwoSecondsAndNoLonger(t *testing.T) {
+	server := standIn(t)
+	client := clientOf(server)
+	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
+	client.UseClock(clock.read)
+	server.SetDown(true)
+	if _, err := client.MemberKind(t.Context(), "bob@example.com"); err == nil {
+		t.Fatal("MemberKind(bob) while Dispatch is down answered, want a failure")
+	}
+	asked := server.Calls()
+	server.SetDown(false)
+	clock.advance(projectaccess.FailureTTL - time.Millisecond)
+	if kind, err := client.MemberKind(t.Context(), "bob@example.com"); err == nil || server.Calls() != asked {
+		t.Fatalf("MemberKind(bob) %s after the failure = %q, %v with %d more calls to Dispatch; want the failure again and no call", projectaccess.FailureTTL-time.Millisecond, kind, err, server.Calls()-asked)
+	}
+	if kind, err := client.MemberKind(t.Context(), "carol@example.com"); err != nil || kind != projectaccess.MemberFull || server.Calls() != asked+1 {
+		t.Fatalf("MemberKind(carol) beside bob's failure = %q, %v with %d more calls; want full from one call of its own", kind, err, server.Calls()-asked)
+	}
+	clock.advance(time.Millisecond)
+	if kind, err := client.MemberKind(t.Context(), "bob@example.com"); err != nil || kind != projectaccess.MemberRestricted || server.Calls() != asked+2 {
+		t.Fatalf("MemberKind(bob) %s after the failure = %q, %v with %d more calls; want restricted from a call of its own: a failure is kept no longer", projectaccess.FailureTTL, kind, err, server.Calls()-asked)
+	}
+}
+
+// TestAReaderThatGivesUpFailsNoOtherReadOfThatPerson: the first reader of bob's member kind
+// starts the one call and then gives up (its context is cancelled) while a second reader waits
+// on the same call. The second reader gets Dispatch's answer, and a third read is answered from
+// the cache with no new call. The stand-in holds the call until the first reader has given up,
+// so no clock decides it; the shared wait's bound can only fail.
+func TestAReaderThatGivesUpFailsNoOtherReadOfThatPerson(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"person":"bob@example.com","member_kind":"restricted"}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(free)
+	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	joined := make(chan struct{}, 1)
+	projectaccess.SetJoined(client, func() { joined <- struct{}{} })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := client.MemberKind(ctx, "bob@example.com")
+		first <- err
+	}()
+	testwait.Until(t, "the first read's call to reach Dispatch", func() (int32, bool) {
+		n := calls.Load()
+		return n, n == 1
+	})
+	type read struct {
+		kind string
+		err  error
+	}
+	second := make(chan read, 1)
+	go func() {
+		kind, err := client.MemberKind(context.Background(), "bob@example.com")
+		second <- read{kind, err}
+	}()
+	testwait.Receive(t, "the second read to join the call in flight", joined)
+	cancel()
+	if err := testwait.Receive(t, "the cancelled first read to return", first); err == nil {
+		t.Fatal("the first read, cancelled, answered nil; want its context's error")
+	}
+	free()
+	if got := testwait.Receive(t, "the second read to return", second); got.err != nil || got.kind != projectaccess.MemberRestricted {
+		t.Fatalf("the second read, beside a first that gave up, = %q, %v; want restricted", got.kind, got.err)
+	}
+	if kind, err := client.MemberKind(context.Background(), "bob@example.com"); err != nil || kind != projectaccess.MemberRestricted || calls.Load() != 1 {
+		t.Fatalf("a third read = %q, %v after %d calls; want restricted from the cache and one call", kind, err, calls.Load())
+	}
+}
+
+// TestAnEmptyListAsksDispatchAfreshOnceItAnswersAgain: ListAllowed's empty list is the one place
+// a failure to ask lets something through (ErrUnchecked, which the exchange mints on), so it never
+// takes a failure an earlier read kept: once Dispatch answers again, the next ListAllowed asks it,
+// and a restricted member's empty list is refused ErrListRequired even within FailureTTL of the
+// failure. A secrets path's read in that window still gets the kept failure, which refuses. The
+// client reads a fake clock, so no wait decides it.
+func TestAnEmptyListAsksDispatchAfreshOnceItAnswersAgain(t *testing.T) {
+	server := standIn(t)
+	client := clientOf(server)
+	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
+	client.UseClock(clock.read)
+	server.SetDown(true)
+	if err := projectaccess.ListAllowed(t.Context(), client, "bob@example.com", nil); !errors.Is(err, projectaccess.ErrUnchecked) {
+		t.Fatalf("ListAllowed(bob, none) while Dispatch is down = %v, want ErrUnchecked", err)
+	}
+	server.SetDown(false)
+	clock.advance(time.Second)
+	if _, err := client.MemberKind(t.Context(), "bob@example.com"); err == nil {
+		t.Fatalf("MemberKind(bob) %s after the failure answered, want the kept failure", time.Second)
+	}
+	asked := server.Calls()
+	if err := projectaccess.ListAllowed(t.Context(), client, "bob@example.com", nil); !errors.Is(err, projectaccess.ErrListRequired) || server.Calls() != asked+1 {
+		t.Fatalf("ListAllowed(bob, none) %s after the failure, with Dispatch answering = %v with %d more calls; want ErrListRequired from a call of its own, not the kept failure", time.Second, err, server.Calls()-asked)
+	}
+}
+
+// TestAReadWhoseCallerEndedKeepsNoFailure: a member-kind read asked for itself (under Fresh, as
+// the judge's approval asks, or for an empty list, as ListAllowed asks) on a caller's context that
+// ends before Dispatch answers, its deadline passed or its caller cancelled, leaves no failure for
+// the person's next reads to take: that ending says nothing of Dispatch. The next read asks
+// Dispatch and gets its answer. The client reads a fake clock, never advanced, so no wait decides
+// it.
+func TestAReadWhoseCallerEndedKeepsNoFailure(t *testing.T) {
+	ended := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	for _, c := range []struct {
+		name string
+		ctx  func() context.Context
+	}{
+		{"a deadline that passed", func() context.Context {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+			t.Cleanup(cancel)
+			return ctx
+		}},
+		{"a cancelled caller", ended},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := standIn(t)
+			client := clientOf(server)
+			clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
+			client.UseClock(clock.read)
+			if _, err := client.MemberKind(projectaccess.Fresh(c.ctx()), "bob@example.com"); err == nil {
+				t.Fatal("MemberKind(bob) on an ended context answered, want its context's error")
+			}
+			if kind, err := client.MemberKind(t.Context(), "bob@example.com"); err != nil || kind != projectaccess.MemberRestricted {
+				t.Fatalf("MemberKind(bob) after a read whose caller ended = %q, %v; want restricted from Dispatch: an ended caller says nothing of Dispatch", kind, err)
+			}
+		})
+	}
+}
+
+// TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead: ListAllowed's empty list asks the member kind
+// afresh, never answered by a kept failure, through any Access that hands the context on, a
+// wrapper such as projectaccesstest.Swappable included, not only through *Client itself.
+func TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead(t *testing.T) {
+	server := standIn(t)
+	wrapper := &projectaccesstest.Swappable{}
+	wrapper.Serve(server)
+	server.SetDown(true)
+	if _, err := wrapper.MemberKind(t.Context(), "bob@example.com"); err == nil {
+		t.Fatal("MemberKind(bob) while Dispatch is down answered, want a failure")
+	}
+	server.SetDown(false)
+	asked := server.Calls()
+	if err := projectaccess.ListAllowed(t.Context(), wrapper, "bob@example.com", nil); !errors.Is(err, projectaccess.ErrListRequired) || server.Calls() != asked+1 {
+		t.Fatalf("ListAllowed(bob, none) through the wrapper, with Dispatch answering = %v with %d more calls; want ErrListRequired from a call of its own, not the kept failure", err, server.Calls()-asked)
 	}
 }
 
@@ -638,4 +992,83 @@ func TestARefusalIsErrBrokerRefusedWhateverItsBody(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve: ReadContext ends one read of Dispatch at
+// its own limit after now, or its reserve before the caller's deadline, whichever comes first; at
+// the reserve alone for a zero limit; at the limit alone for a caller with no deadline; and not at
+// all for a caller with no deadline and a zero limit, whose context it answers as it is. A caller
+// with no more time left than the reserve is answered a context that has already ended, and a
+// member-kind read under it, against a Dispatch that never answers, answers at once as one Dispatch
+// did not answer (Unanswered), the read that joins the person's shared call and the one asked
+// afresh (AskedNow) alike.
+//
+// Control: ReadDeadline ignoring the caller's deadline; the rows naming one fail.
+func TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve(t *testing.T) {
+	const limit, reserve = 3 * time.Second, 2 * time.Second
+	far, near := time.Now().Add(time.Hour), time.Now().Add(4*time.Second)
+	for _, c := range []struct {
+		name  string
+		route time.Time // the caller's deadline, zero for none
+		limit time.Duration
+		// atLimit is a read that ends limit after it is made; else it ends at end, zero for never.
+		atLimit bool
+		end     time.Time
+	}{
+		{name: "a caller with time to spare ends at the limit", route: far, limit: limit, atLimit: true},
+		{name: "a caller near its deadline ends at the reserve", route: near, limit: limit, end: near.Add(-reserve)},
+		{name: "a zero limit ends at the reserve alone", route: far, end: far.Add(-reserve)},
+		{name: "a caller with no deadline ends at the limit alone", limit: limit, atLimit: true},
+		{name: "a caller with no deadline and a zero limit is not ended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			if !c.route.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, c.route)
+				defer cancel()
+			}
+			before := time.Now()
+			read, cancel := projectaccess.ReadContext(ctx, c.limit, reserve)
+			defer cancel()
+			after := time.Now()
+			got, ended := read.Deadline()
+			switch {
+			case c.atLimit && (!ended || got.Before(before.Add(c.limit)) || got.After(after.Add(c.limit))):
+				t.Fatalf("ReadContext ends at %v (%t), want %v after it was made", got, ended, c.limit)
+			case !c.atLimit && c.end.IsZero() && (ended || read != ctx):
+				t.Fatalf("ReadContext ends at %v (%t), want the caller's own context, which ends never", got, ended)
+			case !c.atLimit && !c.end.IsZero() && (!ended || !got.Equal(c.end)):
+				t.Fatalf("ReadContext ends at %v (%t), want %v, the reserve before the caller's deadline", got, ended, c.end)
+			}
+			if deadline, ok := projectaccess.ReadDeadline(ctx, c.limit, reserve); ok != ended || ended && !c.atLimit && !deadline.Equal(got) {
+				t.Fatalf("ReadDeadline = %v, %t; want ReadContext's own end, %v, %t", deadline, ok, got, ended)
+			}
+		})
+	}
+
+	t.Run("a caller with no more time left than the reserve reads nothing", func(t *testing.T) {
+		ctx, cancelRoute := context.WithTimeout(t.Context(), time.Second)
+		defer cancelRoute()
+		client := projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil)
+		for _, read := range []struct {
+			name string
+			ctx  func(context.Context) context.Context
+		}{
+			{"the read that joins the person's call", func(ctx context.Context) context.Context { return ctx }},
+			{"the read asked afresh", projectaccess.AskedNow},
+		} {
+			bounded, cancel := projectaccess.ReadContext(ctx, limit, reserve)
+			if err := bounded.Err(); !errors.Is(err, context.DeadlineExceeded) {
+				cancel()
+				t.Fatalf("ReadContext with 1s left and a 2s reserve answered a context whose error is %v, want one already ended (context.DeadlineExceeded)", err)
+			}
+			start := time.Now()
+			_, err := client.MemberKind(read.ctx(bounded), "carol@example.com")
+			cancel()
+			if took := time.Since(start); !projectaccess.Unanswered(err) || took > time.Second {
+				t.Fatalf("%s under an ended ReadContext = %v after %v, want at once a failure Unanswered reads as Dispatch not answering", read.name, err, took)
+			}
+		}
+	})
 }

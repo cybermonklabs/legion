@@ -18,6 +18,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -91,7 +93,7 @@ func personLogin(t *testing.T, r podRig, account, podUID, person string) Credent
 }
 
 // personsSignIn issues the launcher credential of a person's sign-in on a machine, as the token
-// exchange issues it: a subject that exchange.PersonSubject writes, the fleet's service, and the
+// exchange issues it: a subject that google.PersonSubject writes, the fleet's service, and the
 // person as its operator. It reads the credential back as Create sees it.
 func personsSignIn(t *testing.T, svc *Service, person string) Credential {
 	t.Helper()
@@ -99,7 +101,7 @@ func personsSignIn(t *testing.T, svc *Service, person string) Credential {
 	key := newLoginKey(t)
 	expires := time.Now().Add(time.Hour)
 	id, err := svc.IssueTokenLogin(ctx, TokenLogin{
-		Subject: exchange.PersonSubject(person, machineAccountEmail, key.thumbprint), Service: machineFleet,
+		Subject: google.PersonSubject(person, machineAccountEmail, key.thumbprint), Service: machineFleet,
 		Operator: person, Host: "example-project/example-zone-a/example-machine-1",
 		TokenExpires: expires, Thumbprint: key.thumbprint, JWK: key.jwk, Expires: expires,
 	})
@@ -183,7 +185,7 @@ func TestAPersonPodLoginEnrolsItsOwnPodAsItsPerson(t *testing.T) {
 		t.Run(schema.name, func(t *testing.T) {
 			r := newPersonPodRig(t, schema)
 			cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-			if !PersonPodLogin(cred) || !r.svc.livePersonPodLogin(cred) || textOf(cred.Operator) != adaPerson || cred.PodUID != "pod-uid-ada" {
+			if !r.svc.PersonPodLogin(cred) || !r.svc.livePersonPodLogin(cred) || textOf(cred.Operator) != adaPerson || cred.PodUID != "pod-uid-ada" {
 				t.Fatalf("ada's pod login = %+v with operator %s; want a live person's pod login of %s bound to pod-uid-ada", cred, textOf(cred.Operator), adaPerson)
 			}
 
@@ -321,14 +323,14 @@ func TestAPersonPodRuleLeavesAMachineLoginAndASignInRefusedAPod(t *testing.T) {
 				t.Fatalf("ada's machine login = subject %s, operator %s; want no subject and operator %s", textOf(box.Subject), textOf(box.Operator), adaPerson)
 			}
 			signIn := personsSignIn(t, r.svc, adaPerson)
-			if signIn.Subject == nil || exchange.ReadSubject(*signIn.Subject).Kind != exchange.SubjectSignIn || textOf(signIn.Operator) != adaPerson {
+			if signIn.Subject == nil || r.svc.Subjects.ReadSubject(*signIn.Subject).Kind != identity.SubjectSignIn || textOf(signIn.Operator) != adaPerson {
 				t.Fatalf("ada's sign-in = subject %s, operator %s; want a sign-in's subject and operator %s", textOf(signIn.Subject), textOf(signIn.Operator), adaPerson)
 			}
 			for _, tc := range []struct {
 				name string
 				cred Credential
 			}{{"ada's machine login", box}, {"ada's sign-in on a machine", signIn}} {
-				if PersonPodLogin(tc.cred) {
+				if r.svc.PersonPodLogin(tc.cred) {
 					t.Errorf("PersonPodLogin(%s) = true, want false", tc.name)
 				}
 				if enr, err := r.enroll(t, tc.cred, adaPodAccount, "pod-uid-ada"); !errors.Is(err, ErrOperatorMismatch) {
@@ -455,9 +457,9 @@ func TestAStalePersonPodLoginActsOnNothing(t *testing.T) {
 				if err := r.svc.Store.Pool.QueryRow(ctx, `select operator from launcher_credentials where id=$1`, cred.ID).Scan(&stored); err != nil {
 					t.Fatalf("read credential %s: %v", cred.ID, err)
 				}
-				if textOf(stored) != adaPerson || !PersonPodLogin(cred) || r.svc.livePersonPodLogin(cred) {
+				if textOf(stored) != adaPerson || !r.svc.PersonPodLogin(cred) || r.svc.livePersonPodLogin(cred) {
 					t.Fatalf("after %s, the login's row names %s, PersonPodLogin %v, live %v; want ada's stale pod login, which the setting no longer admits",
-						change.name, textOf(stored), PersonPodLogin(cred), r.svc.livePersonPodLogin(cred))
+						change.name, textOf(stored), r.svc.PersonPodLogin(cred), r.svc.livePersonPodLogin(cred))
 				}
 
 				if enr, err := r.enroll(t, cred, adaPodAccount, "pod-uid-ada"); !errors.Is(err, ErrOperatorMismatch) {
@@ -577,10 +579,9 @@ func TestAPersonPodLoginIsListedAndRevokedAsItsPersonsOwn(t *testing.T) {
 }
 
 // newPersonPodProjectsRig is newPersonPodRig on the schema this release ships, whose service holds
-// a client of a Dispatch stand-in in which ada is a member of kind kind. PRIV is private, owned by
-// grace, and its access list names ada. ELSE is private, owned by grace, and names nobody else.
-// PUB is public, which a restricted member does not see, since such a member sees only the
-// projects that name them. It answers the stand-in too, so that a test can take it down.
+// a client of a Dispatch stand-in in which ada is a full member. PRIV is private, owned by grace,
+// and its access list names ada. ELSE is private, owned by grace, and names nobody else. PUB is
+// public. It answers the stand-in too, so that a test can take it down.
 //
 // The tests of the projects a person's pod names run on this one schema, and not on both as the
 // tests of the login do. Their rule, checkProjects, reads the list the pod names and the person
@@ -588,14 +589,14 @@ func TestAPersonPodLoginIsListedAndRevokedAsItsPersonsOwn(t *testing.T) {
 // schemas differ only in whether the pods of one account share one credential row
 // (IssueTokenLoginTx), and the login's upsert writes the person as the row's operator on both.
 // So a second schema would run the same rule on the same input.
-func newPersonPodProjectsRig(t *testing.T, kind string) (podRig, *projectaccesstest.Server) {
+func newPersonPodProjectsRig(t *testing.T) (podRig, *projectaccesstest.Server) {
 	t.Helper()
 	r := newPersonPodRig(t, shippedPersonPodSchema)
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "private", Owner: gracePerson, Listed: []string{adaPerson}},
 		"ELSE": {Visibility: "private", Owner: gracePerson},
 		"PUB":  {Visibility: "public", Owner: gracePerson},
-	}, map[string]string{adaPerson: kind})
+	}, map[string]string{adaPerson: projectaccess.MemberFull})
 	r.svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 	return r, dispatch
 }
@@ -609,43 +610,13 @@ func (r podRig) enrollNaming(t *testing.T, cred Credential, account, podUID stri
 	return r.svc.Create(context.Background(), cred, in)
 }
 
-// TestARestrictedMembersPodNamesItsProjectsAsItsSessionDoes: ada is a restricted member, and her
-// pod acts for her. Her pod's login names no project, and it is refused ErrProjectsRequired, the
-// refusal her own session gets. The refusal says to set AGENT_SECRETS_PROJECTS, and it is not
-// ErrProjectsNeedAPerson. The same login then names PRIV, which her access list gives her, and the
-// pod is enrolled with that list, as her session would be. So the refusal's words lead to an
-// enrollment, and not to a second refusal.
-func TestARestrictedMembersPodNamesItsProjectsAsItsSessionDoes(t *testing.T) {
-	r, _ := newPersonPodProjectsRig(t, projectaccess.MemberRestricted)
-	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-
-	_, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada")
-	if !errors.Is(err, ErrProjectsRequired) || errors.Is(err, ErrProjectsNeedAPerson) || !strings.Contains(err.Error(), "AGENT_SECRETS_PROJECTS") {
-		t.Fatalf("Create(ada's pod, naming no project) = %v; want ErrProjectsRequired saying to set AGENT_SECRETS_PROJECTS", err)
-	}
-	if got := r.rows(t, "pod-uid-ada"); got != 0 {
-		t.Fatalf("enrollments naming pod-uid-ada after the refusal = %d, want none", got)
-	}
-
-	enr, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", "PRIV")
-	if err != nil {
-		t.Fatalf("Create(ada's pod, naming PRIV) = %v; want it enrolled, as ada's session naming PRIV is", err)
-	}
-	if !slices.Equal(enr.Projects, []string{"PRIV"}) || textOf(enr.Operator) != adaPerson {
-		t.Fatalf("Create(ada's pod, naming PRIV) = projects %v, operator %s; want [PRIV] and %s", enr.Projects, textOf(enr.Operator), adaPerson)
-	}
-	read, err := r.svc.Get(context.Background(), enr.ID.String())
-	if err != nil || !slices.Equal(read.Projects, []string{"PRIV"}) {
-		t.Fatalf("Get(ada's pod enrollment) = projects %v, %v; want [PRIV]", read.Projects, err)
-	}
-}
-
-// TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused: ada is a restricted member. Her pod
-// naming ELSE, whose access list does not name her, is refused ErrProjectNotVisible naming ELSE.
-// So is a list of PRIV and ELSE, and a list naming PUB, a public project that a restricted member
-// does not see. Nothing is enrolled. Her session gets the same refusals.
+// TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused: ada is a full member. Her pod
+// naming ELSE, a private project whose access list does not name her, is refused
+// ErrProjectNotVisible naming ELSE. So is a list of PRIV and ELSE. Nothing is enrolled. Her
+// session gets the same refusals. (A restricted member's pod enrolls nothing at all:
+// TestARestrictedMembersLauncherEnrollsNothing.)
 func TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
-	r, _ := newPersonPodProjectsRig(t, projectaccess.MemberRestricted)
+	r, _ := newPersonPodProjectsRig(t)
 	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
 	for _, c := range []struct {
 		projects []string
@@ -653,7 +624,6 @@ func TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	}{
 		{[]string{"ELSE"}, "ELSE"},
 		{[]string{"PRIV", "ELSE"}, "ELSE"},
-		{[]string{"PUB"}, "PUB"},
 	} {
 		_, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", c.projects...)
 		if !errors.Is(err, ErrProjectNotVisible) || !strings.Contains(err.Error(), c.unseen) {
@@ -669,7 +639,7 @@ func TestAPersonsPodNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 // with no project, as before. Her next pod names PUB and PRIV, which she sees, and it is enrolled
 // with both, as her session naming them would be.
 func TestAFullMembersPodEnrollsAsBefore(t *testing.T) {
-	r, _ := newPersonPodProjectsRig(t, projectaccess.MemberFull)
+	r, _ := newPersonPodProjectsRig(t)
 	first := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
 	enr, err := r.enrollNaming(t, first, adaPodAccount, "pod-uid-ada")
 	if err != nil || enr.Projects != nil {
@@ -684,22 +654,23 @@ func TestAFullMembersPodEnrollsAsBefore(t *testing.T) {
 }
 
 // TestAPersonsPodNamingProjectsIsRefusedWhileDispatchCannotCheckThem: while Dispatch is down,
-// ada's pod naming PRIV is refused ErrProjectsUnchecked and nothing is enrolled, as her session
-// naming PRIV is. Her pod naming no project is enrolled, as her session naming none is. On a
-// broker with no client of Dispatch's project access, her pod naming PRIV is refused
-// ErrProjectsUnchecked too.
+// ada's pod enrolls nothing, naming PRIV or naming no project: the broker cannot say what kind of
+// member she is (*projectaccess.MemberKindUncheckable, checkMember), as for her machine login. On
+// a broker with no client of Dispatch's project access, her pod naming PRIV is refused
+// ErrProjectsUnchecked.
 func TestAPersonsPodNamingProjectsIsRefusedWhileDispatchCannotCheckThem(t *testing.T) {
-	r, dispatch := newPersonPodProjectsRig(t, projectaccess.MemberRestricted)
+	r, dispatch := newPersonPodProjectsRig(t)
 	dispatch.SetDown(true)
 	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-	if _, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", "PRIV"); !errors.Is(err, ErrProjectsUnchecked) {
-		t.Fatalf("Create(ada's pod, naming PRIV, Dispatch down) = %v; want ErrProjectsUnchecked", err)
+	for _, projects := range [][]string{{"PRIV"}, nil} {
+		_, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", projects...)
+		var uncheckable *projectaccess.MemberKindUncheckable
+		if !errors.As(err, &uncheckable) {
+			t.Fatalf("Create(ada's pod, naming %v, Dispatch down) = %v; want *projectaccess.MemberKindUncheckable", projects, err)
+		}
 	}
 	if got := r.rows(t, "pod-uid-ada"); got != 0 {
-		t.Fatalf("enrollments naming pod-uid-ada after the refusal = %d, want none", got)
-	}
-	if enr, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada"); err != nil || enr.Projects != nil {
-		t.Fatalf("Create(ada's pod, naming no project, Dispatch down) = projects %v, %v; want it enrolled naming none, as her session is", enr.Projects, err)
+		t.Fatalf("enrollments naming pod-uid-ada after the refusals = %d, want none", got)
 	}
 
 	r.svc.Projects = nil

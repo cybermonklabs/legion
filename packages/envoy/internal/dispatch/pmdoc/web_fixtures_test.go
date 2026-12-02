@@ -53,6 +53,13 @@ const (
 	webSnippetStop  = "\uE001"
 )
 
+// webMarkedCore1 is CORE-1 as ts_headline marks it for the query CORE-1, word by word:
+// `select ts_headline('english', 'Tracked as dispatch://CORE-1 since Monday.',
+// websearch_to_tsquery('english', 'CORE-1'))` answers `Tracked as dispatch://<b>CORE</b><b>-1</b>
+// since Monday.`, and the bare key `<b>CORE</b><b>-1</b>` (measured 2026-11-13). A
+// fixture marking the address whole is a shape the search never sends.
+const webMarkedCore1 = webSnippetStart + "CORE" + webSnippetStop + webSnippetStart + "-1" + webSnippetStop
+
 // webFixtureCase is one stored text the web app's unit tests draw: its markdown, so a view can
 // be handed the source its tree was read from, and the tree in each mode.
 type webFixtureCase struct {
@@ -63,6 +70,9 @@ type webFixtureCase struct {
 	// Snippet is the tree of this text read as a search hit's snippet, with the words the
 	// sentinels name carrying DisplayHighlightMark; absent for a case holding no sentinel.
 	Snippet json.RawMessage `json:"snippet,omitempty"`
+	// BodySnippet is the same reading in DisplayBody, the mode search reads a comment's or a
+	// message's snippet in (texttrees.ModeOfKind); present for the texts of webFixtureBodies alone.
+	BodySnippet json.RawMessage `json:"body_snippet,omitempty"`
 }
 
 // webFixtureText is one of the fixture's texts: the name a web test looks the tree up by, which
@@ -105,13 +115,30 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 			"a-marked-link",
 			"Read [the " + webSnippetStart + "design" + webSnippetStop + "](https://example.com/d) first.\n",
 		},
+		// A search for CORE-1 as Postgres answers it: ts_headline marks the address's own words
+		// one by one rather than the address whole (webMarkedCore1), so the reference stands in
+		// three text nodes of the snippet's tree.
 		{
 			"a-marked-reference",
-			"Tracked as " + webSnippetStart + "dispatch://CORE-1" + webSnippetStop + " since Monday.\n",
+			"Tracked as dispatch://" + webMarkedCore1 + " since Monday.\n",
+		},
+		{
+			"a-marked-key",
+			"Tracked as " + webMarkedCore1 + " since Monday.\n",
 		},
 		{
 			"a-marked-link-to-a-reference",
 			"See [the " + webSnippetStart + "design" + webSnippetStop + "](dispatch://CORE-1).\n",
+		},
+		// A search for CORE over the link a document stores for the autolink
+		// `<dispatch://CORE-1>`: ts_headline marks the key in the link's words and in its address
+		// alike, `[dispatch://<b>CORE</b>-1](dispatch://<b>CORE</b>-1)` once SearchSnippet has
+		// widened the cut back to the whole link (measured 2026-11-14), and the
+		// snippet's tree keeps the mark on the words and the address as it was stored.
+		{
+			"a-marked-autolink-to-a-reference",
+			"See [dispatch://" + webSnippetStart + "CORE" + webSnippetStop + "-1](dispatch://" +
+				webSnippetStart + "CORE" + webSnippetStop + "-1) since Monday.\n",
 		},
 		{
 			"marks-inside-formatting",
@@ -126,8 +153,7 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 		{
 			"a-marked-word-and-reference",
 			"Report the " + webSnippetStart + "port" + webSnippetStop +
-				" to support before we export " + webSnippetStart + "dispatch://CORE-1" +
-				webSnippetStop + "\n",
+				" to support before we export dispatch://" + webMarkedCore1 + "\n",
 		},
 		{
 			"a-headline-with-references",
@@ -146,8 +172,43 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 			"The broken " + webSnippetStart + "layout" + webSnippetStop +
 				": ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
 		},
+		{"ordered-from-3", "3. Keep the old page.\n4. Then drop it.\n"},
+		{"a-document-with-a-footer", "Notes on the " + webSnippetStart + "relay" + webSnippetStop + "\n\n" + webLegionFooter},
 	}
 }
+
+// webLegionFooter is the HTML comment an agent appends to every comment and message it writes.
+const webLegionFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
+
+// webFixtureBodies is the comment and message texts the web app's reference picker draws as
+// search hits. Each is read as its snippet in DisplayBody alone (BodySnippet), since no body's hit
+// is read in DisplayLatest; each places an HTML comment, or a `<!--` in code, where the body
+// reading tells the two apart.
+var webFixtureBodies = []webFixtureText{
+	{"body-a-comment-mid-line", webSnippetStart + "zq" + webSnippetStop + " one <!-- gone --> two"},
+	{"body-an-unclosed-comment", webSnippetStart + "zq" + webSnippetStop + " unclosed <!-- gone to the end"},
+	{"body-an-empty-comment", webSnippetStart + "zq" + webSnippetStop + " <!-->shown"},
+	{"body-an-empty-comment-with-a-dash", webSnippetStart + "zq" + webSnippetStop + " <!--->shown"},
+	{"body-a-comment-closed-by-a-bang", webSnippetStart + "zq" + webSnippetStop + " a <!--b--!>c"},
+	{"body-a-comment-in-a-fence", webSnippetStart + "zq" + webSnippetStop + " fence\n\n```\n<!-- kept -->\n```"},
+	{"body-a-comment-in-indented-code", webSnippetStart + "zq" + webSnippetStop + " <!-- a -->\n\n    <!-- indented kept -->"},
+	{"body-a-comment-in-a-code-span", webSnippetStart + "zq" + webSnippetStop + " x <!-- a --> `<!-- span kept -->` y"},
+	{"body-a-tag", webSnippetStart + "zq" + webSnippetStop + " <img src=x> kept"},
+	{"body-comments-in-a-quote", "> " + webSnippetStart + "a" + webSnippetStop + " <!-- x --> b\n>     c <!-- y -->"},
+	{"body-comments-in-a-list-item", "- a\n  - b <!-- c -->\n\n    " + webSnippetStart + "para" + webSnippetStop + " <!-- d --> e"},
+	{"body-an-opener-before-a-code-block", webSnippetStart + "Use" + webSnippetStop + " <!-- to open a comment:\n\n```html\n<!-- note -->\n```"},
+	{"body-an-opener-in-a-code-block", webSnippetStart + "zq" + webSnippetStop + " block\n\n```\n<!--\n```\n\nwords after"},
+	{"body-an-opener-in-a-code-span", webOpenerInACodeSpan},
+	{"body-an-opener-in-a-code-span-and-a-footer", webOpenerInACodeSpan + "\n\n" + webLegionFooter},
+	{"body-a-tag-in-a-sentence", "Fix <Suspense> " + webSnippetStart + "fallback" + webSnippetStop},
+	{"body-a-code-span-in-a-comment", webSnippetStart + "x" + webSnippetStop + " <!-- see `y` --> z"},
+	{"body-a-backtick-in-a-comment", webSnippetStart + "x" + webSnippetStop + " <!-- a ` --> `b <!-- c` d"},
+	{"body-a-comment-with-a-footer", "I saw the " + webSnippetStart + "relay" + webSnippetStop + " drop one\n\n" + webLegionFooter},
+	{"body-a-message-with-a-footer", "The " + webSnippetStart + "relay" + webSnippetStop + " is back\n\n" + webLegionFooter},
+}
+
+// webOpenerInACodeSpan opens no HTML comment: both its `<!--` and its `-->` stand in code spans.
+const webOpenerInACodeSpan = "Write `<!--` to open a " + webSnippetStart + "comment" + webSnippetStop + " and `-->` to close it"
 
 // markedSurfacesFixture is the corpus document `markdown-surfaces-fixture` with the two words
 // the web app's search row matches wrapped in the sentinels ts_headline writes, so the snippet
@@ -191,13 +252,14 @@ func markedSurfacesFixture(t *testing.T) string {
 // TestWebDisplayFixture writes, or under --check verifies, the display trees the web app's unit
 // tests draw. Every tree is this package's own reading of the markdown beside it, in both modes
 // (ReadForDisplay), encoded as a response carries it (toDisplayJSON), and a snippet's is the
-// reading a search hit gets, highlight marks and all (DisplaySnippetJSON), so a view's test
-// draws exactly the bytes the server would have sent it.
+// reading a search hit gets, highlight marks and all (DisplaySnippetJSON), in DisplayBody for a
+// body (webFixtureBodies), so a view's test draws exactly the bytes the server would have sent it.
 //
 // The display read mints no block id (ReadForDisplay), so this writes the same file on every
 // run and --check answers a stale corpus rather than the clock. The readings go through
 // ReadForDisplay itself rather than DisplayJSON only to keep the kept encoding out of it.
 func TestWebDisplayFixture(t *testing.T) {
+	t.Parallel()
 	texts := webFixtureTexts(t)
 	cases := make([]webFixtureCase, 0, len(texts))
 	for _, text := range texts {
@@ -208,9 +270,18 @@ func TestWebDisplayFixture(t *testing.T) {
 			Version:  webDisplayJSON(t, text.markdown, DisplayVersion),
 		}
 		if strings.Contains(text.markdown, webSnippetStart) {
-			built.Snippet = webSnippetJSON(t, text.markdown)
+			built.Snippet = webSnippetJSON(t, text.markdown, DisplayLatest)
 		}
 		cases = append(cases, built)
+	}
+	for _, body := range webFixtureBodies {
+		cases = append(cases, webFixtureCase{
+			Name:        body.name,
+			Markdown:    body.markdown,
+			Latest:      webDisplayJSON(t, body.markdown, DisplayLatest),
+			Version:     webDisplayJSON(t, body.markdown, DisplayVersion),
+			BodySnippet: webSnippetJSON(t, body.markdown, DisplayBody),
+		})
 	}
 	encoded, err := json.MarshalIndent(cases, "", "  ")
 	if err != nil {
@@ -265,11 +336,15 @@ func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 	return encoded
 }
 
-// webSnippetJSON is DisplaySnippetJSON's reading of a search hit's snippet: the balancing, the
-// read and the highlight are all the server's own.
-func webSnippetJSON(t *testing.T, markdown string) json.RawMessage {
+// webSnippetJSON is the server's reading in mode of a search hit's snippet when ts_headline
+// answered the whole text, which is what each fixture text stands for: the snippet read out of its
+// source (SearchSnippet, the source being the text without the sentinels), then the read and the
+// highlight (DisplaySnippetJSON), all the server's own.
+func webSnippetJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
-	tree := DisplaySnippetJSON(markdown, webSnippetStart, webSnippetStop)
+	source := strings.NewReplacer(webSnippetStart, "", webSnippetStop, "").Replace(markdown)
+	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop)
+	tree := DisplaySnippetJSON(snippet, webSnippetStart, webSnippetStop, mode)
 	if tree == nil {
 		t.Fatalf("the snippet of %q read into no tree", markdown)
 	}

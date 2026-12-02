@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -46,7 +46,7 @@ var (
 // token's claims, the service it logs in as, the host its credential names, and the person it
 // acts for.
 type ServiceAccount struct {
-	enroll.AccountClaims
+	identity.AccountClaims
 	Service string
 	// Host is the account's <namespace>/<name>.
 	Host string
@@ -107,7 +107,7 @@ func tokenRefusal(err error) error {
 
 // lifetimeProblem says why a verified token is ErrTokenTooLongLived: it names no issue time, or
 // lives longer than MaxTokenLoginLifetime from it. "" is a token that is not.
-func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
+func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 	if claims.IssuedAt.IsZero() {
 		return "names no issue time (iat)"
 	}
@@ -121,7 +121,7 @@ func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
 // service it logs in as, and through BROKER_POD_OPERATORS to the person it acts for
 // (ServiceAccount.Person, "" for an account that the setting does not map). It reads both settings
 // at each login, so a removed or moved entry takes effect at the pod's next login.
-func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount, error) {
+func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccount, error) {
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
 	}
@@ -144,7 +144,7 @@ func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount,
 //
 // A pod-bound token (account.PodUID) of an account that BROKER_POD_OPERATORS maps logs in with
 // that person (account.Person) as the credential's operator. The credential is then a person's
-// pod login (enroll.PersonPodLogin), which makes that pod's enrollment act as the person on the
+// pod login (enroll.Service.PersonPodLogin), which makes that pod's enrollment act as the person on the
 // terms of the person's dev box. A token bound to no pod, such as one `kubectl create token`
 // mints, logs in with no operator, also for a mapped account. An account that the setting does
 // not map logs in with no operator. Each login writes the operator again, from the setting as
@@ -154,7 +154,8 @@ func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount,
 //
 // Refusals: record.ErrRequestInvalid (a request object that does not verify, names no single
 // launcher_credential detail, or repeats a jti), ErrAccountNotListed (it names another service),
-// and ErrKeyHoldsLiveCredential (a key another live credential holds).
+// ErrKeyHoldsLiveCredential (a key another live credential holds), and ErrKeyBindsReadToken (a
+// key a live read token is bound to, enroll.ErrKeyBindsReadToken).
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
 	now := time.Now()
 	obj, err := s.verifyLauncherRequest(ctx, compactRequest, now, func(obj record.RequestObject) error {
@@ -183,8 +184,11 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 		login.Operator = account.Person
 	}
 	id, err := s.Enroll.IssueTokenLogin(ctx, login)
-	if store.IsUniqueViolation(err) {
+	if enroll.KeyHeld(err) {
 		return TokenCredential{}, ErrKeyHoldsLiveCredential
+	}
+	if errors.Is(err, enroll.ErrKeyBindsReadToken) {
+		return TokenCredential{}, ErrKeyBindsReadToken
 	}
 	if err != nil {
 		return TokenCredential{}, err

@@ -25,15 +25,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps
@@ -87,11 +92,13 @@ type Issuer struct {
 	issuerClaim       string
 	discoveryStatus   int
 	discoveryDelay    time.Duration
+	discoveryHold     <-chan struct{}
 	discoveryRequests int
 	served            []jose.JSONWebKey
 	jwksRequests      int
 	keysStatus        int
 	keysDelay         time.Duration
+	keysHold          <-chan struct{}
 	omitCodeFlow      bool
 	omitRevocation    bool
 	// tokenAuthMethods is the discovery document's token_endpoint_auth_methods_supported, no such
@@ -101,12 +108,14 @@ type Issuer struct {
 }
 
 // codeFlowClient is one confidential client the code flow serves: its secret,
-// the key the ID tokens issued to it are signed with, and whether the device
-// authorization grant is armed for it (EnableDeviceFlow), which the clients
-// EnableCodeFlow arms it for do not serve.
+// the key the ID tokens issued to it are signed with, the redirect URIs it
+// registered, the only addresses an authorization sends the browser back to,
+// and whether the device authorization grant is armed for it
+// (EnableDeviceFlow), which the clients EnableCodeFlow arms it for do not serve.
 type codeFlowClient struct {
 	key          *Key
 	clientSecret string
+	redirectURIs []*url.URL
 	deviceGrant  bool
 }
 
@@ -127,9 +136,14 @@ type codeFlow struct {
 	token           tokenFailure
 	// tokenRequests is each token request's client authentication (TokenRequests).
 	tokenRequests []string
-	// tokenDelay is the token endpoint's wait before it answers (DelayToken).
+	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
+	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
-	revocation revocation
+	tokenClock clock.Clock
+	// tokenBodyDelay and tokenBodyClock hold back part of a granted answer (SlowTokenBodyOn).
+	tokenBodyDelay time.Duration
+	tokenBodyClock clock.Clock
+	revocation     revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
 	omitRefresh bool
@@ -139,13 +153,28 @@ type codeFlow struct {
 }
 
 // tokenFailure is how the token endpoint answers every grant instead of
-// granting it, when FailToken or DropToken set it: status with code as the
-// body's OAuth error, or, with drop, closing the connection unanswered.
+// granting it, when FailToken, DropToken, CutToken, ResetToken or StallToken
+// set it: status with code as the body's OAuth error; with drop, closing the
+// connection unanswered; or, with cut, answering status and a body it breaks
+// off part of the way through, by closing the connection (cutClose),
+// resetting it (cutReset) or sending nothing more (cutStall).
 type tokenFailure struct {
 	status int
 	code   string
 	drop   bool
+	cut    cutAnswer
 }
+
+// cutAnswer is how the token endpoint breaks off a body it promised 200 bytes
+// of, after sending 10: none is a whole answer.
+type cutAnswer int
+
+const (
+	cutNone cutAnswer = iota
+	cutClose
+	cutReset
+	cutStall
+)
 
 // revocation is the state of the revocation endpoint: every token the client
 // sent it, in order, whatever it answered; the status and OAuth error code it
@@ -229,10 +258,15 @@ func New(t TB) *Issuer {
 	mux.HandleFunc("POST /device_authorization", issuer.handleDeviceAuthorization)
 	mux.HandleFunc("POST /token", issuer.handleToken)
 	mux.HandleFunc("POST /revoke", issuer.handleRevoke)
-	issuer.server = httptest.NewServer(mux)
-	t.Cleanup(issuer.server.Close)
-	issuer.issuerClaim = issuer.server.URL
+	// The handlers read issuer.server, issuerClaim and tokenAuthMethods on the server's goroutines,
+	// and a request from a process the test starts orders nothing in this one. So each is set
+	// before the server serves: built unstarted, the claim taken from its listener, then started
+	// (Start sets the server's URL to that address before it serves).
+	issuer.server = httptest.NewUnstartedServer(mux)
+	issuer.issuerClaim = "http://" + issuer.server.Listener.Addr().String()
 	issuer.tokenAuthMethods = slices.Clone(googleTokenAuthMethods)
+	issuer.server.Start()
+	t.Cleanup(issuer.server.Close)
 	return issuer
 }
 
@@ -267,6 +301,13 @@ func (i *Issuer) Publish(key *Key) {
 		Algorithm: string(key.alg),
 		Use:       "sig",
 	})
+}
+
+// Withdraw removes the key kid from the served set, as an issuer does once that key has leaked.
+func (i *Issuer) Withdraw(kid string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.served = slices.DeleteFunc(i.served, func(key jose.JSONWebKey) bool { return key.KeyID == kid })
 }
 
 // AdvertiseIssuer makes the discovery document name a different issuer than the
@@ -314,6 +355,44 @@ func (i *Issuer) DelayKeys(d time.Duration) {
 	i.keysDelay = d
 }
 
+// HoldDiscovery makes the discovery document, from now on, wait until the test
+// calls release or the client hangs up: an issuer slow to answer whose answer
+// comes at the moment the test chooses, on a fake clock of its own, rather
+// than once a span of the machine's clock has passed (DelayDiscovery). release
+// lets every held answer go and every later one answer at once; the test's
+// end calls it too, so no held answer outlives the test, and a second call
+// does nothing. Each held read is counted as it arrives (DiscoveryRequests).
+func (i *Issuer) HoldDiscovery(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.discoveryHold = hold
+	return release
+}
+
+// HoldKeys is HoldDiscovery for the key-set endpoint: every read from now on
+// waits until the test calls release or the client hangs up, and is counted
+// as it arrives (JWKSFetches), so a test sees a read under way and lets it
+// land when it chooses.
+func (i *Issuer) HoldKeys(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.keysHold = hold
+	return release
+}
+
+// newHold is a channel an endpoint's answer waits on and release, which closes it once, also
+// when the test ends.
+func newHold(t TB) (<-chan struct{}, func()) {
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	return hold, release
+}
+
 // FailKeys makes the key-set endpoint answer with an HTTP status instead of
 // the set; a status of 0 makes it answer the set again. It is an issuer whose
 // JWKS cannot be read while its discovery document still reads, the outage a
@@ -334,17 +413,35 @@ func (i *Issuer) JWKSFetches() int {
 
 // EnableCodeFlow arms the authorization and token endpoints for one
 // confidential client, signing every ID token they issue to it with key (which
-// the caller publishes). Call it again with another client id to serve that
-// client too: one issuer holds a set of clients keyed by client id, each with
-// its own secret and signing key, while the queued sign-ins, the token failure
-// and the revocation state stay the issuer's own, shared by all of them. A
-// client id already served is replaced, and the codes and refresh tokens
-// already issued stand; a code or a refresh token is exchanged only by the
-// client it was issued to.
-func (i *Issuer) EnableCodeFlow(key *Key, clientID, clientSecret string) {
+// the caller publishes). redirectURIs are the client's registered redirect
+// URIs, as a client registers its own at Google: an authorization naming any
+// other is refused 400 redirect_uri_mismatch and sends the browser nowhere
+// (RFC 6749 section 4.1.2.1), so a client that registers none signs nobody
+// in. A registered loopback IP literal URI with no port is taken at any port
+// the request names (RFC 8252 section 7.3), for a server that binds a port the
+// OS chooses after the issuer starts. EnableCodeFlow panics on a redirect URI
+// ParseRedirectURI refuses, as regexp.MustCompile panics on a bad pattern: it
+// is the caller's own mistake.
+//
+// Call it again with another client id to serve that client too: one issuer
+// holds a set of clients keyed by client id, each with its own secret, signing
+// key and redirect URIs, while the queued sign-ins, the token failure and the
+// revocation state stay the issuer's own, shared by all of them. A client id
+// already served is replaced, and the codes and refresh tokens already issued
+// stand; a code or a refresh token is exchanged only by the client it was
+// issued to.
+func (i *Issuer) EnableCodeFlow(key *Key, clientID, clientSecret string, redirectURIs ...string) {
+	registered := make([]*url.URL, len(redirectURIs))
+	for at, raw := range redirectURIs {
+		parsed, err := ParseRedirectURI(raw)
+		if err != nil {
+			panic("oidctest: EnableCodeFlow for " + clientID + ": " + err.Error())
+		}
+		registered[at] = parsed
+	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.enableClient(key, clientID, clientSecret, false)
+	i.enableClient(&codeFlowClient{key: key, clientSecret: clientSecret, redirectURIs: registered}, clientID)
 }
 
 // EnableDeviceFlow arms the device authorization endpoint and the device code
@@ -353,17 +450,16 @@ func (i *Issuer) EnableCodeFlow(key *Key, clientID, clientSecret string) {
 // signing key and secret, the issuer's own queued sign-ins. A client id
 // already served is replaced, so a client serves the device grant or the code
 // flow, not both, as a Google client registered for limited-input devices is
-// not the one a browser signs in at. The device codes it issues are approved
-// by ApproveDeviceCode.
+// not the one a browser signs in at: it registers no redirect URI. The device
+// codes it issues are approved by ApproveDeviceCode.
 func (i *Issuer) EnableDeviceFlow(key *Key, clientID, clientSecret string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.enableClient(key, clientID, clientSecret, true)
+	i.enableClient(&codeFlowClient{key: key, clientSecret: clientSecret, deviceGrant: true}, clientID)
 }
 
-// enableClient serves clientID, arming the device grant for it when device is
-// set. The caller holds i.mu.
-func (i *Issuer) enableClient(key *Key, clientID, clientSecret string, device bool) {
+// enableClient serves client as clientID. The caller holds i.mu.
+func (i *Issuer) enableClient(client *codeFlowClient, clientID string) {
 	if i.codeFlow == nil {
 		i.codeFlow = &codeFlow{
 			clients:     map[string]*codeFlowClient{},
@@ -372,7 +468,63 @@ func (i *Issuer) enableClient(key *Key, clientID, clientSecret string, device bo
 			deviceCodes: map[string]*deviceGrant{},
 		}
 	}
-	i.codeFlow.clients[clientID] = &codeFlowClient{key: key, clientSecret: clientSecret, deviceGrant: device}
+	i.codeFlow.clients[clientID] = client
+}
+
+// ParseRedirectURI reads raw as a redirect URI a client may register: an
+// absolute http or https URL naming a host, with no fragment (RFC 6749 section
+// 3.1.2). cmd/dev-oidc-issuer refuses a --code-flow callback with its error.
+func ParseRedirectURI(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(raw)
+	switch {
+	case err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.Opaque != "":
+		return nil, fmt.Errorf("the redirect URI %q is not an absolute http or https URL", raw)
+	case parsed.Fragment != "" || strings.Contains(raw, "#"):
+		return nil, fmt.Errorf("the redirect URI %q carries a fragment", raw)
+	}
+	return parsed, nil
+}
+
+// redirectTarget is where an authorization naming requested sends the browser:
+// the registered redirect URI that requested is, character for character, or,
+// for a registered loopback IP literal URI with no port, that URI at the port
+// requested names, when nothing else of requested differs from it. ok is false
+// for any other address. The target is built from the registered URI, never
+// from requested: only the port, read as a number, comes from the request.
+func (c *codeFlowClient) redirectTarget(requested string) (target url.URL, ok bool) {
+	asked, err := url.Parse(requested)
+	if err != nil {
+		return url.URL{}, false
+	}
+	for _, registered := range c.redirectURIs {
+		if requested == registered.String() {
+			return *registered, true
+		}
+		if registered.Port() != "" || !loopbackIP(registered.Hostname()) {
+			continue
+		}
+		port, err := strconv.Atoi(asked.Port())
+		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != asked.Port() {
+			continue
+		}
+		withoutPort := *asked
+		withoutPort.Host = strings.TrimSuffix(asked.Host, ":"+asked.Port())
+		if withoutPort.String() != registered.String() {
+			continue
+		}
+		target = *registered
+		target.Host = net.JoinHostPort(registered.Hostname(), strconv.Itoa(port))
+		return target, true
+	}
+	return url.URL{}, false
+}
+
+// loopbackIP reports whether host is an IP literal for a loopback address, as
+// RFC 8252 section 7.3 names the redirect URIs whose port an issuer must let a
+// request choose. A name, localhost included, is not one (section 8.3).
+func loopbackIP(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()
 }
 
 // OmitCodeFlowEndpoints makes the discovery document name no authorization or
@@ -406,7 +558,7 @@ func (i *Issuer) AdvertiseTokenAuthMethods(methods ...string) {
 // FailToken makes the token endpoint answer every grant, a code exchange or a
 // refresh, with status instead of granting it, with code as the body's OAuth
 // error when code is not empty: 400 invalid_grant is an issuer refusing the
-// refresh token, a 5xx or a 429 one that cannot answer now. A status of 0
+// refresh token, a 5xx, a 408 or a 429 one that cannot answer now. A status of 0
 // makes it grant again, and undoes DropToken too.
 func (i *Issuer) FailToken(status int, code string) {
 	i.mu.Lock()
@@ -423,13 +575,53 @@ func (i *Issuer) DropToken() {
 	i.codeFlow.token = tokenFailure{drop: true}
 }
 
-// DelayToken makes the token endpoint wait d before it answers each grant, or until the client
-// hangs up: an issuer slow to answer. The answer, a grant or a refusal, is the one the issuer's
-// state gives once the wait is over.
-func (i *Issuer) DelayToken(d time.Duration) {
+// CutToken makes the token endpoint answer every grant with status and a body
+// cut off: it promises 200 bytes, sends 10 and closes the connection, as an
+// issuer does that fails part of the way through its answer. A client reads the
+// status and then fails to read the body. FailToken(0, "") undoes it.
+func (i *Issuer) CutToken(status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.tokenDelay = d
+	i.codeFlow.token = tokenFailure{status: status, cut: cutClose}
+}
+
+// ResetToken is CutToken with the connection reset (a TCP RST) after the 10
+// bytes, where CutToken closes it. FailToken(0, "") undoes it.
+func (i *Issuer) ResetToken(status int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.token = tokenFailure{status: status, cut: cutReset}
+}
+
+// StallToken is CutToken with nothing more sent after the 10 bytes until the
+// client hangs up, so the client's own timeout ends its read of the body.
+// FailToken(0, "") undoes it.
+func (i *Issuer) StallToken(status int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
+}
+
+// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
+func (i *Issuer) DelayToken(d time.Duration) {
+	i.DelayTokenOn(clock.Real(), d)
+}
+
+// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
+// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
+func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
+}
+
+// SlowTokenBodyOn flushes the headers and the first part of each granted token response,
+// then waits d on c or until the client hangs up before sending the rest.
+// Call SlowTokenBodyOn(c, 0) to stop delaying responses.
+func (i *Issuer) SlowTokenBodyOn(c clock.Clock, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.tokenBodyClock, i.codeFlow.tokenBodyDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
@@ -660,9 +852,9 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
-	tokenAuthMethods := i.tokenAuthMethods
+	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) || !held(r, hold) {
 		return
 	}
 	if status != 0 {
@@ -691,9 +883,13 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAuthorize issues a code for the next queued sign-in, or else the person
-// SignInByDefault set, and redirects to the request's redirect_uri with it and
-// the request's state. It records the client the code is for, the request's
-// nonce, for the ID token, and its PKCE code_challenge, which only the S256
+// SignInByDefault set, and redirects to the client's registered redirect URI
+// the request names (codeFlowClient.redirectTarget) with it and the request's
+// state. A redirect_uri the client did not register is refused 400
+// redirect_uri_mismatch, as Google refuses one, before any code is issued or
+// queued sign-in spent, and the browser is sent nowhere. It records the client
+// the code is for, the request's redirect_uri, which the exchange must repeat,
+// its nonce, for the ID token, and its PKCE code_challenge, which only the S256
 // method may carry: a challenge by any other method, plain included, is a bad
 // request, so a client that sends one never gets a code to exchange.
 func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -706,9 +902,15 @@ func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientID := query.Get("client_id")
-	switch {
-	case flow.clients[clientID] == nil || query.Get("response_type") != "code" || query.Get("redirect_uri") == "":
+	client := flow.clients[clientID]
+	if client == nil || query.Get("response_type") != "code" || query.Get("redirect_uri") == "" {
 		http.Error(w, "bad authorization request", http.StatusBadRequest)
+		return
+	}
+	target, registered := client.redirectTarget(query.Get("redirect_uri"))
+	switch {
+	case !registered:
+		http.Error(w, "redirect_uri_mismatch: the redirect_uri is not one the client registered", http.StatusBadRequest)
 		return
 	case query.Has("code_challenge") && (query.Get("code_challenge") == "" || query.Get("code_challenge_method") != "S256"):
 		http.Error(w, "bad authorization request: code_challenge must be S256", http.StatusBadRequest)
@@ -727,16 +929,13 @@ func (i *Issuer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := randomValue()
 	flow.codes[code] = codeGrant{clientID: clientID, claims: claims, nonce: query.Get("nonce"), redirectURI: query.Get("redirect_uri"), challenge: query.Get("code_challenge")}
-	target, err := url.Parse(query.Get("redirect_uri"))
-	if err != nil {
-		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
-		return
-	}
+	// The registered URI's own query is kept, and the code and state follow the "?" that ends
+	// the URI's path, so nothing the request sent reaches the scheme, host or path.
 	values := target.Query()
 	values.Set("code", code)
 	values.Set("state", query.Get("state"))
-	target.RawQuery = values.Encode()
-	http.Redirect(w, r, target.String(), http.StatusFound)
+	target.RawQuery, target.ForceQuery = "", false
+	http.Redirect(w, r, target.String()+"?"+values.Encode(), http.StatusFound)
 }
 
 // handleDeviceAuthorization answers a device authorization request (RFC 8628
@@ -787,14 +986,20 @@ func tokenError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-// wait holds an answer back for delay, or until the client hangs up, and reports whether the
-// client is still there to answer.
-func wait(r *http.Request, delay time.Duration) bool {
-	if delay <= 0 {
+// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
+// delay passed without cancellation. With no delay, it does not read c.
+func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
+	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
+}
+
+// held holds an answer back until hold closes, or until the client hangs up, and reports whether
+// the client is still there to answer. A nil hold holds nothing.
+func held(r *http.Request, hold <-chan struct{}) bool {
+	if hold == nil {
 		return true
 	}
 	select {
-	case <-time.After(delay):
+	case <-hold:
 		return true
 	case <-r.Context().Done():
 		return false
@@ -827,14 +1032,17 @@ func randomUserCode() string {
 	return string(code)
 }
 
-func (i *Issuer) handleKeys(w http.ResponseWriter, _ *http.Request) {
+func (i *Issuer) handleKeys(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.jwksRequests++
 	set := jose.JSONWebKeySet{Keys: append([]jose.JSONWebKey(nil), i.served...)}
-	delay, status := i.keysDelay, i.keysStatus
+	delay, status, hold := i.keysDelay, i.keysStatus, i.keysHold
 	i.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+	}
+	if !held(r, hold) {
+		return
 	}
 	if status != 0 {
 		http.Error(w, "key set unavailable", status)

@@ -10,11 +10,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func agentsHandler(t *testing.T, envoyURL string) http.Handler {
@@ -31,11 +33,13 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Envoy:       envoy.New(envoyURL),
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
 func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"older","title":"worker","last_seen":100,"port":1,"topics":["t"]},{"session_id":"b","title":"planner","last_seen":200},{"session_id":"a","title":"reviewer","last_seen":200}]`))
 	}))
@@ -63,6 +67,7 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 // GET /api/v1/agents carries each session's real machine (host) wherever the listener reported
 // it, and keeps machine_id (the listener that owns the session's delivery) untouched beside it.
 func TestAgentsReportsHostFromListener(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
 	}))
@@ -84,6 +89,7 @@ func TestAgentsReportsHostFromListener(t *testing.T) {
 // A listener that predates the "host" field answers with none; Dispatch must still show a
 // machine rather than an empty one during a partial rollout.
 func TestAgentsFallsBackToMachineIDWhenListenerReportsNoHost(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100}]`))
 	}))
@@ -121,6 +127,7 @@ const tmuxPlaceWire = `{` +
 // member and name for name: the pages that draw a machine's panes read these names and nothing
 // else, so a key answered under another name draws nothing and raises no error anywhere.
 func TestAgentsTmuxPlaceIsAnsweredMemberForMember(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100,"tmux_place":` + tmuxPlaceWire + `}]`))
 	}))
@@ -148,6 +155,7 @@ func TestAgentsTmuxPlaceIsAnsweredMemberForMember(t *testing.T) {
 // answered with no tmux_place key at all, so a cluster that runs no tmux pays no bytes per row
 // and a reader never takes an empty place for a pane.
 func TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
 	}))
@@ -166,6 +174,7 @@ func TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux(t *testing.T) {
 // A listener that predates the field names no place for any session, and its rows must be
 // answered exactly as they are today: no tmux_place key, and every other field untouched.
 func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","dir":"/w/planner","machine_id":"example-listener","roles":["planner"],"capabilities":["btw"],"last_seen":100,"state":"live"}]`))
 	}))
@@ -195,6 +204,7 @@ func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testi
 }
 
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[
 			{"session_id":"planner","title":"Planner","dir":"/w/planner","machine_id":"host-a","roles":["planner"],"capabilities":["btw"],"last_seen":200},
@@ -258,6 +268,7 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 // message; the issue-less POST /agents/{session}/messages needs the person scope, which the
 // deployment's shared token does not hold.
 func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
+	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","last_seen":100,"capabilities":["aside","btw"]}]`))
 	}))
@@ -280,19 +291,44 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 		"body": "hi", "delivery": "btw",
 		"actor": map[string]string{"kind": "session", "id": "s2"},
 	})
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
-	for name, envoyURL := range map[string]string{"refused": "http://127.0.0.1:1", "unconfigured": ""} {
+	t.Parallel()
+	for name, envoyURL := range map[string]func(t *testing.T) string{
+		// A port the subtest holds and nothing listens on, so every dial to it is refused and no
+		// other program can answer it (testport.Refused).
+		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
+		"unconfigured": func(*testing.T) string { return "" },
+	} {
 		t.Run(name, func(t *testing.T) {
-			response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+			t.Parallel()
+			response := dispatchRequest(t, agentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+// A listener URL holding a made-up token as its user name, with nothing listening: the agents
+// list answers 503 ENVOY_UNAVAILABLE carrying the fetch's error, and that answer, which any API
+// caller reads, holds no part of the token, though net/http's error quotes the request URL with
+// only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
+func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpEnvoyToken0123"
+	envoyURL := "http://" + token + "@" + testport.Refused(t)
+	response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	body := response.Body.String()
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) {
+		t.Fatalf("status %d: %s, want 503 ENVOY_UNAVAILABLE", response.Code, body)
+	}
+	if strings.Contains(body, token[:10]) {
+		t.Errorf("the 503 answer %s holds part of the token", body)
 	}
 }
 
@@ -334,11 +370,13 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 // agents list, an issue read and a second agents list inside the TTL make one listener call, and
 // the second list is the first answer even though the listener's own answer has changed since.
 func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) {
+	t.Parallel()
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// A minute, not the deployment's five seconds, so a slow machine's reads stay inside it.
-	served.rosters.ttl = time.Minute
+	// pastTheRun, not the deployment's five seconds, so the window never closes during the run
+	// however slow the machine's reads are.
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
 
@@ -361,13 +399,14 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 // A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
 // error, and is asked once within the silence window: the second list answers the kept failure
 // without asking again. A list after the window asking the listener again is the cache's own
-// rule (issue_route_status_cache_test.go). The window is a minute, so a loaded machine's second
-// list still lands inside it.
+// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
+// run however slow the machine's second list is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
+	t.Parallel()
 	roster := &fakeRoster{}
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl, served.rosters.silenceTTL = time.Minute, time.Minute
+	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	before := roster.lookups.Load()
 
 	for read := 1; read <= 2; read++ {
@@ -389,13 +428,15 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 // machine_id standing in for a missing host. The listener sends the sessions oldest first, so the
 // sorted order is the reverse of the cached one.
 func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt(t *testing.T) {
+	t.Parallel()
 	listenerURL, calls := sessionsListener(t, `[
 		{"session_id":"a","title":"oldest","machine_id":"box-a","roles":["sre"],"last_seen":100},
 		{"session_id":"b","title":"middle","machine_id":"box-b","host":"host-b","last_seen":200},
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	served.rosters.ttl = time.Minute
+	// pastTheRun, so the stored answer serves every read of the run however slow the machine is.
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 
 	const readers = 8
@@ -417,7 +458,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		}()
 	}
 	close(start)
-	done.Wait()
+	testwait.Returns(t, "the concurrent agents lists and issue reads to return", done.Wait)
 
 	type agentRow struct {
 		SessionID string `json:"session_id"`
@@ -460,6 +501,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 // An agents list whose request ends while it waits on the shared fetch answers 503
 // ENVOY_UNAVAILABLE at once, saying why; the fetch runs on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	_, calls, release := heldRosterMux(t, mux, Deps{Store: database, Identity: headerIdentity(database)})
@@ -476,11 +518,8 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	}()
 	awaitCalls(t, calls, 1)
 	cancel()
-	select {
-	case <-answered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("an agents list did not answer within 5 s of its request ending")
-	}
+	// The fetch is held until the release below, so a list that waited on it would never answer.
+	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
 		!strings.Contains(body, "context canceled") {
@@ -501,6 +540,7 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 // own request and lists its sessions, whether the cache was cold or already holds the shutdown's
 // failure.
 func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testing.T) {
+	t.Parallel()
 	listenerURL, _ := sessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
@@ -551,6 +591,7 @@ func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, re
 // server process to read (route_roster) and the two cases run different listeners: sharing one
 // database would serve the second case the first one's stored silence, with its Retry-After.
 func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
+	t.Parallel()
 	for retryAfter, want := range map[string]string{"7": "7", "": "5"} {
 		database := storetest.Open(t)
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

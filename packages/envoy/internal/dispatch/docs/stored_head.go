@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -96,7 +95,9 @@ func (s *Service) roomHeld(room string) bool {
 
 // publishedLossTimeout bounds what recordPublishedLoss reads: the other processes' flush, a
 // catch-up of this process's room, or a load of the stored document. The write's writer slot is
-// held until it returns.
+// held until it returns. It runs on the service's clock (Deps.Clock): the real clock in
+// production, and in a test a fake the test moves, so a check the test holds ends only where it
+// moves it.
 const publishedLossTimeout = 10 * time.Second
 
 // recordPublishedLoss judges, once the write is committed and published, which of the write's
@@ -133,23 +134,23 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishedLossTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
-		slog.Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
+		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
 	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
 	if err != nil {
 		// Whether another process holds the document is unknown, so the verdict reads the head.
-		slog.Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
+		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
 			"room", write.artifactID, "error", err)
 		others = true
 	}
 	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
 	if err != nil {
-		slog.Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
+		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
 		return
 	}
 	write.lost, write.lostVerdict = lost, true

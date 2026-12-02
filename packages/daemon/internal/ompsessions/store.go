@@ -129,8 +129,20 @@ const WriterAudienceForm = "//iam.googleapis.com/projects/<project number>/locat
 // the token all hold to, as the loader and the proxy hold to ValidInstance for the instance, so
 // `legion config check` accepts no audience the launcher or the proxy would refuse.
 func ValidWriterAudience(audience string) bool {
+	_, _, valid := WriterAudienceIDs(audience)
+	return valid
+}
+
+// WriterAudienceIDs is the pool id and the provider id of audience where it is a workload identity
+// provider's full resource name (ValidWriterAudience), and false where it is none: the two parts a
+// deployment names itself, each of [a-z0-9-], where the project number is Google's. A caller that
+// names the audience in a refusal reads them, since a lower-case token fits either id.
+func WriterAudienceIDs(audience string) (pool, provider string, valid bool) {
 	ids := writerAudience.FindStringSubmatch(audience)
-	return ids != nil && !strings.HasPrefix(ids[1], "gcp-") && !strings.HasPrefix(ids[2], "gcp-")
+	if ids == nil || strings.HasPrefix(ids[1], "gcp-") || strings.HasPrefix(ids[2], "gcp-") {
+		return "", "", false
+	}
+	return ids[1], ids[2], true
 }
 
 // InDatabase is whether a session is a row rather than a file, which both database kinds are: then
@@ -184,9 +196,12 @@ func (e Endpoint) AgentURL() string {
 
 // ClientURL is the same endpoint for the launcher's own pgx client. The two spellings are not
 // interchangeable: pgx takes libpq's `host` as the socket's directory and appends SocketName
-// itself, where AgentURL names the socket whole.
+// itself, where AgentURL names the socket whole. url.Values writes a space as `+`, which pgx keeps
+// as a `+` rather than reading it as a space, so each `+` the encoding leaves is spelt %20: a
+// literal `+` is %2B by then. A SocketDir holding a comma cannot be named at all, since pgx splits
+// `host` at each comma, however it is encoded; a pod's socket directories hold none.
 func (e Endpoint) ClientURL() string {
 	u := url.URL{Scheme: "postgres", Path: "/" + e.Database}
-	u.RawQuery = url.Values{"host": {e.SocketDir}, "sslmode": {"disable"}, "user": {e.User}}.Encode()
+	u.RawQuery = strings.ReplaceAll(url.Values{"host": {e.SocketDir}, "sslmode": {"disable"}, "user": {e.User}}.Encode(), "+", "%20")
 	return u.String()
 }

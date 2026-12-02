@@ -1,22 +1,21 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
+import { routeHasMargin } from "../refs/page-routes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { routeHasMargin } from "../refs/routes";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -25,6 +24,7 @@ import {
   useDialog,
   useMediaQuery,
 } from "../shell/useDialog";
+import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -123,12 +123,20 @@ export function Margin({
     return null;
   }
 
+  // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
+  // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
+  // `display: contents` hands to the shell. The browser applies those classes in the frame the
+  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
+  // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
+  // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
+  // pads the rail's gutter.
+  const columnShown = hasMargin && !collapsed;
   return (
     <>
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
-          className={`fixed inset-y-0 right-0 z-10 flex w-14 justify-center border-l p-2 ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
           <button
@@ -142,10 +150,9 @@ export function Margin({
         </aside>
       ) : null}
       <div
-        className={isCompactViewport ? "contents" : "relative order-3 shrink-0"}
+        className={`contents ${columnShown ? "xl:relative xl:order-3 xl:block xl:shrink-0" : "xl:hidden"}`}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
-        hidden={railShown || (!isCompactViewport && !hasMargin)}
-        style={isCompactViewport ? undefined : { width: `${marginWidth}px` }}
+        style={{ width: `${marginWidth}px` }}
       >
         <hr
           aria-controls="review-margin"
@@ -154,11 +161,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
-          className={
-            isCompactViewport
-              ? "hidden"
-              : `absolute top-0 -left-1 z-20 h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`
-          }
+          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -257,11 +260,14 @@ function DetailsDrawer({
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
+  useDetailsFocusKeeper(box, open);
   // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
-  // the effects below read the latest through this ref and run on `open` alone: a drawer that
+  // the effects below read the latest through these refs and run on `open` alone: a drawer that
   // stays open neither moves the focus nor records a new opener.
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
+  const pageNow = useRef(page);
+  pageNow.current = page;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
   const sheet = useDialog<HTMLElement>({
@@ -278,6 +284,8 @@ function DetailsDrawer({
     open && isPhoneViewport
       ? [
           {
+            // Closing Details gives the focus back to what opened it.
+            effect: "moves the reader",
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
@@ -288,12 +296,17 @@ function DetailsDrawer({
       : []
   );
   // From the phone's width up the drawer sits beside the page the reader keeps working in, so it
-  // holds no focus of its own: opening it puts the focus on its Close, and closing it - by Close,
-  // by Escape, or by the page's own control - gives the focus back to where it was taken from
-  // when that focus is still in the drawer or nowhere. Both happen in the commit that opens or
-  // closes it, so a focus the reader moves the moment it has closed is never taken back.
+  // holds no focus of its own: opening it puts the focus on its Close - unless the page asked this
+  // one open to leave the focus where it is (`MarginDrawerPage.takesLeaveFocus`), as the new
+  // page's Details control does - and closing it - by Close, by Escape, or by the page's own
+  // control - gives the focus back to where it was taken from when that focus is still in the
+  // drawer or nowhere. Both happen in the commit that opens or closes it, so a focus the reader
+  // moves the moment it has closed is never taken back.
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    // A request the open did not take - the phone's sheet takes the focus as a dialog - is
+    // answered here, so that it leaves no later open the focus where it is.
+    const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
     if (!open || isPhoneViewport) return;
     // The drawer as it is now: the commit that closes it detaches the `aside`'s ref before this
     // effect's cleanup runs, so the cleanup cannot read `box`.
@@ -303,14 +316,14 @@ function DetailsDrawer({
       active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
         : null;
-    closeButton.current?.focus({ preventScroll: true });
+    if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
     // Escape closes the drawer before the page's own Escape does anything else: the press is the
     // drawer's alone. A field keeps its own Escape, which leaves the field, wherever it is -
     // inside the drawer or beside it. So does a layer over the drawer or inside it: an open
     // dialog - the navigation's sheet, the list of keys - closes on its own Escape and leaves the
-    // drawer open under it, with the focus in it or not yet in it (the list of keys takes the
-    // focus a frame after it opens) or gone to the page (a press on the list's text), and a menu
-    // open in the drawer closes before the drawer does, since Escape closes the innermost layer.
+    // drawer open under it, with the focus on the dialog itself (its first frame), on its field,
+    // or gone to the page (a press on the list's text), and a menu open in the drawer closes
+    // before the drawer does, since Escape closes the innermost layer.
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
@@ -369,7 +382,7 @@ function DetailsDrawer({
         // The prototype's `#scrim`, at its `isNarrow` width alone.
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-40 hidden bg-[rgba(28,25,23,0.25)] max-[761px]:block"
+          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
           onClick={() => setOpen(false)}
         />

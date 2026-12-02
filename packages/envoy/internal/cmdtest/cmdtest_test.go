@@ -10,10 +10,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -22,13 +25,76 @@ const (
 	heldPortChildEnv = "CMDTEST_HELD_PORT_CHILD"
 	// heldPortFD is the variable Pass names the child's inherited socket in.
 	heldPortFD = "CMDTEST_LISTEN_FD"
+	// buildChildEnv makes this test binary's TestMain run its tests under Main ("main") or without
+	// it ("plain"): the processes the build rows (build_test.go) start, whose TestBuildChild builds
+	// hello.
+	buildChildEnv = "CMDTEST_BUILD_CHILD"
 )
 
+// TestMain runs this binary as the held-port child where heldPortChildEnv is set, and runs the
+// tests otherwise. Only TestMain makes that child of a copy a test starts: in a build of these
+// tests without it, such a copy runs the tests, each of which starts copies that run them again.
+// heldPortChildCopy refuses to start a copy in such a process (heldPortChildCopyRefusal), and
+// TestACopyStartedAsTheHeldPortChildRunsAsTheChild fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(heldPortChildEnv) == "1" {
 		os.Exit(heldPortChild())
 	}
+	if os.Getenv(buildChildEnv) == "main" {
+		os.Exit(Main(m))
+	}
 	os.Exit(m.Run())
+}
+
+// heldPortChildCopy is the path of this test binary, which a test runs as the held-port child with
+// heldPortChildEnv=1 in the copy's environment. It fails t where heldPortChildCopyRefusal refuses.
+func heldPortChildCopy(t *testing.T) string {
+	t.Helper()
+	if err := heldPortChildCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	return os.Args[0]
+}
+
+// heldPortChildCopyRefusal is why this process may start no copy of this test binary, nil when it
+// may. A process that has heldPortChildEnv=1 was started as the held-port child, and TestMain runs
+// such a process as the child, so one that runs the tests runs in a build without TestMain, and a
+// copy started there would run the tests again.
+func heldPortChildCopyRefusal() error {
+	if os.Getenv(heldPortChildEnv) == "1" {
+		return fmt.Errorf("this process has %s=1, so a test started it as the held-port child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", heldPortChildEnv)
+	}
+	return nil
+}
+
+// heldPortChildCopyRefusal, which heldPortChildCopy asks before any copy starts, refuses a process
+// that has heldPortChildEnv=1 and no other. While TestMain is in the build no copy reaches it, so
+// this test is what holds the refusal.
+func TestAProcessStartedAsTheHeldPortChildStartsNoCopy(t *testing.T) {
+	// Not parallel: it unsets heldPortChildEnv (fixtureenv.Unset, through t.Setenv).
+	fixtureenv.Unset(t, heldPortChildEnv)
+	if err := heldPortChildCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", heldPortChildEnv, err)
+	}
+	t.Setenv(heldPortChildEnv, "1")
+	if err := heldPortChildCopyRefusal(); err == nil || !strings.Contains(err.Error(), heldPortChildEnv+"=1") {
+		t.Fatalf("with %s=1: %v, want a refusal that names it", heldPortChildEnv, err)
+	}
+}
+
+// A copy started with heldPortChildEnv=1 runs as the held-port child: it waits for a line on its
+// standard input, and given none says so and exits 1. The child does not read -h. In a build
+// without TestMain, the testing package reads -h before any test runs, prints its own flag usage
+// and exits 0, so this test fails there by name and its copy starts no copy of its own.
+func TestACopyStartedAsTheHeldPortChildRunsAsTheChild(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(heldPortChildCopy(t), "-h")
+	cmd.Env = append(os.Environ(), heldPortChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if want := "held-port child: wait for the line to serve: EOF\n"; !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != want {
+		t.Fatalf("a copy started as the held-port child with -h and no input: %v, printed %q, want exit 1 and %q", err, out, want)
+	}
 }
 
 // heldPortChild is the process TestHeldPortStaysHeldUntilItsProcessServes starts. It waits for a
@@ -69,6 +135,7 @@ func heldPortChild() int {
 // that process holding it once Start returns: another program's bind in the meantime is refused,
 // the process serves on the socket, and nothing holds the socket once it exits.
 func TestHeldPortStaysHeldUntilItsProcessServes(t *testing.T) {
+	t.Parallel()
 	held := HoldPort(t)
 	// The socket's inode names it whoever holds a descriptor of it, which a port does not: once the
 	// socket is closed, another program may bind the port and listen there.
@@ -77,7 +144,7 @@ func TestHeldPortStaysHeldUntilItsProcessServes(t *testing.T) {
 		t.Fatalf("read the held socket's inode: %v", err)
 	}
 	inode := strconv.FormatUint(stat.Ino, 10)
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.Command(heldPortChildCopy(t))
 	cmd.Env = append(os.Environ(), heldPortChildEnv+"=1")
 	held.Pass(cmd, heldPortFD)
 	serve, err := cmd.StdinPipe()
@@ -108,8 +175,10 @@ func TestHeldPortStaysHeldUntilItsProcessServes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial %s: %v\n%s", held.Addr, err, child.Output.String())
 	}
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
+	if deadline, bounded := testwait.Context(t).Deadline(); bounded {
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
 	}
 	answer, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
@@ -134,23 +203,97 @@ func TestHeldPortStaysHeldUntilItsProcessServes(t *testing.T) {
 }
 
 // StartThen runs afterExit once the process has exited and before it closes Exited, so a test
-// that waits on Exited sees what afterExit did. afterExit sleeps before it records anything, so
-// an Exited closed before afterExit returned would show here as nothing recorded.
+// that waits on Exited sees what afterExit did. afterExit here holds until the row lets it go, and
+// the row reads Exited while it holds: an Exited closed before afterExit returned is closed then.
 func TestStartThenRunsAfterExitBeforeExited(t *testing.T) {
+	t.Parallel()
 	// -test.run=^$ makes this test binary run no test and exit 0.
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	var runs int
-	var exitedFirst bool
+	entered := make(chan bool, 1)
+	release := make(chan struct{})
 	child := StartThen(t, "the exiting child", cmd, func() {
-		exitedFirst = cmd.ProcessState != nil
-		time.Sleep(200 * time.Millisecond)
+		entered <- cmd.ProcessState != nil
+		<-release
 		runs++
 	})
+	// Registered after StartThen's own cleanup, so it runs first: a row that fails while afterExit
+	// holds lets it go before that cleanup waits for Exited.
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	if exitedFirst := testwait.Receive(t, "afterExit to start once the child exited", entered); !exitedFirst {
+		t.Fatalf("afterExit ran before the process's exit was recorded (Cmd.ProcessState was nil)")
+	}
+	select {
+	case <-child.Exited:
+		t.Fatalf("Exited closed while afterExit was still running")
+	default:
+	}
+	letGo()
 	child.WaitExit(t, "its start")
 	if runs != 1 {
 		t.Fatalf("afterExit had run %d times when Exited closed; want 1", runs)
 	}
-	if !exitedFirst {
-		t.Fatalf("afterExit ran before the process's exit was recorded (Cmd.ProcessState was nil)")
+}
+
+// waitGiveUpChildEnv tells a copy of this test binary that the row it runs is the child that reads
+// how a Process's wait gives up (requireWaitGivesUp): the row's own test runs the child's part when
+// it is set.
+const waitGiveUpChildEnv = "CMDTEST_WAIT_GIVE_UP_CHILD"
+
+// waitGiveUpGuard is the -timeout of a give-up child (testwait.RunChild): a hang guard only, which
+// a child whose wait never gives up runs into, and never what decides the row. A child's whole run,
+// its start and its sleep's start included, measured 0.02 to 0.03 s (the two rows in an issue pod
+// of 2 CPUs); two minutes is over four thousand times that, and a setup a loaded machine holds up
+// to the child's give-up still reaches its step.
+const waitGiveUpGuard = 2 * time.Minute
+
+// requireWaitGivesUp runs test, the row's own top-level test, as a child of t with
+// waitGiveUpChildEnv set, and requires the child to fail by name: its wait gives up at the shared
+// wait's give-up, which the child takes as a step of its own once its process has started
+// (testwait.SetUpDone), writing "testwait: <test>: gave up waiting for <what>", and its test fails,
+// with no panic.
+func requireWaitGivesUp(t *testing.T, test, what string) {
+	t.Helper()
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], waitGiveUpGuard, "^"+test+"$", waitGiveUpChildEnv+"=1")
+	text := stdout + stderr
+	if err == nil {
+		t.Fatalf("the child was meant to fail its row; it passed:\n%s", text)
 	}
+	if strings.Contains(text, "panic:") {
+		t.Fatalf("the child panicked rather than failing its row by name:\n%s", text)
+	}
+	for _, want := range []string{"testwait: " + test + ": gave up waiting for " + what + " ", "--- FAIL: " + test + " ("} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the child's output does not say %q:\n%s", want, text)
+		}
+	}
+}
+
+// WaitExit waits for the process to exit through the shared wait, with no bound of its own: a
+// process that never exits fails the test at the shared wait's give-up, naming the process and
+// what it waited after.
+func TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(waitGiveUpChildEnv) == "1" {
+		process := Start(t, "the sleeping child", exec.Command("sleep", "3600"))
+		testwait.SetUpDone(t)
+		process.WaitExit(t, "its start")
+		return
+	}
+	requireWaitGivesUp(t, "TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess", "the sleeping child to exit after its start")
+}
+
+// WaitForOutput waits for each line through the shared wait, with no bound of its own: a process
+// that never logs the line, and never exits, fails the test at the shared wait's give-up, naming
+// the process and the line.
+func TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(waitGiveUpChildEnv) == "1" {
+		process := Start(t, "the sleeping child", exec.Command("sleep", "3600"))
+		testwait.SetUpDone(t)
+		process.WaitForOutput(t, "ready")
+		return
+	}
+	requireWaitGivesUp(t, "TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine", `the sleeping child to log "ready"`)
 }

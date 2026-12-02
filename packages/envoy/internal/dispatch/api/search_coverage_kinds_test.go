@@ -5,31 +5,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// searchFreshness is how long a write has to become findable. A person typing the words of
-// something they just wrote expects it back, so the index is held to a stated wait rather than
-// to "eventually" (dispatch://INFRA-1042, check k5).
-const searchFreshness = 60 * time.Second
-
-// within runs probe until it answers true, failing the test when searchFreshness has passed
-// since written. It polls rather than waits the whole time out, so a check that holds at once -
-// which every one of these does, since each kind is indexed in the write's own transaction and
-// the block-index tick these tests drive themselves has already run (INFRA-988) - costs
-// nothing.
-func within(t *testing.T, written time.Time, what string, probe func() bool) {
+// requireIndexed fails the test unless found. A person typing the words of something they just
+// wrote expects it back, so the index is held to a stated wait, sixty seconds, rather than to
+// "eventually". Every kind these checks read is indexed in the write's own transaction, and the
+// block-index tick these tests drive themselves has already run, so each is findable as soon as
+// the write and the tick have returned, well inside those sixty seconds: a read that misses it
+// then is an index that no longer holds the kind by its write and its tick. The read is a fact of
+// the database, not a span the test measures, so a loaded machine that reads late fails nothing.
+func requireIndexed(t *testing.T, what string, found bool) {
 	t.Helper()
-	for {
-		if probe() {
-			return
-		}
-		if waited := time.Since(written); waited > searchFreshness {
-			t.Fatalf("%s was still not there %s after the write, want it within %s", what, waited, searchFreshness)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !found {
+		t.Fatalf("%s was missing once its write and the block-index tick had returned, which index it", what)
 	}
 }
 
@@ -47,17 +39,18 @@ func windowsUnder(t *testing.T, database *store.Store, kind, owner string) int64
 }
 
 // A write of each kind the index holds - an issue, and a document, a comment, an ask and a
-// message - is returned by a search of its own words within 60 seconds of the write, and the
-// blocks of the document, the comment, the ask and the message are indexed as windows under
-// them over that same wait.
+// message - is returned by a search of its own words as soon as the write and the block-index
+// tick have returned, which is inside the sixty seconds the index is held to, and the blocks of
+// the document, the comment, the ask and the message are indexed as windows under them by then
+// (requireIndexed, one read each).
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 
-	written := time.Now()
 	corpus := seedSearchCorpus(t, handler)
 	// An item's and a document's windows are the block-index tick's to write, not the write's
 	// (INFRA-988), and no tick runs behind a test server, so the test runs the one the
-	// deployment's reconciler would have run in the seconds this check allows.
+	// deployment's reconciler would run before it searches.
 	windowOwedOwners(t, deps)
 
 	for _, item := range []struct{ query, kind, id string }{
@@ -67,9 +60,8 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"compass", "message", corpus.messageID},
 		{"instruments", "issue", corpus.issueKey},
 	} {
-		within(t, written, "the "+item.kind+" searched for by its own word "+item.query, func() bool {
-			return searchResultOf(searchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil
-		})
+		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
+			searchResultOf(searchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil)
 	}
 
 	for _, window := range []struct{ kind, owner string }{
@@ -78,19 +70,16 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"ask_part", "ask/" + corpus.askID},
 		{"message_block", "message/" + corpus.messageID},
 	} {
-		within(t, written, "a "+window.kind+" window under "+window.owner, func() bool {
-			return windowsUnder(t, database, window.kind, window.owner) > 0
-		})
+		requireIndexed(t, "a "+window.kind+" window under "+window.owner, windowsUnder(t, database, window.kind, window.owner) > 0)
 	}
-	within(t, written, "the issue's own embeddings row", func() bool {
-		return windowsUnder(t, database, "issue", corpus.issueKey) == 1
-	})
+	requireIndexed(t, "the issue's own embeddings row", windowsUnder(t, database, "issue", corpus.issueKey) == 1)
 }
 
 // The coverage pass over a database holding content no trigger saw, and the queue behind it,
 // leave every indexed kind complete: the route reports each with every item current, nothing
 // lacking, nothing failed and no oldest age, and the total the same.
 func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
+	t.Parallel()
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
@@ -98,6 +87,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	// server runs of its own (INFRA-988): without this pass the four window kinds hold nothing
 	// and the report has no kind to call complete.
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 
 	// What a restore or a replication writes with the triggers off: the issue is there and its
 	// queue row is not, which is the gap the coverage pass exists to close.
@@ -233,14 +223,20 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 // route omitted would be indistinguishable from one that is covered with nothing lacking, which
 // is what the list stops. The uncovered counts come from the tables that hold those kinds, so
 // they move when those tables do, and they are in no total: the covered kinds' numbers are
-// exactly what they were.
+// exactly what they were. Its document service runs on a fake clock, a clocktest.New one, since no
+// moment the service reads off its clock reaches the database in this test: the settlement the
+// issue's creation armed runs between the two reports (awaitSettledOn), so an unchanged count of
+// document versions says that settlement wrote none, rather than that it had not run yet.
 func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
+	t.Parallel()
 	embedder := &fakeEmbedder{}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	documentClock := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
 	corpus := seedSearchCorpus(t, handler)
 	// The four window kinds are the block-index tick's to write (INFRA-988), and this test
 	// needs every covered kind complete before it can tell an uncovered one from it.
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
 
 	before := searchCoverageResponse(t, handler)
@@ -262,6 +258,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 
 	seedNotIndexedKinds(t, database, corpus, "SRCH")
+	settleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 
 	after := searchCoverageResponse(t, handler)
 	counts := requireNotIndexedCountsItsTables(t, database, after)
@@ -287,7 +284,9 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 // Every kind the report names is named once, whether it is covered or not: no kind is in both
 // halves, which would let one reader count it and another not.
 func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	fillCoverageCounts(t, database)
 
 	report := searchCoverageResponse(t, handler)
 	covered := coverageKinds(report)

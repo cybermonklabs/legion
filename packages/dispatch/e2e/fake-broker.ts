@@ -12,6 +12,7 @@ import type {
   RecordResponse,
   StateResponse,
 } from "../web/src/api/types";
+import { fakeBrokerAnswer } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
 // The secrets broker's reads Dispatch relays on every Inbox and Settings load: `GET /v1/pending`
@@ -34,8 +35,13 @@ import { harnessPorts } from "./harness-ports";
 // seeded: a
 // secret request's row carries the `approve_url` of its page on the broker that the Inbox links
 // to (an absolute URL, which e2e/broker-approval.e2e.ts points at a record on the real broker,
-// e2e/run-broker.sh), a machine login's row none. It verifies no caller: the token the server
-// presents, e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
+// e2e/run-broker.sh), a machine login's row none. It also answers `POST /v1/oauth/introspect`,
+// the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
+// a token minted by e2e/fake-broker-token.ts is live with the answer it carries, and every other
+// token is not. It verifies no caller: the token the server presents,
+// e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
+// A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
+// /__fixture/decisions exposes the received decision scopes and browser header beside each id.
 
 /** A credential request as the broker lists it, beside the approver it waits on: the row is the
  *  SPA's own type, so a change to the contract fails the typecheck here too. Its `state` is the
@@ -51,11 +57,13 @@ export type FakePendingRequest = CredentialPendingRow & { readonly approver: str
 export interface FakeMachineLogin {
   readonly code: string;
   record: RecordResponse;
+  /** The sign-in a box-approve request can change. Other machine-code records name none. */
+  readonly signInId?: string;
 }
 
 /** One person's sign-in on one machine, as `GET /v1/person-signins` lists it beside the person it
  *  belongs to: the row is the SPA's own type, so a change to the contract fails the typecheck
- *  here too. Revoking it drops it from the list, as the real broker's revoke does. */
+ *  here too, including `approve`. Revoking it drops it from the list, as the real broker's revoke does. */
 export type FakeSignIn = PersonSignInResp & { readonly person: string };
 
 /** A live grant as `GET /v1/grants?approver=<login>` lists it, beside the login whose list holds
@@ -71,8 +79,17 @@ export type FakeGrant = ApproverGrantResp & { readonly listedFor: string };
  *  a change to the contract fails the typecheck here too. */
 export type FakeLauncherCredential = LauncherCredentialResp & { readonly listedFor: string };
 
+/** What Dispatch sent on a decision, including one the broker refused. */
+export interface FakeDecision {
+  action: "approve" | "deny";
+  browserHeader: string | null;
+  recordId: string;
+  scopes: string[] | null;
+}
+
 /** Every piece of fixture state this listener holds; `PUT /__fixture/reset` replaces it whole. */
 interface FakeBrokerState {
+  decisions: FakeDecision[];
   /** Whether this broker serves RFC 8628's device grant, which its RFC 8414 metadata names and
    *  Dispatch relays to decide whether to serve the machine-code page. A real broker serves it
    *  while BROKER_MACHINE_LOGIN_URL is set, which the suite's own broker does, so it is the
@@ -91,6 +108,7 @@ interface FakeBrokerState {
 
 function emptyState(): FakeBrokerState {
   return {
+    decisions: [],
     deviceGrant: true,
     dismissals: [],
     grants: [],
@@ -119,6 +137,24 @@ function rowState(row: FakePendingRequest): NonNullable<FakePendingRequest["stat
   return awaitsDecision(row) ? "pending" : "expired";
 }
 
+/** The browser proof Dispatch relays on lookup and on decisions for a box sign-in. */
+const BROWSER_HEADER = "Dispatch-Approver-Browser";
+
+function boxSignIn(login: FakeMachineLogin): FakeSignIn | undefined {
+  // The seed must name the sign-in under the request's person and key.
+  return state.signIns.find(
+    (row) =>
+      row.signin_id === login.signInId &&
+      row.person === login.record.approver &&
+      row.thumbprint === login.record.thumbprint
+  );
+}
+
+/** Lookup and decision refuse the same way when Dispatch did not relay its human caller. */
+function browserSignInRequired(): Response {
+  return brokerError(403, "BROWSER_SIGN_IN_REQUIRED", "sign in to Dispatch in your browser");
+}
+
 /** A machine login's record as the broker reads it now: one nobody decided whose deadline has
  *  passed is expired, with no decision, before the broker's sweep ends it and after
  *  (internal/cipher/requests's ReadRecord). */
@@ -126,6 +162,9 @@ function currentRecord(login: FakeMachineLogin): RecordResponse {
   const { record } = login;
   if (record.decided === null && Date.parse(record.expires_at) <= Date.now()) {
     return { ...record, state: "expired" };
+  }
+  if (record.state === "pending" && record.kind === "person_signin_approve" && !boxSignIn(login)) {
+    return { ...record, state: "revoked" };
   }
   return record;
 }
@@ -137,25 +176,57 @@ function currentRecord(login: FakeMachineLogin): RecordResponse {
  *  before anybody decided it, which records nothing. The broker's other refusals of a machine
  *  login (a missing approver or code, a code that does not match, a record already decided) are
  *  gone, since nothing drives this listener into them. An approval mints the credential the login
- *  then holds, named after the record so a test can read it. */
+ *  then holds, named after the record so a test can read it.
+ *  A box-approve decision also checks the browser proof, code and scope, and changes only its
+ *  sign-in. It never mints a credential. */
 async function decide(recordID: string, approve: boolean, request: Request): Promise<Response> {
   const login = state.machineLogins.find((entry) => entry.record.record_id === recordID);
   if (login === undefined) {
     return brokerError(404, "NOT_FOUND", "no such credential request");
   }
-  const body = (await request.json()) as { approver?: string };
+  const body = (await request.json()) as { approver?: string; code?: string; scopes?: string[] };
+  const browserHeader = request.headers.get(BROWSER_HEADER);
+  state.decisions.push({
+    action: approve ? "approve" : "deny",
+    browserHeader,
+    recordId: recordID,
+    scopes: body.scopes ?? null,
+  });
   const { record } = login;
+  const boxApprove = record.kind === "person_signin_approve";
+  if (boxApprove) {
+    if (browserHeader !== "true") return browserSignInRequired();
+    if (!body.code) return brokerError(400, "CODE_REQUIRED", "code is required");
+    if (normalizeCode(body.code) !== normalizeCode(login.code)) {
+      return brokerError(403, "CODE_MISMATCH", "the code does not match this request");
+    }
+  }
   if (record.approver !== "anyone" && record.approver !== body.approver) {
     return brokerError(403, "NOT_APPROVER", `${body.approver} may not decide this request`);
   }
-  if (currentRecord(login).state === "expired") {
+  const current = currentRecord(login).state;
+  if (boxApprove && current !== "pending") {
+    return brokerError(409, "RECORD_TERMINAL", `this box-approve request is ${current}`);
+  }
+  if (current === "expired") {
     return brokerError(
       409,
       "RECORD_TERMINAL",
       "this machine login expired before its approver acted on it"
     );
   }
-  const credentialID = approve ? `cred-${record.record_id}` : null;
+  if (boxApprove && approve) {
+    if (body.scopes?.length !== 1 || body.scopes[0] !== "approve") {
+      return brokerError(
+        400,
+        "SCOPES_REQUIRED",
+        'a box-approve approval requires scopes: ["approve"]'
+      );
+    }
+    const signIn = boxSignIn(login);
+    state.signIns = state.signIns.map((row) => (row === signIn ? { ...row, approve: true } : row));
+  }
+  const credentialID = approve && !boxApprove ? `cred-${record.record_id}` : null;
   login.record = {
     ...record,
     decided: {
@@ -165,8 +236,8 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
     },
     state: approve ? "approved" : "denied",
   };
-  // The two decisions answer two different shapes: an approval names the credential it
-  // minted (DecisionResponse), a denial names the state alone (StateResponse).
+  // The two decisions answer two different shapes: an approval names the credential it minted,
+  // or null for a box sign-in (DecisionResponse). A denial names the state alone (StateResponse).
   const answer: DecisionResponse | StateResponse = approve
     ? { credential_id: credentialID, state: "approved" }
     : { state: "denied" };
@@ -290,6 +361,12 @@ const server = Bun.serve({
         subject_token_types_supported: ["urn:ietf:params:oauth:token-type:access_token"],
       });
     }
+    // The answer Dispatch reads a DPoP-presented token back through (internal/ciphertoken's
+    // introspect): a form carrying `token`, answered with what that token says of itself.
+    if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
+      const form = new URLSearchParams(await request.text());
+      return Response.json(fakeBrokerAnswer(form.get("token") ?? ""));
+    }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.
     if (request.method === "GET" && url.pathname === "/v1/person-signins") {
@@ -324,6 +401,7 @@ const server = Bun.serve({
     // Only the typed code selects a machine login (decision 13), so this answers that login's
     // record whole, decided, expired or neither, as internal/cipher/api/handlers_ui_machinelogin.go
     // does.
+    // A box-approve code selects its own record, visible only to a signed-in browser caller.
     if (request.method === "POST" && url.pathname === "/v1/machine-logins/lookup") {
       const { code } = (await request.json()) as { code?: string };
       if ((code ?? "") === "") {
@@ -334,6 +412,12 @@ const server = Bun.serve({
       );
       if (login === undefined) {
         return brokerError(404, "NO_SUCH_CODE", "no pending machine login has this code");
+      }
+      if (
+        login.record.kind === "person_signin_approve" &&
+        request.headers.get(BROWSER_HEADER) !== "true"
+      ) {
+        return browserSignInRequired();
       }
       return Response.json(currentRecord(login));
     }
@@ -373,6 +457,9 @@ const server = Bun.serve({
       const signIns = (await request.json()) as FakeSignIn[];
       state = { ...state, signIns };
       return Response.json({ ok: true });
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/decisions") {
+      return Response.json(state.decisions);
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/device-grant") {
       const { served } = (await request.json()) as { served: boolean };

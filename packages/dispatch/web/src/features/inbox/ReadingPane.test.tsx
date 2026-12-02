@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
@@ -7,14 +7,19 @@ import userEvent from "@testing-library/user-event";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
   Anchor,
   Artifact,
   ArtifactVersionText,
+  Ask,
+  AskAnchorArtifact,
   AskSnooze,
   Comment,
   DisplayTree,
@@ -34,13 +39,16 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 
-installInboxApiMocks();
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
-/** The pane waits this long after the last change of the selected question before it opens
- *  another document (`DOCUMENT_SETTLE_MS` in `PaneDocument.tsx`). */
-const SETTLE_MS = 200;
+installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -52,6 +60,7 @@ beforeEach(() => {
     markdown: "",
     token: "",
     version: null,
+    unsettled: true,
   });
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
@@ -93,6 +102,17 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
+/** The issue's second document, beside its spec (`document()`). */
+function talkDocument(): Artifact {
+  return document({
+    id: "artifact-2",
+    name: "talk.md",
+    primary: false,
+    ref_key: "CORE-1/talk-md",
+    slug: "talk-md",
+  });
+}
+
 function createQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -107,7 +127,11 @@ function seedDocument(
   versions: Readonly<Record<number, string>> = {}
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
-  client.setQueryData(["artifact", artifact.id, "text"], { markdown: "", version: null });
+  client.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "",
+    version: null,
+    unsettled: true,
+  });
   client.setQueryData(["artifact", artifact.id, "blocks"], []);
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
@@ -168,8 +192,16 @@ function askNodeOf(markdown: string): ProseMirrorNode {
  *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
  *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
  *  fallback this change gives the version view. Either replaces everything in the editor's
- *  root. */
-function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
+ *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
+ *  version, which the server's reading carries and the read-only parse of the markdown drops. */
+function drawAskBlock(
+  markdown: string,
+  serverAttrs: Readonly<Record<string, unknown>> = {}
+): (inner: CreateEditor) => CreateEditor {
+  const drawnNode = (): ProseMirrorNode => {
+    const node = askNodeOf(markdown);
+    return node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks);
+  };
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, options);
     const nodeViews = handle.view.props.nodeViews as Record<
@@ -181,12 +213,12 @@ function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
     const writtenMarkdown = handle.setMarkdown;
     handle.setMarkdown = (text: string) => {
       writtenMarkdown(text);
-      root.append(construct(askNodeOf(markdown)).dom);
+      root.append(construct(drawnNode()).dom);
     };
     const writtenDocument = handle.setDocumentJSON;
     handle.setDocumentJSON = (json) => {
       writtenDocument(json);
-      root.append(construct(askNodeOf(markdown)).dom);
+      root.append(construct(drawnNode()).dom);
     };
     return handle;
   };
@@ -228,6 +260,31 @@ function drawBlocks(blocks: string): (inner: CreateEditor) => CreateEditor {
   };
 }
 
+/** The decision block `ship_it` under the heading `rollout`, as the editor draws them. */
+const SHIP_IT_UNDER_ROLLOUT =
+  '<h2 data-block-id="rollout">Rollout</h2>' +
+  '<section data-block-id="ship_it">Ship behind a flag?</section>';
+
+/** The decision block `ship_it` before any heading, as the editor draws it. */
+const SHIP_IT_BEFORE_ANY_HEADING =
+  '<p data-block-id="context">How it goes out.</p>' +
+  '<section data-block-id="ship_it">Ship behind a flag?</section>' +
+  '<h2 data-block-id="rollout">Rollout</h2>';
+
+/** The fake's runtime, with its editor wrapped in `createEditor` where a row gives one. */
+function runtimeWith(
+  fake: FakeDocumentRuntime,
+  createEditor: ((inner: CreateEditor) => CreateEditor) | undefined
+) {
+  return {
+    ...fake.runtime,
+    createEditor:
+      createEditor === undefined
+        ? fake.runtime.createEditor
+        : createEditor(fake.runtime.createEditor),
+  };
+}
+
 function renderPane({
   ask,
   createEditor,
@@ -241,11 +298,7 @@ function renderPane({
   /** Each document the column opened a room for, in the order it opened them. */
   const opened: string[] = [];
   const runtime = {
-    ...fake.runtime,
-    createEditor:
-      createEditor === undefined
-        ? fake.runtime.createEditor
-        : createEditor(fake.runtime.createEditor),
+    ...runtimeWith(fake, createEditor),
     loadTransport: async () => {
       const connect = await fake.runtime.loadTransport();
       return (artifactId: string, callbacks: Parameters<typeof connect>[1]) => {
@@ -270,6 +323,7 @@ function renderPane({
             <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
               <ReadingPane
                 onAnswered={(id) => answered.push(id)}
+                onAssignWrite={() => {}}
                 onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
                 row={{ ask: row, kind: "ask" }}
                 viewer="alice"
@@ -372,11 +426,7 @@ test("a decision block's column marks the section from its heading down to the b
 test("a decision block before any heading sits in no section, so no bar is drawn", async () => {
   const { runtime, view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(
-      '<p data-block-id="context">How it goes out.</p>' +
-        '<section data-block-id="ship_it">Ship behind a flag?</section>' +
-        '<h2 data-block-id="rollout">Rollout</h2>'
-    ),
+    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
     seed: (client) => seedDocument(client, document()),
   });
 
@@ -614,6 +664,92 @@ test("an approval draws the request's own question above the document, inside th
   }
 });
 
+/** A reply on the approval request's own ask, as the Inbox row's thread carries it. */
+function approvalReply(id: string, author: InboxRow["author"], body: string, at: string) {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: "ask-a",
+    author,
+    body,
+    created_at: at,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+const PERSON_REPLY = "Does the canary hold the old flag for a day?";
+const AGENT_REPLY = "It does: the flag stays on until the canary has run a full day.";
+
+test("an approval draws the replies on its ask from the row's own thread, with its reply box and no read of its own", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  // The row carries the ask's thread, as the Inbox's one list read hydrates every row's: the
+  // column draws it from there, and a read of the ask's thread is a request it never makes.
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("the column read the thread"));
+  const row = approvalAsk();
+  const { view } = renderPane({
+    ask: {
+      ...row,
+      thread: {
+        ...row.thread,
+        replies: [
+          approvalReply(
+            "reply-person",
+            { id: "bob", kind: "user" },
+            PERSON_REPLY,
+            "2026-09-11T01:00:00Z"
+          ),
+          approvalReply(
+            "reply-agent",
+            { id: "session-1", kind: "session" },
+            AGENT_REPLY,
+            "2026-09-11T02:00:00Z"
+          ),
+        ],
+      },
+    },
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: latest }
+      ),
+  });
+
+  try {
+    const question = await screen.findByTestId("pane-approval-question");
+    const thread = await screen.findByTestId("thread-ask-a");
+    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
+    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
+    // The box a reply is written in, with the button that sends it, under the replies.
+    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBeDefined();
+    expect(within(thread).getByRole("button", { name: "Reply" })).toBeDefined();
+    // Under the question, and above the version the request asks about, in the one scroller.
+    expect(
+      question.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    const drawn = await screen.findByLabelText("Document version 4");
+    expect(
+      thread.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    expect(screen.getByTestId("inbox-pane-scroller").contains(thread)).toBe(true);
+    // The question is the column's own block, and the card's parts draw it nowhere else.
+    expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
 test("an approval that falls back to the card draws the question once, as the card's own", async () => {
   // The question is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
   await warmMarkdownRenderer();
@@ -798,6 +934,117 @@ test("an approval on a document that cannot be read leaves the column where the 
   }
 });
 
+test("an approval whose document read fails and then lands holds the box it then draws", async () => {
+  // `getArtifact` is refused by default, so the column first falls back to the card and draws no
+  // box under the question; the box mounts only when the document lands on a later read.
+  const resizing = installResizeObserver();
+  let client: QueryClient | undefined;
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (seeded) => {
+      client = seeded;
+    },
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    const landing = client;
+    if (landing === undefined) throw new Error("renderPane seeded no query client");
+    act(() =>
+      seedDocument(
+        landing,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      )
+    );
+    const box = await waitFor(() => {
+      const held = screen.getByTestId("inbox-pane").querySelector("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
+    // The replies and their reply box stand between the question and the held box, outside it.
+    const under = screen.getByTestId("pane-approval-question").nextElementSibling;
+    expect(under).not.toBe(box);
+    expect(under?.contains(await screen.findByRole("textbox", { name: "Reply" }))).toBe(true);
+    await waitFor(() =>
+      expect(resizing.observed().some((watched) => box.contains(watched))).toBe(true)
+    );
+  } finally {
+    view.unmount();
+    resizing.restore();
+  }
+});
+
+test("an approval's floor rises inside its observer's notification and comes down only on the next frame", async () => {
+  // A floor raised to what the block draws changes no size, so it lands at once, before anything
+  // can lay out a shorter box. A floor lowered after a width the reader set shrinks the box,
+  // which can take the column's scrollbar away and widen the watched block; written inside the
+  // notification, that can end the browser's observer loop with an error on the window. The
+  // browser layers run with scrollbars that take no room, so this row holds the timing itself:
+  // it says what the block draws, and it holds the frames the pane asks for until it lets them go.
+  const resizing = installResizeObserver();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      ),
+  });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    nextFrame += 1;
+    frames.set(nextFrame, callback);
+    return nextFrame;
+  });
+  const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+
+  try {
+    const box = await waitFor(() => {
+      const held = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
+    const drawn = box.firstElementChild;
+    if (drawn === null) throw new Error("the box holds no block");
+    await waitFor(() => expect(resizing.observed()).toContain(drawn));
+    let size = new DOMRect(0, 0, 300, 500);
+    spyOn(drawn, "getBoundingClientRect").mockImplementation(() => size);
+
+    resizing.resize(drawn);
+    expect(box.style.minHeight).toBe("500px");
+
+    // The reader widens the column: the block draws shorter at the new width.
+    size = new DOMRect(0, 0, 400, 200);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    // A newer reading before the frame replaces the lowering it had asked for.
+    size = new DOMRect(0, 0, 400, 260);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    expect(frames.size).toBe(1);
+
+    act(() => {
+      for (const callback of [...frames.values()]) callback(0);
+      frames.clear();
+    });
+    expect(box.style.minHeight).toBe("260px");
+  } finally {
+    requestFrame.mockRestore();
+    cancelFrame.mockRestore();
+    view.unmount();
+    resizing.restore();
+  }
+});
+
 test("an approval whose version cannot be read leaves the column where the reader left it", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("VERSION_UNREADABLE")
@@ -938,6 +1185,96 @@ test("an approval draws the ask card of a question block in the version it shows
   }
 });
 
+// A version this build writes of an answered ask keeps on the block's opening line its state and
+// who answered it when, and never the words or the options chosen (the server's `keptAskState`).
+// The approver reads the decided ask in the pane before approving, so the card draws the answer
+// from the server's read of the ask, as the document page's version view does
+// (`ProofDocument.decisions.test.tsx`, "a saved version of an answered ask draws who answered and
+// the answer"). A line elsewhere in the version that quotes the block's opener in fenced code is
+// the document's own text, not a record of the answer, and changes nothing of that.
+const answeredVersion =
+  '# Plan\n\n:::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n';
+test.each([
+  { markdown: answeredVersion, suffix: "" },
+  {
+    markdown: `${answeredVersion}\nAn opener, quoted:\n\n\`\`\`\n:::ask{#b-1 state="open"}\n\`\`\`\n`,
+    suffix: ", beside a fenced code block that quotes its opener",
+  },
+])(
+  "an approval draws the answer of an answered ask in a version this build wrote$suffix",
+  async ({ markdown: latest }) => {
+    await warmMarkdownRenderer();
+    const answered: Ask = {
+      anchor: null,
+      answer: {
+        at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        text: "Ship on Friday.",
+        user: "bob",
+      },
+      author: {
+        id: "01a086ad",
+        kind: "session",
+        origin: { session_title: "Architect for CORE-1" },
+      },
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+      block_id: "b-1",
+      created_at: "2026-11-16T08:00:00Z",
+      edited_at: null,
+      id: "ask-b-1",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+      question: "Should we ship?",
+      state: "answered",
+      urgency: "high",
+    };
+    // The server's read of the ask, cached under the document page's keys and answered by the
+    // network too, whichever of the owner's reads the pane takes it from.
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+      { ...answered, last_reply: null },
+    ]);
+    const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
+    const { view } = renderPane({
+      ask: approvalAsk(),
+      createEditor: drawAskBlock(latest, {
+        answered_at: "2026-11-16T09:00:00Z",
+        answered_by: "bob",
+        state: "answered",
+      }),
+      seed: (client) => {
+        seedDocument(
+          client,
+          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+          { 4: latest }
+        );
+        client.setQueryData(["asks", "CORE-1"], [answered]);
+        client.setQueryData(["artifact", "artifact-1", "asks"], [answered]);
+      },
+    });
+
+    try {
+      const drawn = await screen.findByLabelText("Document version 4");
+      expect(await within(drawn).findByText("Answered by bob")).toBeDefined();
+      await waitFor(() =>
+        expect(drawn.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
+          "Ship on Friday."
+        )
+      );
+    } finally {
+      view.unmount();
+      listIssueAsks.mockRestore();
+      listArtifactAsks.mockRestore();
+    }
+  }
+);
+
 // The same version as the row above, answered the way a pod of the build before this one
 // answers it: its markdown, and no reading. The column draws it by parsing that text
 // (`VersionView`), and the question block in it is hosted and carded as it is for a drawn
@@ -968,6 +1305,39 @@ test("an approval draws the ask card of a version answered with no reading", asy
     expect(screen.queryByText("Could not load this document version.")).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+// The pane reads the server's read of a version's asks, the owner's asks and the live text, only
+// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
+// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// block, so an approval of one starts neither read.
+test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\n:::plan_task{#t1}\nRead the version.\n:::\n";
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: latest }
+      );
+      // Neither read is answered from the cache, so one that starts reaches the network, where
+      // the spies see it.
+      client.removeQueries({ exact: true, queryKey: ["asks", "CORE-1"] });
+      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1", "text"] });
+    },
+  });
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    expect(listIssueAsks).not.toHaveBeenCalled();
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listIssueAsks.mockRestore();
   }
 });
 
@@ -1065,10 +1435,7 @@ test("a project document's head names the project and the document, and opens it
       issue: undefined,
       issue_key: null,
     }),
-    createEditor: drawBlocks(
-      '<h2 data-block-id="rollout">Rollout</h2>' +
-        '<section data-block-id="ship_it">Ship behind a flag?</section>'
-    ),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) =>
       seedDocument(
         client,
@@ -1091,6 +1458,578 @@ test("a project document's head names the project and the document, and opens it
     );
   } finally {
     view.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Where the head's Open page goes: one row for each kind of question the column draws, and for
+// each kind of Reply thread.
+// ---------------------------------------------------------------------------------------------
+
+/** The head's **Open page**, in the column. */
+function openPage(): HTMLElement {
+  return within(screen.getByTestId("inbox-pane")).getByRole("link", { name: "Open page" });
+}
+
+/** `talk.md` as an ask row names the document its quote or its approval is of. */
+const TALK_NAMED: AskAnchorArtifact = {
+  name: "talk.md",
+  primary: false,
+  project: "CORE",
+  slug: "talk-md",
+};
+
+/** The project document `design-notes` as an ask row names it. */
+const DESIGN_NOTES_NAMED: AskAnchorArtifact = {
+  name: "Design notes",
+  primary: false,
+  project: "CORE",
+  slug: "design-notes",
+};
+
+/** A question in the project document `design-notes`: it has no issue, and `askIssueKey` reads
+ *  `issue` before `issue_key`, so both go. */
+const IN_DESIGN_NOTES: Partial<InboxRow> = {
+  document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+  issue: undefined,
+  issue_key: null,
+};
+
+/** The decision block `ship_it` in `talk.md`. */
+function talkDecisionAsk(): InboxRow {
+  return decisionAsk({ block_artifact: { id: "artifact-2", primary: false, slug: "talk-md" } });
+}
+
+/** An approval request for the document `artifactId` at version 4: `approval` and
+ *  `approval_artifact` name the same document, as the server sends them. */
+function documentApprovalAsk(
+  artifactId: string,
+  named: AskAnchorArtifact,
+  overrides: Partial<InboxRow> = {}
+): InboxRow {
+  return approvalAsk(undefined, {
+    approval: {
+      artifact_id: artifactId,
+      documents: null,
+      name: named.name,
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: named,
+    ...overrides,
+  });
+}
+
+/** The Reply row of `ask`'s thread on `CORE-1`. */
+function askThread(ask: InboxRow): MyReplyThreadRow {
+  return threadRow({
+    issue: { key: "CORE-1", title: "Fix the thing" },
+    kind: "ask",
+    ref: `/issues/CORE-1/asks/${ask.id}`,
+    thread_id: ask.id,
+  });
+}
+
+/** Syncs the room the column opened and waits for the editor to draw `blockId` in it. */
+async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<void> {
+  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  runtime.sync();
+  await waitFor(() =>
+    expect(
+      screen.getByTestId("inbox-pane").querySelector(`[data-block-id="${blockId}"]`)
+    ).not.toBeNull()
+  );
+}
+
+test("Open page of a decision block in a second document opens that document at its section heading", async () => {
+  const { runtime, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block in a second document opens that document at the block while the editor has drawn nothing", async () => {
+  const { runtime, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    // The document is read and its room is open; the room has not synced, so the editor has
+    // drawn no block and the heading above `ship_it` is not found yet.
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block in a second document opens that document at the block before the column settles on it", () => {
+  const { opened, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    // The first draw, before the settle: the column has opened no room yet.
+    expect(opened).toEqual([]);
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block in the spec opens the spec at its section heading", async () => {
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block with no heading above it in a second document opens that document at the block", async () => {
+  const { runtime, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block in a second document the column cannot read opens that document at the block", async () => {
+  getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+  const { view } = renderPane({ ask: talkDecisionAsk() });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of an approval request for a second document opens that document, with no fragment", async () => {
+  const { view } = renderPane({ ask: documentApprovalAsk("artifact-2", TALK_NAMED) });
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of an approval request for the spec opens the spec, with no fragment", async () => {
+  const { view } = renderPane({ ask: approvalAsk() });
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question on text quoted from a second document opens that document at the quote's block", async () => {
+  const { view } = renderPane({
+    ask: issueAsk({
+      anchor: anchor({ artifact_id: "artifact-2", block_id: "quoted" }),
+      anchor_artifact: TALK_NAMED,
+    }),
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-quoted");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question on text quoted from the spec opens the spec at the quote's block", async () => {
+  const { view } = renderPane({
+    ask: issueAsk({
+      anchor: anchor({ block_id: "quoted" }),
+      anchor_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    }),
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-quoted");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question on a quote that names no block opens the quoted document, with no fragment", async () => {
+  const { view } = renderPane({
+    ask: issueAsk({
+      anchor: anchor({ artifact_id: "artifact-2", block_id: null }),
+      anchor_artifact: TALK_NAMED,
+    }),
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question in no document opens the issue page", async () => {
+  const { view } = renderPane({ ask: issueAsk() });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block whose row names no document opens the issue page", async () => {
+  const { view } = renderPane({ ask: issueAsk({ block_id: "ship_it" }) });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question on quoted text whose row names no document opens the issue page", async () => {
+  const { view } = renderPane({ ask: issueAsk({ anchor: anchor({ block_id: "quoted" }) }) });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of an approval request whose row names no document opens the issue page", async () => {
+  const { view } = renderPane({ ask: approvalAsk(undefined, { approval_artifact: undefined }) });
+
+  try {
+    // `getArtifact` is refused by default, so the column falls back to the card.
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of an approval request for a project document opens the document, with no fragment", async () => {
+  const { view } = renderPane({
+    ask: documentApprovalAsk("artifact-1", DESIGN_NOTES_NAMED, IN_DESIGN_NOTES),
+  });
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question on text quoted from a project document opens the document at the quote's block", async () => {
+  const { view } = renderPane({
+    ask: issueAsk({
+      ...IN_DESIGN_NOTES,
+      anchor: anchor({ block_id: "quoted" }),
+      anchor_artifact: DESIGN_NOTES_NAMED,
+    }),
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-quoted");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a question in a project document with no block and no quote opens the document", async () => {
+  const { view } = renderPane({ ask: issueAsk({ ...IN_DESIGN_NOTES, artifact_id: "artifact-1" }) });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Open page of a decision block's Reply thread in a second document opens that document at its section heading, as o does", async () => {
+  const ask = talkDecisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
+    );
+    // The link `o` follows on a thread row (`Inbox.tsx`).
+    expect(openPage()).toHaveAttribute("data-inbox-owner");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread in the spec opens the spec at its section heading", async () => {
+  const ask = decisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
+    );
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread with no heading above it in a second document opens that document at the block", async () => {
+  const ask = talkDecisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread opens its document at the block once the document is read and before the editor draws it", async () => {
+  const ask = talkDecisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    // The room is open and has not synced, so the editor has drawn no block.
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread whose document cannot be read opens the thread's own page", async () => {
+  getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+  const ask = talkDecisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { view } = renderThread(askThread(ask));
+
+  try {
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")
+      ).not.toBeNull()
+    );
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread opens the thread's own page while its document is being read", async () => {
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const ask = talkDecisionAsk();
+  const getAsk = mockAskReads([ask]);
+  const { view } = renderThread(askThread(ask));
+
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread opens the thread's own page while its ask is being read", async () => {
+  const getAsk = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
+  const { view } = renderThread(askThread(talkDecisionAsk()));
+
+  try {
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-a"));
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a decision block's Reply thread in a project document opens the thread's own page at its section heading", async () => {
+  const notes = document({
+    issue_key: null,
+    name: "Design notes",
+    primary: false,
+    slug: "design-notes",
+  });
+  const ask = decisionAsk({
+    ...IN_DESIGN_NOTES,
+    block_artifact: { id: notes.id, primary: false, slug: "design-notes" },
+  });
+  const getAsk = mockAskReads([ask]);
+  const thread = threadRow({
+    document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+    kind: "ask",
+    ref: "/projects/CORE/documents/design-notes?ask=ask-a",
+    thread_id: "ask-a",
+  });
+  const { runtime, view } = renderThread(thread, {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => {
+      seedDocument(client, notes);
+      // The thread's own body reads a thread in a project document under the document's id,
+      // which it finds by `project/slug`.
+      client.setQueryData(["artifact-ref", "CORE/design-notes"], notes);
+    },
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute(
+        "href",
+        "/projects/CORE/documents/design-notes?ask=ask-a#b-rollout"
+      )
+    );
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of an approval request's Reply thread opens the thread's own page", async () => {
+  const ask = approvalAsk();
+  const getAsk = mockAskReads([ask]);
+  const { view } = renderThread(askThread(ask));
+
+  try {
+    await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of the Reply thread of a question on quoted text opens the thread's own page", async () => {
+  const ask = issueAsk({
+    anchor: anchor({ artifact_id: "artifact-2", block_id: "quoted" }),
+    anchor_artifact: TALK_NAMED,
+  });
+  const getAsk = mockAskReads([ask]);
+  const { view } = renderThread(askThread(ask));
+
+  try {
+    await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of the Reply thread of a question in no document opens the thread's own page", async () => {
+  const ask = issueAsk();
+  const getAsk = mockAskReads([ask]);
+  const { view } = renderThread(askThread(ask));
+
+  try {
+    await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("Open page of a comment thread anchored in a project document opens the thread's own page at its section heading", async () => {
+  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { runtime, view } = renderThread(thread, {
+    // The fake editor's view has no schema to install the thread's anchored block views over
+    // (`installTypedBlocks`), and it draws the blocks as HTML rather than through node views, so
+    // it is built without the anchored block.
+    createEditor: (inner) =>
+      drawBlocks(
+        '<h2 data-block-id="rollout">Rollout</h2>' +
+          '<p data-block-id="b-1">Three attempts, then stop.</p>'
+      )((root, options) => inner(root, { ...options, anchoredBlock: undefined })),
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+
+  try {
+    await drawnAt(runtime, "b-1");
+    await waitFor(() =>
+      expect(openPage()).toHaveAttribute(
+        "href",
+        "/projects/CORE/documents/spec?comment=comment-1#b-rollout"
+      )
+    );
+  } finally {
+    view.unmount();
+    listArtifactComments.mockRestore();
   }
 });
 
@@ -1162,7 +2101,7 @@ test("a selection changed twice inside the settle opens the second document alon
     await waitFor(() => expect(opened).toEqual(["artifact-2"]));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     // Long past the settle, the first selection has still opened nothing.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(opened).toEqual(["artifact-2"]);
   } finally {
     realClock();
@@ -1191,6 +2130,8 @@ function threadRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
     unread: true,
     unread_count: 1,
     version: 1,
+    priority_from: null,
+    resolved_priority: null,
     ...overrides,
   };
 }
@@ -1208,18 +2149,29 @@ function anchor(overrides: Partial<Anchor> = {}): Anchor {
   };
 }
 
-function renderThread(thread: MyReplyRow, seed: (client: QueryClient) => void = () => {}) {
+function renderThread(
+  thread: MyReplyRow,
+  {
+    createEditor,
+    seed = () => {},
+  }: {
+    createEditor?: (inner: CreateEditor) => CreateEditor;
+    seed?: (client: QueryClient) => void;
+  } = {}
+) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
+  const runtime = runtimeWith(fake, createEditor);
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const tree = (row: MyReplyRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={fake.runtime}>
+        <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
+              onAssignWrite={() => {}}
               onSnoozeLive={() => {}}
               row={{ kind: "thread", thread: row }}
               viewer="alice"
@@ -1267,6 +2219,40 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
   }
 });
 
+// The column's subject line prints the thread's root in one line: a root its author deleted has
+// no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
+// stands unedited carries neither.
+test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const subject = async (overrides: Partial<MyReplyThreadRow>) => {
+    const { view } = renderThread(
+      threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
+    );
+    try {
+      const body = await paneBody();
+      return body.querySelector("[data-inbox-thread-subject]")?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(await subject({ edited_at: "2026-10-12T00:20:00Z" })).toBe("The retry budget · edited");
+    expect(await subject({})).toBe("The retry budget");
+    // The deleted root was edited first, so ` · edited` can be drawn, and only the column's own
+    // reading of the delete keeps it off.
+    const deleted = await subject({
+      deleted_at: "2026-10-12T00:40:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+      edited_at: "2026-10-12T00:20:00Z",
+      subject: "",
+    });
+    expect(deleted).toContain("Deleted by alice");
+    expect(deleted).not.toContain("edited");
+  } finally {
+    listComments.mockRestore();
+  }
+});
+
 test("an issue message conversation reads the issue's messages", async () => {
   const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
   const { view } = renderThread(
@@ -1278,6 +2264,7 @@ test("an issue message conversation reads the issue's messages", async () => {
   );
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() => expect(listIssueMessages).toHaveBeenCalledWith("CORE-1"));
   } finally {
     view.unmount();
@@ -1335,8 +2322,8 @@ test("a comment thread in a document opens that document at its block", async ()
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, (client) => {
-    seedDocument(client, document({ issue_key: null, versions: [version(1)] }));
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "document");
@@ -1359,16 +2346,17 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, (client) => {
-    seedDocument(client, document({ issue_key: null, versions: [version(1)] }));
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
     const body = await paneBody();
     expect(body).toHaveAttribute("data-inbox-pane-body", "document");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
+    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
@@ -1407,9 +2395,11 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
       thread_id: "ask-x",
       unread: false,
     }),
-    // The second ask's thread is read already, as it is once the reader has been on its row, so
-    // the column draws its card at once, with no skeleton between the two.
-    (client) => client.setQueryData(["ask-thread", next.id], { ask: next, ...next.thread })
+    {
+      // The second ask's thread is read already, as it is once the reader has been on its row,
+      // so the column draws its card at once, with no skeleton between the two.
+      seed: (client) => client.setQueryData(["ask-thread", next.id], { ask: next, ...next.thread }),
+    }
   );
   try {
     const card = await screen.findByTestId("ask-ask-x");
@@ -1448,19 +2438,15 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
 /** A thread's root comment on `issueKey`, as the issue's comments read answers it. */
 function rootComment(id: string, issueKey: string): Comment {
   return {
+    ...commentDeliveryFields(),
     anchor: null,
-    answers: null,
-    artifact_id: null,
     ask_id: null,
     author: { id: "bob", kind: "user" },
     body: "The retry budget is too small.",
     created_at: "2026-10-12T00:00:00Z",
-    deliveries: [],
     edited_at: null,
     id,
     issue_key: issueKey,
-    mentions: [],
-    reply_block: null,
     reply_to: null,
     resolved: false,
     resolved_at: null,
@@ -1484,11 +2470,13 @@ test("the next thread's reply box shows no upload refused in the thread before i
   );
   const { rerender, view } = renderThread(
     threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false }),
-    (client) => {
-      client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
-      // The second thread's comments are read already, as they are once the reader has been on
-      // its row, so the column draws its box at once, with no skeleton between the two.
-      client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+    {
+      seed: (client) => {
+        client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+        // The second thread's comments are read already, as they are once the reader has been
+        // on its row, so the column draws its box at once, with no skeleton between the two.
+        client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+      },
     }
   );
   try {
@@ -1533,11 +2521,13 @@ test("the next thread's reply box shows no upload refused in the thread before i
 test("text typed and not sent in a thread's reply box waits there for the reader's return, and never shows in another thread's", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
-  const { rerender, view } = renderThread(first, (client) => {
-    client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
-    // The second thread's comments are read already, as they are once the reader has been on
-    // its row, so the column draws its box at once, with no skeleton between the two.
-    client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+  const { rerender, view } = renderThread(first, {
+    seed: (client) => {
+      client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+      // The second thread's comments are read already, as they are once the reader has been on
+      // its row, so the column draws its box at once, with no skeleton between the two.
+      client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+    },
   });
   try {
     const user = userEvent.setup();
@@ -1592,6 +2582,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
     broadcast_id: null,
     created_at: "2026-10-12T00:00:00Z",
     deliveries: [],
+    ...messageCorrectionFields(),
     id,
     in_reply_to: null,
     issue_key: null,

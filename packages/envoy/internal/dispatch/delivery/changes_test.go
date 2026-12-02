@@ -21,11 +21,11 @@ import (
 // assertions see only what it did.
 func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
-	seq, err := LatestChangeSeq(ctx, pool)
+	head, err := ChangesHead(ctx, pool)
 	if err != nil {
-		t.Fatalf("LatestChangeSeq: %v", err)
+		t.Fatalf("ChangesHead: %v", err)
 	}
-	return seq
+	return head.Seq
 }
 
 func changesAfter(t *testing.T, ctx context.Context, pool *store.Pool, seq int64) []Change {
@@ -133,6 +133,7 @@ func nextNotification(t *testing.T, ctx context.Context, conn *pgx.Conn, wait ti
 // its merge time, and a later upsert that changes its title logs a second with that time on both
 // sides.
 func TestAPullRequestUpsertWithNewContentLogsOneChange(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	before := latestChange(t, ctx, pool)
@@ -164,6 +165,7 @@ func TestAPullRequestUpsertWithNewContentLogsOneChange(t *testing.T) {
 // attribution pass over rows whose issue did not change, and a run and its jobs written again with
 // the same facts -- logs no change.
 func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
@@ -200,7 +202,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if _, err := AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+		if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 			t.Fatalf("AttributePullRequests: %v", err)
 		}
 	}
@@ -218,6 +220,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 // TestARunChangeLogsItsKindAndItsLaterTime: a run logs its kind and the later of its head commit
 // and its start, and a job of it logs the run's kind and the same time.
 func TestARunChangeLogsItsKindAndItsLaterTime(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	before := latestChange(t, ctx, pool)
@@ -258,6 +261,7 @@ type freshnessPayload struct {
 // every reconcile pass make log no change, and each committed one notifies delivery_freshness with
 // the row's three freshness values.
 func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	conn := listenConn(t, ctx, pool, "delivery_freshness")
@@ -314,6 +318,7 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 // moment the database's clock reached just now. It never moves backward: a later stamp already
 // in the row stays.
 func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pool = laggingDatabaseClock(t, ctx, pool, 2*time.Hour)
 	seedDeliverySettings(t, ctx, pool)
@@ -339,6 +344,7 @@ func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
 // ahead of the database's, a change the database dates 25 hours old goes and one it dates 23 hours
 // old stays.
 func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pool = laggingDatabaseClock(t, ctx, pool, 2*time.Hour)
 	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
@@ -378,6 +384,7 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 // and one of four-byte characters, each commit and notify a payload under Postgres's 8,000-byte
 // limit, rather than failing the settings write.
 func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	conn := listenConn(t, ctx, pool, "delivery_freshness")
@@ -401,6 +408,7 @@ func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 // TestEveryLoggedChangeNotifiesAtCommit: a change notifies delivery_changes once its transaction
 // commits, and not before.
 func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	conn := listenConn(t, ctx, pool, "delivery_changes")
 	tx, err := pool.Begin(ctx)
@@ -428,10 +436,10 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 	}
 }
 
-// TestChangeSeqsFollowCommitOrder: a second writer's change waits on the trigger's advisory lock
-// until the first writer commits, so it cannot take a seq a reader could pass before the first
-// writer's lands.
-func TestChangeSeqsFollowCommitOrder(t *testing.T) {
+// TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt: a second writer's change waits on
+// the change log's lock in its trigger until the first writer commits, so it cannot take a seq a
+// reader could pass before the first writer's lands: a reader's cursor never skips a change row.
+func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	before := latestChange(t, ctx, pool)
 	insert := `
@@ -470,6 +478,7 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 		err := pool.QueryRow(ctx, `
 			select count(*) from pg_locks
 			where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
+			  and database = (select oid from pg_database where datname = current_database())
 		`).Scan(&waiting)
 		return err == nil && waiting == 1
 	}, func() string { return "B never waited on the change log's advisory lock" })
@@ -491,6 +500,7 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 // members' writes, and a settings change each log their change; settings written again unchanged
 // log none.
 func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
@@ -574,9 +584,69 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	assertKinds("a settings change", before, "settings")
 }
 
+func TestACursorAtSeqZeroIsLostOnceThePruneTookAChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `truncate delivery_changes restart identity`); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := ChangesHead(ctx, pool)
+	if err != nil || cursor.Seq != 0 {
+		t.Fatalf("empty log head = %+v, %v", cursor, err)
+	}
+	var checked time.Time
+	if err := pool.QueryRow(ctx, `select now()`).Scan(&checked); err != nil {
+		t.Fatal(err)
+	}
+	cursor.ReadAt = checked.Add(-26 * time.Hour)
+	if _, err := pool.Exec(ctx, `insert into delivery_changes (kind, at) values ('settings', now() - interval '25 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := PruneChanges(ctx, pool); n != 1 || err != nil {
+		t.Fatalf("prune removed %d changes, %v; want one", n, err)
+	}
+	if lost, err := CursorLost(ctx, pool, cursor, checked); !lost || err != nil {
+		t.Errorf("CursorLost at seq 0 after pruning an unread change = %t, %v; want true", lost, err)
+	}
+	cursor.ReadAt = checked
+	if lost, err := CursorLost(ctx, pool, cursor, checked); lost || err != nil {
+		t.Errorf("CursorLost after reading the empty log again = %t, %v; want false", lost, err)
+	}
+}
+
+func TestAChangeCursorStampsOnlyAPageThatReadsToTheEnd(t *testing.T) {
+	t.Parallel()
+	before := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	stamped := before.Add(time.Minute)
+	checked := before.Add(2 * time.Minute)
+	cursor := ChangeCursor{Seq: 1, At: &before, ReadAt: before}
+	for _, tc := range []struct {
+		name     string
+		page     []Change
+		seq      int64
+		at, read time.Time
+	}{
+		{"full", []Change{{Seq: 2, At: before}, {Seq: 3, At: stamped}}, 3, stamped, before},
+		{"short", []Change{{Seq: 2, At: stamped}}, 2, stamped, checked},
+		{"empty", nil, 1, before, checked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cursor.Through(tc.page, 2, checked)
+			if n := len(tc.page); n > 0 {
+				tc.page[n-1].At = checked
+			}
+			if got.Seq != tc.seq || got.At == nil || !got.At.Equal(tc.at) || !got.ReadAt.Equal(tc.read) {
+				t.Errorf("Through returned seq %d, at %v, read at %v; want %d, %v, %v",
+					got.Seq, got.At, got.ReadAt, tc.seq, tc.at, tc.read)
+			}
+		})
+	}
+}
+
 // TestDeletingAPullRequestLogsItsOldMergeTime: a deleted pull request logs its merge time as the
 // time before and none after.
 func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, changeTestPR(13, merged, "chore: task")); err != nil {

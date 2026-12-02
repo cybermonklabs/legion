@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,15 +48,16 @@ func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error
 	return envoystore.RoleClaim{HolderSessionID: roleHolder}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (r heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
+	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
 func (heldRoles) LastSeen(string) int64 { return 0 }
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
-	deps.RoleClaims, deps.Sessions = heldRoles{}, heldRoles{}
+	held := heldRoles{Windows: roles.Windows{Now: roleRigNow}}
+	deps.RoleClaims, deps.Sessions = held, held
 	return deps
 }
 
@@ -90,41 +92,65 @@ type roleRig struct {
 
 func newRoleRig(t *testing.T) *roleRig {
 	t.Helper()
-	return newRoleRigWith(t)
+	return newRoleRigWithAckClock(t, nil)
 }
 
-// newRoleRigWithSessionMaxAge is a roleRig whose session bucket keeps a record for maxAge only,
-// shorter than the gone horizon as a deployed bucket's own maximum age can be: a holder that
-// stops heartbeating loses the record the bucket stored for it well before it is gone. The
-// bucket is created with that age (WithSessionTTL), which is the one way to put an age on it
-// under the duplicates window a KV bucket of two minutes' age carries.
-func newRoleRigWithSessionMaxAge(t *testing.T, maxAge time.Duration) *roleRig {
-	t.Helper()
-	return newRoleRigWith(t, session.WithSessionTTL(maxAge))
-}
+// keeperHeld is the keeper's period (bus.WithKeepInterval) of an outbox client on a stream a row
+// narrows by hand (roleRig.narrowAgentCapture, sessionOrderRig.refuse and
+// holdsBackASessionRouteTheStreamRefuses): an hour, longer than any row runs. The client owns the
+// stream, and each pass of its keeper adds back every subject of this binary's that the stream
+// lacks and that overlaps none the stream carries (bus.ConnectOwningStream), so a pass inside the
+// row lets the stream capture again what the row took off it, and a send the row needs
+// unacknowledged or refused is stored.
+const keeperHeld = time.Hour
 
-// newRoleRigWith is a roleRig on a server of its own, its session registry opened with options.
-func newRoleRigWith(t *testing.T, options ...session.SessionRegistryOption) *roleRig {
+// newRoleRigWithAckClock lets a row drive the client's acknowledgement clock instead of the wall clock.
+func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	clientOptions := []bus.ConnectOption{bus.WithKeepInterval(keeperHeld)}
+	if acknowledgement != nil {
+		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
+	}
+	client, err := bus.ConnectOwningStream([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(client.Close)
-	return newRoleRigOn(t, url, client, testnats.Connect(t, url), options...)
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
+
+// expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
+func expireForwardAck(t *testing.T, ack *clocktest.Fake) {
+	t.Helper()
+	deadline := ack.Now().Add(roleForwardAckTimeout)
+	ack.AwaitArmedAt(t, "the forward's acknowledgement deadline", deadline)
+	crossDeadline(ack, deadline, func() {
+		ack.AwaitArmedAt(t, "the forward still waiting one tick before its acknowledgement deadline", deadline)
+	})
+}
+
+// crossDeadline checks the last instant before an already-armed deadline, then fires it.
+// The caller chooses how many timers to wait for and when to wait for them.
+func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
+	fake.Set(deadline.Add(-time.Nanosecond))
+	before()
+	fake.Set(deadline)
+}
+
+// roleRigNow dates and judges registrations on the same fixed clock.
+func roleRigNow() time.Time { return fixtureTime }
 
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
 // the test's own connection, which the registries write through.
-func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn, options ...session.SessionRegistryOption) *roleRig {
+func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
 	registry, err := envoystore.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the role registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn, options...)
+	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionClock(roleRigNow))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -134,9 +160,8 @@ func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Con
 }
 
 // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
-// roles.Buckets on the outbox's own client, judged by the package's own windows, which is what
-// a deployment that sets neither ENVOY_SESSION_LIVE_WINDOW nor ENVOY_SESSION_GONE_HORIZON
-// gives it, and that client the reader of a role's kept lane and its drain cursor, which a
+// roles.Buckets on the outbox's own client with the compiled window lengths and the rig's
+// fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
 // keep's handover makes its pass over (Deps.KeptLanes).
 func (r *roleRig) deps() Deps {
 	return r.depsJudgedBy(roles.Windows{})
@@ -145,6 +170,9 @@ func (r *roleRig) deps() Deps {
 // depsJudgedBy is deps whose role-route holders are judged by windows, as cmd/dispatch judges
 // them by the two the deployment gave its listeners (roleHolderWindows, cmd/dispatch/main.go).
 func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
+	if windows.Now == nil {
+		windows.Now = roleRigNow
+	}
 	holders := roles.NewBuckets(r.client, windows)
 	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
 		KeptLanes: r.client}
@@ -169,7 +197,7 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
-	record, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().Add(-age).UnixMilli()})
+	record, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the record of %s: %v", holder, err)
 	}
@@ -186,35 +214,11 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 // write records through.
 func (r *roleRig) sessionBucket(t *testing.T) (natsgo.KeyValue, error) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return js.KeyValue(bus.SessionBucket)
-}
-
-// waitForExpiredSessionKey waits until the session bucket holds no record for sessionID: its
-// maximum age passed and the server dropped the record it stored.
-func (r *roleRig) waitForExpiredSessionKey(t *testing.T, sessionID string) {
-	t.Helper()
-	kv, err := r.sessionBucket(t)
-	if err != nil {
-		t.Fatalf("open the session bucket: %v", err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := kv.Get(sessionID)
-		if errors.Is(err, natsgo.ErrKeyNotFound) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("read %s's record: %v", sessionID, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's record is still in the session bucket well past its maximum age", sessionID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // roleClaim is role's claim as the role bucket holds it now.
@@ -253,25 +257,43 @@ func failureReasons(t *testing.T, registry *metrics.Registry) string {
 // routedEvent seeds issue key routed to role:role and appends a human message on it.
 func (r *roleRig) routedEvent(t *testing.T, key, role string, actor model.Actor) model.Event {
 	t.Helper()
+	return routedEvent(t, r.database, r.broker, key, role, actor)
+}
+
+// routedEvent seeds issue key routed to role:role in database and appends a human message on it
+// through broker.
+func routedEvent(t *testing.T, database *store.Store, broker *events.Broker, key, role string, actor model.Actor) model.Event {
+	t.Helper()
+	return routedEvents(t, database, broker, key, role, actor, 1)[0]
+}
+
+// routedEvents seeds issue key routed to role:role in database and appends count human messages on
+// it through broker, all in one transaction, so a batch that reads one of them reads them all.
+func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, key, role string, actor model.Actor, count int) []model.Event {
+	t.Helper()
 	route := "role:" + role
-	if _, err := r.database.Pool.Exec(context.Background(),
+	if _, err := database.Pool.Exec(context.Background(),
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice') on conflict do nothing`); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	var number int
-	if err := r.database.Pool.QueryRow(context.Background(), `select count(*) + 1 from issues`).Scan(&number); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) + 1 from issues`).Scan(&number); err != nil {
 		t.Fatalf("number the issue: %v", err)
 	}
-	if _, err := r.database.Pool.Exec(context.Background(), `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, route, created_by, rank)
 		values ($1, 'TT', $2, 'Routed', $3, '{"kind":"user","id":"alice"}', 'U')
 	`, key, number, route); err != nil {
 		t.Fatalf("create issue %s: %v", key, err)
 	}
-	return appendEvent(t, r.database, r.broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: actor,
-		Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", number), IssueKey: new(key), Body: "for the role"},
-	})
+	written := make([]model.Event, 0, count)
+	for index := range count {
+		written = append(written, model.Event{
+			IssueKey: new(key), Type: "message.created", Actor: actor,
+			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-%04x-%012d", 0x9c1e+index, number), IssueKey: new(key), Body: "for the role"},
+		})
+	}
+	return appendEvents(t, database, broker, written...)
 }
 
 // silent fails t when anything arrives on subject before the test ends.
@@ -279,6 +301,7 @@ func (r *roleRig) silent(t *testing.T, subject string) {
 	t.Helper()
 	arrived := subscribe(t, r.conn, subject)
 	t.Cleanup(func() {
+		flushSubscriber(t, r.conn)
 		select {
 		case message := <-arrived:
 			t.Errorf("%s carried %s, want nothing", subject, message.Data)
@@ -319,9 +342,7 @@ func (r *roleRig) receiver(t *testing.T, holder string) *receiver {
 		t.Fatalf("subscribe to %s: %v", holder, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := r.conn.Flush(); err != nil {
-		t.Fatalf("flush the subscription: %v", err)
-	}
+	flushSubscriber(t, r.conn)
 	return recv
 }
 
@@ -379,13 +400,11 @@ func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
 	if err := client.Connection().PublishMsg(msg); err != nil {
 		t.Fatalf("publish a marker to %s: %v", subject, err)
 	}
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), testwait.Poll, func() bool {
+	waitFor(t, fmt.Sprintf("the subscription to %s to take the marker published behind the outbox's sends", subject), func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		return m.taken[id]
-	}) {
-		t.Fatalf("the subscription to %s never took the marker published behind the outbox's sends", subject)
-	}
+	})
 }
 
 // narrowAgentCapture has the stream capture the agent subjects of holders alone, in place of every
@@ -393,10 +412,12 @@ func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
 // ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
 // nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
 // that sent it waits roleForwardAckTimeout. The holder's own subscription is handed the forward
-// all the same, over core NATS.
+// all the same, over core NATS. The narrowed list stands because the rig's client holds its keeper
+// off (keeperHeld): with no holder named, nothing left on the stream overlaps the agent subjects,
+// and the keeper would add them back.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -498,6 +519,7 @@ func dueNow(t *testing.T, database *store.Store, id int64) {
 // answer: the holder answers nothing. The stream, which captures the holder's subject, holds that
 // one copy, and nothing crosses the role's topic.
 func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAcknowledgement(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_self_subscribed"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
@@ -507,12 +529,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
-	var forward contracts.Envelope
-	select {
-	case forward = <-recv.arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the holder received no forward")
-	}
+	forward := testwait.Receive(t, "the holder's forward", recv.arrived)
 	if forward.Topic != contracts.RoleTopicPrefix+role || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
 		forward.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the holder received topic %q dedupe key %q event id %q, want the role forward of event %d",
@@ -526,7 +543,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 		t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want no attempt, no error and the role route recorded",
 			attempts, failure, destinations)
 	}
-	if got := len(recv.received()); got != 1 {
+	if got := len(recv.receivedNow(t, rig.client)); got != 1 {
 		t.Fatalf("the holder received %d forwards, want the one", got)
 	}
 	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(holder)); copies != 1 {
@@ -538,6 +555,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 // request, so the stream's acknowledgement of that copy is the forward's answer: the event is
 // published with nobody subscribed to the holder's subject, and the stream holds the forward once.
 func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgement(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_serving"
 	rig.claim(t, role, holder, session.SessionEntry{Port: 40123})
@@ -562,6 +580,7 @@ func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgeme
 // stream's acknowledgement too, so the event is published on its first attempt with the role
 // recorded, and the owner's next event follows in the same batch rather than waiting behind it.
 func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgement(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_consumer_delivery"
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -591,6 +610,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 // nothing is sent to any session - the copy kept for the role's next holder goes to that role's
 // kept lane, which is no session's subject (TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder).
 func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "unclaimed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -616,6 +636,7 @@ func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T)
 // holder, the one send it makes. A role route reached with nothing to send at all is no send of
 // its batch, which TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept holds.
 func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "unclaimed"
@@ -655,6 +676,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 // The copy on the role's kept lane is the envelope as its sender sent it, kept for the holder the
 // role-claim reaper's release of this claim lets claim the role next.
 func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_gone"
 	rig.claimRegisteredAt(t, role, holder, session.GoneHorizon+time.Minute)
@@ -690,6 +712,7 @@ func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
 // unresponsive, not gone: the event stays unpublished, backed off with its attempt and the
 // reason, to be retried when the session answers again, and the claim stands.
 func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_stale"
 	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
@@ -728,6 +751,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 // reached with nothing sent reaches the holder never, however long it stalled
 // (dispatch://INFRA-392).
 func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	// Silent for longer than the compiled gone horizon, and well inside a horizon raised to
 	// three hours for a deployment whose sessions stall for longer than one.
@@ -771,23 +795,42 @@ func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 	}
 }
 
-// A holder whose session key has expired - the bucket's maximum age passed and the record it held
-// is gone - keeps its role and holds its events back. The bucket's maximum age is how long a
-// record is stored and no verdict on the session: it can be shorter than the gone horizon, as it
-// is here, so a key it no longer holds says the bucket forgot the holder, not that the holder
-// died. The event stays pending for the role-claim reaper or the holder's own return to settle,
+// A holder whose session record has expired keeps its role and holds its events back.
+// The test removes the record the way expiry does, without a delete marker. A missing key says
+// the bucket forgot the holder, not that the holder died. The event stays pending for the
+// role-claim reaper or the holder's own return to settle,
 // and is not published with nothing sent. This is the case that cost a stalled Legion architect
 // its role: the resolution read the expired key as a session that is gone and released the claim
 // on the next event routed to the role (dispatch://INFRA-392).
 func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *testing.T) {
-	rig := newRoleRigWithSessionMaxAge(t, time.Second)
+	t.Parallel()
+	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_expired"
 	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
 	claimedAt := rig.roleClaim(t, role).ClaimedAt
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	rig.waitForExpiredSessionKey(t, holder)
+	js, err := rig.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	if _, err := kv.Get(holder); err != nil {
+		t.Fatalf("read the session record before expiry: %v", err)
+	}
+	// Expiry removes the record without leaving a delete marker.
+	if err := js.PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{
+		Subject: testnats.KVSubject(bus.SessionBucket, holder),
+	}); err != nil {
+		t.Fatalf("remove the expired session record: %v", err)
+	}
+	if _, err := kv.Get(holder); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the purged record reads %v, want key not found", err)
+	}
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -811,6 +854,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
@@ -839,42 +883,61 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 // the stream stores, the 49 others are published with no attempt counted, and the denied one is
 // backed off.
 func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
-	const events, denied = 50, 17
+	t.Parallel()
+	const count, denied = 50, 17
 	holderOf := func(index int) string { return fmt.Sprintf("ses_holder_%02d", index) }
 	seed, public := testnats.User(t)
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [\">\"], deny: [%q] } } } ]\n}\n",
 		public, contracts.LegacyAgentSubject(holderOf(denied)))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(client.Close)
-	conn, err := testnats.ConnectSeed(t, url, seed)
+	t.Cleanup(func() { bustest.Close(t, client) })
+	conn, err := testnats.AwaitConnectSeed(t, url, seed)
 	if err != nil {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	rig := newRoleRigOn(t, url, client, conn)
-
-	seeded := make([]model.Event, events)
-	for index := range events {
-		role := fmt.Sprintf("lane-%02d", index)
-		rig.claim(t, role, holderOf(index), session.SessionEntry{SelfSubscribed: true})
-		rig.silent(t, contracts.RoleTopicPrefix+role)
-		seeded[index] = rig.routedEvent(t, fmt.Sprintf("T-%d", index+1), role, model.Actor{Kind: "user", ID: "alice"})
+	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
+	rig.silent(t, contracts.RoleTopicPrefix+">")
+	seedIssue(t, rig.database, "T-1", new("role:lane-00"))
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into issues (key, project_key, number, title, route, created_by, rank)
+		select 'T-' || (i + 1), 'TT', i + 1, 'Routed', 'role:lane-' || lpad(i::text, 2, '0'),
+		       '{"kind":"user","id":"alice"}', 'U'
+		from generate_series(1, $1::int - 1) i
+	`, count); err != nil {
+		t.Fatalf("seed role-routed issues: %v", err)
 	}
+	holders := make(map[string]string, count)
+	written := make([]model.Event, count)
+	for i := range count {
+		holders[fmt.Sprintf("lane-%02d", i)] = holderOf(i)
+		key := fmt.Sprintf("T-%d", i+1)
+		written[i] = model.Event{
+			IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"},
+		}
+	}
+	seedRoleHolders(t, conn, holders)
+	seeded := appendEvents(t, rig.database, rig.broker, written...)
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	counter := &sendCounter{}
+	deps := rig.deps()
+	deps.Publisher = countingClient{Client: client, counter: counter}
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	for index, event := range seeded {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		if index == denied {
-			if publishedAt(t, rig.database, event.ID) != nil || attempts != 1 || failure == nil ||
+			// A slow scan may retry; every denied forward must count exactly one attempt.
+			denials := counter.forSubject(event.ID, contracts.RoleTopicPrefix+fmt.Sprintf("lane-%02d", index))
+			if publishedAt(t, rig.database, event.ID) != nil || denials == 0 || attempts != denials || failure == nil ||
 				!strings.Contains(*failure, bus.ErrPublishDenied.Error()) {
-				t.Fatalf("the denied holder's event: published %v, attempt_count %d, publish_error %v; want it backed off with the denial",
-					publishedAt(t, rig.database, event.ID) != nil, attempts, failure)
+				t.Fatalf("the denied holder's event: published %v, attempt_count %d, publish_error %q; want one attempt per denied send (%d)",
+					publishedAt(t, rig.database, event.ID) != nil, attempts, publishFailure(failure), denials)
 			}
 			continue
 		}
@@ -932,15 +995,27 @@ func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 // registers it, and the stream captures no agent subject while the batch runs, so nothing
 // acknowledges the forward - and no session answers one.
 func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
-	rig := newRoleRig(t)
+	t.Parallel()
+	ack := clocktest.New(time.Time{})
+	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_unacknowledged"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.narrowAgentCapture(t)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
+	topicAck := make(chan error, 1)
+	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
 
-	holding(t, deps).scan(context.Background(), unfenced{})
+	// Drive the deadline while the scan is waiting for the stream's answer.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	outbox := holding(t, deps)
+	done := make(chan struct{})
+	go func() { defer close(done); outbox.scan(ctx, unfenced{}) }()
+	awaitTopicAck(t, topicAck)
+	expireForwardAck(t, ack)
+	testwait.Receive(t, "the scan after its forward acknowledgement deadline", done)
 
 	if publishedAt(t, rig.database, event.ID) != nil {
 		t.Fatal("the event whose role forward the stream did not acknowledge was published")
@@ -954,26 +1029,64 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	}
 }
 
+// reportTopicAck observes the issue topic's ordinary send before the test expires a role
+// forward. The same clock drives both waits, but only the forward should time out.
+type reportTopicAck struct {
+	Publisher
+	result chan<- error
+}
+
+func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
+	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
+}
+
+type reportedTopicWindow struct {
+	bus.Sender
+	result chan<- error
+}
+
+func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	answer := w.Sender.PublishAsync(item)
+	relayed := make(chan error, 1)
+	go func() {
+		err := <-answer
+		relayed <- err
+		select {
+		case w.result <- err:
+		default:
+		}
+	}()
+	return relayed
+}
+
+func awaitTopicAck(t *testing.T, result <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, "the stream acknowledging the issue topic before the forward's deadline", result); err != nil {
+		t.Fatalf("publish to the issue topic: %v", err)
+	}
+}
+
 // A role forward a full stream refuses is counted a failure and left to be retried. The stream
 // answered, and what it answered is that it stored nothing, so the holder's consumer has no copy
 // to deliver and the event is not published: its attempt is counted, its failure names the
 // refusal, and the next scan, once the stream has room, forwards it again and publishes it.
-// Counting that refusal as reached, which is what adding bus.ErrStreamFull to the ErrRefused case
-// of sendChains' settle would do, drops the event with no copy anywhere.
+// Taking that refusal for one no retry changes, which is what adding bus.ErrStreamFull to the
+// ErrRefused case of sendChains' settle would do, finishes the event with no copy anywhere.
 func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
+	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	const role, holder = "reviewer", "ses_stream_full"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
-	bustest.FillStream(t, client, 1024)
+	bustest.FillStream(t, client)
 
 	holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -994,7 +1107,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 		t.Fatalf("/metrics body = %q, want both sends the full stream refused counted failures", body)
 	}
 	if strings.Contains(body, `reason="refused"`) {
-		t.Fatalf("/metrics body = %q counts a full stream's refusal as a destination's permanent refusal, which is counted reached and never sent again", body)
+		t.Fatalf("/metrics body = %q counts a full stream's refusal as a destination's permanent refusal, which is recorded refused and never sent again", body)
 	}
 
 	// With room on the stream again, the retry stores the copy the holder's consumer delivers and
@@ -1099,6 +1212,7 @@ func seedHeldRoleFallbackCopyMentioningTwo(
 // the role next, and the stream's acknowledgement of the keep settles the row published, as its
 // acknowledgement of a forward settles one.
 func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
+	t.Parallel()
 	const role = "reviewer"
 	roleTopic := contracts.RoleTopicPrefix + role
 
@@ -1109,7 +1223,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 		deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 		commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 		held := readHeldCopy(t, database, commentID, roleTopic)
 		if !held.published || !held.settled || held.attempts != 0 {
@@ -1141,7 +1255,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 			RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 		commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 		held := readHeldCopy(t, database, commentID, roleTopic)
 		if !held.settled || !held.published || held.attempts != 0 {
@@ -1176,6 +1290,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 // twice (fallbackSend.send, contracts.RoleForwardDedupeKey). The prefix is right for every other
 // holder, which TestAHeldCopyOfARoleRouteReachesTheRolesHolder holds.
 func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	// s1 is the session seedHeldRoleFallbackCopy mentions and suppresses the route by, and it
@@ -1187,7 +1302,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 	deps := rig.deps()
 	commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 
-	publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 	held := readHeldCopy(t, rig.database, commentID, contracts.RoleTopicPrefix+role)
 	if !held.published || !held.settled || held.attempts != 0 {
@@ -1224,6 +1339,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 // session's agent subject under the id bus.ForwardMsgID makes of that same key, which is what
 // the listener's own drain of the lane would forward it under.
 func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	// s1 is the session seedHeldRoleFallbackCopy mentions and suppresses the route by; nobody
@@ -1238,9 +1354,9 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
 	})
 
-	publishFallbackCopies(ctx, rig.publisherOn(publisher), unfenced{}, holdingProcess(t, rig.database))
+	bareOutbox(rig.publisherOn(publisher), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
 	held := readHeldCopy(t, rig.database, commentID, contracts.RoleTopicPrefix+role)
@@ -1276,6 +1392,7 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 // session a comment mentions and the listener's send answer held past Dispatch's 5 s window: the
 // session received agent.<s>.<comment>:session:<s>:steer and envoy.role.forward.dispatch-<event>.
 func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder, target = "reviewer", "s1", "session:s1"
@@ -1321,6 +1438,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 // every other holder too: a host drops only a key it claimed itself, and a key naming another
 // session is one this holder never saw, so it is shown the comment.
 func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	const role, mentioned, target = "unclaimed-mentioned", "s1", "session:s1"
 	database := storetest.Open(t)
@@ -1385,6 +1503,7 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 // bus.ForwardMsgID makes of that holder's key, which is what the listener's own drain would
 // forward it under.
 func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, key = "kept-for-two-mentioned-sessions", "T-1"
@@ -1421,7 +1540,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 
 	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
 	if publishedAt(t, rig.database, event.ID) == nil {
@@ -1464,6 +1583,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 // one path the copy has to the holder, and the stream holds its one forward of it under the id
 // bus.ForwardMsgID makes of that holder's key.
 func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, key = "kept-for-two-delivered-mentions", "T-1"
@@ -1499,7 +1619,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 
 	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
 	if publishedAt(t, rig.database, event.ID) == nil {
@@ -1578,6 +1698,7 @@ func roleRoutedMentioningComment(
 // (model.MentionResumedSQL), so the keep proceeds with whatever settled by then - here nothing
 // at all - rather than holding the copy for as long as a sender holds its send.
 func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	const first, second = "ses_mentioned_first", "ses_mentioned_second"
 	mentionKey := func(commentID, sessionID string) string {
@@ -1598,9 +1719,9 @@ func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 	t.Run("a live mention holds the keep until it settles", func(t *testing.T) {
 		database, publisher, commentID, event, deps := keptFor(t, "pending")
 
-		before := time.Now()
+		before := databaseNow(t, database)
 		holding(t, deps).scan(ctx, unfenced{})
-		after := time.Now()
+		after := databaseNow(t, database)
 
 		if kept := publisher.keeps(); len(kept) > 0 {
 			t.Fatalf("the outbox kept %d copies while the comment's mentions were still being sent, the first on %s under %q carrying mention_dedupe_keys %v, want none kept yet: a copy naming no mentioned session shows the comment a second time to whichever of them claims the role",
@@ -1683,6 +1804,7 @@ func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 // other case and is left out of the list entirely: the mention delivers that comment to that
 // very session, so it holds none of the owner's later events back (destinations.leftTo).
 func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	const mentioned = "ses_mentioned_before_the_update"
 	database := storetest.Open(t)
@@ -1699,9 +1821,9 @@ func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T)
 		t.Fatalf("the later event does not notify, so it takes no role route and proves nothing: %#v", update)
 	}
 
-	before := time.Now()
+	before := databaseNow(t, database)
 	holding(t, deps).scan(ctx, unfenced{})
-	after := time.Now()
+	after := databaseNow(t, database)
 
 	if kept := publisher.keeps(); len(kept) > 0 {
 		t.Fatalf("the outbox kept %d copies while the comment's copy waited on its mention, the first of event %s under %q, want none: the role's next holder would be handed the issue's later event first",
@@ -1771,6 +1893,7 @@ func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T)
 // model.DeliveryClaimLapse reads resumed rather than live, and the forward goes with whatever
 // settled by then, under the prefixed event key.
 func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
+	t.Parallel()
 	const role = "forwarded-to-a-live-mentioned-holder"
 	const holder = "ses_holds_the_role_and_is_mentioned"
 	roleTopic := contracts.RoleTopicPrefix + role
@@ -1783,6 +1906,9 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 	heldBy := func(t *testing.T, outcome string) (*roleRig, *receiver, Deps, string, model.Event) {
 		t.Helper()
 		rig := newRoleRig(t)
+		if outcome == "resumed" {
+			rig.database, _ = frozenDatabaseClock(t, rig.database)
+		}
 		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		recv := rig.receiver(t, holder)
@@ -1794,11 +1920,11 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 		ctx := store.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID, event := heldBy(t, "pending")
 
-		before := time.Now()
+		before := databaseNow(t, rig.database)
 		holding(t, deps).scan(ctx, unfenced{})
-		after := time.Now()
+		after := databaseNow(t, rig.database)
 
-		if forwards := recv.received(); len(forwards) > 0 {
+		if forwards := recv.receivedNow(t, rig.client); len(forwards) > 0 {
 			t.Fatalf("the batch sent %s %d copies while that holder's own mention of the comment was still being sent, the first under %q, want none yet: a copy under a key its host never claimed shows it the comment a second time beside the mention",
 				holder, len(forwards), forwards[0].DedupeKey)
 		}
@@ -1888,8 +2014,9 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 // copy to hold back, and the event settles blocked for mentionPendingDelay all the same.
 //
 // The owner's later events are held still, which is what the wait is for: the same comment's
-// edit is bound for that holder on that same key, waits behind the forward, and reaches the
-// holder only once the comment's own copy has.
+// edit and delete, and the edit and the delete of a message of that issue, are each bound for
+// that holder on that same key, wait behind the forward, and reach the holder only once the
+// comment's own copy has.
 func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	ctx := store.WithTransactionTracking(context.Background())
 	var logged lockedBuffer
@@ -1924,19 +2051,41 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	})
 	seedMentionDelivery(t, rig.database, commentID, bystander, "sent")
 	seedDelivery(t, rig.database, commentID, unanswered, holder, "pending")
-	edit := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: issue, Type: "comment.edited", Actor: alice,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: commentID, IssueKey: issue, Body: body + " (edited)"}},
-	})
-	if !comment.Notify || !edit.Notify {
-		t.Fatalf("comment.created notifies %v and comment.edited %v, want both: an event that does not notify takes neither the route nor the claimant route and proves nothing",
-			comment.Notify, edit.Notify)
+	// The owner's later events: the comment's own edit and delete, and the edit and the delete
+	// of a message of the same issue. Each takes the claimant route and the issue's role route,
+	// so each is bound for that holder and waits behind the forward.
+	messageID := seedMessage(t, rig.database, "T-1", alice, "the message of the same issue", nil)
+	var later []model.Event
+	for _, write := range []struct {
+		eventType string
+		payload   any
+	}{
+		{"comment.edited", model.CommentEventPayload{Comment: model.Comment{
+			ID: commentID, IssueKey: issue, Body: body + " (edited)"}}},
+		{"comment.deleted", model.CommentEventPayload{Comment: model.Comment{
+			ID: commentID, IssueKey: issue}}},
+		{"message.edited", model.MessageEventPayload{Message: model.Message{
+			ID: messageID, IssueKey: issue, Body: "the message, edited"}}},
+		{"message.deleted", model.MessageEventPayload{Message: model.Message{
+			ID: messageID, IssueKey: issue}}},
+	} {
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: issue, Type: write.eventType, Actor: alice, Payload: write.payload,
+		})
+		if !event.Notify {
+			t.Fatalf("%s does not notify: an event that does not notify takes neither the route nor the claimant route and proves nothing",
+				write.eventType)
+		}
+		later = append(later, event)
+	}
+	if !comment.Notify {
+		t.Fatalf("comment.created notifies %v, want it to: an event that does not notify takes neither the route nor the claimant route and proves nothing",
+			comment.Notify)
 	}
 
-	before := time.Now()
+	before := databaseNow(t, rig.database)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
-	after := time.Now()
+	after := databaseNow(t, rig.database)
 
 	// The defect's own signature: an event held by a blocker carrying itself reads an outcome
 	// settleEvent has not written, whose zero state holdBack takes for a released one.
@@ -1969,27 +2118,30 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	if at := publishedAt(t, rig.database, comment.ID); at != nil {
 		t.Fatalf("published_at = %v while the role forward waits on the holder's own mention", at)
 	}
-	if forwards := recv.received(); len(forwards) > 0 {
+	if forwards := recv.receivedNow(t, rig.client); len(forwards) > 0 {
 		t.Fatalf("%s was sent %+v while its own mention of the comment was still being sent, want nothing: the forward waits for that mention and the claimant copy is left to it",
 			holder, forwards)
 	}
 
 	// Round 15's finding: the owner's later events bound for that holder still wait behind the
-	// waiting forward.
-	_, _, editReached := eventState(t, rig.database, edit.ID)
-	if slices.Contains(editReached, holderSubject) {
-		t.Fatalf("the edit reached %v, want %s not among them: the owner's later events bound for that holder wait behind the forward, so that the holder is not shown the edit before the comment",
-			editReached, holderSubject)
-	}
-	if at := publishedAt(t, rig.database, edit.ID); at != nil {
-		t.Fatalf("the edit is published at %v while the comment's forward waits on the holder's own mention", at)
-	}
-	attempts, due = nextAttempt(t, rig.database, edit.ID)
-	if attempts != 0 {
-		t.Fatalf("the edit counts attempt_count = %d while it waits behind the comment's forward, want 0: a wait is no failure", attempts)
-	}
-	if !waitsFromScan(due, before, after) {
-		t.Fatalf("the edit is due at %v, want mentionPendingDelay = %v from the scan, the wait its blocker takes", due, mentionPendingDelay)
+	// waiting forward. Each kind of correction is one of them, so each is proven to take that
+	// holder's destinations and to keep the order its owner's events are written in.
+	for _, event := range later {
+		_, _, reached := eventState(t, rig.database, event.ID)
+		if slices.Contains(reached, holderSubject) {
+			t.Fatalf("the %s reached %v, want %s not among them: the owner's later events bound for that holder wait behind the forward, so that the holder is not shown them before the comment",
+				event.Type, reached, holderSubject)
+		}
+		if at := publishedAt(t, rig.database, event.ID); at != nil {
+			t.Fatalf("the %s is published at %v while the comment's forward waits on the holder's own mention", event.Type, at)
+		}
+		attempts, due = nextAttempt(t, rig.database, event.ID)
+		if attempts != 0 {
+			t.Fatalf("the %s counts attempt_count = %d while it waits behind the comment's forward, want 0: a wait is no failure", event.Type, attempts)
+		}
+		if !waitsFromScan(due, before, after) {
+			t.Fatalf("the %s is due at %v, want mentionPendingDelay = %v from the scan, the wait its blocker takes", event.Type, due, mentionPendingDelay)
+		}
 	}
 
 	// The holder's own mention lands and its sender settles the attempt, as one does within the
@@ -2000,11 +2152,13 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 		t.Fatalf("settle the holder's mention: %v", err)
 	}
 	dueNow(t, rig.database, comment.ID)
-	dueNow(t, rig.database, edit.ID)
+	for _, event := range later {
+		dueNow(t, rig.database, event.ID)
+	}
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	for _, event := range []model.Event{comment, edit} {
+	for _, event := range append([]model.Event{comment}, later...) {
 		if publishedAt(t, rig.database, event.ID) == nil {
 			attempts, failure, destinations := eventState(t, rig.database, event.ID)
 			t.Fatalf("event %d (%s) was not published once the holder's mention settled: attempt_count %d, publish_error %v, reached %v",
@@ -2015,18 +2169,21 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	for _, item := range recv.receivedNow(t, rig.client) {
 		order = append(order, item.EventID)
 	}
-	editID := fmt.Sprintf("dispatch-%d", edit.ID)
-	seenEdit := false
+	laterIDs := map[string]bool{}
+	for _, event := range later {
+		laterIDs[fmt.Sprintf("dispatch-%d", event.ID)] = true
+	}
+	seenLater := false
 	for _, id := range order {
-		if id == editID {
-			seenEdit = true
-		} else if seenEdit {
-			t.Fatalf("%s was sent %v, want every copy of the comment before the edit's: both ride that holder's one chain, in the order the events were written",
+		if laterIDs[id] {
+			seenLater = true
+		} else if seenLater {
+			t.Fatalf("%s was sent %v, want every copy of the comment before the copies of the events after it: all of them ride that holder's one chain, in the order the events were written",
 				holder, order)
 		}
 	}
-	if !seenEdit {
-		t.Fatalf("%s was sent %v, want the edit's copies once the comment's forward had gone", holder, order)
+	if !seenLater {
+		t.Fatalf("%s was sent %v, want the later events' copies once the comment's forward had gone", holder, order)
 	}
 }
 
@@ -2055,6 +2212,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 // Nothing else of the event is lost either: the other owner's comment in the same batch reaches
 // the session that claims that issue, whom no mention of it names, under the event's own key.
 func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.T) {
+	t.Parallel()
 	const role = "routed-to-the-session-its-mention-pinned"
 	const holder = "ses_claims_the_issue_and_holds_the_role"
 	const bystander = "ses_claims_the_other_issue"
@@ -2132,10 +2290,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 			t.Fatalf("the other owner's comment reached %v, want %s among them: a session no attempt of that comment names takes its claimant copy as if it had not been mentioned",
 				reached, contracts.LegacyAgentSubject(bystander))
 		}
-		waitFor(t, 10*time.Second, "the other owner's claimant copy", func() bool {
-			return len(other.received()) > 0
-		})
-		copies := other.received()
+		copies := other.receivedNow(t, rig.client)
 		if len(copies) != 1 || copies[0].EventID != fmt.Sprintf("dispatch-%d", apart.ID) ||
 			copies[0].DedupeKey != fmt.Sprintf("dispatch-%d", apart.ID) {
 			t.Fatalf("%s was sent %+v, want the claimant copy of event %d alone, under the event's own key",
@@ -2160,7 +2315,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 				reached, holderSubject, holder, target, comment.ID)
 		}
 		claimantCopyOf(t, rig, other, apart)
-		for _, item := range pinned.received() {
+		for _, item := range pinned.receivedNow(t, rig.client) {
 			t.Fatalf("%s was sent %+v, want nothing of the comment: its mention of %s delivered it, and every copy of the comment bound for that session's own topic is left to that mention (want no copy, or one under %q)",
 				holder, item, target, mentionKey(commentID))
 		}
@@ -2182,10 +2337,11 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 			t.Fatalf("the comment reached %v, want %s among them: the mention of %s failed, so the session it was pinned to is owed the outbox's copy and nothing else delivers it",
 				reached, holderSubject, target)
 		}
-		waitFor(t, 10*time.Second, "the copy owed to the session whose mention failed", func() bool {
-			return len(pinned.received()) > 0
-		})
-		for _, item := range pinned.received() {
+		copies := pinned.receivedNow(t, rig.client)
+		if len(copies) == 0 {
+			t.Fatal("the session whose mention failed received no copy")
+		}
+		for _, item := range copies {
 			if item.DedupeKey != mentionKey(commentID) {
 				t.Fatalf("%s was sent a copy keyed %q, want its failed mention's own key %q: a send that landed before its attempt failed gave that host this key, which is what has it drop the copy",
 					holder, item.DedupeKey, mentionKey(commentID))
@@ -2218,6 +2374,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 // it under the id bus.ForwardMsgID makes of that holder's key, which is what the listener's own
 // drain of the lane would forward it under.
 func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
+	t.Parallel()
 	const role = "held-for-two-mentioned-sessions"
 	const first, second = "ses_a_mentioned_first", "ses_b_mentioned_second"
 	const target = "session:" + second
@@ -2234,7 +2391,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 		deps := rig.deps()
 		commentID := seedHeldRoleFallbackCopyMentioningTwo(ctx, t, deps, role, first, second, "failed")
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 		held := readHeldCopy(t, rig.database, commentID, roleTopic)
 		if !held.published || !held.settled || held.attempts != 0 {
@@ -2270,9 +2427,9 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 			claimed <- rig.claimUnder(role, second, session.SessionEntry{SelfSubscribed: true})
 		})
 
-		publishFallbackCopies(ctx, rig.publisherOn(publisher), unfenced{}, holdingProcess(t, rig.database))
+		bareOutbox(rig.publisherOn(publisher), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 
-		if err := <-claimed; err != nil {
+		if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 			t.Fatalf("the claim made under the keep: %v", err)
 		}
 		held := readHeldCopy(t, rig.database, commentID, roleTopic)
@@ -2323,6 +2480,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 // proceeds with whatever settled by then - here the row's own failed mention alone - rather than
 // holding the row for as long as a sender holds its send.
 func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
+	t.Parallel()
 	const role = "kept-while-a-mention-is-live"
 	const first, second = "ses_a_mentioned_first", "ses_b_mentioned_second"
 	roleTopic := contracts.RoleTopicPrefix + role
@@ -2346,9 +2504,9 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 		ctx := store.WithTransactionTracking(context.Background())
 		database, publisher, deps, commentID := keptFor(ctx, t, "pending")
 
-		before := time.Now()
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
-		after := time.Now()
+		before := databaseNow(t, database)
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
+		after := databaseNow(t, database)
 
 		if kept := publisher.keeps(); len(kept) > 0 {
 			t.Fatalf("the pass kept %d copies while the comment's mention of %s was still being sent, the first on %s under %q carrying mention_dedupe_keys %v, want none kept yet: a copy naming that session nowhere shows it the comment a second time when it claims the role",
@@ -2378,7 +2536,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 			t.Fatalf("pass the held copy's wait: %v", err)
 		}
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 		if settled := readHeldCopy(t, database, commentID, roleTopic); !settled.settled || !settled.published ||
 			settled.attempts != 0 {
@@ -2401,7 +2559,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 		ctx := store.WithTransactionTracking(context.Background())
 		database, publisher, deps, commentID := keptFor(ctx, t, "resumed")
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 		row := readHeldCopy(t, database, commentID, roleTopic)
 		kept := publisher.keeps()
@@ -2439,6 +2597,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 // has settled by then, under the prefixed row key, rather than holding the row for as long as a
 // sender holds its send.
 func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
+	t.Parallel()
 	const role = "held-for-a-live-mentioned-holder"
 	const first, second = "ses_a_mentioned_first", "ses_b_holds_the_role"
 	roleTopic := contracts.RoleTopicPrefix + role
@@ -2452,6 +2611,9 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 	heldFor := func(ctx context.Context, t *testing.T, outcome string) (*roleRig, *receiver, Deps, string) {
 		t.Helper()
 		rig := newRoleRig(t)
+		if outcome == "resumed" {
+			rig.database, _ = frozenDatabaseClock(t, rig.database)
+		}
 		rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		recv := rig.receiver(t, second)
@@ -2464,11 +2626,11 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 		ctx := store.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID := heldFor(ctx, t, "pending")
 
-		before := time.Now()
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
-		after := time.Now()
+		before := databaseNow(t, rig.database)
+		bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+		after := databaseNow(t, rig.database)
 
-		if forwards := recv.received(); len(forwards) > 0 {
+		if forwards := recv.receivedNow(t, rig.client); len(forwards) > 0 {
 			t.Fatalf("the pass sent %s %d copies while that holder's own mention of the comment was still being sent, the first under %q, want none yet: a copy under a key its host never claimed shows it the comment a second time beside the mention",
 				second, len(forwards), forwards[0].DedupeKey)
 		}
@@ -2496,7 +2658,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 			t.Fatalf("pass the held copy's wait: %v", err)
 		}
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 
 		if settled := readHeldCopy(t, rig.database, commentID, roleTopic); !settled.settled ||
 			!settled.published || settled.attempts != 0 {
@@ -2518,7 +2680,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 		ctx := store.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID := heldFor(ctx, t, "resumed")
 
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+		bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 
 		row := readHeldCopy(t, rig.database, commentID, roleTopic)
 		forwards := recv.receivedNow(t, rig.client)
@@ -2598,9 +2760,9 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 		deps, registry := rig.countingDeps(t)
 		commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 
-		before := time.Now()
-		publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
-		after := time.Now()
+		before := databaseNow(t, rig.database)
+		bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+		after := databaseNow(t, rig.database)
 
 		heldPendingCopy(t, rig, registry, &logged, commentID, roleTopic, "has not heartbeated", before, after)
 		if claimed, err := rig.registry.RoleHolder(role); err != nil || claimed != holder {
@@ -2626,9 +2788,9 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 		unreadable := deps
 		unreadable.RoleClaims = unreadableRoleClaims{}
 
-		before := time.Now()
-		publishFallbackCopies(ctx, unreadable, unfenced{}, holdingProcess(t, rig.database))
-		after := time.Now()
+		before := databaseNow(t, rig.database)
+		bareOutbox(unreadable, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+		after := databaseNow(t, rig.database)
 
 		heldPendingCopy(t, rig, registry, &logged, commentID, roleTopic, "resolve the role's holder", before, after)
 	})
@@ -2646,8 +2808,10 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 // stream captures no agent subject over the pass, so nothing acknowledges the forward - and no
 // session answers one.
 func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
-	rig := newRoleRig(t)
+	ack := clocktest.New(time.Time{})
+	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_fallback_unacknowledged"
 	roleTopic := contracts.RoleTopicPrefix + role
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
@@ -2659,7 +2823,13 @@ func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T
 	commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 	rig.narrowAgentCapture(t)
 
-	publishFallbackCopies(ctx, deps, unfenced{}, holdingProcess(t, deps.Store))
+	holderID := holdingProcess(t, deps.Store)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); bareOutbox(deps, holderID).publishFallbackCopies(ctx, unfenced{}) }()
+	expireForwardAck(t, ack)
+	testwait.Receive(t, "the fallback pass after its forward acknowledgement deadline", done)
 
 	if held := readHeldCopy(t, rig.database, commentID, roleTopic); held.published || held.settled {
 		t.Fatalf("the copy whose forward the stream did not acknowledge is published=%v settled=%v, want it left unsettled for a later pass",
@@ -2700,6 +2870,7 @@ func (unconfirmedForwardSender) Request(subject string, _ contracts.Envelope, _ 
 // is the case that holds it - TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered holds
 // the other.
 func TestAFallbackForwardWhosePublishWasNotConfirmedIsCountedFailed(t *testing.T) {
+	t.Parallel()
 	ctx := store.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_fallback_unconfirmed"
@@ -2713,7 +2884,7 @@ func TestAFallbackForwardWhosePublishWasNotConfirmedIsCountedFailed(t *testing.T
 	unconfirmed := deps
 	unconfirmed.Publisher = unconfirmedForwardSender{}
 
-	publishFallbackCopies(ctx, unconfirmed, unfenced{}, holdingProcess(t, deps.Store))
+	bareOutbox(unconfirmed, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
 	if held := readHeldCopy(t, rig.database, commentID, roleTopic); held.published || held.settled {
 		t.Fatalf("the copy whose forward was not confirmed is published=%v settled=%v, want it left unsettled for a later pass",

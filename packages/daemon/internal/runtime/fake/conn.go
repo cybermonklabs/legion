@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -23,15 +24,19 @@ type Prompt struct {
 	Message    string
 }
 
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform.
+// Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
+// identity, the branch of the task whose working copy it is ("" for the issue's own) and the
+// budget.
 type Adoption struct {
 	Identity runtime.GitIdentity
+	Branch   string
 	Timeout  time.Duration
 }
 
-// Bundling is one workspace bundle the daemon asked the agent's side to build.
-type Bundling struct {
-	Issue   string
+// StartAtBranchRequest is one start of the working copy at a branch the daemon asked the agent's
+// side for.
+type StartAtBranchRequest struct {
+	StartAt runtime.StartAt
 	Timeout time.Duration
 }
 
@@ -54,12 +59,12 @@ type Conn struct {
 	mu          sync.Mutex
 	prompts     []Prompt
 	adoptions   []Adoption
-	bundled     []Bundling
+	startAts    []StartAtBranchRequest
+	started     runtime.StartedAt
 	compactions []Compaction
 	compactGate chan struct{}
 	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
 	compactsHeld int
-	bundle       *runtime.WorkspaceBundle
 	workReads    []WorkspaceWorkRead
 	work         *runtime.WorkspaceWork
 	enrollments  []string
@@ -130,14 +135,47 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeout time.Duration) error {
+func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout})
+	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Timeout: timeout})
 	return c.failures["AdoptWorkingCopy"]
 }
 
-// Compact answers the daemon asking Oh My Pi to compact the session, recording what it asked
+// StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
+// FailStartAtBranch's error. It first holds the start to the rule the wire holds the frame the
+// daemon would send to (stream.Conn.StartAtBranch, shimwire.StartAtBranch.Validate): a malformed
+// start, an empty merged head or one that is no commit id among them, is a bug the fake names
+// rather than a refusal it records, as the wire would answer it.
+func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.startAts = append(c.startAts, StartAtBranchRequest{StartAt: at, Timeout: timeout})
+	if err := c.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return c.started, nil
+}
+
+// SetStartAtBranch makes every later StartAtBranch that does not fail answer started.
+func (c *Conn) SetStartAtBranch(started runtime.StartedAt) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = started
+}
+
+// StartAts is every start at a branch asked over this connection, in order.
+func (c *Conn) StartAts() []StartAtBranchRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]StartAtBranchRequest(nil), c.startAts...)
+}
+
+// Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
 // for. A gate HoldCompact opened makes the answer wait for the test to open it, or for the
 // caller's context: that is a compaction that takes its time, which the caller must still get
 // the real answer of.
@@ -192,9 +230,9 @@ func (c *Conn) HoldCompact() func() {
 	return sync.OnceFunc(func() { close(gate) })
 }
 
-// RefuseCompact makes every later Compact Oh My Pi refusing the compaction with reason — a
-// session too small, one already compacted — as the stream's connection answers `success:
-// false`; RefuseCompact("") clears it.
+// RefuseCompact makes every later Compact Oh My Pi refusing the handoff with reason — one asked
+// for in a turn, a session with nothing to hand off — as the stream's connection answers
+// `success: false`; RefuseCompact("") clears it.
 func (c *Conn) RefuseCompact(reason string) {
 	if reason == "" {
 		c.fail("Compact", nil)
@@ -213,40 +251,6 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 // FailCompact makes every later Compact return err: the transport failing under the frame, or
 // the wait for Oh My Pi's answer running out.
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
-
-// BundleWorkspace answers the daemon asking the agent's side for its workspace's unpushed work:
-// the bundle SetWorkspaceBundle gave it, recorded with the issue asked about. With none given it
-// fails, so a test that never expected a release to bundle sees the request go unanswered rather
-// than an empty bundle.
-func (c *Conn) BundleWorkspace(_ context.Context, issue string, timeout time.Duration) (runtime.WorkspaceBundle, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.bundled = append(c.bundled, Bundling{Issue: issue, Timeout: timeout})
-	if err := c.failures["BundleWorkspace"]; err != nil {
-		return runtime.WorkspaceBundle{}, err
-	}
-	if c.bundle == nil {
-		return runtime.WorkspaceBundle{}, errors.New("fake: the shim was asked to bundle its workspace, and the test set none (SetWorkspaceBundle)")
-	}
-	return *c.bundle, nil
-}
-
-// SetWorkspaceBundle is the bundle the agent's side builds from now on.
-func (c *Conn) SetWorkspaceBundle(b runtime.WorkspaceBundle) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.bundle = &b
-}
-
-// Bundlings is every workspace bundle asked over this connection, in order.
-func (c *Conn) Bundlings() []Bundling {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.bundled)
-}
-
-// FailBundleWorkspace makes every later BundleWorkspace return err; nil clears it.
-func (c *Conn) FailBundleWorkspace(err error) { c.fail("BundleWorkspace", err) }
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
 // does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about. With
@@ -322,6 +326,12 @@ func (c *Conn) TokenReads() int {
 	return c.tokenReads
 }
 
+// ModelTotals answers the daemon reading what the agent's shim counted. The double counts nothing,
+// so every read fails, and a test sees the read go unanswered rather than a launch with no calls.
+func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
+	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
+}
+
 // Prompts is every prompt frame sent over this connection, in order.
 func (c *Conn) Prompts() []Prompt {
 	c.mu.Lock()
@@ -384,6 +394,9 @@ func (c *Conn) FailShutdown(err error) { c.fail("Shutdown", err) }
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }
+
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (c *Conn) FailStartAtBranch(err error) { c.fail("StartAtBranch", err) }
 
 // FailAgentSecretsToken makes every later AgentSecretsToken return err; nil clears it.
 func (c *Conn) FailAgentSecretsToken(err error) { c.fail("AgentSecretsToken", err) }

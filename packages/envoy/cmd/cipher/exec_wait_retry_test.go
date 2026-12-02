@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -119,14 +121,19 @@ func flakyBroker(t *testing.T, polls []pollAnswer) (*httptest.Server, *atomic.In
 }
 
 // TestExecFormWaitOutlivesFailedStatusPolls: a status poll that got no answer about the request
-// (a reset connection, a 503 from the broker, a front door's bare 502) does not end the exec
-// form's wait. The command keeps polling until --wait runs out, says so once per run of such
-// failures, and runs the command when a later poll finds the request granted. A wait that runs
-// out while its polls still fail exits 75, as a wait that ran out on a pending request does,
-// naming the request, the last failure and the command that still collects the grant. A refusal
-// no retry changes (an unknown request's 404) still ends the wait at once.
+// (a reset connection, an outage from the broker or a front door before it: a 5xx, a 408 or a
+// 429) does not end the exec form's wait. The command keeps polling until --wait runs out, says so
+// once per run of such failures, and runs the command when a later poll finds the request granted.
+// A wait that runs out while its polls still fail exits 75, as a wait that ran out on a pending
+// request does, naming the request, the last failure and the command that still collects the
+// grant. A refusal no retry changes (an unknown request's 404) still ends the wait at once. Each
+// row runs the hooked build on its own clock (backoffVirtualEnv), which moves only by the backoffs
+// the command asks for, and requires exactly those backoffs: 2 s after a failed poll or a pending
+// answer that came back sooner than its wait, doubling, and, where the wait runs out, its last
+// backoff cut to what was left of it.
 func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
-	binary := buildAgentSecrets(t)
+	t.Parallel()
+	binary := buildRecordingBackoff(t)
 	keyDir := newKeyDir(t)
 	reset, pending, granted := resetPoll, statePoll("pending"), statePoll("granted")
 	const (
@@ -143,14 +150,16 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 		lines int
 		// says is what else stderr must carry.
 		says []string
+		// backoffs is each backoff the command must ask for, in order.
+		backoffs []string
 	}{
 		{
 			name: "two resets, then granted", wait: "1m", polls: []pollAnswer{reset, reset, granted},
-			exit: 0, lines: 1, says: []string{"connection reset by peer" + keepsWaiting},
+			exit: 0, lines: 1, says: []string{"connection reset by peer" + keepsWaiting}, backoffs: []string{"2s", "4s"},
 		},
 		{
 			name: "an answer cut off after its headers, then granted", wait: "1m", polls: []pollAnswer{cutPoll, granted},
-			exit: 0, lines: 1, says: []string{"read response: ", keepsWaiting},
+			exit: 0, lines: 1, says: []string{"read response: ", keepsWaiting}, backoffs: []string{"2s"},
 		},
 		{
 			name: "a 503, then granted", wait: "1m",
@@ -158,21 +167,32 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 				refusedPoll(http.StatusServiceUnavailable, "application/json", `{"code":"SHUTTING_DOWN","error":"the broker is shutting down and is no longer taking new traffic"}`),
 				granted,
 			},
-			exit: 0, lines: 1, says: []string{"no longer taking new traffic (SHUTTING_DOWN); asked "},
+			exit: 0, lines: 1, says: []string{"no longer taking new traffic (SHUTTING_DOWN); asked "}, backoffs: []string{"2s"},
 		},
 		{
 			name: "a front door's bare 502, then granted", wait: "1m",
 			polls: []pollAnswer{refusedPoll(http.StatusBadGateway, "text/html", "<html><body><h1>502 Bad Gateway</h1></body></html>"), granted},
-			exit:  0, lines: 1, says: []string{"HTTP 502: ", keepsWaiting},
+			exit:  0, lines: 1, says: []string{"HTTP 502: ", keepsWaiting}, backoffs: []string{"2s"},
+		},
+		{
+			name: "a front door's bare 408, then granted", wait: "1m",
+			polls: []pollAnswer{refusedPoll(http.StatusRequestTimeout, "text/html", "<html><body><h1>408 Request Timeout</h1></body></html>"), granted},
+			exit:  0, lines: 1, says: []string{"HTTP 408: ", keepsWaiting}, backoffs: []string{"2s"},
+		},
+		{
+			name: "the broker's 500, then granted", wait: "1m",
+			polls: []pollAnswer{refusedPoll(http.StatusInternalServerError, "application/json", `{"code":"INTERNAL","error":"the broker could not read its store"}`), granted},
+			exit:  0, lines: 1, says: []string{"the broker could not read its store (INTERNAL); asked ", keepsWaiting}, backoffs: []string{"2s"},
 		},
 		{
 			name: "every poll reset until the wait runs out", wait: "3s", polls: []pollAnswer{reset},
 			exit: exitPending, lines: 1,
-			says: []string{ranOut, "ran out while its status could not be read: ", "connection reset by peer" + checkIt},
+			says:     []string{ranOut, "ran out while its status could not be read: ", "connection reset by peer" + checkIt},
+			backoffs: []string{"2s", "1s"},
 		},
 		{
 			name: "a reset, a pending answer, then resets until the wait runs out", wait: "7s", polls: []pollAnswer{reset, pending, reset},
-			exit: exitPending, lines: 2, says: []string{"connection reset by peer" + checkIt},
+			exit: exitPending, lines: 2, says: []string{"connection reset by peer" + checkIt}, backoffs: []string{"2s", "4s", "1s"},
 		},
 		{
 			name: "an unknown request", wait: "1m",
@@ -183,7 +203,11 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			broker, served := flakyBroker(t, row.polls)
-			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
+			backoffs := filepath.Join(t.TempDir(), "backoffs")
+			// The rows run side by side, each binary on one P: one left to size GOMAXPROCS to the
+			// host starts a thread for each P its collector's idle mark workers take, about 80 on
+			// a 288-CPU host.
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, []string{"GOMAXPROCS=1", backoffLogEnv + "=" + backoffs, backoffVirtualEnv + "=1"},
 				"FLAKY_ME", "--wait", row.wait, "--", "sh", "-c", `test "$FLAKY_ME" = `+flakyValue+` && echo ran-the-child`)
 			ran := strings.Contains(stdout, "ran-the-child")
 			if exit != row.exit || ran != (row.exit == 0) {
@@ -210,14 +234,18 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 			if n := int(served.Load()); n < len(row.polls) || (row.exit != exitPending && n != len(row.polls)) {
 				t.Errorf("the broker served %d status polls, want %d", n, len(row.polls))
 			}
+			if got := readBackoffs(t, backoffs); !slices.Equal(got, row.backoffs) {
+				t.Errorf("the command asked the backoffs %q, want %q", got, row.backoffs)
+			}
 		})
 	}
 }
 
 // TestOnlyAFailureARetryCanCureIsRetried pins retryable, the exec form's wait's test of a failed
-// status poll: a transport failure, or a 429, 502, 503 or 504 with the broker's envelope or
-// without it, is polled again; every other refusal, and a call never sent, is not.
+// status poll: a transport failure, or an outage (any 5xx, a 408 or a 429) with the broker's
+// envelope or without it, is polled again; every other refusal, and a call never sent, is not.
 func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
+	t.Parallel()
 	const base = "http://broker.example"
 	reset := unreachable(cipheraddr.New(base), http.MethodGet, base+"/v1/requests/"+flakyRequestID, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)})
 	for _, row := range []struct {
@@ -238,7 +266,11 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		{&apiError{Status: http.StatusGatewayTimeout, Message: "upstream timed out"}, true},
 		{&apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such request"}, false},
 		{&apiError{Status: http.StatusUnauthorized, Code: "PROOF_INVALID", Message: "proof invalid"}, false},
-		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, false},
+		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, true},
+		{&apiError{Status: http.StatusNotImplemented, Message: "<html>501 Not Implemented</html>"}, true},
+		{&apiError{Status: http.StatusHTTPVersionNotSupported, Message: "<html>505</html>"}, true},
+		{&apiError{Status: http.StatusRequestTimeout, Message: "<html>408 Request Timeout</html>"}, true},
+		{&apiError{Status: http.StatusConflict, Code: "CONFLICT", Message: "conflict"}, false},
 		{&refusedBeforeCall{"a request id must name one path segment"}, false},
 		{errors.New("decode request status: unexpected end of JSON input"), false},
 	} {

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // signRequestFor signs an agent_secret request object over names whose grant lasts lifetime
@@ -42,20 +42,37 @@ func age(t *testing.T, m *Machine, grantID string, elapsed time.Duration) {
 	}
 }
 
+// grantLifetime is how long grant grantID lasts from its making: its expires_at less its
+// created_at, which insertGrant stamps from one now() of its transaction, so it is the lifetime
+// the grant was given however long the test took to read it. A grant with no expiry fails t.
+func grantLifetime(t *testing.T, m *Machine, grantID string) time.Duration {
+	t.Helper()
+	var created time.Time
+	var expires *time.Time
+	if err := m.Store.Pool.QueryRow(context.Background(), `select created_at, expires_at from grants where id=$1`, grantID).Scan(&created, &expires); err != nil {
+		t.Fatalf("read grant %s's creation and expiry: %v", grantID, err)
+	}
+	if expires == nil {
+		t.Fatalf("grant %s has no expiry, want one", grantID)
+	}
+	return expires.Sub(created)
+}
+
 // TestATTLGrantEndsAfterItsLifetime is `--ttl 2m` at the broker: a request that signs a lifetime of
 // 120 seconds gets a grant that releases its values until two minutes have passed and refuses them
 // after, while its session is still live, for an automatic grant and an approved one alike. Its
 // record names the lifetime, and a later request for the same names with the same lifetime reuses
 // the live grant, while one with another lifetime, or none, does not.
 func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 
-	auto, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "AUTO_TOKEN"), "", nil)
+	auto, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, 120 s) = %+v, %v, want a grant", auto, err)
 	}
-	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY, 120 s) = %+v, %v, want pending", pending, err)
 	}
@@ -69,19 +86,26 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 	}
 
 	for name, grantID := range map[string]string{"automatic": *auto.GrantID, "approved": approved.GrantID} {
-		release, err := m.Values(ctx, grantID, enr, nil, ReleaseCall{})
+		release, err := m.Values(ctx, grantID, enr, ReleaseCall{})
 		if err != nil || len(release.Values) != 1 {
 			t.Fatalf("Values(%s grant) at once = %v, %v; want its value", name, release.Values, err)
 		}
-		if release.Expires == nil || time.Until(*release.Expires) > 2*time.Minute || time.Until(*release.Expires) < 110*time.Second {
-			t.Fatalf("Values(%s grant) expires %v, want two minutes from now", name, release.Expires)
+		// The grant's expiry is judged on the clock that made it: insertGrant stamps created_at and
+		// expires_at from one now() of its transaction, so a grant that lasts its asked lifetime
+		// expires exactly that long after its own creation, however long this test took to ask.
+		var created time.Time
+		if err := m.Store.Pool.QueryRow(ctx, `select created_at from grants where id=$1`, grantID).Scan(&created); err != nil {
+			t.Fatalf("read the %s grant's creation: %v", name, err)
+		}
+		if release.Expires == nil || !release.Expires.Equal(created.Add(2*time.Minute)) {
+			t.Fatalf("Values(%s grant) expires %v, want two minutes after the grant was made at %v", name, release.Expires, created)
 		}
 		age(t, m, grantID, 119*time.Second)
-		if _, err := m.Values(ctx, grantID, enr, nil, ReleaseCall{}); err != nil {
+		if _, err := m.Values(ctx, grantID, enr, ReleaseCall{}); err != nil {
 			t.Fatalf("Values(%s grant) at 1m59s = %v, want its value", name, err)
 		}
 		age(t, m, grantID, 2*time.Second)
-		if _, err := m.Values(ctx, grantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+		if _, err := m.Values(ctx, grantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("Values(%s grant) at 2m01s = %v, want ErrGrantNotLive", name, err)
 		}
 	}
@@ -89,16 +113,16 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 		t.Fatal("the session ended; the grants must have ended on their own lifetime")
 	}
 
-	again, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "AUTO_TOKEN"), "", nil)
+	again, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "AUTO_TOKEN"), "")
 	if err != nil || again.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, 300 s) = %+v, %v", again, err)
 	}
-	same, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "AUTO_TOKEN"), "", nil)
+	same, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "AUTO_TOKEN"), "")
 	if err != nil || same.ID != again.ID {
 		t.Fatalf("a second 300 s request = %+v, %v; want the live grant of %s reused", same, err, again.ID)
 	}
 	for _, other := range []string{signRequestFor(t, m, key, 60, "AUTO_TOKEN"), signRequest(t, m, key, "until the session ends", "AUTO_TOKEN")} {
-		fresh, err := m.Create(ctx, enr, other, "", nil)
+		fresh, err := m.Create(ctx, enr, other, "")
 		if err != nil || fresh.ID == again.ID {
 			t.Fatalf("a request with another lifetime = %+v, %v; want a new request, not %s reused", fresh, err, again.ID)
 		}
@@ -126,10 +150,11 @@ func beforeMigration13(t *testing.T, m *Machine, requestID string) {
 // expiry. A running session asking again without --ttl keeps that grant and its original expiry,
 // rather than opening a second approval request or extending what the person approved.
 func TestANoTTLRequestReusesAnUnexpiredPreMigrationGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
-	old, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "AUTO_TOKEN"), "", nil)
+	old, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "AUTO_TOKEN"), "")
 	if err != nil || old.GrantID == nil {
 		t.Fatalf("Create(pre-migration AUTO_TOKEN) = %+v, %v; want a grant", old, err)
 	}
@@ -139,7 +164,7 @@ func TestANoTTLRequestReusesAnUnexpiredPreMigrationGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reused, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL after migration", "AUTO_TOKEN"), "", nil)
+	reused, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL after migration", "AUTO_TOKEN"), "")
 	if err != nil || reused.ID != old.ID || reused.GrantID == nil || *reused.GrantID != *old.GrantID {
 		t.Fatalf("Create(no TTL after migration) = %+v, %v; want pre-migration request %s and grant %s reused", reused, err, old.ID, *old.GrantID)
 	}
@@ -156,15 +181,16 @@ func TestANoTTLRequestReusesAnUnexpiredPreMigrationGrant(t *testing.T) {
 // before migration 0013. A grant asked for with --ttl 12h after the deploy records the same 43200
 // seconds, and is a lifetime that session chose; a request without --ttl is never handed it.
 func TestANoTTLRequestDoesNotReuseAPostMigration12HourGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	sessionDefaultFixture(t, m)
 
-	twelve, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "AUTO_TOKEN"), "", nil)
+	twelve, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "AUTO_TOKEN"), "")
 	if err != nil || twelve.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN --ttl 12h) = %+v, %v; want a grant", twelve, err)
 	}
-	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL", "AUTO_TOKEN"), "", nil)
+	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL", "AUTO_TOKEN"), "")
 	if err != nil || fresh.ID == twelve.ID || fresh.GrantID == nil || *fresh.GrantID == *twelve.GrantID || fresh.LifetimeSeconds != nil {
 		t.Fatalf("Create(no TTL) after a post-migration --ttl 12h grant = %+v, %v; want a new grant with no lifetime, not %s reused", fresh, err, twelve.ID)
 	}
@@ -175,27 +201,28 @@ func TestANoTTLRequestDoesNotReuseAPostMigration12HourGrant(t *testing.T) {
 // --ttl, as an older client's retry does, joins it rather than being refused REQUEST_PENDING; a
 // pending request written after the deploy with --ttl 12h is never joined by a request without one.
 func TestANoTTLRequestJoinsAPreMigrationPendingRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	sessionDefaultFixture(t, m)
 
-	old, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "DEEL_API_KEY"), "", nil)
+	old, err := m.Create(ctx, enr, signRequestFor(t, m, key, 43200, "DEEL_API_KEY"), "")
 	if err != nil || old.State != "pending" {
 		t.Fatalf("Create(pre-migration DEEL_API_KEY) = %+v, %v; want pending", old, err)
 	}
 	beforeMigration13(t, m, old.ID)
-	joined, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL after migration", "DEEL_API_KEY"), "", nil)
+	joined, err := m.Create(ctx, enr, signRequest(t, m, key, "no TTL after migration", "DEEL_API_KEY"), "")
 	if err != nil || joined.ID != old.ID || !joined.Coalesced {
 		t.Fatalf("Create(no TTL) beside a pre-migration pending request = %+v, %v; want request %s joined", joined, err, old.ID)
 	}
 
 	m2, enr2, key2, _ := newFixture(t)
 	sessionDefaultFixture(t, m2)
-	twelve, err := m2.Create(ctx, enr2, signRequestFor(t, m2, key2, 43200, "DEEL_API_KEY"), "", nil)
+	twelve, err := m2.Create(ctx, enr2, signRequestFor(t, m2, key2, 43200, "DEEL_API_KEY"), "")
 	if err != nil || twelve.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY --ttl 12h) = %+v, %v; want pending", twelve, err)
 	}
-	if refused, err := m2.Create(ctx, enr2, signRequest(t, m2, key2, "no TTL", "DEEL_API_KEY"), "", nil); !errors.Is(err, ErrRequestPending) {
+	if refused, err := m2.Create(ctx, enr2, signRequest(t, m2, key2, "no TTL", "DEEL_API_KEY"), ""); !errors.Is(err, ErrRequestPending) {
 		t.Fatalf("Create(no TTL) beside a post-migration --ttl 12h pending request = %+v, %v; want ErrRequestPending", refused, err)
 	}
 }
@@ -204,14 +231,15 @@ func TestANoTTLRequestJoinsAPreMigrationPendingRequest(t *testing.T) {
 // secret name: changing --ttl must name the request already in the approver's Inbox rather than
 // opening another card.
 func TestAPendingRequestWithAnotherLifetimeIsRefused(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
-	first, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "DEEL_API_KEY"), "", nil)
+	first, err := m.Create(ctx, enr, signRequestFor(t, m, key, 120, "DEEL_API_KEY"), "")
 	if err != nil || first.RecordID == nil {
 		t.Fatalf("Create(first 120s request) = %+v, %v; want pending", first, err)
 	}
-	second, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "DEEL_API_KEY"), "", nil)
+	second, err := m.Create(ctx, enr, signRequestFor(t, m, key, 300, "DEEL_API_KEY"), "")
 	if err == nil || !strings.Contains(err.Error(), first.ID) {
 		t.Fatalf("Create(second 300s request) = %+v, %v; want a refusal naming pending request %s", second, err, first.ID)
 	}
@@ -225,6 +253,7 @@ func TestAPendingRequestWithAnotherLifetimeIsRefused(t *testing.T) {
 // session, whatever lifetime either asks for. A superset of a pending request's names, and a
 // subset of them, each name the pending request instead of opening a second card for its approver.
 func TestARequestOverlappingAPendingOneIsRefused(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ pending, overlapping []string }{
 		"a superset of the pending names": {[]string{"DEEL_API_KEY"}, []string{"DEEL_API_KEY", "STRIPE_KEY"}},
 		"a subset of the pending names":   {[]string{"DEEL_API_KEY", "STRIPE_KEY"}, []string{"DEEL_API_KEY"}},
@@ -233,11 +262,11 @@ func TestARequestOverlappingAPendingOneIsRefused(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			retag(t, m, policytest.Secret("STRIPE_KEY", fixtureOperator, policy.TierHuman, "stripe-v1"))
 			ctx := context.Background()
-			first, err := m.Create(ctx, enr, signRequest(t, m, key, "first", tc.pending...), "", nil)
+			first, err := m.Create(ctx, enr, signRequest(t, m, key, "first", tc.pending...), "")
 			if err != nil || first.State != "pending" {
 				t.Fatalf("Create(%v) = %+v, %v; want pending", tc.pending, first, err)
 			}
-			second, err := m.Create(ctx, enr, signRequest(t, m, key, "overlapping", tc.overlapping...), "", nil)
+			second, err := m.Create(ctx, enr, signRequest(t, m, key, "overlapping", tc.overlapping...), "")
 			if !errors.Is(err, ErrRequestPending) || !strings.Contains(err.Error(), first.ID) {
 				t.Fatalf("Create(%v) beside pending %v = %+v, %v; want ErrRequestPending naming %s", tc.overlapping, tc.pending, second, err, first.ID)
 			}
@@ -253,20 +282,21 @@ func TestARequestOverlappingAPendingOneIsRefused(t *testing.T) {
 // no default-grant tag: its grant records the broker's 12-hour default, releases its values just
 // before 12 hours have passed and refuses them after, while its session is still live.
 func TestAGrantWithNoTTLLastsTwelveHours(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	want := int(DefaultGrantLifetime / time.Second)
 
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "no ttl", "AUTO_TOKEN"), "", nil)
+	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "no ttl", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil || auto.LifetimeSeconds == nil || *auto.LifetimeSeconds != want {
 		t.Fatalf("Create(AUTO_TOKEN, no TTL) = %+v, %v; want a grant of %d s", auto, err, want)
 	}
 	age(t, m, *auto.GrantID, DefaultGrantLifetime-time.Minute)
-	if release, err := m.Values(ctx, *auto.GrantID, enr, nil, ReleaseCall{}); err != nil || len(release.Values) != 1 {
+	if release, err := m.Values(ctx, *auto.GrantID, enr, ReleaseCall{}); err != nil || len(release.Values) != 1 {
 		t.Fatalf("Values at 11h59m = %v, %v; want its value", release.Values, err)
 	}
 	age(t, m, *auto.GrantID, 2*time.Minute)
-	if _, err := m.Values(ctx, *auto.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.Values(ctx, *auto.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values at 12h01m = %v; want ErrGrantNotLive", err)
 	}
 }
@@ -278,11 +308,12 @@ func TestAGrantWithNoTTLLastsTwelveHours(t *testing.T) {
 // session is still live, and a request naming an agent-tier secret beside it is held to the same
 // short default.
 func TestAHumanTierGrantWithNoTTLLastsFifteenMinutes(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	want := int(DefaultHumanGrantLifetime / time.Second)
 
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "approve one PR", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "approve one PR", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil || pending.LifetimeSeconds == nil || *pending.LifetimeSeconds != want {
 		t.Fatalf("Create(DEEL_API_KEY, no TTL) = %+v, %v; want pending with lifetime %d", pending, err, want)
 	}
@@ -295,15 +326,15 @@ func TestAHumanTierGrantWithNoTTLLastsFifteenMinutes(t *testing.T) {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", approved, err)
 	}
 	age(t, m, approved.GrantID, DefaultHumanGrantLifetime-time.Minute)
-	if release, err := m.Values(ctx, approved.GrantID, enr, nil, ReleaseCall{}); err != nil || len(release.Values) != 1 {
+	if release, err := m.Values(ctx, approved.GrantID, enr, ReleaseCall{}); err != nil || len(release.Values) != 1 {
 		t.Fatalf("Values at 14m = %v, %v; want its value", release.Values, err)
 	}
 	age(t, m, approved.GrantID, 2*time.Minute)
-	if _, err := m.Values(ctx, approved.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.Values(ctx, approved.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values at 16m = %v; want ErrGrantNotLive", err)
 	}
 
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "AUTO_TOKEN", "DEEL_API_KEY"), "", nil)
+	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || mixed.LifetimeSeconds == nil || *mixed.LifetimeSeconds != want {
 		t.Fatalf("Create(AUTO_TOKEN + DEEL_API_KEY, no TTL) = %+v, %v; want lifetime %d", mixed, err, want)
 	}
@@ -313,11 +344,12 @@ func TestAHumanTierGrantWithNoTTLLastsFifteenMinutes(t *testing.T) {
 // request names no lifetime. A session that signs eight hours gets eight hours, so a person who
 // reads that on the card still decides it.
 func TestAHumanTierRequestNamingALongerTTLKeepsIt(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	want := int((8 * time.Hour).Seconds())
 
-	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, want, "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, want, "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil || pending.LifetimeSeconds == nil || *pending.LifetimeSeconds != want {
 		t.Fatalf("Create(DEEL_API_KEY --ttl 8h) = %+v, %v; want pending with lifetime %d", pending, err, want)
 	}
@@ -325,10 +357,8 @@ func TestAHumanTierRequestNamingALongerTTLKeepsIt(t *testing.T) {
 	if err != nil || approved.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", approved, err)
 	}
-	var expires *time.Time
-	if err := m.Store.Pool.QueryRow(ctx, `select expires_at from grants where id=$1`, approved.GrantID).Scan(&expires); err != nil ||
-		expires == nil || time.Until(*expires) < 7*time.Hour || time.Until(*expires) > 9*time.Hour {
-		t.Fatalf("grant expires_at = %v, %v; want about 8 hours from now", expires, err)
+	if lifetime := grantLifetime(t, m, approved.GrantID); lifetime != 8*time.Hour {
+		t.Fatalf("the grant lasts %s from its making, want 8h, the lifetime its request signed", lifetime)
 	}
 }
 
@@ -337,16 +367,17 @@ func TestAHumanTierRequestNamingALongerTTLKeepsIt(t *testing.T) {
 // lifetime and no expiry, still releases its values a week on while its session is live, is listed
 // for the session and the operator with no expiry, and ends when the session does.
 func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	retag(t, m, sessionDefault(policytest.Secret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, "auto-v1")),
 		sessionDefault(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")))
 
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "until the session ends", "AUTO_TOKEN"), "", nil)
+	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "until the session ends", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", auto, err)
 	}
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "until the session ends", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "until the session ends", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v, want pending", pending, err)
 	}
@@ -368,7 +399,7 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 		if _, err := m.Store.Pool.Exec(ctx, `update grants set created_at = created_at - interval '7 days' where id=$1`, grantID); err != nil {
 			t.Fatal(err)
 		}
-		release, err := m.Values(ctx, grantID, enr, nil, ReleaseCall{})
+		release, err := m.Values(ctx, grantID, enr, ReleaseCall{})
 		if err != nil || len(release.Values) != 1 || release.Expires != nil {
 			t.Fatalf("Values(%s grant) a week on = %v, %v, %v; want its value and no expiry", name, release.Values, release.Expires, err)
 		}
@@ -381,7 +412,7 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 	if err != nil || len(listed) != 2 || listed[0].ExpiresAt != nil || listed[1].ExpiresAt != nil {
 		t.Fatalf("GrantsForApprover = %+v, %v; want both grants, neither with an expiry", listed, err)
 	}
-	same, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "AUTO_TOKEN"), "", nil)
+	same, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "AUTO_TOKEN"), "")
 	if err != nil || same.ID != auto.ID {
 		t.Fatalf("a second request naming no lifetime = %+v, %v; want the live grant of %s reused", same, err, auto.ID)
 	}
@@ -390,7 +421,7 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 		t.Fatalf("end the session: %v", err)
 	}
 	for name, grantID := range map[string]string{"automatic": *auto.GrantID, "approved": approved.GrantID} {
-		if _, err := m.Values(ctx, grantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+		if _, err := m.Values(ctx, grantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("Values(%s grant) after its session ended = %v, want ErrGrantNotLive", name, err)
 		}
 	}
@@ -401,7 +432,7 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 
 // sessionDefault tags s default-grant=session, so a request naming no lifetime for it gets a grant
 // that lasts until its session ends.
-func sessionDefault(s secrets.LocalSecret) secrets.LocalSecret {
+func sessionDefault(s memory.Secret) memory.Secret {
 	s.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
 	return s
 }
@@ -416,10 +447,11 @@ func sessionDefaultFixture(t *testing.T, m *Machine) {
 // TestAMixedNoTTLRequestLastsTwelveHours: a request naming no lifetime for one secret tagged
 // default-grant=session and one untagged gets the 12-hour default, not a session-long grant.
 func TestAMixedNoTTLRequestLastsTwelveHours(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	retag(t, m, sessionDefault(policytest.Secret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, "auto-v1")),
 		policytest.Secret("OTHER_TOKEN", fixtureOperator, policy.TierAgent, "other-v1"))
-	got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "mixed", "AUTO_TOKEN", "OTHER_TOKEN"), "", nil)
+	got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "mixed", "AUTO_TOKEN", "OTHER_TOKEN"), "")
 	if err != nil || got.LifetimeSeconds == nil || *got.LifetimeSeconds != int(DefaultGrantLifetime/time.Second) {
 		t.Fatalf("Create(mixed, no TTL) = %+v, %v; want lifetime 43200", got, err)
 	}
@@ -429,11 +461,12 @@ func TestAMixedNoTTLRequestLastsTwelveHours(t *testing.T) {
 // no lifetime while its human-tier secret was default-grant=session, still pending when the tag is
 // removed, is granted DefaultHumanGrantLifetime on approval.
 func TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	want := int(DefaultHumanGrantLifetime / time.Second)
 	sessionDefaultFixture(t, m)
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "pending", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "pending", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil || pending.LifetimeSeconds != nil {
 		t.Fatalf("Create = %+v, %v; want pending with no lifetime", pending, err)
 	}
@@ -444,12 +477,10 @@ func TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault(
 	if err != nil || approved.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v", approved, err)
 	}
-	var expires *time.Time
-	if err := m.Store.Pool.QueryRow(ctx, `select expires_at from grants where id=$1`, approved.GrantID).Scan(&expires); err != nil ||
-		expires == nil || time.Until(*expires) > DefaultHumanGrantLifetime || time.Until(*expires) < DefaultHumanGrantLifetime-2*time.Minute {
-		t.Fatalf("grant expires_at = %v, %v; want about %s from now", expires, err, DefaultHumanGrantLifetime)
+	if lifetime := grantLifetime(t, m, approved.GrantID); lifetime != DefaultHumanGrantLifetime {
+		t.Fatalf("the grant lasts %s from its making, want %s", lifetime, DefaultHumanGrantLifetime)
 	}
-	if release, err := m.Values(ctx, approved.GrantID, enr, nil, ReleaseCall{}); err != nil || len(release.Values) != 1 {
+	if release, err := m.Values(ctx, approved.GrantID, enr, ReleaseCall{}); err != nil || len(release.Values) != 1 {
 		t.Fatalf("Values under max-grant 24h = %v, %v; want the value", release.Values, err)
 	}
 	if got, err := m.Get(ctx, pending.ID); err != nil || got.LifetimeSeconds == nil || *got.LifetimeSeconds != want {
@@ -460,10 +491,11 @@ func TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault(
 // TestAMalformedTagAtApprovalKeepsTwelveHours: a pending no-lifetime request whose secret is
 // unserved at approval (default-grant=forever) is granted 12 hours, never a session-long grant.
 func TestAMalformedTagAtApprovalKeepsTwelveHours(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	sessionDefaultFixture(t, m)
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "pending", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "pending", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create = %+v, %v", pending, err)
 	}
@@ -486,15 +518,16 @@ func TestAMalformedTagAtApprovalKeepsTwelveHours(t *testing.T) {
 // TestANoTTLRetryJoinsAPendingNoLifetimeRequest: a request pending with no lifetime (from before
 // the 12-hour default) is joined by a retry that names no --ttl, not refused REQUEST_PENDING.
 func TestANoTTLRetryJoinsAPendingNoLifetimeRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	sessionDefaultFixture(t, m)
-	old, err := m.Create(ctx, enr, signRequest(t, m, key, "old", "DEEL_API_KEY"), "", nil)
+	old, err := m.Create(ctx, enr, signRequest(t, m, key, "old", "DEEL_API_KEY"), "")
 	if err != nil || old.LifetimeSeconds != nil {
 		t.Fatalf("Create = %+v, %v", old, err)
 	}
 	retag(t, m, policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"))
-	joined, err := m.Create(ctx, enr, signRequest(t, m, key, "retry", "DEEL_API_KEY"), "", nil)
+	joined, err := m.Create(ctx, enr, signRequest(t, m, key, "retry", "DEEL_API_KEY"), "")
 	if err != nil || joined.ID != old.ID || !joined.Coalesced {
 		t.Fatalf("retry = %+v, %v; want %s joined", joined, err, old.ID)
 	}

@@ -1,8 +1,14 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import * as Y from "yjs";
-
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { bindRemoteMarks, createEditor, editorAttributes, type StoredMark } from "./editor";
 import { compiledBlockSchema } from "./schema";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 test("editorAttributes expose the editor as a multiline textbox", () => {
   expect(editorAttributes).toEqual({
@@ -82,7 +88,38 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
     expect(text.toString()).toBe("The quick red fox");
   } finally {
     unbind();
-    handle.destroy();
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// A document is not a body: the raw-HTML policy is a parse option its body renderers pass and
+// the document path does not, so an HTML comment in a document is a node of it and is written
+// back exactly as its author typed it. A document that lost one on every save would lose
+// what it holds for a reader who never sees it.
+test("a document keeps an inline HTML comment byte for byte when another block is edited", async () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    // This row reads what a save writes back, never the document's decision blocks.
+    onAskBlockHosts: () => {},
+    // No picture in this row's document, so nothing ever asks for a latest version.
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: new Y.Doc(),
+  });
+  try {
+    handle.setMarkdown("Held <!-- legion: keep me --> here.\n\nThe second block.\n");
+    const { state } = handle.view;
+    // The edit is elsewhere: the last word of the other block.
+    handle.view.dispatch(state.tr.insertText(" today", state.doc.content.size - 2));
+
+    expect(handle.getMarkdown()).toBe(
+      "Held <!-- legion: keep me --> here.\n\nThe second block today.\n"
+    );
+  } finally {
+    await handle.destroy();
     root.remove();
   }
 });

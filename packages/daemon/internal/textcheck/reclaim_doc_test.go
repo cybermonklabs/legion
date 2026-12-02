@@ -1,5 +1,8 @@
 package textcheck
 
+//ci:reads docs/kubernetes.md reclaimGuide reads it under ../../../..
+//ci:reads packages/daemon/internal/runtime/sandbox/reclaim_doc_extract.txt reclaimExtractLists reads the committed copy it holds the guide's paragraph to (reclaimExtractLists)
+
 import (
 	"errors"
 	"fmt"
@@ -10,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
 // The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
@@ -231,7 +236,8 @@ func reclaimListsKeepTheExemptions(text string) error {
 //
 // internal/runtime/sandbox keeps a parse of the same shape over the same file, and the copy
 // stands rather than being shared: this file may not import that package (see treeRoot above),
-// and a package both could import would be a new package of this module carrying nine lines.
+// and internal/testdoc, which both import, leaves to each test a list whose shape is its own, as
+// these two lists under their headings are.
 //
 // The two do not read the extract identically. That one refuses a line outside TreeRoot, because
 // a path outside the tree answers for no rendered directory there; this one takes the line, and
@@ -295,7 +301,7 @@ func reclaimListsIn(text string) (deleted, exempt map[string]bool, err error) {
 	// The markers are prose and the document is hard-wrapped, so they straddle line ends: find them
 	// in a flattened copy and carry the match back to the line it starts on. The lists themselves are
 	// read from the lines, because a bullet is a shape of a line and flattening would erase it.
-	flat, lineOf := flattenKeepingLines(lines)
+	flat, lineOf := testdoc.FlattenKeepingLines(lines)
 	startOffset := strings.Index(flat, reclaimParagraphStart)
 	if startOffset < 0 {
 		return nil, nil, fmt.Errorf("it has no %q: the reclaim paragraph was reworded, and this check "+
@@ -374,25 +380,4 @@ func bulletPath(bullet string, whole bool) (string, bool) {
 		return "", false
 	}
 	return named, true
-}
-
-// flattenKeepingLines collapses the document's whitespace so prose that was hard-wrapped reads as
-// one line, and records for every byte of the result the line it came from, which is what turns a
-// marker found in the flat text back into a bound on the lines the lists live in.
-func flattenKeepingLines(lines []string) (string, []int) {
-	var flat strings.Builder
-	lineOf := make([]int, 0, len(lines)*8)
-	for i, line := range lines {
-		for _, field := range strings.Fields(line) {
-			if flat.Len() > 0 {
-				flat.WriteByte(' ')
-				lineOf = append(lineOf, i)
-			}
-			flat.WriteString(field)
-			for range len(field) {
-				lineOf = append(lineOf, i)
-			}
-		}
-	}
-	return flat.String(), lineOf
 }

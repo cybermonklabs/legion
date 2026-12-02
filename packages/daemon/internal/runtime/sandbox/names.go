@@ -19,15 +19,10 @@ import (
 // The pod's own paths. The issue's disk is the pod's own generic ephemeral volume, created with the
 // pod and deleted with it; it is mounted whole at TreeRoot in workspace-init and the pod's one
 // launcher container, and no session is on it — every session is a row in the session database the
-// deployment names (Options.SessionStore). The pod's feed is the volume's feedSubPath directory,
-// mounted at FeedDir: read-write in workspace-fetch, which mounts nothing else of the volume, and
-// read-only over the whole volume's mount in every other container. The clone owns its object-store
-// entries, and no agent writes what the token-holding container reads. No volume is ever carried
-// over from an earlier release: an issue pod's disk is created with the pod and deleted with it
-// (INFRA-80), so every feed is one this pod's own workspace-fetch wrote, and the fetch's own check
-// of it (workspace.Fetch takes a feed only in the shape it writes), run before any git and in an
-// init container no agent runs beside, is what keeps the token-holding container from running what
-// an agent of this pod wrote.
+// deployment names (Options.SessionStore). Workspace-init fills the clone directly on that volume
+// from the repository cache and GitHub. An ephemeral issue volume is created with its pod and
+// deleted with it (INFRA-80); a kept volume (runtime.kubernetes.sandbox.microvm.keep_volume) is
+// carried to the issue's next pod as the last pod left it.
 // LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir and AgentSecretsKeyDir are where a
 // launcher role's process finds its own launcher token projection, memory-backed private directory
 // (where its launcher writes each generation's boot token and launch credentials), state directory,
@@ -59,16 +54,14 @@ import (
 // `/legion/scratch/state/<role>` (roleStateHome), which keeps one role's browser broker lock from
 // blocking its siblings'. The go command's two caches are the issue's too, one pair every role of
 // it is told, `/legion/go/build` and `/legion/go/mod` (goBuildCache, goModCache) under
-// `/legion/go`, a top-level directory of the volume beside the workspaces, the repositories,
-// feedSubPath and uv's own (uvPythonRoot, uvCacheDir). The pod's ephemeral storage bounds none of
-// them.
+// `/legion/go`, a top-level directory of the volume beside the workspaces, the repositories and
+// uv's own (uvPythonRoot, uvCacheDir). The pod's ephemeral storage bounds none of them.
 const (
 	TreeRoot = "/legion"
 	// SessionsSubPath is the sessions directory of a legion-v10.0.0 tree volume, which no pod
 	// mounts any more: its one reader is `legion sessions import --tree-volume`, the copy of such
 	// a deployment's session files into the session table (SessionOnVolume).
 	SessionsSubPath    = "sessions"
-	FeedDir            = TreeRoot + "/" + feedSubPath
 	CacheRoot          = "/legion/cache"
 	LauncherDir        = launcher.FixedRoot + "/" + launcher.RoleLauncherDir
 	LauncherPrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
@@ -92,11 +85,12 @@ const (
 	RolesDir     = launcher.FixedRoot + "/roles"
 	RoleHomesDir = RolesDir + "/" + launcher.RoleHomesDir
 	// TestPGDir is where an issue pod whose deployment sets `runtime.kubernetes.test_postgres`
-	// keeps the pod's own PostgreSQL for tests: its data directory and admin socket, on a disk
-	// emptyDir of the pod's own (testPGVolume). It is under RolesDir, which every role's
-	// namespace covers, so no role's process reaches the cluster's files — a role that could
-	// write postgresql.auto.conf would have the launcher load it, outside every role namespace,
-	// at the server's next start.
+	// keeps the pod's own PostgreSQL for tests: its data directory and admin socket, on a volume
+	// of the pod's own (testPGVolume) — a disk emptyDir, or a generic ephemeral volume of its own
+	// where `runtime.kubernetes.test_postgres_disk` sizes one. It is under RolesDir, which every
+	// role's namespace covers, so no role's process reaches the cluster's files — a role that
+	// could write postgresql.auto.conf would have the launcher load it, outside every role
+	// namespace, at the server's next start.
 	TestPGDir = RolesDir + "/" + launcher.TestPGDirName
 	// TestPGLogFile is where `legion launcher role-init` binds that cluster's server log, the one
 	// file, read-only, in every role's namespace of such a pod, over the empty file the worker
@@ -110,7 +104,18 @@ const (
 	// at launcher.WorkloadIdentityTokenFile in it, the file the launcher reads under its roles
 	// directory. It is under RolesDir, which every role's namespace covers, so no role's process
 	// reads the token: a role that could would hold the pod's Google identity without the endpoint.
+	// The controller's pod mounts the token at ControllerWorkloadIdentityDir instead where its
+	// launcher runs the single-role form, which has no roles directory.
 	WorkloadIdentityDir = RolesDir + "/" + launcher.WorkloadIdentityDirName
+	// ControllerWorkloadIdentityDir is where the project controller's pod, run in a microVM whose
+	// deployment names the metadata endpoint, mounts that same projected token, read-only, at
+	// launcher.WorkloadIdentityTokenFile in it, where its launcher runs the single-role form: that
+	// launcher's fixed path under launcher.FixedRoot, as WorkloadIdentityDir is the roles
+	// launcher's under its roles directory (controllerPod.launcherContainer). That form has no
+	// role namespaces, so its agent can read the token. That gives the agent no identity it lacks:
+	// the endpoint its launcher serves it hands it access tokens of the same Workload Identity
+	// principal.
+	ControllerWorkloadIdentityDir = launcher.FixedRoot + "/" + launcher.WorkloadIdentityDirName
 	// SessionWriterDir is where a pod whose session database names a writer audience
 	// (ompsessions.Database.WriterAudience) mounts, read-only, the projected ServiceAccount token
 	// of that audience (sessionWriterTokenVolume), at launcher.SessionWriterTokenFile in it: the
@@ -162,10 +167,6 @@ func containerHomePath(path string) string {
 	return path
 }
 
-// feedSubPath is the issue volume's directory that holds the pod's feed (FeedDir). The kubelet
-// makes it on first use.
-const feedSubPath = "feed"
-
 // AgentSecretsKeyDir is the memory-backed directory a role's agent-secrets key and enrollment id
 // live in, and AgentSecretsTokenDir where the pod's projected token for the broker's audience is
 // mounted, as AgentSecretsTokenFile. The key directory is each role's own; the token is shared.
@@ -214,12 +215,10 @@ const (
 	// whose package.json names its extension and skills; a pod passes it as an explicit extension
 	// before legionPlugin, which claims its role through the interface pi-envoy publishes.
 	envoyPlugin = "/opt/legion/pi-envoy"
-	// legionPlugin is the packed pi-legion the image carries, whose package.json names its
-	// extension, skills and the daemon API contract it speaks.
-	legionPlugin = "/opt/legion/pi-legion"
-	// initTempDir is the workspace-fetch container's TMPDIR, an in-memory volume of its own:
-	// `workspace-init fetch` keeps its one-shot credential there, off every volume another
-	// container mounts.
+	// legionPlugin is the packed pi-legion the image carries (launcher.PiLegionRoot).
+	legionPlugin = launcher.PiLegionRoot
+	// initTempDir is workspace-init's TMPDIR, an in-memory volume that keeps its one-shot
+	// credential off every volume another container mounts.
 	initTempDir = "/tmp"
 )
 
@@ -357,11 +356,11 @@ const (
 	labelRole    = "legion.dev/role"
 )
 
-// labelSandbox marks a microVM issue pod, with the value SandboxMicroVM; a gVisor pod carries
-// none. It is the label a NetworkPolicy selects a microVM pod by. It is on the pod template alone
-// (podTemplate), and so on the pod, never on the Sandbox or its Secrets: a Sandbox is kept across
-// the pods it runs, which may run in either sandbox, while the template is rebuilt for every pod
-// from the sandbox the launch that builds it decided.
+// labelSandbox marks a microVM pod, an issue's or the project controller's, with the value
+// SandboxMicroVM; a gVisor pod carries none. It is the label a NetworkPolicy selects a microVM pod
+// by. It is on the pod template alone (podTemplate), and so on the pod, never on the Sandbox or its
+// Secrets: a Sandbox is kept across the pods it runs, which may run in either sandbox, while the
+// template is rebuilt for every pod from the sandbox the launch that builds it decided.
 const labelSandbox = "legion.dev/sandbox"
 
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:
@@ -389,7 +388,7 @@ const (
 const volumeResetAnnotation = "legion.dev/volume-reset"
 
 // secretsReleasedAnnotation is the release's record on the Sandbox of an issue's kept volume that
-// it deleted the Secrets the Sandbox owns: the provisioning Secret and the six role Secrets
+// it deleted the Secrets the Sandbox owns: the provisioning Secret and each role's Secret
 // (deleteIssueSecrets). Its value is the Sandbox's uid. The release writes it once every delete
 // has succeeded, so it is never on a Sandbox that still owns one of them. A launch that keeps the
 // Sandbox removes it before it writes the first Secret (relaunch, annotate). A Sandbox
@@ -440,12 +439,13 @@ const (
 // asked for, its Service's.
 const maxNameLength = 63
 
-// SandboxName is the Sandbox and pod name for an issue, or for the project controller. The six role
-// claims of an issue share it, and its one container; their generations live in each process
-// locator instead. A role claim's token always ends in one fixed role word, so cutting it
-// (claim.Token.Cut) preserves the project and issue token even where an issue name has hyphens.
-// The controller's token (claim.ControllerToken) ends in no workflow role and names its Sandbox
-// whole, `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
+// SandboxName is the Sandbox and pod name for an issue, or for the project controller. Every claim
+// of an issue shares it, and its one container; their generations live in each process locator
+// instead. Every claim token of an issue starts with the issue's part, and cutting it
+// (claim.Token.Cut) gives that part whole, whatever the agent's name, a name with a "-" included,
+// and even where an issue name has hyphens. A token Cut does not split names its Sandbox whole:
+// the controller's (claim.ControllerToken), which names no issue, names
+// `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
 // `-<digits>`, and one past dnsName's length in a dash and eight hex digits.
 func SandboxName(t claim.Token) string {
 	pod := string(t)
@@ -455,9 +455,14 @@ func SandboxName(t claim.Token) string {
 	return dnsName(pod, maxNameLength)
 }
 
-// launcherRoles is every role a launcher can run: the six workflow roles of an issue pod, and the
-// controller of the project controller's pod. Each has a role Secret of its own in its pod.
-var launcherRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+// launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
+// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
+// project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
+// Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
+// a pod's drift check reads their overlays (movedRoleOverlays).
+func (r *Runtime) launcherRoles() []claim.Role {
+	return append(slices.Clone(r.issueRoles), claim.RoleController)
+}
 
 // issueSandboxName is SandboxName of issue's role claims, from the issue key. project need not
 // already be a claim.ProjectToken (the caller's own Options.Project, the legion.dev/project

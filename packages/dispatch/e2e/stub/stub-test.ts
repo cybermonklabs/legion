@@ -1,8 +1,8 @@
 /** The `test` a stubbed row takes, and the two modes it runs in.
  *
  *  A stubbed row runs in a real browser against a recording: the page and its assets come from
- *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**` and `/auth/whoami`
- *  answer comes from a committed HAR, `/ws/live` answers from the contract fixtures
+ *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**`, `/api/github/**` and
+ *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers from the contract fixtures
  *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
  *  sign-in and no database reset in the run at all.
  *
@@ -40,14 +40,17 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
 /** Everything a recording answers and nothing else. The document and its assets are the static
- *  server's, so that a pull request's own front-end change is the one under test. */
-const replayedRoutes = /\/(api\/v1\/|auth\/whoami)/;
+ *  server's, so that a pull request's own front-end change is the one under test. The GitHub
+ *  proxy (`/api/github/rest/...`, `web/src/api/client.ts`'s `githubRest`) is the server's answer
+ *  too: an issue's pull requests draw their titles, states and checks from it. */
+const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
 
 /** Answers `GET /api/v1/dashboard/builds` from the build under test rather than from the
  *  recording.
@@ -75,7 +78,7 @@ async function answerTheBuildPoll(page: Page): Promise<void> {
  *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
  *  state, which is a state no stubbed row means to assert. */
 async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket("**/ws/live", (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     socket.onMessage((sent) => {
       if (typeof sent !== "string") return;
       let frame: LiveClientFrame;

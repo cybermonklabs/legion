@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +34,8 @@ type fullIssueRead struct {
 // buildFullIssueRead writes, through the API alone, an issue with two documents of several
 // versions each - one approved at its latest version, one with an open approval request - a
 // file, an open ask with a reply and one without, an answered ask, a child with a grandchild and
-// a link of its own, an external link and a blocker, and another issue's mention of both the
-// issue and one of its asks, so its backlink counts are not zero.
+// a link of its own, an external link, a blocker and an issue it blocks, and another issue's
+// mention of both the issue and one of its asks, so its backlink counts are not zero.
 func buildFullIssueRead(t *testing.T, handler http.Handler) fullIssueRead {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "BATCH")
@@ -51,6 +55,12 @@ func buildFullIssueRead(t *testing.T, handler http.Handler) fullIssueRead {
 		"external_links": []map[string]string{{"url": "https://example.com/batched-issue-read"}},
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block and link the issue: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	blocked := createOutcomeIssue(t, handler, "BATCH", "Waits on the batched issue read")
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{
+		"blocked_by": []string{issue.Key},
+	}, "alice"); patched.Code != http.StatusOK {
+		t.Fatalf("block another issue on the issue: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 
 	approved := uploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nFirst.\n")
@@ -144,11 +154,15 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the issue: %v", err)
 	}
+	var blocks []string
+	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
+		t.Fatalf("read the issues it blocks: %v", err)
+	}
 	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
-	asks, replies, err := served.queryOwnerAsks(ctx, pool, issueOwner(issue.Key), "open")
+	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.Actor{}, issueOwner(issue.Key), "open")
 	if err != nil {
 		t.Fatalf("load the open asks: %v", err)
 	}
@@ -170,14 +184,20 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the design gates: %v", err)
 	}
-	counts, err := refs.BacklinkCounts(ctx, pool, "issue", []string{issue.Key}, nil)
+	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{issue.Key}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
+	}
+	var comments int
+	if err := pool.QueryRow(ctx, issueCommentCountStatement, issue.Key).Scan(&comments); err != nil {
+		t.Fatalf("count the issue's comments: %v", err)
 	}
 	recorder := httptest.NewRecorder()
 	WriteJSON(recorder, http.StatusOK, issueDetail{
 		Issue:             issue,
+		Blocks:            blocks,
 		Progress:          progress,
+		CommentCount:      comments,
 		Artifacts:         artifactReads(artifacts, nil),
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
 		Children:          children,
@@ -191,6 +211,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 // paths run the same statements and the same scans, so an issue holding one of everything reads
 // the same either way.
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
 
@@ -212,6 +233,7 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 		}
 	}
 	read := decodeBody[struct {
+		Blocks    []string `json:"blocks"`
 		Artifacts []struct {
 			Kind     string `json:"kind"`
 			Versions []struct {
@@ -231,6 +253,9 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	}
 	if len(read.Children) != 1 {
 		t.Fatalf("children = %d, want the one child", len(read.Children))
+	}
+	if len(read.Blocks) != 1 {
+		t.Fatalf("blocks = %v, want the one issue blocked by it", read.Blocks)
 	}
 	if len(read.Artifacts) != 4 {
 		t.Fatalf("artifacts = %d, want the spec, two documents and the file", len(read.Artifacts))
@@ -257,6 +282,111 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	}
 }
 
+// An issue's read says how many comments the issue holds - a reply to an ask among them, each
+// comment its comment list answers - so a reader of the issue alone knows it has comments to
+// read, where before the read said nothing of them and a reader that read only the issue missed
+// what its comments held. An issue with none leaves the count out.
+func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "TALK")
+	commented := createReferenceAPIIssue(t, handler, "TALK")
+	quiet := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TALK", "title": "An issue nobody commented on",
+	}, "alice")
+	if quiet.Code != http.StatusCreated {
+		t.Fatalf("create the quiet issue: status=%d body=%s", quiet.Code, quiet.Body.String())
+	}
+	quietKey := decodeBody[model.Issue](t, quiet).Key
+	asked := createIssueAsk(t, handler, commented.Key, "Should the epic split in two?")
+	for _, comment := range []map[string]any{
+		{"body": "I want to split this epic in two: CSV export and PDF export."},
+		{"body": "Agreed."},
+		{"body": "Yes, split it.", "ask_id": asked},
+	} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+commented.Key+"/comments", comment, "chen"); response.Code != http.StatusCreated {
+			t.Fatalf("comment on %s: status=%d body=%s", commented.Key, response.Code, response.Body.String())
+		}
+	}
+	read := func(key string) map[string]any {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		return decodeBody[map[string]any](t, response)
+	}
+	if count, held := read(commented.Key)["comment_count"]; count != float64(3) {
+		t.Errorf("the read of %s, which holds 3 comments, carries comment_count %v (held %t), want 3", commented.Key, count, held)
+	}
+	if count, held := read(quietKey)["comment_count"]; held {
+		t.Errorf("the read of %s, which holds no comment, carries comment_count %v, want none", quietKey, count)
+	}
+}
+
+// An issue's read names the issues it blocks: those whose blocked_by names it, the same
+// issue_links rows read by their target. Before, a reader asked what an issue blocks found
+// nothing in its read and could answer only by scanning a whole project's listing. A link removed
+// leaves blocks empty, never absent. blocks comes before the read's lists, so a reader that keeps
+// only the start of a long read still has it, and the listing's rows carry none.
+func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "WAIT")
+	blocker := createOutcomeIssue(t, handler, "WAIT", "API: rate limit headers")
+	waiting := createOutcomeIssue(t, handler, "WAIT", "API: client retries on 429")
+	blockWaiting := func(keys []string) {
+		t.Helper()
+		if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+waiting, map[string]any{
+			"blocked_by": keys,
+		}, "alice"); patched.Code != http.StatusOK {
+			t.Fatalf("set %s's blocked_by to %v: status=%d body=%s", waiting, keys, patched.Code, patched.Body.String())
+		}
+	}
+	// read answers the body of the blocker's read and its blocks, and whether it carries them.
+	read := func() (string, []any, bool) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+blocker, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", blocker, response.Code, response.Body.String())
+		}
+		blocks, held := decodeBody[map[string]any](t, response)["blocks"].([]any)
+		return response.Body.String(), blocks, held
+	}
+
+	if _, blocks, held := read(); !held || len(blocks) != 0 {
+		t.Fatalf("the read of %s, which blocks nothing, carries blocks %v (held %t), want []", blocker, blocks, held)
+	}
+
+	blockWaiting([]string{blocker})
+	body, blocks, held := read()
+	if !held || !slices.Equal(blocks, []any{waiting}) {
+		t.Fatalf("after %s was blocked by %s, the read of %s carries blocks %v (held %t), want [%s]",
+			waiting, blocker, blocker, blocks, held, waiting)
+	}
+	if at, lists := strings.Index(body, `"blocks":`), strings.Index(body, `"artifacts":`); at < 0 || lists < 0 || at > lists {
+		t.Errorf("the read of %s writes blocks at byte %d and artifacts at byte %d, want blocks before the lists: %s", blocker, at, lists, body)
+	}
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=WAIT", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list WAIT: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	rows := decodeBody[[]map[string]any](t, listed)
+	at := slices.IndexFunc(rows, func(row map[string]any) bool { return row["key"] == blocker })
+	if at < 0 {
+		t.Fatalf("the listing of WAIT holds no row for %s: %s", blocker, listed.Body.String())
+	}
+	if blocks, held := rows[at]["blocks"]; held {
+		t.Errorf("the listing row of %s carries blocks %v, want none: only the issue's own read names them", blocker, blocks)
+	}
+
+	blockWaiting([]string{})
+	if _, blocks, held := read(); !held || len(blocks) != 0 {
+		t.Fatalf("after %s's link to %s was removed, the read of %s carries blocks %v (held %t), want []",
+			waiting, blocker, blocker, blocks, held)
+	}
+}
+
 // countedRead marks the context of the one request a roundTrips counts. Every statement the
 // handler runs is run on a context derived from the request's, which pgx hands the tracer
 // (TraceQueryStart, TraceBatchStart), so the count is that request's own statements and not a
@@ -266,8 +396,14 @@ type countedRead struct{}
 // countedIssueRead reads the issue through the handler on a request a roundTrips counts.
 func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
 	t.Helper()
+	return countedGet(t, handler, "/api/v1/issues/"+key)
+}
+
+// countedGet reads target through the handler as alice, on a request a roundTrips counts.
+func countedGet(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/"+key, nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -275,19 +411,29 @@ func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.
 }
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
-// statement run on its own and one for each batch, whatever that batch holds.
+// statement run on its own and one for each batch, whatever that batch holds. Beside that count it
+// keeps the SQL of each statement of a counted batch, as pgx reads the batch's results
+// (TraceBatchQuery), so a test can say which statements a batch held.
 type roundTrips struct {
 	mu         sync.Mutex
 	statements []string
+	batched    []string
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
 func (r *roundTrips) take() []string {
+	trips, _ := r.takeBatched()
+	return trips
+}
+
+// takeBatched is take, and the SQL of each statement of the batches it counted, in the order pgx
+// read their results.
+func (r *roundTrips) takeBatched() (trips, batched []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	taken := r.statements
-	r.statements = nil
-	return taken
+	trips, batched = r.statements, r.batched
+	r.statements, r.batched = nil, nil
+	return trips, batched
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -311,18 +457,26 @@ func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.
 	return ctx
 }
 
-func (r *roundTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+// TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
+// context TraceBatchStart returned, the request's own.
+func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if ctx.Value(countedRead{}) == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.batched = append(r.batched, data.SQL)
+}
 
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// The issue read costs two round trips, and one for an issue with nothing the second batch is
-// for, where the sequential loaders spent a statement on each part of the answer.
-func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
+// tracedIssueReadOptions are the options of a server whose statements counter counts, on a
+// database of its own, which it answers untraced for the work a test does outside the count.
+func tracedIssueReadOptions(t *testing.T, counter *roundTrips) (testServerOptions, *store.Store) {
+	t.Helper()
 	database := storetest.Open(t)
-	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, deps := newTestServer(t, testServerOptions{
-		store: traced,
+	return testServerOptions{
+		store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
 		// The caller's identity is resolved on the untraced pool, so the count is the read's
 		// own statements and not the sign-in lookup every request makes, which runs on the
 		// request's own context and would otherwise be one of the statements it marks.
@@ -331,18 +485,16 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 		// pool; a delay no test run reaches keeps it off the issue's rows, and the server's
 		// shutdown settles the documents after the counts.
 		settle: time.Hour,
-	})
-	fixture := buildFullIssueRead(t, handler)
+	}, database
+}
 
-	response := countedIssueRead(t, handler, fixture.key)
-	batched := counter.take()
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if len(batched) != 2 {
-		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
-	}
-
+// bareIssue files an issue in buildFullIssueRead's project and takes its artifacts out, so it
+// holds nothing the issue read's second batch is for, and returns its key. Every issue is created
+// with its empty spec, and the route that removes a document is not one the API serves, so the
+// artifacts are taken out from under it - once the document service has closed its rooms, so
+// nothing settles what is no longer there. The delete runs on database, outside any count.
+func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps Deps) string {
+	t.Helper()
 	bare := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BATCH", "title": "Nothing to read",
 	}, "alice")
@@ -350,10 +502,6 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 		t.Fatalf("create the bare issue: status=%d body=%s", bare.Code, bare.Body.String())
 	}
 	bareKey := decodeBody[model.Issue](t, bare).Key
-	// Every issue is created with its empty spec, and the route that removes a document is not
-	// one the API serves, so the issue whose read needs no second batch is made by taking its
-	// artifacts out from under it - once the document service has closed its rooms, so nothing
-	// settles what is no longer there. The delete runs on the untraced pool, outside the count.
 	if err := deps.Docs.Quiesce(context.Background()); err != nil {
 		t.Fatalf("quiesce the documents: %v", err)
 	}
@@ -366,6 +514,28 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 			t.Fatalf("take the bare issue's artifacts out (%s): %v", statement, err)
 		}
 	}
+	return bareKey
+}
+
+// The issue read costs two round trips, and one for an issue with nothing the second batch is
+// for, where the sequential loaders spent a statement on each part of the answer.
+func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, database := tracedIssueReadOptions(t, counter)
+	handler, _, deps := newTestServer(t, options)
+	fixture := buildFullIssueRead(t, handler)
+
+	response := countedIssueRead(t, handler, fixture.key)
+	batched := counter.take()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if len(batched) != 2 {
+		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
+	}
+
+	bareKey := bareIssue(t, handler, database, deps)
 	bareRead := countedIssueRead(t, handler, bareKey)
 	bareTrips := counter.take()
 	if bareRead.Code != http.StatusOK {
@@ -376,9 +546,172 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	}
 }
 
+// issueRowReadPath is the read of one issue's row alone: GET /api/v2/issues/{key} with
+// exclude=artifacts and no include, the read the Legion daemon makes of one issue.
+func issueRowReadPath(key string) string {
+	return "/api/v2/issues/" + key + "?exclude=artifacts"
+}
+
+// issueReadStatementNames names each statement of statements by the constant that holds it, and
+// any other by the start of its text, for a failure's message: the row statement alone is
+// thousands of bytes.
+func issueReadStatementNames(statements []string) []string {
+	known := map[string]string{
+		issueRowStatement:           "issueRowStatement",
+		issueExternalLinksStatement: "issueExternalLinksStatement",
+		issueArtifactsStatement:     "issueArtifactsStatement",
+		issueBlocksStatement:        "issueBlocksStatement",
+		issueChildrenStatement:      "issueChildrenStatement",
+		issueCommentCountStatement:  "issueCommentCountStatement",
+	}
+	names := make([]string, len(statements))
+	for index, statement := range statements {
+		name, held := known[statement]
+		if !held {
+			name = strings.Join(strings.Fields(statement), " ")
+			if len(name) > 80 {
+				name = name[:80] + "..."
+			}
+		}
+		names[index] = name
+	}
+	return names
+}
+
+// The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
+// is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
+// comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
+// batch of the row's statement and its external links', whatever the issue holds: an issue with
+// two documents of two versions each, a file, three asks and a child with a grandchild runs no
+// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
+// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
+// ISSUE_NOT_FOUND.
+func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	rig := newBrokerTokenRigOn(t, options)
+	fixture := buildFullIssueRead(t, rig.handler)
+	target := issueRowReadPath(fixture.key)
+
+	response := countedGet(t, rig.handler, target)
+	trips, batched := counter.takeBatched()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	if slices.Contains(batched, issueArtifactsStatement) {
+		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
+	}
+	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
+			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
+	}
+
+	row := decodeBody[map[string]json.RawMessage](t, response)
+	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
+	if err != nil {
+		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
+	}
+	loaded := httptest.NewRecorder()
+	WriteJSON(loaded, http.StatusOK, issue)
+	want := decodeBody[map[string]json.RawMessage](t, loaded)
+	for _, member := range slices.Sorted(maps.Keys(want)) {
+		if got, held := row[member]; !held || !bytes.Equal(got, want[member]) {
+			t.Errorf("the row read's %s is %s (held %t), the issue loadIssue reads holds %s", member, got, held, want[member])
+		}
+	}
+	for _, member := range slices.Sorted(maps.Keys(row)) {
+		if _, held := want[member]; !held {
+			t.Errorf("the row read carries %s, which the issue loadIssue reads does not: %s", member, row[member])
+		}
+	}
+	for _, member := range []string{
+		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
+		"referenced_by_count", "reach", "legion", "pull_request",
+	} {
+		if value, held := row[member]; held {
+			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)
+		}
+	}
+	detailRead := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+fixture.key, nil, "alice")
+	if detailRead.Code != http.StatusOK {
+		t.Fatalf("read the detail of %s: status=%d body=%s", fixture.key, detailRead.Code, detailRead.Body.String())
+	}
+	detail := decodeBody[map[string]json.RawMessage](t, detailRead)
+	for _, member := range slices.Sorted(maps.Keys(row)) {
+		if got, held := detail[member]; !held || !bytes.Equal(got, row[member]) {
+			t.Errorf("the row read's %s is %s, the detail's is %s (held %t)", member, row[member], got, held)
+		}
+	}
+
+	if bearer := sessionRequest(t, rig.handler, http.MethodGet, target, nil); bearer.Code != http.StatusOK || bearer.Body.String() != response.Body.String() {
+		t.Errorf("an agent's bearer reads %s: status=%d body=%s; want 200 and what alice read, %s",
+			target, bearer.Code, bearer.Body.String(), response.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	const daemonToken = "the-legion-daemons-token"
+	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	if brokered := rig.serve(caller.presenting(t, http.MethodGet, target, daemonToken, nil)); brokered.Code != http.StatusOK || brokered.Body.String() != response.Body.String() {
+		t.Errorf("the Legion daemon's broker-issued token reads %s: status=%d body=%s; want 200 and what alice read, %s",
+			target, brokered.Code, brokered.Body.String(), response.Body.String())
+	}
+
+	missing := dispatchRequest(t, rig.handler, http.MethodGet, issueRowReadPath("NOPE-1"), nil, "alice")
+	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
+		t.Errorf("read %s: status=%d body=%s, want 404 %s", issueRowReadPath("NOPE-1"), missing.Code, missing.Body.String(), apicode.IssueNotFound.Name())
+	}
+}
+
+// The issue read with no exclude answers what it always has, as every other read of Dispatch
+// does: the issue's artifacts, each as GET /api/v2/issues/{key}/artifacts lists it and read by the
+// issue's artifact statement, and [] for an issue that holds none, never an absent member.
+func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, database := tracedIssueReadOptions(t, counter)
+	handler, _, deps := newTestServer(t, options)
+	fixture := buildFullIssueRead(t, handler)
+	target := "/api/v2/issues/" + fixture.key
+
+	response := countedGet(t, handler, target)
+	_, batched := counter.takeBatched()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	if !slices.Contains(batched, issueArtifactsStatement) {
+		t.Errorf("read %s ran no artifact statement: %v", target, issueReadStatementNames(batched))
+	}
+	listed := dispatchRequest(t, handler, http.MethodGet, target+"/artifacts", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list the artifacts of %s: status=%d body=%s", fixture.key, listed.Code, listed.Body.String())
+	}
+	read := decodeBody[struct {
+		Artifacts []json.RawMessage `json:"artifacts"`
+	}](t, response)
+	page := decodeBody[struct {
+		Items json.RawMessage `json:"items"`
+	}](t, listed)
+	if len(read.Artifacts) != 4 {
+		t.Fatalf("read %s answered %d artifacts, want the spec, two documents and the file: %s", target, len(read.Artifacts), response.Body.String())
+	}
+	if artifacts, err := json.Marshal(read.Artifacts); err != nil || !jsonEqual(t, artifacts, string(page.Items)) {
+		t.Errorf("read %s answered the artifacts %s (%v), want the items its artifact list answers, %s", target, artifacts, err, page.Items)
+	}
+
+	bareKey := bareIssue(t, handler, database, deps)
+	bare := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+bareKey, nil, "alice")
+	if bare.Code != http.StatusOK {
+		t.Fatalf("read the bare issue %s: status=%d body=%s", bareKey, bare.Code, bare.Body.String())
+	}
+	if artifacts, held := decodeBody[map[string]json.RawMessage](t, bare)["artifacts"]; !held || string(artifacts) != "[]" {
+		t.Errorf("the read of %s, which holds no artifact, answered artifacts %s (held %t), want []", bareKey, artifacts, held)
+	}
+}
+
 // A key no issue carries answers what it always has: the issue row's callback records the missing
 // row, and the read answers that row's pgx.ErrNoRows once its batch has closed.
 func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1", nil, "alice")
 	if response.Code != http.StatusNotFound {
@@ -400,13 +733,14 @@ func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 // prepared statements - is that connection's. Every read on it runs through the same statement
 // cache a request's does: the pool is opened from the server's own configuration.
 func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
 	ctx := context.Background()
 
-	if _, err := served.readIssue(ctx, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -414,7 +748,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, "NOPE-1", false); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -423,7 +757,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {

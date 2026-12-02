@@ -10,9 +10,21 @@ import {
   UsageError,
 } from "./types.ts";
 
+/** The daemon API version log: `version.go`'s numbered entries and `version.json`, the copy of
+ * their number each one wrote, and, from the change that numbers each new entry by main's merge
+ * order (INFRA-1569), the frozen list of the numbered entries beside them. `version.json` went with
+ * that change; it stays here for the merges before it that a window holds. */
 const VERSION_LOGS = [
   "packages/daemon/internal/api/version.go",
   "packages/contracts/fixtures/daemon-api/version.json",
+  "packages/contracts/fixtures/daemon-api/released-contracts.json",
+];
+/** A new entry of that log: its file (`contract_<id>_<slug>.go`, not its `_test.go`) and its
+ * fixture, `contracts/<id>_<slug>.json`. */
+const ENTRY_SLUG = "[a-z0-9]+(-[a-z0-9]+)*";
+const VERSION_LOG_ENTRIES = [
+  new RegExp(`^packages/daemon/internal/api/contract_\\d{14}_${ENTRY_SLUG}\\.go$`),
+  new RegExp(`^packages/contracts/fixtures/daemon-api/contracts/\\d{14}_${ENTRY_SLUG}\\.json$`),
 ];
 const LOCKFILES = [
   "bun.lock",
@@ -34,7 +46,9 @@ export function category(path: string): string {
   ) {
     return "generated";
   }
-  if (VERSION_LOGS.includes(path)) return "version-log";
+  if (VERSION_LOGS.includes(path) || VERSION_LOG_ENTRIES.some((entry) => entry.test(path))) {
+    return "version-log";
+  }
   if (path.includes("/migrations/")) return "migration";
   if (LOCKFILES.includes(base)) return "lockfile";
   if (path.endsWith(".md") || path.startsWith("docs/")) return "doc";
@@ -166,14 +180,14 @@ export interface FileRow {
   path: string;
   category: string;
   events: number;
-  prs: number[]; // sorted
-  fix?: FixCounts; // when a --fixed spec matches the path
+  prs: number[];
+  fix?: FixCounts;
 }
 
 export interface Tables {
   events: number;
-  categories: CategoryRow[]; // events descending, ties by first appearance
-  files: FileRow[]; // events descending, then path
+  categories: CategoryRow[];
+  files: FileRow[];
 }
 
 export interface MergeSection {
@@ -188,7 +202,7 @@ export interface MergeSection {
   tiers: Tier[];
   otherBranch: number;
   internal: number;
-  perPr: Array<{ pr: number; conflicting: number }>; // sorted by PR
+  perPr: Array<{ pr: number; conflicting: number }>;
   tables: Tables;
 }
 
@@ -198,7 +212,7 @@ export interface ForcePushSection {
   conflicting: number;
   conflictingPrs: number;
   undeterminable: number;
-  errors: Array<{ error: string | null; count: number }>; // first seen first
+  errors: Array<{ error: string | null; count: number }>;
   tiers: Tier[];
   tables: Tables;
 }
@@ -208,7 +222,7 @@ export interface SnapshotSection {
   conflicting: number;
   tiers: Tier[];
   tables: Tables;
-  rows: Array<{ pr: number; base: string; conflicts: string[] }>; // sorted by PR
+  rows: Array<{ pr: number; base: string; conflicts: string[] }>;
 }
 
 /** A `--fixed` spec's totals over the combined section's conflicting forward merges with a
@@ -217,8 +231,8 @@ export interface FixTotal {
   glob: string;
   commit: string;
   merges: number;
-  prs: number; // distinct PRs carrying those merges
-  states: FixCounts | null; // each merge once, in its state; null without fix states
+  prs: number;
+  states: FixCounts | null;
 }
 
 export interface Summary {
@@ -254,7 +268,7 @@ interface MergeEvent {
   oid: string;
   kind: MergeKind;
   conflicts: MergeRecord["conflicts"];
-  record: MergeRecord; // the first PR's
+  record: MergeRecord;
   prs: Set<number>;
 }
 
@@ -593,10 +607,10 @@ export interface ComparisonSide {
   window: ComparisonWindow;
   prsRead: number;
   carrying: number;
-  carryingShare: number; // of PRs read
+  carryingShare: number;
   conflicting: number;
-  conflictingPerPr: number; // per PR read
-  tiers: Array<{ name: string; events: number; share: number }>; // share of conflicting merges
+  conflictingPerPr: number;
+  tiers: Array<{ name: string; events: number; share: number }>;
 }
 
 export interface ComparisonFile {
@@ -609,7 +623,7 @@ export interface ComparisonFile {
 /** A `--fixed` glob's matching merges and the PRs carrying them. */
 export interface ComparisonGlob {
   glob: string;
-  before: { merges: number; prs: number; prsShare: number }; // prsShare: of PRs read
+  before: { merges: number; prs: number; prsShare: number };
   after: { merges: number; prs: number; prsShare: number; states: FixCounts | null };
 }
 
@@ -618,8 +632,8 @@ export interface Comparison {
   after: ComparisonSide;
   /** True when the after summary carries fix states. */
   fixes: boolean;
-  files: ComparisonFile[]; // events before + after descending, then path
-  globs: ComparisonGlob[]; // the after summary's specs, in order; none without them
+  files: ComparisonFile[];
+  globs: ComparisonGlob[];
 }
 
 const share = (count: number, of: number) => (of === 0 ? 0 : count / of);

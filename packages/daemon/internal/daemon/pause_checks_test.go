@@ -6,6 +6,7 @@ package daemon
 // (`k1: …`), failing when a count it reads is 0.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -43,6 +45,7 @@ import (
 // (admit.Admission.promoteHolds): Z is then admitted while P is paused, and the test fails at that
 // admission.
 func TestPauseHoldsEveryStart(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
 	X, Y, U, W, V, Z := r.issue(1), r.issue(2), r.issue(3), r.issue(4), r.issue(5), r.issue(6)
 	A, B := r.token(X, claim.RolePlanner), r.token(X, claim.RoleArchitect)
@@ -65,7 +68,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// F's pod was released earlier, with its backstop due twenty minutes after the pause.
 	r.seed(r.root(U, phase.Implementing), r.released(U, claim.RoleImplementer))
 	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: r.project, Issue: U, Role: claim.RoleImplementer,
-		DueAt: now.Add(20 * time.Minute)}); err != nil {
+		ArmedAt: now, DueAt: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatalf("arm F's backstop: %v", err)
 	}
 	// D is ready, and the daemon's boot hands it its phase's task once its shim says hello.
@@ -84,8 +87,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	// D takes its task in a turn; E's boot launch is let straight out by the burst, its process
-	// dies, and its relaunch waits in the pacing for the interval after it.
+	// dies, and its relaunch waits in the pacing for the interval after it. D's task adopts its
+	// issue's working copy, so the daemon first asks D's agent whether it is in a turn; it is not.
 	dShim := r.dialShim(pauseRigBootToken(D))
+	r.answerIdle(dShim)
 	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
@@ -180,18 +185,18 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("E was launched %d times, want only its boot launch: its parked relaunch does not run", len(launched))
 	}
 
-	// The pods of X and W stay, held by the pause, and no rule deletes them or saves their work.
-	deleted, bundled := r.rt.podReads()
-	if len(deleted) != 0 || len(bundled) != 0 {
-		t.Fatalf("the runtime deleted the pods of %v and bundled %v while the project is paused, want none", deleted, bundled)
+	// The pods of X and W stay, held by the pause, and no rule deletes them or reads their workspace.
+	deleted, read := r.rt.podReads()
+	if len(deleted) != 0 || len(read) != 0 {
+		t.Fatalf("the runtime deleted the pods of %v and read the workspaces of %v while the project is paused, want none", deleted, read)
 	}
 	for _, issue := range []string{X, W} {
 		if !r.openPodHold(issue) {
 			t.Fatalf("no pause holds %s's pod, want the pause's hold over the pod it stopped", issue)
 		}
 	}
-	if saved := r.count(`select count(*) from workspace_bundles`); saved != 0 {
-		t.Fatalf("%d workspaces saved while the project is paused, want none", saved)
+	if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
+		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
 	}
 
 	// Z is not admitted.
@@ -290,6 +295,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 // launch; and no let-out moment stamped (projectPause.wakeLetOut), where the test fails at a stuck
 // warning before the last launch.
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
+	t.Parallel()
 	const (
 		roles      = 101
 		woken      = 90
@@ -572,6 +578,7 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 // which the boot resumes by rule: after the restart a start row is queued for S, and the test
 // fails there.
 func TestPauseHoldsAcrossRestart(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
 	issues := []string{r.issue(1), r.issue(2), r.issue(3), r.issue(4), r.issue(5)}
 	G, H := r.token(issues[0], claim.RoleImplementer), r.token(issues[1], claim.RoleArchitect)
@@ -675,12 +682,11 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 // pod 6, beyond the check's five (plan task t10), holds an idle worker of an open phase, an
 // architect still in a turn and an open update round, so that the replacement's wait for the
 // pause's hold (decision 12) is the only thing that keeps it past the round's bound. The test
-// pauses, advances the clock past the idle period and past the rounds' bound, resumes, advances
-// past the idle period again, and then sends a wake to pod 1's worker.
-//
-// The negative control is the pause's hold taken out of workflow.UnownedPodRelease: pod 4 is
-// deleted after the idle period once the project resumes, and the test fails there.
+// pauses, advances the clock past the idle period and past the rounds' bound, resumes,
+// and releases the unused clean pods while keeping unpushed work and open rounds.
+// A later wake still uses the kept disk and session of pod 1.
 func TestPauseKeepsThePods(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
 	// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the test
 	// clock at each pass.
@@ -697,6 +703,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 	r.seed(r.root(pods[4], phase.Implementing), r.running(pods[4], claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(pods[5], phase.Implementing), inPodRound(r.running(pods[5], claim.RoleImplementer, supervise.StateIdle), opened),
 		inPodRound(r.running(pods[5], claim.RoleArchitect, supervise.StateWorking), opened))
+	r.rt.ScriptWorkspaceWork(pods[0], runtime.WorkspaceWork{Changed: true})
 	r.boot()
 
 	pause := r.pauseProject()
@@ -745,13 +752,13 @@ func TestPauseKeepsThePods(t *testing.T) {
 	// Past the idle period and past the rounds' bound, with the project paused.
 	r.advance(pauseRigPodUpdateGrace + time.Minute)
 	r.advance(pauseRigIdleMinutes * time.Minute)
-	deleted, bundled := r.rt.podReads()
-	if !slices.Equal(deleted, []string{pods[4]}) || len(bundled) != 0 {
-		t.Fatalf("while the project is paused the runtime deleted the pods of %v and bundled %v, want pod 5's deletion alone",
-			deleted, bundled)
+	deleted, read := r.rt.podReads()
+	if !slices.Equal(deleted, []string{pods[4]}) || len(read) != 0 {
+		t.Fatalf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want pod 5's deletion alone",
+			deleted, read)
 	}
-	if saved := r.count(`select count(*) from workspace_bundles`); saved != 0 {
-		t.Fatalf("%d workspaces saved while the project is paused, want none", saved)
+	if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
+		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
 	}
 	roundsHeld := 0
 	for _, n := range []int{2, 6} {
@@ -783,22 +790,31 @@ func TestPauseKeepsThePods(t *testing.T) {
 		}
 	}
 
-	// The resume, and the idle period again: no pod none of whose roles ran again is deleted, pod
-	// 4's included.
+	// The resume does not start idle roles. The unowned pass can now read their
+	// disks: clean pods 3 and 4 go, while pod 1's unpushed work and pod 2's round stay.
 	resumed := r.resumeProject()
 	if resumed.Pause.ID != pause.ID {
 		t.Fatalf("the resume ended pause %d, want %d", resumed.Pause.ID, pause.ID)
 	}
 	r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
 	r.advance(time.Minute)
-	deleted, bundled = r.rt.podReads()
-	if !slices.Equal(deleted, []string{pods[4]}) || len(bundled) != 0 {
-		t.Fatalf("after the resume the runtime deleted the pods of %v and bundled %v, want pod 5's deletion alone: pod 4, which holds only an architect, stands too",
-			deleted, bundled)
+	wantDeleted := []string{pods[2], pods[3], pods[4]}
+	testwait.Eventually(t, "the post-pause pass to release both unused clean pods", func() bool {
+		deleted, read = r.rt.podReads()
+		return slices.Contains(deleted, pods[2]) && slices.Contains(deleted, pods[3]) && slices.Contains(read, pods[0])
+	})
+	slices.Sort(deleted)
+	slices.Sort(wantDeleted)
+	wantRead := []string{pods[0], pods[2], pods[3]}
+	slices.Sort(read)
+	slices.Sort(wantRead)
+	if !slices.Equal(deleted, wantDeleted) || !slices.Equal(read, wantRead) {
+		t.Fatalf("after resume deleted %v and read %v, want deleted %v and launcher reads %v", deleted, read, wantDeleted, wantRead)
 	}
-	for _, issue := range []string{pods[0], pods[1], pods[2], pods[3]} {
+	readsBeforeWake := len(read)
+	for _, issue := range []string{pods[0], pods[1]} {
 		if !r.openPodHold(issue) {
-			t.Fatalf("no pause holds %s's pod after the resume, want the hold to stand until a role of it runs again", issue)
+			t.Fatalf("no pause holds %s's pod after the resume, want its unpushed work or open round kept", issue)
 		}
 	}
 	held := r.count(`select count(*) from project_pause_pod_holds where issue = any($1) and ended_at is null`, pods[:4])
@@ -819,9 +835,9 @@ func TestPauseKeepsThePods(t *testing.T) {
 	if _, present := r.rt.IssueSandbox(pods[0]); !present {
 		t.Fatal("pod 1's Sandbox is gone at the wake, want the worker launched in the pod that holds its work")
 	}
-	deleted, bundled = r.rt.podReads()
-	if slices.Contains(deleted, pods[0]) || len(bundled) != 0 {
-		t.Fatalf("pod 1 deleted (%v) or a workspace bundled (%v) at the wake, want the disk kept", deleted, bundled)
+	deleted, read = r.rt.podReads()
+	if slices.Contains(deleted, pods[0]) || len(read) != readsBeforeWake {
+		t.Fatalf("pod 1 deleted (%v) or a workspace read (%v) at the wake, want the disk kept", deleted, read)
 	}
 	r.ready(worker(1))
 	testwait.Eventually(t, "the hold on pod 1 to end at its worker's ready", func() bool {
@@ -837,12 +853,16 @@ func TestPauseKeepsThePods(t *testing.T) {
 	}
 }
 
-// replacedPods is how many times the runtime was asked to replace issue's pod for an update round,
-// through a claim of the issue.
+// replacedPods counts replacements through a claim or directly by issue.
 func (r *pauseDaemonRig) replacedPods(issue string) int {
 	count := 0
 	for _, call := range r.rt.CallsOf("ReplacePod") {
 		if strings.Contains(string(call.Pod.Claim), "-"+strings.ToLower(issue)+"-") {
+			count++
+		}
+	}
+	for _, call := range r.rt.CallsOf("ReplaceIssuePod") {
+		if call.Issue == issue {
 			count++
 		}
 	}
@@ -873,24 +893,47 @@ func (r *pauseDaemonRig) ready(token claim.Token) {
 	c := r.claim(token)
 	r.handle(token, supervise.StreamHello{Claim: token, Generation: c.Generation})
 	r.handle(token, supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile,
-		PluginContract: api.DaemonAPIVersion})
+		PluginContract: api.DaemonAPIVersion()})
 	r.handle(token, supervise.RequestReady{Claim: token, Generation: c.Generation, Session: c.Session})
 	r.awaitState(token, supervise.StateReady, "the woken role is ready")
 }
 
 // turnStartedLine is the line a machine writes when its claim's turn starts (supervise's
-// turnStarted), which k1 counts after the pause.
+// turnStarted), which k1 counts after the pause and a turn of a step claimant's own waits for
+// (stepClaimant.turnAlone).
 func turnStartedLine() string { return "supervise: a turn started" }
 
 // pullRequest records issue's open pull request number, its head at head.
 func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	r.t.Helper()
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: number,
 			Branch: "legion/" + issue, HeadSHA: head, HeadUpdatedAt: r.clock.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen})
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", issue, err)
 	}
+}
+
+// answerIdle is sh's agent answering the daemon's next get_state as Oh My Pi answers it out of a
+// turn, not streaming, and each negotiation before it as prompt answers one. The daemon asks it
+// before it sends a phase task that adopts the issue's working copy (supervise's adoptionHeld),
+// so the pane given such a task reads the question before the prompt.
+func (r *pauseDaemonRig) answerIdle(sh *shim) {
+	r.t.Helper()
+	frame := sh.next()
+	for {
+		negotiate, ok := frame.(shimwire.NegotiateProtocol)
+		if !ok {
+			break
+		}
+		sh.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		frame = sh.next()
+	}
+	asked, ok := frame.(shimwire.GetState)
+	if !ok {
+		r.t.Fatalf("the daemon sent %#v, want get_state before the phase task that adopts the working copy", frame)
+	}
+	sh.answerState(asked.ID, false)
 }
 
 // noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon
@@ -926,7 +969,7 @@ func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
 // clock, which the engine stamps its rows with, and the wall clock, which the outbox reads.
 func (r *pauseDaemonRig) noneDue(held []api.PauseHeldView) {
 	r.t.Helper()
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		due, err := r.records.DueRows(r.ctx, tx, r.cfg.Project, "", nil, r.later())
 		if err != nil {
 			return err
@@ -946,7 +989,7 @@ func (r *pauseDaemonRig) noneDue(held []api.PauseHeldView) {
 // claimed by it on the same database, as before any pause.
 func (r *pauseDaemonRig) claimsRowOf(project string, id int64) {
 	r.t.Helper()
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		now := r.later()
 		due, err := r.records.DueRows(r.ctx, tx, project, "", nil, now)
 		if err != nil {

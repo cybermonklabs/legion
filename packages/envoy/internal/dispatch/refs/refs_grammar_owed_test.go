@@ -8,12 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const refsGrammarServer = "https://dispatch.example"
 
 // owedRows is every row of the re-index queue as "kind id", in kind then id order.
 func owedRows(t *testing.T, q Queryer) []string {
@@ -47,6 +47,7 @@ func seedRefsGrammarIssue(t *testing.T, database *store.Store) {
 // write's index of its text, in the same transaction, settles it. Only a write of a build without
 // the whole grammar is left owed.
 func TestAWriteLeavesNothingOwed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -61,8 +62,8 @@ func TestAWriteLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("the comment's own write owes %v, want the comment alone", owed)
 	}
 
-	located := NewReader(ctx, tx, "comment", comment, refsGrammarServer).Mentions("Blocked on CORE-1.")
-	if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(located), nil); err != nil {
+	located := NewReader(ctx, tx, prefixAuthor, "comment", comment, testOrigins).Mentions("Blocked on CORE-1.")
+	if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(located), nil, false); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 
@@ -81,6 +82,7 @@ func TestAWriteLeavesNothingOwed(t *testing.T) {
 // version's own text is indexed by the write, while the `#id`s written around the document resolve
 // against the question blocks this version declares, which only a re-read of those texts stores.
 func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -102,7 +104,8 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 		t.Fatalf("the version's write owes %v, want %v", owed, wantOwed)
 	}
 
-	reader := NewReader(ctx, tx, "artifact", document, refsGrammarServer)
+	// The version records no author, so its writer is nobody, as the version's own write reads it.
+	reader := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins)
 	replacement, err := PlanReplace(ctx, tx, "artifact", document,
 		text.Refs(reader.Mentions("Blocked on CORE-1.")), &versionAt)
 	if err != nil {
@@ -125,6 +128,7 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 // between the listing and the re-index moves that time, and the source is left owed, with nothing
 // written from the text the drain read, for the next pass to read its newer text.
 func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -149,7 +153,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("move the comment's enqueued_at: %v", err)
 	}
 
-	indexed, err := ReindexOwed(ctx, database.Pool, listed[0], refsGrammarServer)
+	indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins)
 	if err != nil {
 		t.Fatalf("re-index the comment: %v", err)
 	}
@@ -174,7 +178,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list what is owed again: %v", err)
 	}
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], refsGrammarServer); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the comment on the next pass = %v (%v), want it indexed", indexed, err)
 	}
 	if owed := owedRows(t, database.Pool); len(owed) != 0 {
@@ -197,6 +201,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 // candidate takes its owner's lock, the lock an edit of that text holds: a source whose owner an
 // edit holds is passed over at once rather than waited for.
 func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -222,12 +227,16 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 		t.Fatalf("hold the comment's owner lock as an edit does: %v", err)
 	}
 
-	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	indexed, err := ReindexScopeSource(bounded, database.Pool, "comment", quiet, refsGrammarServer)
-
-	if err != nil || indexed {
-		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", indexed, err)
+	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
+	// the edit holds: a drain that reads the text before it locks the source answers before any
+	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
+	drained := scopeDrainInBackground(ctx, database, quiet)
+	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
+	if !early {
+		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock, want it passed over without waiting: it locks a source before it reads it")
+	}
+	if answer.err != nil || answer.indexed {
+		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", answer.indexed, answer.err)
 	}
 	// A text that writes a `#id` is still read under its owner's lock and re-indexed from what
 	// that read answers: the unlocked read decides only whether to open the transaction. The edit
@@ -235,7 +244,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	if err := edit.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", citing, refsGrammarServer); err != nil || !indexed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", citing, testOrigins); err != nil || !indexed {
 		t.Fatalf("the scope drain of a comment that writes a `#id` = %v (%v), want it re-indexed", indexed, err)
 	}
 }
@@ -247,6 +256,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 // the comment's `#id`: under the lock the drain reads the edited text, finds nothing to move and
 // writes nothing; read before the lock it would index the text the edit replaced.
 func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -267,11 +277,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 		t.Fatalf("take the comment's owner lock as an edit does: %v", err)
 	}
 
-	drained := make(chan drainAnswer, 1)
-	go func() {
-		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", comment, refsGrammarServer)
-		drained <- drainAnswer{indexed: indexed, err: err}
-	}()
+	drained := scopeDrainInBackground(ctx, database, comment)
 	if answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain", drained); early {
 		t.Fatalf("the scope drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds",
 			answer.indexed, answer.err)
@@ -284,15 +290,21 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	if err := edit.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
-	select {
-	case answer := <-drained:
-		if answer.err != nil || answer.indexed {
-			t.Fatalf("the scope drain after the edit = indexed %v (%v), want nothing indexed: the edited text writes no `#id`, "+
-				"so a drain that indexed it read the text before its owner lock", answer.indexed, answer.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the scope drain never finished after the edit released the owner lock")
+	if answer := testwait.Receive(t, "the scope drain to finish after the edit released the owner lock", drained); answer.err != nil || answer.indexed {
+		t.Fatalf("the scope drain after the edit = indexed %v (%v), want nothing indexed: the edited text writes no `#id`, "+
+			"so a drain that indexed it read the text before its owner lock", answer.indexed, answer.err)
 	}
+}
+
+// scopeDrainInBackground runs the scope drain of the comment id off the test's goroutine, and
+// answers the channel its answer arrives on.
+func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
+	drained := make(chan drainAnswer, 1)
+	go func() {
+		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins)
+		drained <- drainAnswer{indexed: indexed, err: err}
+	}()
+	return drained
 }
 
 // Both queues are drained by one statement (OwedQueue.listQuery), and it orders each by its own
@@ -304,6 +316,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 // for; the block grammar's index carries enqueued_at alone, so that queue sorts the tie group,
 // by the table's uuid rather than by a text cast per row.
 func TestTheDrainSortsEachQueueByItsTablesID(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, queue := range []OwedQueue{BlockGrammarOwed, RefsGrammarOwed} {

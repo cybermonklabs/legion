@@ -10,10 +10,17 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
+import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
-import { type MarkdownEngine, renderWithEngine, type SoftBreaks } from "./markdown-engine";
+import {
+  type MarkdownEngine,
+  type RawHtml,
+  renderWithEngine,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { drawMermaidDiagrams } from "./mermaid-diagrams";
 import {
   collectReferenceAnchors,
@@ -22,6 +29,7 @@ import {
   type ReferenceLinking,
   RefLink,
 } from "./RefLink";
+import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -97,13 +105,10 @@ export interface RenderedMarkdown {
   portals: ReactNode;
 }
 
-/** A surface's last pass over its rendered element, given the reference anchors the link pass
- *  found (each already emptied for its portal). It answers the anchors to portal into: the same
- *  ones, or whatever element it put in each one's place. */
-export type DecorateMarkdown = (
-  element: HTMLElement,
-  anchors: readonly ReferenceAnchor[]
-) => readonly ReferenceAnchor[];
+/** A surface's last pass over its rendered element, after the link pass has found each
+ *  reference anchor and readied it for its portal (`collectReferenceAnchors`): it may style the
+ *  element or add to it, and it leaves every anchor where the link pass put it. */
+export type DecorateMarkdown = (element: HTMLElement) => void;
 
 /**
  * What one piece of a sliced paint yields: `"page"` where the work it has just done reached the
@@ -137,7 +142,7 @@ const SLICE_MS = 50;
  * How many nodes of the built body one task puts into the page. What an engine spends on a batch
  * is the style and layout of what has just arrived, in the rendering update after that task, so
  * the batch is what one such pass costs. Measured on this pod against the dashboard's own
- * stylesheet (sjawhar/legion#2519), an 8,000-item list: put in with one `replaceChildren` the
+ * stylesheet, an 8,000-item list: put in with one `replaceChildren` the
  * thread runs no task for 918-971 ms in WebKit, 211 ms in Chromium and 173 ms in Firefox; put in
  * 500 nodes at a time, 72 ms, 124 ms and 39 ms, because each engine then lays out only the items
  * of the batch. WebKit is why the batch exists at all: it spends ~700 ms on a pass over 16,000
@@ -185,12 +190,10 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
-/** What a sliced paint tells its caller as it runs: `beforeBatch` opens each task, before the
- *  work of it reaches the element; `afterPageBatch` ends a task that stopped on a piece which
- *  reached the page; `done` runs once the last piece is in. */
+/** What a sliced paint tells its caller as it runs: `afterPageBatch` ends a task that stopped
+ *  on a piece which reached the page; `done` runs once the last piece is in. */
 interface SlicedPaintSteps {
   afterPageBatch(): void;
-  beforeBatch(): void;
   done(): void;
 }
 
@@ -208,11 +211,10 @@ interface SlicedPaintSteps {
  */
 function paintAcrossTasks(
   slices: Generator<SliceYield>,
-  { afterPageBatch, beforeBatch, done }: SlicedPaintSteps
+  { afterPageBatch, done }: SlicedPaintSteps
 ): () => void {
   let timer: number | undefined;
   const nextSlice = (): void => {
-    beforeBatch();
     const until = performance.now() + SLICE_MS;
     let last = false;
     let reachedThePage = false;
@@ -250,8 +252,13 @@ export interface RenderedMarkdownOptions {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
-  /** The parse policy (`SoftBreaks`): `space`, the default, or `line`. */
+  /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
+  /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
+   *  as the characters its author wrote, or `text`, which every body renderer passes - an HTML
+   *  comment draws as nothing. Any other raw HTML reads as its literal characters either way,
+   *  and neither policy sends a body to the literal-text fallback. */
+  rawHtml?: RawHtml;
   /** `paint`, a piece at a time (`PaintMarkdownInSlices`), for a body of more nodes than one task
    *  puts into the page (`paintsAcrossTasks`); without one such a body is painted in one go, as
    *  every other body is. */
@@ -261,27 +268,72 @@ export interface RenderedMarkdownOptions {
   references: ReferenceLinking;
 }
 
-/** Every anchor a paint leaves for a portal: the reference anchors the link pass found, as
- *  `decorate` answered them, and each Dispatch picture's placeholder after it. */
+/** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
+ *  Dispatch picture's placeholder after `decorate` has run. */
 interface PortalAnchors {
   readonly pictures: readonly PictureAnchor[];
   readonly references: readonly ReferenceAnchor[];
 }
 
-/** Runs the link pass, `decorate` and the picture pass over a freshly painted element, in that
- *  order, and answers what the portals mount into. */
+/**
+ * Every link of a painted body as inert, link-styled text, for a host that is already one
+ * control - a link (a reply quote, an unfurl card, a hover card, a Broadcasts row), a search
+ * option or a margin card's toggle. A link inside one is a link in a link: a click on it would
+ * follow the inner link and the outer control at once, and it would be a second tab stop inside
+ * a tooltip. The words, their formatting and a reference's `data-dispatch-ref` (its hover card)
+ * stay; the host is the one thing a click or a key press follows. The anchors follow their words
+ * into the spans that replaced them, so each reference's portal still mounts where its words are.
+ * A person's reference is a span already (`collectReferenceAnchors`), no link to make inert.
+ */
+function inertLinks(
+  root: HTMLElement,
+  found: readonly ReferenceAnchor[]
+): readonly ReferenceAnchor[] {
+  const replaced = new Map<HTMLElement, HTMLElement>();
+  for (const link of root.querySelectorAll("a")) {
+    const span = document.createElement("span");
+    for (const { name, value } of link.attributes) {
+      if (name !== "href" && name !== "rel" && name !== "target") {
+        span.setAttribute(name, value);
+      }
+    }
+    span.setAttribute("data-markdown-link", "");
+    span.append(...link.childNodes);
+    link.replaceWith(span);
+    replaced.set(link, span);
+  }
+  return found.map((reference) => {
+    if (!(reference.anchor instanceof HTMLAnchorElement)) {
+      return reference;
+    }
+    const span = replaced.get(reference.anchor);
+    if (span === undefined) {
+      throw new Error("A reference anchor is not a link of the body it was found in.");
+    }
+    return {
+      ...reference,
+      anchor: span,
+      host: reference.host === reference.anchor ? span : reference.host,
+    };
+  });
+}
+
+/** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
+ *  over a freshly painted element, in that order, and answers what the portals mount into. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
-  references: ReferenceLinking
+  references: ReferenceLinking,
+  host: ReferenceHost
 ): PortalAnchors {
   linkifyDispatchRefs(element, references);
   const found = collectReferenceAnchors(element);
-  const anchors = decorate === undefined ? found : decorate(element, found);
+  const live = hostLinksReferences(host) ? found : inertLinks(element, found);
+  decorate?.(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
-    references: anchors.length === 0 ? NO_ANCHORS : anchors,
+    references: live.length === 0 ? NO_ANCHORS : live,
   };
 }
 
@@ -304,74 +356,6 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
 }
 
 /**
- * Where the content under `element` starts, as the reader sees it now: the element's own bottom
- * edge in the viewport. A shift the browser's own scroll anchoring already made is in that
- * measurement, so the page is never moved twice.
- */
-function whereTheContentUnderItWas(element: HTMLElement): number {
-  return element.getBoundingClientRect().bottom;
-}
-
-/** The reader's place across one late paint, kept while the paint grows `element` under them. */
-interface ReadersPlace {
-  /** Read before a batch of the paint goes in, so a page the reader has moved since the last
-   *  correction is held to where they moved it rather than where it was. */
-  hold(): void;
-  /** Puts the reader back for whatever the batch just added. */
-  keep(): void;
-}
-
-/**
- * Keeps the reader where they are across a paint that grows `element`, which lands after the
- * commit that drew it: nothing else measures a second time (`ViewportAnchor` measures once per
- * commit, `use-follow-latest.ts` places once).
- *
- * A body wholly above the top of the page pushes everything the reader is looking at down by
- * what its formatting added, so the page scrolls back by exactly that. A body the reader can see
- * is left alone - its top does not move, and that is where they are reading from. What is
- * measured is the element's own bottom edge in the viewport, which is where the content under it
- * starts.
- *
- * `keep` runs once per batch of a sliced paint rather than once for the whole of it, because the
- * reader is not still while 32 batches land: with one measurement taken before the first batch
- * and the correction applied after the last, a reader who scrolled by S in between was carried
- * back by exactly S (sjawhar/legion#2519). Each batch already reads the element's rectangle to
- * have its own layout done while it is all that is dirty (`useRenderedMarkdown`'s slice loop),
- * so a correction per batch costs no layout the paint was not paying anyway.
- *
- * `hold` is what keeps the reader's own scrolling: between one correction and the next batch the
- * page can move for two reasons, and the page's own scroll position tells them apart from where
- * the content under the element has got to. Where the reader scrolled, the content under the
- * element is no longer where the last correction left it, and the place to hold the rest of the
- * paint to is the one they chose. Where it was the browser's own scroll anchoring, the content
- * is exactly where the last correction left it - that is what anchoring does - so re-reading it
- * changes nothing and the page is never moved twice. Nothing is read at all while the page has
- * not moved, which is every batch of a reader sitting still.
- */
-function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
-  let under = whereTheContentUnderItWas(element);
-  let placedAt = window.scrollY;
-  return {
-    hold() {
-      if (window.scrollY === placedAt) {
-        return;
-      }
-      under = whereTheContentUnderItWas(element);
-      placedAt = window.scrollY;
-    },
-    keep() {
-      if (under <= 0) {
-        const moved = whereTheContentUnderItWas(element) - under;
-        if (moved !== 0) {
-          window.scrollBy(0, moved);
-        }
-      }
-      placedAt = window.scrollY;
-    },
-  };
-}
-
-/**
  * What every Markdown-bearing element does once mounted, in the layout phase of the commit
  * (`renderWithEngine`, which says why that phase): `tree`, the reading Go made of a stored
  * text, is drawn and handed to `paint`; a text Dispatch does not store, which carries no tree,
@@ -379,21 +363,21 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  * a tree the schema refuses or a parse the engine refuses, `markdown` is written into the
  * element as literal text with `isFallback` set. A dispatch:// reference stays literal text to
  * Markdown (it isn't a scheme GFM autolinks), so bare refs then get wrapped into real links; a
- * same-origin dashboard URL is already a real link by then (GFM autolinked it, or the author
- * wrote it as Markdown link syntax). Either way, every reference anchor gets its href rewritten
- * to the SPA route and its text handed to a portal-mounted `RefLink` for the resolved title.
- * `decorate` runs last, on the fallback text as on a painted element, so a `<mark>` it adds
- * never splits a reference before the link pass sees it, and a plain lead it prepends is never
- * read as a reference; it answers the anchors the portals mount into, so it may replace an
- * anchor's element. Each Dispatch picture's placeholder is found after it, wherever it left one
- * (`MarkdownPreview` puts an inert span in a link's place), and gets a portal-mounted
- * `DispatchPicture` in the shape `pictures` names. Where the app provides a decision card
- * (`TextAskCard`), each `ask` shell a parsed `paint` drew gets one, mounted in the same commit
- * (`collectAskHosts`); the card is a dependency, so a new provider value renders again. On a
- * painted body, each fenced `mermaid` block then draws as its diagram (`drawMermaidDiagrams`,
- * which draws a source it has not drawn before late, once its worker answers; the paint that
- * replaces it, and the unmount, cancel that). It runs after every other pass, so a `dispatch://`
- * in a diagram's label is never wrapped as a link or collected as a reference.
+ * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
+ * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
+ * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
+ * resolved title.
+ * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
+ * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
+ * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
+ * portal-mounted `DispatchPicture` in the shape `pictures` names. Where the app provides a
+ * decision card (`TextAskCard`), each `ask` shell a parsed `paint` drew gets one, mounted in the
+ * same commit (`collectAskHosts`); the card is a dependency, so a new provider value renders
+ * again. On a painted body, each fenced `mermaid` block then draws as its diagram
+ * (`drawMermaidDiagrams`, which draws a source it has not drawn before late, once its worker
+ * answers; the paint that replaces it, and the unmount, cancel that). It runs after every other
+ * pass, so a `dispatch://` in a diagram's label is never wrapped as a link or collected as a
+ * reference.
  * `onRendered` fires after each render lands; the newest callback is the one called, and a new
  * callback alone re-renders nothing. `paint` and `decorate` are dependencies: a caller passes a
  * module-level function or memoises one on what it reads. The options object itself is not one,
@@ -422,8 +406,11 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  *
  * A body that formats after its commit must not move the reader, and nothing else measures a
  * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
- * reader once. So the late paint keeps the reader's place itself (`keepTheReadersPlace`), once
- * per batch it lands and holding to wherever the reader has scrolled to meanwhile, and tells
+ * reader once. So the late paint keeps the reader's place itself, for as long as it is landing
+ * - the page's own keeper and no copy of it (`features/doc/readers-place.ts`'s
+ * `keepTheReadersPlace`), so a body formatting in the Inbox's reading column holds the reader
+ * by scrolling that column rather than the page it does not move. It answers every batch where
+ * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
  * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
  * where Jump to latest had placed them at the turn that just formatted.
  *
@@ -442,7 +429,7 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  * paint stops nothing and writes nothing: the paint goes on to put its whole body in, which is
  * the newest the reader can be shown until that frame's own answer lands, and the element is
  * left to it rather than taking that frame's own text, which would stand in front of the
- * batches still arriving (sjawhar/legion#2519). What does stop a paint is the paint that
+ * batches still arriving. What does stop a paint is the paint that
  * replaces it, and the unmount; a paint stopped part-built puts back the body the element held
  * before it, so the reader is never left with the prefix of one (`MarkdownBody`'s
  * `paintBlockInSlices`). Only the paint that first puts a given source here is built that way:
@@ -462,6 +449,7 @@ export function useRenderedMarkdown(
     decorate,
     onRendered,
     paintInSlices,
+    rawHtml = "refuse",
     references,
     softBreaks = "space",
   }: RenderedMarkdownOptions
@@ -469,6 +457,7 @@ export function useRenderedMarkdown(
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
+  const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -485,8 +474,7 @@ export function useRenderedMarkdown(
 
   /** How many renders this element has begun, and the newest of them a paint has landed from. An
    *  answer outlives the render that asked for it, so a streaming turn is shown the frame the
-   *  worker was holding; what it must never do is paint over a newer frame's paint
-   *  (sjawhar/legion#2519). */
+   *  worker was holding; what it must never do is paint over a newer frame's paint. */
   const renders = useRef(0);
   const paintedRender = useRef(0);
   /** Stops the paint filling the element across tasks, and the diagrams the paint before it
@@ -494,8 +482,7 @@ export function useRenderedMarkdown(
    *  is pending, and a diagram draws into the paint the reader is reading - so each is stopped
    *  by the paint that replaces it and by the unmount, never by a frame. `painting` is set only
    *  while that paint is filling the element: it is cleared where the paint lands, so a source
-   *  still being painted here is as much a paint as a source painted whole
-   *  (sjawhar/legion#2519). */
+   *  still being painted here is as much a paint as a source painted whole. */
   const painting = useRef<(() => void) | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
 
@@ -522,6 +509,7 @@ export function useRenderedMarkdown(
       markdown,
       tree,
       softBreaks,
+      rawHtml,
       ({ engine, openMermaidFence, parsed, pending }) => {
         // Nothing of an answer reaches an element that has gone, or one a newer frame has
         // already painted: those are the two ways a kept answer stops being worth having.
@@ -536,7 +524,7 @@ export function useRenderedMarkdown(
             // with it every portal mounted into it. A paint still filling the element across
             // tasks is one of those: nothing but the paint that replaces it, or the unmount,
             // stops it, so this source's text written here would stand in front of the batches
-            // that paint goes on attaching (sjawhar/legion#2519).
+            // that paint goes on attaching.
             return;
           }
           element.replaceChildren(document.createTextNode(markdown));
@@ -544,7 +532,8 @@ export function useRenderedMarkdown(
           const { pictures: placeholders, references: anchors } = portalAnchors(
             element,
             decorate,
-            references
+            references,
+            host
           );
           setReferenceAnchors(anchors);
           setPictureAnchors(placeholders);
@@ -569,12 +558,25 @@ export function useRenderedMarkdown(
         // merely whether anything is painted: an edit of a long comment, and a streamed turn
         // that grew past a batch after a short paint, are each a different source and each
         // 16,000 elements, which one `replaceChildren` of holds WebKit's thread for about a
-        // second (`ATTACH_BATCH`) (sjawhar/legion#2519).
+        // second (`ATTACH_BATCH`).
         const first = painted.current !== markdown;
-        let place: ReadersPlace | undefined;
+        /** The reader's place, kept for as long as this paint is landing. */
+        let releaseTheirPlace: (() => void) | undefined;
+        // Let go once the correction for the batch that has just landed has been made: the
+        // keeper answers a mutation in the microtask that mutation queued, which is ahead of
+        // this one, and a `disconnect()` in the same task would drop the last batch's own
+        // correction on the floor (`features/doc/readers-place.ts`).
+        const letTheirPlaceGo = (): void => {
+          const release = releaseTheirPlace;
+          if (release === undefined) {
+            return;
+          }
+          releaseTheirPlace = undefined;
+          queueMicrotask(release);
+        };
         // Everything a surface reads from the element, once the whole body is in it.
         const finish = (): void => {
-          place?.keep();
+          letTheirPlaceGo();
           setIsPending(owed());
           let hosts = NO_ASK_HOSTS;
           if (engine !== undefined && parsed !== undefined && Card !== undefined) {
@@ -584,7 +586,8 @@ export function useRenderedMarkdown(
           const { pictures: placeholders, references: anchors } = portalAnchors(
             element,
             decorate,
-            references
+            references,
+            host
           );
           setReferenceAnchors(anchors);
           setPictureAnchors(placeholders);
@@ -593,7 +596,7 @@ export function useRenderedMarkdown(
               element,
               parsed,
               markdown,
-              (source) => engine.parse(source, softBreaks),
+              (source) => engine.parse(source, softBreaks, rawHtml),
               openMermaidFence
             );
           }
@@ -627,8 +630,14 @@ export function useRenderedMarkdown(
         // engine's cache on a fresh mount is without ever having been pending. A paint that is
         // neither - every body that reaches the page in one task - measures nothing, so a short
         // body never lays the page out in this effect.
+        //
+        // The keeper is the page's own (`features/doc/readers-place.ts`): it holds the reader
+        // against whatever scrolls this body - the Inbox's reading column, or the page - it
+        // answers each batch where the batch is seen rather than a frame later, and a scroll
+        // it did not make is the reader's place now, which is what holds a paint to wherever
+        // they scrolled to while it was still landing.
         if (replacesPending || inSlices !== undefined) {
-          place = keepTheReadersPlace(element);
+          releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (inSlices === undefined) {
           paint(element, parsed, engine.serializer);
@@ -644,25 +653,17 @@ export function useRenderedMarkdown(
         // `paintAcrossTasks` runs its first slice in this task, so a body that fits in one -
         // a long paragraph, whose whole tree is fewer nodes than a batch - is done before the
         // cancel it returns is in hand: `running` is what keeps `painting.current` from being
-        // left holding a paint that is already over (sjawhar/legion#2519).
+        // left holding a paint that is already over.
         let running = true;
         const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
           afterPageBatch() {
             // The batch that has just arrived is laid out here, while it is all of the page that
             // is dirty. Left to the engine, the layout of every batch would fall into whichever
             // task first reads the page's geometry, and in WebKit a list of 8,000 items laid out
-            // in one go is ~700 ms of that task (sjawhar/legion#2519). Laid out a batch at a
-            // time it is a few milliseconds each. The reader is put back for what this batch
-            // added from that same reading, so the correction never carries them off a place
-            // they scrolled to while the rest of the body was still landing
-            // (`keepTheReadersPlace`).
+            // in one go is ~700 ms of that task. Laid out a batch at a
+            // time it is a few milliseconds each. The keeper reads that same layout from the
+            // mutation this batch made, so the reader is put back for it without a second one.
             element.getBoundingClientRect();
-            place?.keep();
-          },
-          beforeBatch() {
-            // What the reader has done to the page since the last batch, before this one grows
-            // it under them.
-            place?.hold();
           },
           done() {
             running = false;
@@ -672,7 +673,13 @@ export function useRenderedMarkdown(
           },
         });
         if (running) {
-          painting.current = stop;
+          painting.current = () => {
+            stop();
+            // A paint thrown away part-built keeps nobody's place: the element is about to be
+            // written over by the paint that replaced it, or has left the page.
+            releaseTheirPlace?.();
+            releaseTheirPlace = undefined;
+          };
         }
       },
       // The frame the worker is holding is the newest parse a streaming turn can be shown
@@ -681,14 +688,52 @@ export function useRenderedMarkdown(
       { keepAPostedParse: true }
     );
     return cancelRender;
-  }, [Card, decorate, markdown, paint, paintInSlices, references, root, softBreaks, tree]);
+  }, [
+    Card,
+    decorate,
+    host,
+    markdown,
+    paint,
+    paintInSlices,
+    rawHtml,
+    references,
+    root,
+    softBreaks,
+    tree,
+  ]);
+
+  // Every reference the element draws, each with the element that is it, goes to the page's one
+  // copy handler while the element is on the page, which reads them with those of every other
+  // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
+  // on every surface of the renderer, a body and a preview alike. An element that drew none has
+  // nothing for a copy to write.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || referenceAnchors.length === 0) {
+      return;
+    }
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
 
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, key, route, text }) =>
-        createPortal(<RefLink anchor={anchor} route={route} text={text} />, anchor, key)
+      ...referenceAnchors.map(
+        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+          createPortal(
+            <RefLink
+              address={address}
+              anchor={anchor}
+              marked={marked}
+              reads={reads}
+              route={route}
+              text={text}
+              wordsKept={wordsKept}
+            />,
+            host,
+            key
+          )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(

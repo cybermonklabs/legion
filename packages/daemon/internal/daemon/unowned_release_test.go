@@ -68,7 +68,7 @@ func (r *idleRig) wrote(t *testing.T, token claim.Token, minutes int) {
 
 // releaseMark is the kind of release the pod's mark records and the role it names
 // (issue_releases): `unowned` with no role at all is the release of a pod no role can use, which
-// has no live claim to stop and no role whose shim a bundle could be asked of.
+// has no live claim to stop and no role whose shim could read the workspace.
 func (r *idleRig) releaseMark(t *testing.T) (kind, role string) {
 	t.Helper()
 	if err := r.pool.QueryRow(context.Background(), `select kind, role from issue_releases where issue = $1`,
@@ -178,19 +178,21 @@ func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 		if err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
 			Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 			State: supervise.StateRetired, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
-			PluginContract: api.DaemonAPIVersion}); err != nil {
+			PluginContract: api.DaemonAPIVersion()}); err != nil {
 			t.Fatalf("seed the retired claim of %s: %v", key, err)
 		}
 	}
 }
 
-// countedSandboxReads is the rig's runtime with a counter on the one read the pass makes of it
-// before it decides anything. The pass asks the runtime for the issue's Sandbox once per
-// candidate and opens its store.ReleaseIdleIssue transaction only for a candidate whose Sandbox
-// is still there (workflowRuntime.releaseUnownedPod), so this counts the candidates the pass
-// decided. The teardown of a release that suspends no role reads the name once more, for the
-// line it logs (outbox.issueSandboxName); that read belongs to a release already running, and
-// none happens in a pass that releases nothing.
+// countedSandboxReads is the rig's runtime with a counter on its reads of the issue's Sandbox.
+// The pass asks the runtime for it once per candidate before it decides anything, and opens its
+// store.ReleaseIdleIssue transaction only for a candidate whose Sandbox is still there
+// (workflowRuntime.releaseUnownedPod); that transaction asks once more, beside its read of the
+// kept volume, of a candidate the rule would release or hold for a read that failed. So over
+// candidates whose Sandbox is gone, this counts the candidates the pass reached. The teardown of
+// a release that suspends no role reads the name once more, for the line it logs
+// (outbox.issueSandboxName); that read belongs to a release already running, and none happens in
+// a pass that releases nothing.
 type countedSandboxReads struct {
 	issuePods
 	reads int
@@ -201,24 +203,25 @@ func (s *countedSandboxReads) IssueSandbox(issue string) (string, bool) {
 	return s.issuePods.IssueSandbox(issue)
 }
 
-// An issue whose every claim is failed, retired or suspended holds a Kubernetes pod of 3 CPU and
-// 19 GiB that no role can take a turn in, and the second release rule takes it
-// (workflow.UnownedPodRelease). That release is one act and one row, the teardown: it suspends no
-// role, saves no bundle and changes no claim, because there is no live claim to stop, no shim
-// left to build a bundle and no role coming back to a workspace that would need one.
+// An issue whose every claim is failed, retired or suspended holds a Kubernetes pod no role can
+// take a turn in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and the
+// second release rule takes it (workflow.UnownedPodRelease). That release is one act and one row,
+// the teardown: it suspends no role, checks no workspace and changes no claim, because there is no
+// live claim to stop, no shim left to read the workspace through and no role coming back to it.
 //
 // The four pods below are the four answers the rule gives a pod with no live claim in it: the one
 // it takes, the one that is already gone, the one a process still runs in, and the one that holds
 // a claim an earlier release left `released`.
 func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("the pod of an issue whose one claim failed", func(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); len(got) != 1 || got[0] != "issue_release" {
-			t.Fatalf("queued rows = %v, want the teardown alone: this release saves no bundle and stops no role", got)
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: this release stops no role, and reads the disk it deletes (R6)", got)
 		}
 		// The mark says which rule wrote it, and that kind is what the teardown and the cancel
 		// read to tell what the release did rather than guess it from a missing role.
@@ -243,18 +246,18 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 		if stored.Pending == nil || stored.Pending.ID != "outbox:7" || stored.Pending.Phase != phase.Implementing {
 			t.Fatalf("the claim's task = %+v, want the task it was holding kept", stored.Pending)
 		}
-		bundled, suspended := rig.rt.reads()
+		read, suspended := rig.rt.reads()
 		if suspended != 1 {
 			t.Fatalf("Sandbox teardowns = %d, want the one this release is made of", suspended)
 		}
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
 			t.Fatalf("teardowns asked = %v, want the release's alone: the issue stays in the workflow", asked)
 		}
-		if len(bundled) != 0 {
-			t.Fatalf("the bundle was asked of %v, want no role: no shim is left to build one", bundled)
+		if len(read) != 0 {
+			t.Fatalf("the workspace was read through %v, want no role: no shim is left to read it", read)
 		}
-		if rig.bundled(t) {
-			t.Fatal("the release saved a bundle, which no role of this pod is coming back for")
+		if rig.declined(t) {
+			t.Fatal("the release recorded a decline, which only an idle release's check writes")
 		}
 		if rig.marked(t) {
 			t.Fatal("the finished release left its mark behind")
@@ -314,7 +317,8 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 		}
 		// The locator reaches the rule through the store's own read of the claims row
 		// (pods.IdleClaim.HasProcess), and the hold is recorded because such a pod stands past
-		// the quiet period with 3 CPU and 19 GiB held by something that is not work.
+		// the quiet period with its reservation (2 CPU and 8 GiB at the defaults) held by
+		// something that is not work.
 		holds := rig.records(t).Holds
 		if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnownedClaimProcess.String() {
 			t.Fatalf("holds = %+v, want the one %s", holds, workflow.IdleHoldUnownedClaimProcess)
@@ -336,8 +340,8 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 			t.Fatalf("the pod was left owing %v, want the earlier release's backstop and open resume", owed)
 		}
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); len(got) != 1 || got[0] != "issue_release" {
-			t.Fatalf("queued rows = %v, want the teardown alone: the released architect is already stopped", got)
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: the released architect is already stopped", got)
 		}
 
 		rig.drain(t)
@@ -364,6 +368,7 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 // mark: a mark standing is a state no later row could read around, so the three readings that
 // keep the pod come first and the release that takes it is last.
 func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
@@ -425,8 +430,8 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 		rig.wrote(t, rig.token, 11)
 		rig.wrote(t, architect, 11)
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); len(got) != 1 || got[0] != "issue_release" {
-			t.Fatalf("queued rows = %v, want the teardown: the pod has recorded nothing for 11 minutes", got)
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: the pod has recorded nothing for 11 minutes", got)
 		}
 		if !rig.marked(t) {
 			t.Fatal("the release left no mark")
@@ -447,6 +452,7 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 // claim, so an issue it has decided stands in the answer for ever, and deciding a gone pod inside
 // a transaction would cost one of them a minute for ever.
 func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
@@ -463,11 +469,11 @@ func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 	}
 
 	// The second reading, on that one candidate: its Sandbox is gone, so the pass decides it
-	// outside any transaction. The issue is releasable in every other respect, and the rule inside
-	// the transaction takes the Sandbox read as answered — it is handed `true` rather than asking
-	// the runtime again under the transaction's lock — so a transaction opened here would have
-	// marked the release and queued its teardown. No mark, no row and no record is that
-	// transaction never opening, and the counter below is the pass reaching that candidate at all.
+	// outside any transaction. The issue is releasable in every other respect, so a transaction
+	// opened here would have had the rule decide a release and then ask the runtime for the
+	// Sandbox a second time, under the transaction's lock, before it marked nothing. One read is
+	// that transaction never opening, and no mark, no row and no record is the pass writing
+	// nothing for a pod that is gone.
 	reads := &countedSandboxReads{issuePods: rig.rt}
 	rig.w.idleRuntime = reads
 	rig.rt.sandboxGone = true
@@ -490,6 +496,76 @@ func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 	}
 }
 
+// releasedBetweenReads is the rig's runtime with a teardown of the issue's pod finishing between
+// a pass's two reads of the issue's Sandbox. Its first read answers as the runtime answers, and
+// finish runs before that answer reaches the pass: that is where a release or a close already
+// running on the lane ends while the pass is between its read and its transaction, which waits
+// for the daemon's fact serializer (store.ReleaseIdleIssue). Every later read is the runtime's
+// own, which a test leaves answering the Sandbox absent once finish has run, as the Kubernetes
+// runtime answers a Sandbox it deleted absent at once (sandbox.Runtime.IssueSandbox).
+type releasedBetweenReads struct {
+	issuePods
+	finish func()
+	read   bool
+}
+
+func (s *releasedBetweenReads) IssueSandbox(issue string) (string, bool) {
+	name, present := s.issuePods.IssueSandbox(issue)
+	if !s.read {
+		s.read = true
+		s.finish()
+	}
+	return name, present
+}
+
+// A pass reads the issue's Sandbox before its transaction, and a release of the same pod that was
+// still running on the lane at that read can finish before the transaction reads the view. Its
+// teardown deletes the Sandbox and clears the release's mark, so the view no longer reads the pod
+// as releasing (pods.IdleView.Releasing), and this release changes no claim, so nothing else in
+// the view says the pod is gone. The pass asks the runtime again under the transaction's lock,
+// before it marks anything, and holds the pod as unowned_sandbox_gone.
+//
+// The test marks the release, then runs a second pass whose first read answers present and,
+// before that answer reaches the pass, runs the lane to the end of the release, after which the
+// runtime answers the Sandbox it deleted absent.
+func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newIdleRig(t)
+	rig.stoppedImplementer(t, false)
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+		t.Fatalf("queued rows = %v, want the first release's workspace check and teardown", got)
+	}
+
+	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
+		rig.drain(t)
+		leftPodGone(rig)
+		if rig.marked(t) {
+			t.Fatal("the first release's mark stands after its lane ran, want that release finished between the pass's reads")
+		}
+	}}
+	hold, marked := rig.w.releaseUnownedPod(ctx, rig.issue.Key)
+
+	if marked || rig.marked(t) {
+		t.Fatal("a second release was marked for the pod the first release took")
+	}
+	// The drain between the reads ran every row of the issue, so a row standing now is the
+	// second pass's.
+	if left := rig.rows(t); len(left) != 0 {
+		t.Fatalf("rows after the second pass = %v, want none: the pod is gone", left)
+	}
+	if hold != workflow.IdleHoldUnownedSandboxGone {
+		t.Fatalf("the second pass held the pod as %s, want %s", hold, workflow.IdleHoldUnownedSandboxGone)
+	}
+	if holds := rig.records(t).Holds; len(holds) != 0 {
+		t.Fatalf("holds recorded = %+v, want none: a pod that is gone is no pod this rule kept", holds)
+	}
+	rig.drain(t)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the first release's alone", asked)
+	}
+}
+
 // The release of a pod no claim owns keeps the Sandbox of a kept volume, Suspended, for the issue's
 // next pod (sandbox.Runtime.ReleaseIssue), and it changes no claim, so the issue stands in the
 // candidate answer of every later pass. Once that release has deleted the Sandbox's Secrets, it
@@ -507,6 +583,7 @@ func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 // deletes the Secrets, each one already gone counted as deleted, keeps the Sandbox with its uid,
 // and records the delete, and the next pass holds the issue and writes no row.
 func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name    string
@@ -579,8 +656,8 @@ func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 			var hold workflow.IdleHold
 			var marked bool
 			queued := rig.queuedBy(t, func() { hold, marked = rig.w.releaseUnownedPod(ctx, rig.issue.Key) })
-			if !marked || len(queued) != 1 || queued[0] != "issue_release" {
-				t.Fatalf("the pass = %s, released %t, queued %v; want the release's teardown queued", hold, marked, queued)
+			if !marked || !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) {
+				t.Fatalf("the pass = %s, released %t, queued %v; want the launcher's workspace check and the release's teardown queued", hold, marked, queued)
 			}
 			if !tc.keeps {
 				return
@@ -612,9 +689,10 @@ func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 	}
 }
 
-// issueSandboxSecrets are the seven Secrets an issue's Sandbox owns, named as the sandbox runtime
-// names them: the provisioning Secret `<sandbox>-boot` (secretName) and the Secret
-// `<sandbox>-<role>-boot` of each of the issue's six roles (roleSecretName).
+// issueSandboxSecrets are the Secrets an issue's Sandbox owns under a deployment that defines no
+// role of its own, named as the sandbox runtime names them: the provisioning Secret
+// `<sandbox>-boot` (secretName) and the Secret `<sandbox>-<role>-boot` of each of Legion's six
+// roles (roleSecretName).
 func issueSandboxSecrets(sandbox string) []string {
 	secrets := []string{sandbox + "-boot"}
 	for _, role := range claim.Roles {
@@ -648,6 +726,7 @@ const secretsReleased = "legion.dev/secrets-released"
 // left, counts each delete as done, writes the record and keeps the uid. Both cases run the real
 // Sandbox runtime over the test's API.
 func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// overKeptSandbox is the idle rig whose issue's kept Sandbox the test API holds, Running, with
 	// its seven Secrets, behind a recorder of every write, and the real runtime of a deployment
@@ -669,8 +748,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		running, stop := context.WithCancel(ctx)
 		t.Cleanup(stop)
 		opts := issueSandboxOptions(t, rig.st, quietLogger())
-		opts.Sandbox = sandbox.SandboxConfig{Type: sandbox.SandboxMicroVM,
-			MicroVM: &sandbox.MicroVM{ComputeClass: "example-microvm", StorageClass: "example-microvm-rwo", KeepVolume: true}}
+		opts.Sandbox = sandbox.SandboxConfig{Type: sandbox.SandboxMicroVM, MicroVM: &sandbox.MicroVM{
+			ComputeClass: "example-microvm", StorageClass: "example-microvm-rwo", RuntimeClass: "microvm", DefaultMemory: 256, KeepVolume: true,
+		}}
 		opts.BootTimeout, opts.TerminationGrace = 300*time.Millisecond, 100*time.Millisecond
 		rt, err := sandbox.New(running, sandboxRESTConfig(server.URL), opts)
 		if err != nil {
@@ -708,7 +788,7 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 				hold, marked, queued, workflow.IdleHoldUnownedSandboxGone)
 		}
 	}
-	// recordedAfterDeletes fails the test unless writes delete each of the seven Secrets of the
+	// recordedAfterDeletes fails the test unless writes delete each of the Secrets of the
 	// Sandbox name, each delete answered status, and then write the release's record, answered OK,
 	// once and after the last delete.
 	recordedAfterDeletes := func(t *testing.T, writes []apiWrite, name string, status int) {
@@ -813,6 +893,7 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 
 	t.Run("a release that stopped after its Secret deletes and before its record", func(t *testing.T) {
 		rig, writes, rt, name := overKeptSandbox(t)
+		pausedUnusedPod(t, rig)
 		writes.refuseRecords(1)
 		releasesOnce(t, rig, "the kept Sandbox runs and owns its Secrets")
 		// The runner's clock stands still, so the row that the refusal returns to the outbox
@@ -823,6 +904,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		rig.drain(t)
 		if !rig.marked(t) {
 			t.Fatal("the release whose record was refused finished, want its row to run again")
+		}
+		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
+			t.Fatalf("the failed teardown ended its pause hold %q", end)
 		}
 		stopped := writes.since(from)
 		if refused := slices.IndexFunc(stopped, func(w apiWrite) bool { return w.setsRecord(name) && w.status == http.StatusForbidden }); refused < 0 {
@@ -847,6 +931,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		recordedAfterDeletes(t, writes.since(from), name, http.StatusNotFound)
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
+		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "deleted" {
+			t.Fatalf("the retried teardown ended its pause hold %q, want deleted", end)
+		}
 		writes.api.requireServed(t)
 	})
 }

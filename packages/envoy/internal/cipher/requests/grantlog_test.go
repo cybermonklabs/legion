@@ -27,8 +27,8 @@ type loggedLine struct {
 // loggedLines are the lines capture holds whose message is message, in the order they were
 // written, so a test reads the attributes the broker logged rather than a rendering of them:
 // store.GrantLogMessage, the one line the access review's log pipeline keeps, or a release's
-// ReleasedMessage. Every other line is skipped. The records are one test's own: logtest puts the
-// previous default logger back when it ends.
+// ReleasedMessage. Every other line is skipped. The records are one test's own: capture is its
+// machine's logger's handler (captureRecords), which no other test writes to.
 func loggedLines(t *testing.T, capture *logtest.Recorder, message string) []loggedLine {
 	t.Helper()
 	var lines []loggedLine
@@ -49,13 +49,12 @@ func loggedLines(t *testing.T, capture *logtest.Recorder, message string) []logg
 	return lines
 }
 
-// newGrantLogFixture is newFixture with every log line captured and its enrollment named as a
-// session, which is where the route reads the session fields from.
+// newGrantLogFixture is newFixture with every line its machine writes captured (captureRecords)
+// and its enrollment named as a session, which is where the route reads the session fields from.
 func newGrantLogFixture(t *testing.T, sessionID string) (*logtest.Recorder, *Machine, string, *ecdsa.PrivateKey, string) {
 	t.Helper()
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
 	m, enr, key, approver := newFixture(t)
+	capture := captureRecords(m)
 	nameSession(t, m, enr, sessionID)
 	return capture, m, enr, key, approver
 }
@@ -111,7 +110,7 @@ func sameAttr(got, want any) bool {
 func routeLine(t *testing.T, capture *logtest.Recorder, ev store.GrantLogEvent) loggedLine {
 	t.Helper()
 	before := len(loggedLines(t, capture, store.GrantLogMessage))
-	store.LogGrantEvent(ev)
+	store.LogGrantEvent(slog.New(capture), ev)
 	lines := loggedLines(t, capture, store.GrantLogMessage)
 	if len(lines) != before+1 {
 		t.Fatalf("LogGrantEvent wrote %d lines, want one", len(lines)-before)
@@ -156,6 +155,7 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // event is rendered through store.LogGrantEvent itself, so what is compared is the two
 // constructions and not a third rendering of either.
 func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
+	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
@@ -165,15 +165,15 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "", nil)
+	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.State != "granted" {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", automatic, err)
 	}
-	service, err := m.Create(ctx, pod, signRequest(t, m, podKey, "run the job", "SERVICE_KEY"), "", nil)
+	service, err := m.Create(ctx, pod, signRequest(t, m, podKey, "run the job", "SERVICE_KEY"), "")
 	if err != nil || service.State != "granted" {
 		t.Fatalf("Create(SERVICE_KEY) = %+v, %v; want granted", service, err)
 	}
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -295,26 +295,27 @@ func linedRows(t *testing.T, lines []loggedLine) [][3]string {
 // all for a release (grant.used) or for an enrollment's own row. A session that reads its grant
 // every few seconds writes one audit row per release and no grant-log line for any of them.
 func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
+	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-volume")
 	ctx := context.Background()
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "", nil)
+	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", automatic, err)
 	}
 	for range 3 {
-		if _, err := m.Values(ctx, *automatic.GrantID, enr, nil, ReleaseCall{}); err != nil {
+		if _, err := m.Values(ctx, *automatic.GrantID, enr, ReleaseCall{}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
 	}
-	cancelled, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "", nil)
+	cancelled, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 	if err != nil || cancelled.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", cancelled, err)
 	}
 	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "", nil)
+	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "")
 	if err != nil || approved.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", approved, err)
 	}
@@ -322,7 +323,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err != nil || decision.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decision, err)
 	}
-	expired, err := m.Create(ctx, enr, signRequest(t, m, key, "ask alice", "ALICE_KEY"), "", nil)
+	expired, err := m.Create(ctx, enr, signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")
 	if err != nil || expired.RecordID == nil {
 		t.Fatalf("Create(ALICE_KEY) = %+v, %v; want pending", expired, err)
 	}
@@ -340,7 +341,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	capped := policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1")
 	capped.Tags[policy.TagMaxGrant] = "1m"
 	retag(t, m, capped)
-	if _, err := m.Values(ctx, decision.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.Values(ctx, decision.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values under a max-grant below the grant's own lifetime = %v, want ErrGrantNotLive", err)
 	}
 
@@ -382,14 +383,15 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 // grant.revoked audit row of its own, so the log carries one line per grant rather than one per
 // revoke.
 func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
+	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-withhold")
 	ctx := context.Background()
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "", nil)
+	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", automatic, err)
 	}
-	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "SHARED_KEY"), "", nil)
+	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "SHARED_KEY"), "")
 	if err != nil || both.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, SHARED_KEY) = %+v, %v; want pending", both, err)
 	}
@@ -430,9 +432,10 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 // owner that made a request cancels it (OwnerAndState), and the request.cancelled audit row names the
 // enrollment the request hangs off. The grant-log line carries the ids that row names, so it names
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
-// request's detail says another session of the owner cancelled it. The request's own session
-// cancelling still reads as before.
+// request's detail says another session of the owner cancelled it. The request's own session's
+// cancel says the requesting session cancelled it.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
+	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")
 	ctx := context.Background()
 	other, _ := newEnrollment(t, m.Store, "session", "box-other-"+t.Name(), new(fixtureOperator), nil)
@@ -441,7 +444,7 @@ func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testi
 	}
 	cancelled := func(t *testing.T, caller, wantDetail string) {
 		t.Helper()
-		req, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "", nil)
+		req, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", req, err)
 		}

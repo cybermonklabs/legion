@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project's mappings, which user-event has no form for
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import {
@@ -10,10 +9,13 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Issue, IssueDetails, IssueSummary, RepoProject } from "../../api/types";
+import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -25,6 +27,7 @@ const issue: Issue = {
   closed_at: null,
   created_at: "2026-10-01T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -37,6 +40,8 @@ const issue: Issue = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   project: "CORE",
   rank: "U",
   repo: null,
@@ -60,10 +65,13 @@ const summary: IssueSummary = {
   parent: null,
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   rank: "U",
   repo: null,
   resolved_repo: "acme/widgets",
+  due_date: null,
   route: null,
   route_holder: null,
   route_status: null,
@@ -75,32 +83,34 @@ const summary: IssueSummary = {
   created_by: issue.created_by,
   created_at: issue.created_at,
 };
-const mappings: RepoProject[] = [
+
+/** CORE's default repository is acme/widgets, and OTHER's is other/thing. */
+const projects: Project[] = [
   {
-    repo: "acme/widgets",
-    project: "CORE",
-    default: true,
-    renamed_to: null,
-    created_by: { kind: "user", id: "alice" },
     created_at: "2026-10-01T00:00:00Z",
+    default_repo: "acme/widgets",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
   },
   {
-    repo: "acme/gadgets",
-    project: "CORE",
-    default: false,
-    renamed_to: null,
-    created_by: { kind: "user", id: "alice" },
     created_at: "2026-10-01T00:00:00Z",
-  },
-  {
-    repo: "other/thing",
-    project: "OTHER",
-    default: true,
-    renamed_to: null,
-    created_by: { kind: "user", id: "alice" },
-    created_at: "2026-10-01T00:00:00Z",
+    default_repo: "other/thing",
+    gated_steps: [],
+    key: "OTHER",
+    name: "Other",
+    open_asks: 0,
+    proven_sessions: false,
   },
 ];
+
+/** The projects with CORE holding no default repository: a project with none carries no
+ *  `default_repo`. */
+const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
+  project.key === "CORE" ? project : { ...project, default_repo }
+);
 
 const detailKey = ["issue", issue.key] as const;
 const listKey = ["issues", "project", issue.project] as const;
@@ -130,13 +140,9 @@ function CachedControl({ commits }: { commits: Commits<string | null> }): ReactN
 
 function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
-  mapped: RepoProject[] = mappings,
-  { failFirstRead = false }: { failFirstRead?: boolean } = {}
+  listed: Project[] = projects
 ) {
-  const listRepoProjects = spyOn(api, "listRepoProjects").mockResolvedValue(mapped);
-  if (failFirstRead) {
-    listRepoProjects.mockRejectedValueOnce(new Error("the network dropped the read"));
-  }
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -175,11 +181,11 @@ function renderControl(
   return {
     commits,
     user,
-    listRepoProjects,
+    listProjects,
     queryClient,
     unmount: () => {
       view.unmount();
-      listRepoProjects.mockRestore();
+      listProjects.mockRestore();
     },
   };
 }
@@ -204,28 +210,33 @@ async function write(user: UserEvent, repo: string): Promise<void> {
   await user.tab();
 }
 
-test("RepoControl suggests the project's mapped repositories, shows the resolved one, and patches repo", async () => {
+// The suggestion comes from the project list, the read the sidebar and the issue header share:
+// the control reads no route of its own.
+test("RepoControl suggests the project's default repository, shows the resolved one, and patches repo", async () => {
+  // The one read is the project list, which `renderControl` answers at the api client, and the
+  // write is answered by `answerIssuePatches`, so a request that reaches the network is one the
+  // control should not make.
+  const network = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("RepoControl sent a request")
+  );
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
     repo: "acme/gadgets",
     resolved_repo: "acme/gadgets",
     last_seq: 2,
   });
-  const { listRepoProjects, queryClient, unmount, user } = renderControl({
+  const { listProjects, queryClient, unmount, user } = renderControl({
     repo: null,
     resolvedRepo: "acme/widgets",
   });
   try {
     // The box holds the issue's own repository, which it has none of, so the one it resolves to
-    // is its placeholder; no mapping is read until the reader reaches for the control.
+    // is its placeholder.
     expect(box().value).toBe("");
     expect(box().placeholder).toBe("acme/widgets");
-    expect(listRepoProjects).not.toHaveBeenCalled();
-    // A focus with no press before it: user-event has no form for a bare focus.
-    fireEvent.focus(box());
-    await waitFor(() => expect(listRepoProjects).toHaveBeenCalled());
-    // CORE's mappings sorted; OTHER's absent.
-    await waitFor(() => expect(suggestions()).toEqual(["acme/gadgets", "acme/widgets"]));
+    // CORE's default alone; OTHER's is absent.
+    await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
+    expect(listProjects).toHaveBeenCalledTimes(1);
     await write(user, "acme/gadgets");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
@@ -235,33 +246,35 @@ test("RepoControl suggests the project's mapped repositories, shows the resolved
     );
     expect(box().value).toBe("acme/gadgets");
     expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.repo).toBe("acme/gadgets");
+    expect(network).not.toHaveBeenCalled();
   } finally {
     unmount();
     patchIssue.mockRestore();
+    network.mockRestore();
   }
 });
 
 // Any `owner/name` is a repository the server takes, so the box is not held to the project's
-// mappings: what the reader types is what is written.
-test("RepoControl writes an owner/name the project does not map", async () => {
+// default: what the reader types is what is written.
+test("RepoControl writes an owner/name that is not the project's default", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
-    repo: "zed/unmapped",
-    resolved_repo: "zed/unmapped",
+    repo: "zed/elsewhere",
+    resolved_repo: "zed/elsewhere",
   });
   const { queryClient, unmount, user } = renderControl({
     repo: null,
     resolvedRepo: "acme/widgets",
   });
   try {
-    await write(user, "zed/unmapped");
+    await write(user, "zed/elsewhere");
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/unmapped" }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
     );
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("zed/unmapped")
+      expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("zed/elsewhere")
     );
-    expect(box().value).toBe("zed/unmapped");
+    expect(box().value).toBe("zed/elsewhere");
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -276,7 +289,7 @@ test("RepoControl sends null for the clear control", async () => {
   });
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
-    // The issue's own repository is in the box before the mapping list has loaded.
+    // The issue's own repository is in the box before the project list has loaded.
     expect(box().value).toBe("acme/gadgets");
     await user.click(screen.getByRole("button", { name: "Clear the repository of CORE-1" }));
     await waitFor(() =>
@@ -400,6 +413,44 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
   }
 });
 
+/** The line `refusal` stands in, and whether it is an item of its own there, apart from the box. */
+function lineOf(refusal: HTMLElement) {
+  let line = box().parentElement;
+  while (line !== null && !line.contains(refusal)) line = line.parentElement;
+  if (line === null) throw new Error("expected the box and the refusal on one line");
+  const item = (node: Element) => {
+    let at: Element = node;
+    while (at.parentElement !== line && at.parentElement !== null) at = at.parentElement;
+    return at;
+  };
+  return { line, ownItem: item(refusal) !== item(box()), placeFills: item(box()).classList };
+}
+
+// Today's Repository line wraps, so either refusal it draws moves whole onto the next line under
+// the box, which fills its line, rather than squeezing it (dispatch://INFRA-5200, c-review F3).
+// `e2e/issue.e2e.ts` measures it at 360 px in an open Details.
+test("RepoControl's line wraps, and each refusal is an item of its own beside a box that fills the line", async () => {
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(400, { code: "INVALID_ISSUE", error: "repo refused by the server" })
+  );
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+  try {
+    await write(user, "acme gadgets");
+    const own = lineOf(await screen.findByRole("alert"));
+    expect(own.line.classList.contains("flex-wrap")).toBe(true);
+    expect(own.ownItem).toBe(true);
+    expect(own.placeFills.contains("w-full")).toBe(true);
+
+    await write(user, "acme/gadgets");
+    const server = lineOf(await screen.findByText("repo refused by the server"));
+    expect(server.line.classList.contains("flex-wrap")).toBe(true);
+    expect(server.ownItem).toBe(true);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
 // The box holds what is typed to GitHub's own grammar, which is what the server holds it to:
 // a name GitHub could hold no repository at reaches the box's refusal rather than a round trip,
 // and a name GitHub does hold is written whatever its case, its leading dot or its `.git`.
@@ -470,6 +521,62 @@ test("RepoControl restores the issue's repository on Escape", async () => {
   }
 });
 
+// The Escape that ends an IME composition gives up what the reader was composing, not the
+// repository they typed: an Escape that is the input method's, marked `isComposing`, or sent
+// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
+// restores nothing on `main`'s page. A plain Escape after it restores the issue's repository.
+test("RepoControl restores nothing on an input method's Escape, and restores on a plain Escape", async () => {
+  const patchIssue = answerIssuePatches();
+  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  try {
+    await user.click(box());
+    await user.paste("-typo");
+    pressAsInputMethod(box(), "Escape", {
+      beforePlain: () => expect(box().value).toBe("acme/gadgets-typo"),
+    });
+    expect(box().value).toBe("acme/gadgets");
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// Inside `NoTooltips` the box's place takes Escape (`RepoControl.tsx`), and an input method's
+// Escape, marked or sent with keyCode 229 as above, leaves the box open with what was typed in
+// it. A plain Escape after it closes the box.
+test("inside NoTooltips an input method's Escape leaves the repository box open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    "inside"
+  );
+  const scope = within(view.container);
+  const field = () => scope.queryByRole("combobox", { name: "Repository of CORE-1" });
+  try {
+    await user.click(
+      scope.getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-1` })
+    );
+    const typed = field();
+    if (!(typed instanceof HTMLInputElement)) throw new Error("the none control opened no box");
+    // The project list's read, which the control starts as it mounts, lands before what follows.
+    await settleReads();
+    await user.keyboard("acme/web");
+    expect(
+      pressAsInputMethod(typed, "Escape", {
+        beforePlain: () => {
+          expect(field()).toBe(typed);
+          expect(typed.value).toBe("acme/web");
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(field()).toBeNull();
+  } finally {
+    undraw(view);
+    listProjects.mockRestore();
+  }
+});
+
 // The placeholder is for sighted readers; the box's description says the same in words, so a
 // screen reader hears the target and whether it is the issue's own.
 test("RepoControl describes the repository the issue resolves to", async () => {
@@ -495,83 +602,47 @@ test("RepoControl describes the repository the issue resolves to", async () => {
 
 // With nothing resolved there is no repository for the placeholder, so it says what the box
 // takes, and the description says there is none.
-test("RepoControl says No repository when nothing resolves in a project that maps one", async () => {
-  const { listRepoProjects, unmount } = renderControl({ repo: null, resolvedRepo: null });
+test("RepoControl says No repository when nothing resolves", async () => {
+  const { unmount } = renderControl({ repo: null, resolvedRepo: null }, noCoreDefault);
   try {
-    expect(await screen.findByText("Repository:")).toBeTruthy();
+    // The control is the value of the Repository row of the header's Details, which names it.
+    await screen.findByLabelText("Repository of CORE-1");
+    expect(screen.queryByText("Repository:")).toBeNull();
     expect(box().placeholder).toBe("owner/name");
     expect(box()).toHaveAccessibleDescription("No repository");
-    expect(listRepoProjects).toHaveBeenCalledTimes(1);
   } finally {
     unmount();
   }
 });
 
-// A project that maps no repository has nothing to suggest, and its issues take a repository all
-// the same, so the rail carries the item with an empty suggestion list.
-test("RepoControl shows the item for an issue whose project maps no repository", async () => {
-  const others = mappings.filter((mapping) => mapping.project !== "CORE");
+// A project with no default repository has nothing to suggest, and its issues take a repository
+// all the same, so Details carries the item with an empty suggestion list.
+test("RepoControl shows the item for an issue whose project has no default repository", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
-    repo: "zed/unmapped",
-    resolved_repo: "zed/unmapped",
+    repo: "zed/elsewhere",
+    resolved_repo: "zed/elsewhere",
   });
-  const { queryClient, unmount, user } = renderControl({ repo: null, resolvedRepo: null }, others);
+  const { queryClient, unmount, user } = renderControl(
+    { repo: null, resolvedRepo: null },
+    noCoreDefault
+  );
   try {
-    // The mappings are read at once; once they are in and React has rendered them, the control
-    // has decided.
+    // The project list is read at once; once it is in and React has rendered it, the control has
+    // decided.
     await waitFor(() =>
-      expect(queryClient.getQueryData<RepoProject[]>(["repo-projects"])).toEqual(others)
+      expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
-    expect(screen.getByText("Repository:")).toBeTruthy();
+    expect(screen.getByLabelText("Repository of CORE-1")).toBeTruthy();
     expect(suggestions()).toEqual([]);
-    await write(user, "zed/unmapped");
+    await write(user, "zed/elsewhere");
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/unmapped" }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)
     );
   } finally {
     unmount();
     patchIssue.mockRestore();
-  }
-});
-
-// A failed mappings read costs the reader the suggestions and nothing else: the box still takes
-// a repository, and the read is offered again.
-test("RepoControl shows a failed mappings read with a retry instead of hiding the item", async () => {
-  const { listRepoProjects, unmount, user } = renderControl(
-    { repo: null, resolvedRepo: null },
-    mappings,
-    { failFirstRead: true }
-  );
-  try {
-    expect(await screen.findByText("Could not load the repositories mapped to CORE.")).toBeTruthy();
-    expect(screen.getByText("Repository:")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(listRepoProjects).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(suggestions()).toEqual(["acme/gadgets", "acme/widgets"]));
-    expect(
-      screen.queryByText("Could not load the repositories mapped to CORE.")
-    ).not.toBeInTheDocument();
-    expect(box().placeholder).toBe("owner/name");
-  } finally {
-    unmount();
-  }
-});
-
-// With a repository resolved the box still names it, and a failed read says so beside it.
-test("RepoControl shows a failed mappings read beside a resolved repository", async () => {
-  const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" }, mappings, {
-    failFirstRead: true,
-  });
-  try {
-    // A focus with no press before it: user-event has no form for a bare focus.
-    fireEvent.focus(box());
-    expect(await screen.findByText("Could not load the repositories mapped to CORE.")).toBeTruthy();
-    expect(box().placeholder).toBe("acme/widgets");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  } finally {
-    unmount();
   }
 });
 
@@ -638,6 +709,35 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
     );
   } finally {
     notifications?.tell();
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
+// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
+// Safari sends it (WebKit bug 165004). It writes nothing; a plain Enter after it writes the box.
+test("RepoControl writes nothing on the Enter that confirms an input method's word, and writes on a plain Enter", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "acme/gadgets",
+    resolved_repo: "acme/gadgets",
+    last_seq: 2,
+  });
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+  try {
+    await user.click(box());
+    await user.paste("acme/gadgets");
+    expect(pressAsInputMethod(box(), "Enter")).toEqual({
+      composing: true,
+      plain: false,
+      safari: true,
+    });
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
     unmount();
     patchIssue.mockRestore();
   }

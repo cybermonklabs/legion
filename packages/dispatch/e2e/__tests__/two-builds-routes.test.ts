@@ -6,7 +6,8 @@ import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
   ANSWERS_PATH,
-} from "../../web/src/features/refs/routes";
+  PERSON_PATH,
+} from "../../web/src/features/refs/page-routes";
 import { walkRoutes } from "../two-builds-routes";
 
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process for
@@ -19,6 +20,7 @@ const pathConstants: Record<string, string> = {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
   ANSWERS_PATH,
+  PERSON_PATH,
 };
 
 const lazyPages = [...app.matchAll(/^const (\w+) = lazy\(/gm)].map((match) => match[1]);

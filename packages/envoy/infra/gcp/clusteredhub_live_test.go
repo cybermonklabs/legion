@@ -4,6 +4,7 @@ package gcp_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,13 +45,17 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions the hub runs, into its own temporary directory, and a tool that does not install
-// fails the test. The chart is the vendored archive, so no test reaches the chart repository.
+// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
+// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
+// repository.
 //
 // The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2), the versions the hub's pinned images hold.
+// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
+// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
+// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
+// of the rendered authorization, not by these.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
@@ -58,15 +63,15 @@ const (
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
-	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1, whose
-	// archive is vendored in testdata.
+	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
 // installTool installs module, a main package at a pinned version, with go install into dir, and
-// returns the path of its binary, named binary, or why it did not install.
-func installTool(dir, module, binary string) (string, error) {
-	cmd := exec.Command("go", "install", module)
+// returns the path of its binary, named binary, or why it did not install. ctx bounds the install:
+// untilTheTestDeadline, since an install on an empty build cache takes minutes.
+func installTool(ctx context.Context, dir, module, binary string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "install", module)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -89,8 +94,9 @@ func installTools(t *testing.T, dir string, tools ...liveTool) []string {
 	paths := make([]string, len(tools))
 	errs := make([]error, len(tools))
 	var wg sync.WaitGroup
+	ctx := gcp.UntilTheTestDeadline(t)
 	for i, tool := range tools {
-		wg.Go(func() { paths[i], errs[i] = installTool(dir, tool.module, tool.binary) })
+		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool.module, tool.binary) })
 	}
 	wg.Wait()
 	require.NoError(t, errors.Join(errs...))
@@ -176,10 +182,7 @@ func newLiveHubKeys(t *testing.T) liveHubKeys {
 	return keys
 }
 
-// renderClusteredHubArgs renders the hub's chart for args, whose users hold keys: it runs the hub
-// under the mocks for args, writes the values its chart registration holds to a file, and runs helm
-// template on the vendored archive of the chart and version the registration names, under its
-// release name and namespace, after checking the archive's SHA-256.
+// renderClusteredHubArgs uses the same registered inputs as the Kubernetes provider.
 func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredNatsHubArgs) *clusteredHubRender {
 	t.Helper()
 	settings, err := gcp.ResolveClusteredNatsHub(args)
@@ -188,33 +191,40 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	m := runClusteredHub(t, args)
 	chart := m.One(t, chartType)
 	release, namespace := chart.Inputs["name"].StringValue(), chart.Inputs["namespace"].StringValue()
-	archive := filepath.Join("testdata", chart.Inputs["chart"].StringValue()+"-"+chart.Inputs["version"].StringValue()+".tgz")
+	archive := chart.Inputs["chart"].StringValue()
+	require.True(t, filepath.IsAbs(archive), "the Kubernetes provider needs an absolute path to the bundled chart")
 	require.Equal(t, clusteredHubChartSHA256, fileSHA256(t, archive), "%s is the archive the chart index publishes", archive)
-
-	dir := t.TempDir()
-	values, err := json.Marshal(chartValues(t, m))
-	require.NoError(t, err)
-	valuesFile := filepath.Join(dir, "values.json")
-	require.NoError(t, os.WriteFile(valuesFile, values, 0o600))
-	helm, err := installTool(dir, helmTool, "helm")
-	require.NoError(t, err)
-	home := filepath.Join(dir, "helm-home")
-	cmd := exec.Command(helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
-	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, "helm template: %s", stderr.String())
 
 	r := &clusteredHubRender{
 		keys: keys, settings: settings, archive: archive, release: release, namespace: namespace,
-		manifests: decodeManifests(t, out),
+		manifests: helmTemplate(t, archive, release, namespace, chartValues(t, m)),
 	}
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
 	t.Logf("%s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
 		helmTool, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
+}
+
+// helmTemplate is helm template's manifests of the chart archive under release name release in
+// namespace, from values, with helm at helmTool's version installed into a directory of its own.
+func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
+	t.Helper()
+	dir := t.TempDir()
+	encoded, err := json.Marshal(values)
+	require.NoError(t, err)
+	valuesFile := filepath.Join(dir, "values.json")
+	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
+	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
+	require.NoError(t, err)
+	home := filepath.Join(dir, "helm-home")
+	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
+	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "helm template: %s", stderr.String())
+	return decodeManifests(t, out)
 }
 
 // clusteredHubAuthConfKey is the ConfigMap key holding the users' authorization, which nats.conf
@@ -493,14 +503,15 @@ func (s *hubServer) commandArgs() []string {
 	)
 }
 
-// routeRemotes is the set of servers the server's /routez names at the other end of its routes.
-func (s *hubServer) routeRemotes() (map[string]bool, error) {
+// routeRemotesAt is the set of servers the /routez of the server whose monitoring port is
+// host:monitor names at the other end of its routes, by the names they chose.
+func routeRemotesAt(host string, monitor int) (map[string]bool, error) {
 	var routez struct {
 		Routes []struct {
 			RemoteName string `json:"remote_name"`
 		} `json:"routes"`
 	}
-	if err := s.monitorJSON("/routez", &routez); err != nil {
+	if err := getJSON("http://"+net.JoinHostPort(host, strconv.Itoa(monitor))+"/routez", &routez); err != nil {
 		return nil, err
 	}
 	remotes := map[string]bool{}
@@ -509,6 +520,9 @@ func (s *hubServer) routeRemotes() (map[string]bool, error) {
 	}
 	return remotes, nil
 }
+
+// routeRemotes is routeRemotesAt at the server's own host, where it listens alone.
+func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemotesAt(s.host, s.monitor) }
 
 // start starts the server and waits until it listens on all three of its ports (its last bind is
 // the route port's); the test kills it by its PID when it ends if it is still running. A restart
@@ -1061,6 +1075,18 @@ func lastSeqs(series []promSeries) map[string]float64 {
 	return out
 }
 
+// seriesNames is the names of series, sorted, each once.
+func seriesNames(series []promSeries) []string {
+	var names []string
+	for _, s := range series {
+		if !slices.Contains(names, s.name) {
+			names = append(names, s.name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // awaitLastSeqs waits up to 30 s for the exporters on ports to report want last_seq series of
 // stream, each value, and returns them.
 func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value float64) map[string]float64 {
@@ -1415,7 +1441,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// are candidates in one term, each refuses the other (processVoteRequest), and the group waits
 	// for a second draw: a split vote. Measured: 13 of 12,482 runs of this phase in a scratch
 	// harness took a second round, every one a split vote, one of them at 15.40 s; CI run
-	// 43462859890 failed this wait at 15 s with the same signature (dispatch://INFRA-3529). One
+	// 43462859890 failed this wait at 15 s with the same signature. One
 	// round is at most 9 s plus 0.8 s (maxCampaignTimeoutDefault), the campaign of a survivor that
 	// refused a candidate with a shorter log. Three rounds and the read's 500 ms fit in 30 s, so
 	// the wait fails only when three draws in a row split. The publisher's 30 s per message is the
@@ -1508,14 +1534,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	atRest := awaitLastSeqs(t, exporterPorts, r3, 3, float64(messages))
 	series, err := streamSeries(exporterPorts, r3)
 	require.NoError(t, err)
-	var metricNames []string
-	for _, s := range series {
-		if !slices.Contains(metricNames, s.name) {
-			metricNames = append(metricNames, s.name)
-		}
-	}
-	sort.Strings(metricNames)
-	t.Logf("(c) the exporters' series of %s: %s", r3, strings.Join(metricNames, ", "))
+	t.Logf("(c) the exporters' series of %s: %s", r3, strings.Join(seriesNames(series), ", "))
 	t.Logf("(c) %s at rest: %d %s series, equal: %v", r3, len(atRest), lastSeqMetric, atRest)
 
 	leader, err = streamLeader()

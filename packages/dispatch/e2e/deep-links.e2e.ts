@@ -886,14 +886,18 @@ test("a resolving reference above a linked card does not end the hold", async ({
 test("the margin stops holding a landed card once the reader works the document", async ({
   browser,
 }) => {
-  // Anchored near the top: the quote is on screen from the first frame, so the landing needs no
-  // correction at all. A hold that only lets go once it has corrected something never lets go
-  // here, and the asks below drag the margin thousands of pixels while the reader reads.
+  // Anchored near the top: the quote and its whole card are on screen from the first frame, so
+  // the landing needs no correction at all. A hold that only lets go once it has corrected
+  // something never lets go here, and the asks below drag the margin thousands of pixels while
+  // the reader reads. The landed card holds its Reply box, and the row reads it at 800 px rather
+  // than the default 720 px, so the whole margin is on screen and the landing corrects nothing: a
+  // landing that corrected the margin would test a hold that did.
   const { comment, issue, markId } = await seedLongDocument("Paragraph 1: surrounding context");
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
+    await page.setViewportSize({ height: 800, width: 1280 });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");

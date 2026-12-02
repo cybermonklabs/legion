@@ -4,11 +4,12 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The block-id backfill is a durable writer of the room like every other, so the rule this change
@@ -22,6 +23,7 @@ import (
 // room holds the paragraph, the store does not, and the paragraph repeats the first block's id, so
 // the document needs the repair that makes the backfill write at all.
 func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
+	t.Parallel()
 	service, artifactID, entered, release := heldAppendService(t)
 	first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
 	if first == "" {
@@ -55,6 +57,7 @@ func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 // backfill's service serves this browser, as any service may: nothing keeps a browser off the
 // rooms it stamps.
 func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
+	t.Parallel()
 	service, artifactID := storedOrderService(t)
 	appends, ok := service.persistence.(*PgVersioned)
 	if !ok {
@@ -66,7 +69,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	committed, release := make(chan persistence.Version, 1), make(chan struct{})
 	var opened, closed sync.Once
 	releaseWorker := func() { closed.Do(func() { close(release) }) }
-	t.Cleanup(releaseWorker)
+	testcleanup.Add(t, releaseWorker)
 	appends.afterAppendCommit = func(room string, version persistence.Version) {
 		held := false
 		if room == artifactID {
@@ -87,12 +90,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	}
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob,
 		appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-	var edit persistence.Version
-	select {
-	case edit = <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's edit never committed, so the window it is held in never opened")
-	}
+	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", committed)
 
 	var report BlockIDBackfill
 	backfilled := make(chan error, 1)
@@ -105,7 +103,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	// point. Taking it at the first append instead is what stored the edit twice.
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
 	releaseWorker()
-	if err := <-backfilled; err != nil {
+	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {
 		t.Fatalf("the backfill failed: %v", err)
 	}
 	if report.Stamped == 0 {

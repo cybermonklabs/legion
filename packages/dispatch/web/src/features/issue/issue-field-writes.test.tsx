@@ -35,7 +35,7 @@ import type {
   IssueDetails,
   IssuePriority,
   IssueSummary,
-  RepoProject,
+  Project,
   UpdateIssueInput,
 } from "../../api/types";
 import { useBoardMoves } from "../project/board-moves";
@@ -44,14 +44,21 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
+import { pickLabel } from "./issue-field-writes";
 import { issuePriority } from "./issue-priority";
 import { PriorityControl } from "./PriorityControl";
 import { RepoControl } from "./RepoControl";
+import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
 
 // The rows of dispatch://INFRA-299: every pick of a priority, an assignee or a repository joins
 // the page's write store as it is made, on its issue's line, and the pick's write - not the
 // picker - keeps it on screen over every answer until Dispatch has stored it.
+
+/** The refused pick the picker still shows, identified by the key it sent. */
+function claimedPick(key: string | undefined) {
+  return expect.objectContaining({ claimed: true, key, status: "refused" });
+}
 
 const summary: IssueSummary = {
   advances: [],
@@ -63,6 +70,7 @@ const summary: IssueSummary = {
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   created_at: issue.created_at,
   created_by: issue.created_by,
+  due_date: null,
   key: issue.key,
   labels: [],
   last_seq: 1,
@@ -70,6 +78,8 @@ const summary: IssueSummary = {
   parent: null,
   primary_artifact_id: "artifact-1",
   priority: issue.priority,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   rank: "U",
   repo: null,
@@ -102,6 +112,8 @@ const inboxRow: InboxRow = {
   opened_event_id: 1,
   options: [],
   priority: issue.priority,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which layout?",
   snoozed_until: null,
   state: "open",
@@ -147,7 +159,7 @@ interface Reads {
 function dispatchReads(): Reads {
   let stored: Stored = {
     assignee: issue.assignee,
-    priority: issuePriority(issue.priority),
+    priority: issuePriority({ priority: issue.priority }).own,
     updated_at: issue.updated_at,
   };
   let gate: Promise<void> | undefined;
@@ -194,9 +206,7 @@ function CachedPriority({ reads }: { reads: Reads }): ReactNode {
     staleTime: Number.POSITIVE_INFINITY,
   });
   if (cached.data === undefined) return null;
-  return (
-    <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data.priority)} />
-  );
+  return <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data)} />;
 }
 
 /** The three surfaces a priority shows on beside its picker: the issue, a project list's row and
@@ -1220,14 +1230,14 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
 
     // P2 is out when the reader retries the kept P3: it joins the line again, behind P2.
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Retry" }));
-    expect(
-      writesOf(after)
-        .rows()
-        .map((row) => [row.label, row.status])
-    ).toEqual([
-      ["CORE-1 set to P3", "queued"],
-      ["CORE-1 set to P2", "sending"],
+    expect(writesOf(after).rows()).toEqual([
+      expect.objectContaining({ label: "CORE-1 set to P3", status: "queued" }),
+      claimedPick(patchIssue.mock.calls[1]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
     ]);
+    expect(
+      within(screen.getByTestId("pending-writes")).queryByText("CORE-1 set to P0", { exact: false })
+    ).not.toBeInTheDocument();
     expect(select().value).toBe("3");
     await act(async () => {
       newer.reject(closed());
@@ -1273,7 +1283,8 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
   const writes = writesOf(client);
   act(() => writes.signedIn("alice"));
   const picker = renderHook(
-    () => useIssueFieldWrite(issue.key, "priority", issuePriority(issue.priority)),
+    () =>
+      useIssueFieldWrite(issue.key, "priority", issuePriority({ priority: issue.priority }).own),
     {
       wrapper: ({ children }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -1310,7 +1321,9 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writes.rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writes.rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     expect(picker.result.current.retry).toBeDefined();
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
@@ -1557,7 +1570,9 @@ test("a read sent before a pick landed that answers after it is older than the l
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
     await act(async () => answerReads());
@@ -1616,7 +1631,9 @@ test("a read sent before a pick landed that answers after a later pick's refusal
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the reads answer");
     await act(async () => {
       answerEarlyReads();
@@ -1836,7 +1853,11 @@ for (const [older, newer] of [
         save.reject(closed());
         await save.promise.catch(() => undefined);
       });
-      await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+      await waitFor(() =>
+        expect(writesOf(client).rows()).toEqual([
+          claimedPick(patchIssue.mock.calls.at(-1)?.[2].key),
+        ])
+      );
       expect(shownPriorities(), "P0 refused, before the re-read answers").toEqual({
         detail: "P1",
         inbox: "P1",
@@ -1910,7 +1931,9 @@ test("a read sent while no pick is live is as new as its request: a refusal afte
       second.reject(closed());
       await second.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -1994,7 +2017,9 @@ test("a refused pick puts back the priority the reads a retried save's landing s
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2078,7 +2103,9 @@ test("a pick refused after a read older than the cached issue answered puts back
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before a newer read answers");
     await act(async () => answerLaterReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2177,7 +2204,9 @@ test("a refused pick puts back the priority a save of the issue's title answered
       save.reject(closed());
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read sent after the title save answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2251,7 +2280,9 @@ test("a refused priority pick puts back the priority an assignee pick that lande
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read sent after the landing answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2365,7 +2396,9 @@ test("a refused pick puts back the priority a pick that landed answered, not the
       refusal.reject(closed());
       await refusal.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before any read sent after the release's answer answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2457,7 +2490,9 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
       );
       await save.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("carol refused, before the re-read answers");
     await act(async () => held.resolve());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -2477,21 +2512,25 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
   }
 });
 
-const mappings: RepoProject[] = ["acme/widgets", "acme/gadgets"].map((repo) => ({
-  created_at: "2026-10-01T00:00:00Z",
-  created_by: { id: "alice", kind: "user" },
-  default: repo === "acme/widgets",
-  project: "CORE",
-  renamed_to: null,
-  repo,
-}));
+/** CORE, whose default repository, acme/widgets, is the one repository the box suggests. */
+const projects: Project[] = [
+  {
+    created_at: "2026-10-01T00:00:00Z",
+    default_repo: "acme/widgets",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
+  },
+];
 
 /** A repository picker on CORE-1, whose own repository is `repo` and which resolves to
- *  `resolved`, with the project's mappings read once the reader reaches for it. The picker is a
- *  box: what is typed into it is written as Enter is pressed, and an emptied box is an Inherit
+ *  `resolved`, suggesting the project's default repository from the project list. The picker is
+ *  a box: what is typed into it is written as Enter is pressed, and an emptied box is an Inherit
  *  pick: the issue inherits a repository again. */
 function renderRepo(repo: string | null, resolved: string | null) {
-  const listRepoProjects = spyOn(api, "listRepoProjects").mockResolvedValue(mappings);
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   // The issue's read, which the test seeds: the one asked of it is the issue read again.
   const detailRead = mock(() =>
     Promise.reject<IssueDetails>(new Error("the test seeds this query"))
@@ -2531,7 +2570,7 @@ function renderRepo(repo: string | null, resolved: string | null) {
     suggestions,
     unmount: () => {
       view.unmount();
-      listRepoProjects.mockRestore();
+      listProjects.mockRestore();
     },
   };
 }
@@ -2549,8 +2588,7 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
   );
   const user = userEvent.setup();
   try {
-    await user.hover(box());
-    await waitFor(() => expect(suggestions()).toEqual(["acme/gadgets", "acme/widgets"]));
+    await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
     await typeRepo(user, box, "acme/gadgets");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("acme/gadgets cannot be the repository of CORE-1");
@@ -2574,8 +2612,7 @@ test("an Inherit pick of the repository shows the repository the issue showed be
   const user = userEvent.setup();
   try {
     expect(described()).toBe("acme/gadgets");
-    await user.hover(box());
-    await waitFor(() => expect(suggestions()).toEqual(["acme/gadgets", "acme/widgets"]));
+    await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
     await typeRepo(user, box, "");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ repo: null }]));
     expect(described()).toBe("acme/gadgets, inherited or the project's default");
@@ -2591,6 +2628,360 @@ test("an Inherit pick of the repository shows the repository the issue showed be
     unmount();
     patchIssue.mockRestore();
   }
+});
+
+// The rows below: an issue's due date, a day of the calendar or none, is a
+// field of the write store as its repository is - one pick of it on the issue's line, kept across
+// a reload, put back as Dispatch last confirmed it - and a Dispatch that predates the field still
+// settles a pick of every other field from its answer.
+
+/** Dispatch's side of CORE-1's due date: the day it stores (`store`), which a read of the issue's
+ *  detail answers (`detail`). */
+function dueDateReads(day: string | null) {
+  let stored = day;
+  return {
+    detail: mock(async (): Promise<IssueDetails> => ({ ...details, due_date: stored })),
+    store: (next: string | null) => {
+      stored = next;
+    },
+  };
+}
+
+/** The write engine of CORE-1's due date in the page whose query client is `client`, as a control
+ *  drawn on the issue's detail runs it: with the day the detail holds, which `detailRead` answers
+ *  when the page reads the issue again. */
+function renderDueDate(client: DispatchQueryClient, detailRead: () => Promise<IssueDetails>) {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return renderHook(
+    () => {
+      const cached = useQuery({
+        ...issueQuery(issue.key),
+        queryFn: detailRead,
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      return useIssueDueDate(issue.key, cached.data?.due_date ?? null);
+    },
+    { wrapper }
+  );
+}
+
+/** CORE-1's due date as each cache a pick shows on holds it now: its detail and its row of its
+ *  project's list. The Inbox draws no due date. */
+function cachedDueDates(client: DispatchQueryClient) {
+  return {
+    detail: client.getQueryData<IssueDetails>(detailKey)?.due_date,
+    list: client.getQueryData<IssueSummary[]>(listKey)?.[0]?.due_date,
+  };
+}
+
+test("a due-date pick joins the issue's line in the write store and patches due_date alone", async () => {
+  const status = Promise.withResolvers<Issue>();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => status.promise)
+    .mockImplementationOnce(() => save.promise);
+  const client = signedIn();
+  const dispatch = dueDateReads(null);
+  const dueDate = renderDueDate(client, dispatch.detail);
+  try {
+    // Another write of the issue is out ahead of the pick: its status, from the issue page.
+    act(() => {
+      void writesOf(client)
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          request: issuePatchRequest(issue.key, { status: "done" }),
+          target: `issue:${issue.key}`,
+        })
+        .catch(() => undefined);
+    });
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    // The pick waits its turn on the issue's line behind the status, and shows on the issue's
+    // detail and its row of the project's list from its press.
+    expect(
+      writesOf(client)
+        .rows()
+        .map((row) => [row.target, row.status])
+    ).toEqual([
+      ["issue:CORE-1", "sending"],
+      ["issue:CORE-1", "queued"],
+    ]);
+    expect(dueDate.result.current.shown).toBe("2026-12-10");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+    expect(bodies(patchIssue)).toEqual([{ status: "done" }]);
+
+    await act(async () => {
+      status.resolve({ ...issue, status: "done" });
+      await status.promise;
+    });
+    // Its request is the issue's PATCH of the due date alone.
+    await waitFor(() =>
+      expect(bodies(patchIssue)).toEqual([{ status: "done" }, { due_date: "2026-12-10" }])
+    );
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt);
+    dispatch.store("2026-12-10");
+    await act(async () => {
+      save.resolve({ ...issue, due_date: "2026-12-10", status: "done" });
+      await save.promise;
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    // Landed, the issue is read again, as Dispatch holds it.
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(1));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+    expect(dueDate.result.current.shown).toBe("2026-12-10");
+    expect(dueDate.result.current.failed).toBe(false);
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a due-date pick behind a waiting due-date pick takes it out: one request carries the newest", async () => {
+  const first = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(stores);
+  const client = signedIn();
+  const dispatch = dueDateReads(null);
+  const dueDate = renderDueDate(client, dispatch.detail);
+  const pick = (day: string) =>
+    act(async () => {
+      dueDate.result.current.submit(day);
+      await Promise.resolve();
+    });
+  const writes = writesOf(client);
+  try {
+    await pick("2026-12-03");
+    await pick("2026-12-10");
+    await pick("2026-12-17");
+    // The second pick, waiting unsent behind the first, is taken out by the third: it puts
+    // nothing back, and every cache shows the newest.
+    expect(writes.rows().map((row) => [writes.requestOf(row.id)?.body, row.status])).toEqual([
+      [{ due_date: "2026-12-03" }, "sending"],
+      [{ due_date: "2026-12-17" }, "queued"],
+    ]);
+    expect(dueDate.result.current.shown).toBe("2026-12-17");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-17", list: "2026-12-17" });
+
+    dispatch.store("2026-12-17");
+    await act(async () => {
+      first.resolve({ ...issue, due_date: "2026-12-03" });
+      await first.promise;
+    });
+    await waitFor(() => expect(writes.rows()).toEqual([]));
+    expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-03" }, { due_date: "2026-12-17" }]);
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalled());
+    expect(dueDate.result.current.shown).toBe("2026-12-17");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-17", list: "2026-12-17" });
+    expect(dueDate.result.current.failed).toBe(false);
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// The day put back is the one in Dispatch's newest answer, kept apart from the pick shown over
+// it: 2026-12-10 is out when a read of the issue answers 2026-12-05, which another person set.
+// Once 2026-12-10 is refused, every surface shows 2026-12-05 - the project's list, which nothing
+// reads again here, among them - not the 2026-12-03 the issue showed before the pick.
+test("a refused due-date pick puts back the day Dispatch last confirmed", async () => {
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+  const client = signedIn();
+  client.setQueryData(detailKey, { ...details, due_date: "2026-12-03" });
+  client.setQueryData(listKey, [{ ...summary, due_date: "2026-12-03" }]);
+  const dispatch = dueDateReads("2026-12-03");
+  const dueDate = renderDueDate(client, dispatch.detail);
+  try {
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
+    dispatch.store("2026-12-05");
+    await act(() => client.refetchQueries({ queryKey: detailKey }));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+
+    await act(async () => {
+      save.reject(closed());
+      await save.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(dueDate.result.current.failed).toBe(true));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-05", list: "2026-12-05" });
+    expect(dueDate.result.current.shown).toBe("2026-12-05");
+    // The issue is read again, as Dispatch holds it.
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(2));
+    expect(dueDate.result.current.shown).toBe("2026-12-05");
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a due-date pick kept across a reload is sent again", async () => {
+  const resent = Promise.withResolvers<void>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise)
+    .mockImplementation(async (key, input) => {
+      await resent.promise;
+      return stores(key, input);
+    });
+  try {
+    const before = signedIn();
+    const dueDate = renderDueDate(before, dueDateReads(null).detail);
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
+    // The page that made the pick goes, its kept writes with it, and the next one finds what the
+    // tab kept and takes it up signed in as the same person.
+    dueDate.unmount();
+    const kept = keptWrites();
+    resetWriteStorage();
+    for (const [name, value] of kept) window.sessionStorage.setItem(name, value);
+    const after = signedInHolding();
+    writesOf(after).resume("alice");
+    // The first read of the issue after the reload, composed before Dispatch had the pick, has it
+    // laid over it.
+    await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: async () => details }));
+    expect(after.getQueryData<IssueDetails>(detailKey)?.due_date).toBe("2026-12-10");
+
+    await act(async () => resent.resolve());
+    await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
+    // Sent again under its key, as the request it was.
+    expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }, { due_date: "2026-12-10" }]);
+    const keys = patchIssue.mock.calls.map((call) => call[2].key);
+    expect(keys[1]).toBe(keys[0] as string);
+  } finally {
+    patchIssue.mockRestore();
+  }
+});
+
+/** `answer` as a Dispatch that predates due dates answers it: with no `due_date`. */
+function predatingDueDates(answer: Issue): Issue {
+  const { due_date: _dueDate, ...older } = answer;
+  return older as Issue;
+}
+
+// A Dispatch that predates due dates answers a save with an issue that carries no `due_date`,
+// and that answer still settles a pick of every other field: each shows what Dispatch stored and
+// resolved - the canonical email of the person picked, the priority and the repository the issue
+// inherits - not the value picked, on the issue's detail and on its row of the project's list,
+// which nothing reads again here.
+test("an assignee, a priority and a repository pick answered by a Dispatch that predates due dates still settle from the answer", async () => {
+  const assignee = Promise.withResolvers<Issue>();
+  const priority = Promise.withResolvers<Issue>();
+  const repo = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => assignee.promise)
+    .mockImplementationOnce(() => priority.promise)
+    .mockImplementationOnce(() => repo.promise);
+  const client = signedIn();
+  const own = { repo: "acme/gadgets", resolved_repo: "acme/gadgets" };
+  client.setQueryData(detailKey, { ...details, ...own });
+  client.setQueryData(listKey, [{ ...summary, ...own }]);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const pickers = renderHook(
+    () => ({
+      assignee: useIssueFieldWrite(issue.key, "assignee", issue.assignee),
+      priority: useIssueFieldWrite(issue.key, "priority", 1),
+      repo: useIssueFieldWrite(issue.key, "repo", own.repo),
+    }),
+    { wrapper }
+  );
+  const shown = (on: Partial<Issue> | undefined) => ({
+    assignee: on?.assignee,
+    priority: on?.priority,
+    priority_from: on?.priority_from,
+    repo: on?.repo,
+    resolved_priority: on?.resolved_priority,
+    resolved_repo: on?.resolved_repo,
+  });
+  try {
+    await act(async () => {
+      pickers.result.current.assignee.submit("Bob@Example.com");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pickers.result.current.priority.submit(null);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pickers.result.current.repo.submit(null);
+      await Promise.resolve();
+    });
+    // Dispatch stores the person by their canonical email.
+    const assigned = { ...issue, ...own, assignee: "bob@example.com", last_seq: 2 };
+    await act(async () => {
+      assignee.resolve(predatingDueDates(assigned));
+      await assignee.promise;
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
+    // With no priority of its own, the issue works at the P0 it inherits from CORE-0.
+    const inheriting = {
+      ...assigned,
+      last_seq: 3,
+      priority: null,
+      priority_from: "CORE-0",
+      resolved_priority: 0,
+    } satisfies Issue;
+    await act(async () => {
+      priority.resolve(predatingDueDates(inheriting));
+      await priority.promise;
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
+    // With no repository of its own, it works in its project's default.
+    await act(async () => {
+      repo.resolve(
+        predatingDueDates({ ...inheriting, last_seq: 4, repo: null, resolved_repo: "acme/widgets" })
+      );
+      await repo.promise;
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    expect(bodies(patchIssue)).toEqual([
+      { assignee: "Bob@Example.com" },
+      { priority: null },
+      { repo: null },
+    ]);
+    const settled = {
+      assignee: "bob@example.com",
+      priority: null,
+      priority_from: "CORE-0",
+      repo: null,
+      resolved_priority: 0,
+      resolved_repo: "acme/widgets",
+    };
+    expect(shown(client.getQueryData<IssueSummary[]>(listKey)?.[0])).toEqual(settled);
+    expect(shown(client.getQueryData<IssueDetails>(detailKey))).toEqual(settled);
+    expect(pickers.result.current.assignee.failed).toBe(false);
+    expect(pickers.result.current.priority.failed).toBe(false);
+    expect(pickers.result.current.repo.failed).toBe(false);
+  } finally {
+    pickers.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// The shell's indicator names each pick by its issue, its field and its value.
+test("pickLabel names a due date and its clear", () => {
+  const set = pickLabel({ field: "due_date", issueKey: "CORE-1", value: "2026-12-03" });
+  const cleared = pickLabel({ field: "due_date", issueKey: "CORE-1", value: null });
+  expect(set).toStartWith("CORE-1 ");
+  expect(set).toContain("due");
+  expect(set).toContain("2026-12-03");
+  expect(cleared).toStartWith("CORE-1 ");
+  expect(cleared).toContain("due date");
+  expect(cleared).not.toContain("null");
 });
 
 test("a second pick waits in the Pending changes list as Waiting to send, and its Discard puts back the newest live pick", async () => {
@@ -2761,10 +3152,10 @@ test("a board move to another priority lane made over a live pick is the priorit
 /** The priority Dispatch stores for CORE-1 once it has applied every save sent so far, in the
  *  order they were sent. */
 function storedPriority(patchIssue: { mock: { calls: unknown[][] } }): IssuePriority | null {
-  let stored = issuePriority(issue.priority);
+  let stored = issuePriority({ priority: issue.priority }).own;
   for (const [key, input] of patchIssue.mock.calls) {
     const { priority } = input as UpdateIssueInput;
-    if (key === issue.key && priority !== undefined) stored = issuePriority(priority);
+    if (key === issue.key && priority !== undefined) stored = issuePriority({ priority }).own;
   }
   return stored;
 }
@@ -2783,8 +3174,8 @@ function BoardCard({ commits }: { commits?: Commits<IssuePriority | null> }): Re
     <>
       <p data-testid="board-priority">P{card?.priority}</p>
       {commits !== undefined && card !== undefined ? (
-        <commits.Recorded host={issuePriority(card.priority)}>
-          <PriorityControl issueKey={card.key} priority={issuePriority(card.priority)} />
+        <commits.Recorded host={issuePriority(card).own}>
+          <PriorityControl issueKey={card.key} priority={issuePriority(card)} />
         </commits.Recorded>
       ) : null}
     </>
@@ -3082,7 +3473,9 @@ test("a pick made behind a live drag of its card and refused after the drag puts
       again.reject(closed());
       await again.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P1 refused, before the reads answer");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3141,7 +3534,9 @@ test("a pick made on a card while its drag is out and refused after the drag nev
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P2 refused, before the reads answer");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3212,11 +3607,10 @@ test("a pick refused while a later drag of its card still waits behind another c
       await other.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
-    expect(
-      writesOf(client)
-        .rows()
-        .map((row) => row.label)
-    ).toEqual(["CORE-1 moved on the board"]);
+    expect(writesOf(client).rows()).toEqual([
+      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 moved on the board" }),
+    ]);
     expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(board.shown()).toBe("P3");
 
@@ -3449,7 +3843,9 @@ test("a refused pick puts back the priority of the newest read across the caches
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3510,7 +3906,9 @@ test("a drag saved while no pick is live is the priority a later refused pick pu
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3567,7 +3965,9 @@ test("a drag that landed with no answer while no pick is live is the priority a 
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before any read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3665,7 +4065,9 @@ test("a refused pick puts back the priority the reads a drag's landing with no a
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3739,7 +4141,9 @@ test("a refused pick puts back the priority a read of the board that waited for 
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3842,7 +4246,9 @@ test("a refused pick puts back the priority a read's retry answered, not the old
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P0 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -3978,7 +4384,9 @@ test("a refused pick puts back the priority a retried read of the open issues an
       pick.reject(closed());
       await pick.promise.catch(() => undefined);
     });
-    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toEqual([claimedPick(patchIssue.mock.calls.at(-1)?.[2].key)])
+    );
     see("P1 refused, before the re-read answers");
     await act(async () => answerReads());
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -4050,8 +4458,11 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(select().value).toBe("2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // The stopped pick has left the line, and P2 is out.
-    expect(line()).toEqual([["CORE-1 set to P2", "sending"]]);
+    // The picker holds the stopped pick while P2 is out.
+    expect(writesOf(client).rows()).toEqual([
+      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
+    ]);
     expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
 
     reads.store(2);

@@ -12,12 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // buildCLI builds this package's binary as name with the extra go build arguments args, and
 // returns its path.
@@ -61,7 +64,14 @@ func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	}
 }
 
-// noStore fails the test if a command opens a store: neither --version nor the usage reads one.
+func noHub(t *testing.T) routes.Opener {
+	return func(routes.Target) (routes.Source, error) {
+		t.Helper()
+		t.Fatal("the command opened a hub")
+		return nil, nil
+	}
+}
+
 func noStore(t *testing.T) seed.Stores {
 	return seed.Stores{seed.AWSSecretsManager: {Open: func(context.Context, string, string) (seed.Store, error) {
 		t.Error("a store was opened")
@@ -81,7 +91,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 // so a script that reads it is not told the version was printed.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -94,13 +104,13 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t)); code != 2 {
+	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed or render, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render or routes, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -108,16 +118,19 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// TestHelpNamesVersion: the usage names --version beside the seed and render commands' own usage.
+// TestHelpNamesVersion: the usage names --version beside the seed, render and routes commands' own
+// usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t)); code != 0 {
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
 		"usage: envoy-infra --version\n",
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
+		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
+		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -128,11 +141,9 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
-// TestTheCommandKnowsBothStores: the stores main hands the seed command are AWS Secrets Manager and
-// GCP Secret Manager, as its usage error for another --store names them.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores)
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -141,12 +152,28 @@ func TestTheCommandKnowsBothStores(t *testing.T) {
 	}
 }
 
-// TestRenderPrintsToStdout: `envoy-infra render` runs the render command, which opens no store.
+func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	var opened routes.Target
+	open := func(target routes.Target) (routes.Source, error) {
+		opened = target
+		return nil, errors.New("no kubeconfig here")
+	}
+	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
+		&stdout, &stderr, noStore(t), open)
+	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
+		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
+	}
+	if want := "envoy-infra routes record: no kubeconfig here\n"; stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
+	}
+}
+
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -183,12 +210,6 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// TestRenderNatsStartScriptWithACallout: the authorization file takes the callout and
-// privateProjects as core.Authorization spells them. With a callout the script's configuration
-// gains the auth_callout block, listing every keyed user's key, and no authorization timeout;
-// without one it is byte for byte the script the command printed before the callout existed. A
-// callout without an xkey is refused, and so are privateProjects beside a session user and beside
-// a service user granted more than an auth service needs, each named.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -199,7 +220,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t))
+		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t))
 		return stdout.String(), stderr.String(), code
 	}
 
@@ -261,10 +282,6 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	})
 }
 
-// TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting: an interrupt while PutSecretValue is in
-// flight cancels the call rather than killing the process, so generate ends as any write whose
-// answer never came does: exit 1, the public key it printed before the write, `version id:
-// unknown`, and the error telling the operator to check the secret.
 func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	const name = "example/envoy/nats-nkey-seed-example-host-a"
 	binary := buildCLI(t, "envoy-infra")
@@ -298,12 +315,9 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-putArrived:
-	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Fatalf("PutSecretValue never arrived; stderr %q", stderr.String())
-	}
+	// The child is killed when the test ends: a failure of the wait below leaves it running.
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	testwait.Receive(t, "the PutSecretValue request the seed generate makes", putArrived)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}

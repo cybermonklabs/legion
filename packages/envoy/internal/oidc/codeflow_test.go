@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"reflect"
 	"slices"
@@ -18,7 +19,9 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -41,7 +44,7 @@ func newCodeFlowFor(t *testing.T) (*oidctest.Issuer, *CodeFlow) {
 func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
 	return issuer, NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, domain)
 }
 
@@ -313,7 +316,9 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 		{"a revoked refresh token", func(issuer *oidctest.Issuer) { issuer.RevokeGrants() }, true},
 		{"400 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusBadRequest, "invalid_grant") }, true},
 		{"401 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusUnauthorized, "invalid_grant") }, true},
+		// A 403 naming invalid_grant is a refusal, but not one that ends a grant (oauthrefusal.EndsGrant).
 		{"403 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusForbidden, "invalid_grant") }, false},
+		{"408 invalid_grant", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusRequestTimeout, "invalid_grant") }, false},
 		{"500", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusInternalServerError, "") }, false},
 		{"503", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusServiceUnavailable, "") }, false},
 		{"429", func(issuer *oidctest.Issuer) { issuer.FailToken(http.StatusTooManyRequests, "") }, false},
@@ -337,6 +342,118 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 		})
 	}
 }
+
+// Each request of a refresh has its own TokenTimeout on the flow's clock, as each had under
+// tokenClient's Timeout: under AuthStyleAutoDetect a refused HTTP Basic request is asked again in
+// the form, and two answers that each fit TokenTimeout but together pass it still renew the grant.
+func TestCodeFlowRefreshGivesEachAuthenticationAttemptItsOwnTimeout(t *testing.T) {
+	issuer, flow := newCodeFlowFor(t)
+	session := exchange(t, issuer, flow, personClaims("dispatch-members"))
+	// A fresh flow has not cached an authentication style. The issuer advertises none.
+	issuer.AdvertiseTokenAuthMethods()
+	fake := clocktest.New(time.Now())
+	restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
+	// Each answer takes less than TokenTimeout. Together the answers take longer.
+	const delay = 3 * TokenTimeout / 4
+	issuer.DelayTokenOn(fake, delay)
+	issuer.FailToken(http.StatusUnauthorized, "invalid_client")
+
+	start := fake.Now()
+	result := make(chan error, 1)
+	go func() {
+		_, err := restarted.Refresh(t.Context(), session.RefreshToken)
+		result <- err
+	}()
+	fake.AwaitArmedAt(t, "HTTP Basic request timeout", start.Add(TokenTimeout))
+	fake.AwaitArmedAt(t, "issuer's wait before refusing HTTP Basic", start.Add(delay))
+	fake.Advance(delay)
+
+	retryAnswer := start.Add(2 * delay)
+	armed := fake.AwaitArmedAt(t, "issuer's wait before answering the form retry", retryAnswer)
+	// The issuer has received the retry, so its timeout must already be armed.
+	want := []time.Time{retryAnswer, start.Add(delay + TokenTimeout)}
+	if !slices.EqualFunc(armed, want, time.Time.Equal) {
+		t.Fatalf("deadlines while the issuer holds the form retry = %v, want %v", armed, want)
+	}
+	issuer.FailToken(0, "")
+	fake.Advance(delay)
+	if err := testwait.Receive(t, "refresh result after the form retry", result); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if got := issuer.TokenRequests(); !slices.Equal(got, []string{"client_secret_basic", "client_secret_basic", "client_secret_post"}) {
+		t.Fatalf("token requests = %q, want Basic for sign-in and Basic then form for refresh", got)
+	}
+}
+
+// The token request's timeout still runs while Refresh reads the body. A body that arrives
+// within TokenTimeout renews the grant; one that takes longer reads as an issuer outage.
+func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"body finishes before timeout", TokenTimeout / 2},
+		{"body outlasts timeout", 2 * TokenTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issuer, flow := newCodeFlowFor(t)
+			session := exchange(t, issuer, flow, personClaims("dispatch-members"))
+			issuer.AdvertiseTokenAuthMethods("client_secret_basic") // No authentication retry.
+			fake := clocktest.New(time.Now())
+			restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
+			issuer.SlowTokenBodyOn(fake, tc.delay)
+
+			// Let the issuer flush the headers, but keep RoundTrip from returning them
+			// until both timers are armed. Then observe its return before moving the clock.
+			releaseHeaders, headersReturned := make(chan struct{}), make(chan struct{})
+			gate := testwait.Context(t)
+			base := restarted.refreshClient.Transport
+			restarted.refreshClient.Transport = bodyHoldRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				trace := &httptrace.ClientTrace{GotFirstResponseByte: func() {
+					select {
+					case <-releaseHeaders:
+					case <-gate.Done():
+					}
+				}}
+				response, err := base.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+				close(headersReturned)
+				return response, err
+			})
+
+			start := fake.Now()
+			deadline := start.Add(TokenTimeout)
+			result := make(chan error, 1)
+			go func() {
+				_, err := restarted.Refresh(t.Context(), session.RefreshToken)
+				result <- err
+			}()
+			fake.AwaitArmedAt(t, "refresh request timeout", deadline)
+			fake.AwaitArmedAt(t, "issuer holding the rest of the token response body", start.Add(tc.delay))
+			close(releaseHeaders)
+			testwait.Receive(t, "RoundTrip to return the response headers", headersReturned)
+			// If RoundTrip already cancelled the request, leave the body incomplete
+			// so the client reports the cancellation rather than racing the final bytes.
+			if slices.ContainsFunc(fake.Armed(), deadline.Equal) {
+				fake.Advance(min(tc.delay, TokenTimeout))
+			}
+			err := testwait.Receive(t, "refresh result after the response headers", result)
+			if tc.delay < TokenTimeout {
+				if err != nil {
+					t.Fatalf("Refresh: %v", err)
+				}
+			} else if !errors.Is(err, ErrIssuerUnavailable) || !strings.HasSuffix(err.Error(), context.DeadlineExceeded.Error()) {
+				// oauth2 formats a body read error with %v, so only its text survives.
+				t.Fatalf("Refresh: err = %v, want ErrIssuerUnavailable from the token request deadline", err)
+			}
+		})
+	}
+}
+
+type bodyHoldRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f bodyHoldRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The client authenticates at the token endpoint as the issuer's discovery document lists
 // (token_endpoint_auth_methods_supported): by HTTP Basic where the list names
@@ -526,7 +643,7 @@ func TestCodeFlowSendsNoRedirectWhenTheCallerNamesNone(t *testing.T) {
 func TestCodeFlowSendsASecretTheFormReservesByHTTPBasic(t *testing.T) {
 	const secret = "s+e/c=r%t &x"
 	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, secret)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, secret, flowRedirect)
 	flow := NewCodeFlow(issuer.URL(), flowClientID, secret, "")
 	session := exchange(t, issuer, flow, personClaims("dispatch-members"))
 	if _, err := flow.Refresh(context.Background(), session.RefreshToken); err != nil {
@@ -629,29 +746,66 @@ func TestCodeFlowDiscoveryRefusesAnIssuerWithNoCodeFlowEndpoints(t *testing.T) {
 	}
 }
 
-// A discovery document whose token_endpoint_auth_methods_supported is not a list of strings is one
-// the code flow cannot read, as one whose revocation_endpoint is not a string is: its discovery
-// fails, naming the member, rather than guessing how the client authenticates.
-func TestCodeFlowDiscoveryRefusesATokenAuthMethodsListItCannotRead(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.well-known/openid-configuration" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"issuer":"` + server.URL + `","jwks_uri":"` + server.URL + `/keys",` +
-			`"authorization_endpoint":"` + server.URL + `/authorize","token_endpoint":"` + server.URL + `/token",` +
-			`"token_endpoint_auth_methods_supported":"client_secret_basic"}`))
-	}))
-	t.Cleanup(server.Close)
-	flow := NewCodeFlow(server.URL, flowClientID, flowClientSecret, "")
-	err := flow.Discover(context.Background())
-	if !errors.Is(err, ErrIssuerUnavailable) || !strings.Contains(err.Error(), "token_endpoint_auth_methods_supported") {
-		t.Fatalf("Discover against a document whose list is a string: err = %v, want ErrIssuerUnavailable naming token_endpoint_auth_methods_supported", err)
-	}
-	if flow.Discovered() {
-		t.Fatal("a document the code flow cannot read reads as discovered")
+// A discovery document whose token_endpoint_auth_methods_supported is not an array of strings, or
+// whose revocation_endpoint is not a string, is one the code flow cannot read: its discovery fails,
+// naming the member, rather than guessing how the client authenticates or where it revokes. A null
+// is neither, and an array holding a null holds something that is not a string, though Go's
+// encoding/json reads a null into a []string as no list and into a string as the empty one, and a
+// null element as the empty string. An array of strings, an empty one included, a string endpoint
+// and a document with no such member are read.
+func TestCodeFlowDiscoveryRefusesAMemberItCannotRead(t *testing.T) {
+	const methods, revocation = "token_endpoint_auth_methods_supported", "revocation_endpoint"
+	for _, c := range []struct {
+		name     string
+		member   string // the member's name, which a refusal names
+		value    string // the member's JSON, or empty for a document with no such member
+		readable bool
+	}{
+		{"auth methods: a string", methods, `"client_secret_basic"`, false},
+		{"auth methods: null", methods, `null`, false},
+		{"auth methods: an array holding null alone", methods, `[null]`, false},
+		{"auth methods: client_secret_basic and null", methods, `["client_secret_basic",null]`, false},
+		{"auth methods: client_secret_basic and a number", methods, `["client_secret_basic",1]`, false},
+		{"auth methods: client_secret_basic alone", methods, `["client_secret_basic"]`, true},
+		{"auth methods: an empty array", methods, `[]`, true},
+		{"revocation endpoint: null", revocation, `null`, false},
+		{"revocation endpoint: a number", revocation, `1`, false},
+		{"revocation endpoint: an array", revocation, `["https://issuer.example/revoke"]`, false},
+		{"revocation endpoint: a string", revocation, `"https://issuer.example/revoke"`, true},
+		{"revocation endpoint: no member", revocation, ``, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			member := ""
+			if c.value != "" {
+				member = `,"` + c.member + `":` + c.value
+			}
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/.well-known/openid-configuration" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"issuer":"` + server.URL + `","jwks_uri":"` + server.URL + `/keys",` +
+					`"authorization_endpoint":"` + server.URL + `/authorize","token_endpoint":"` + server.URL + `/token"` +
+					member + `}`))
+			}))
+			t.Cleanup(server.Close)
+			flow := NewCodeFlow(server.URL, flowClientID, flowClientSecret, "")
+			err := flow.Discover(context.Background())
+			if c.readable {
+				if err != nil || !flow.Discovered() {
+					t.Fatalf("Discover against a document with %q: err = %v, discovered = %t, want it read", member, err, flow.Discovered())
+				}
+				return
+			}
+			if !errors.Is(err, ErrIssuerUnavailable) || !strings.Contains(err.Error(), c.member) {
+				t.Fatalf("Discover against a document with %q: err = %v, want ErrIssuerUnavailable naming %s", member, err, c.member)
+			}
+			if flow.Discovered() {
+				t.Fatal("a document the code flow cannot read reads as discovered")
+			}
+		})
 	}
 }
 
@@ -735,7 +889,7 @@ func TestCodeFlowOnlineAuthURLCarriesPKCEAndAsksForNoOfflineAccess(t *testing.T)
 // does.
 func TestCodeFlowOnlineExchangeSignsInWithNoRefreshToken(t *testing.T) {
 	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
 	issuer.OmitRefreshTokens()
 	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain)
 
@@ -841,7 +995,7 @@ func TestCodeFlowOnlineExchangeRefusesAnIDTokenNotForThisSignIn(t *testing.T) {
 		published := issuer.PublishKey(t, "signing-key")
 		// A foreign key under the published key's id: the key set resolves, and only the
 		// signature fails.
-		issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret)
+		issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret, flowRedirect)
 		flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain)
 		issuer.SignInAs(googleClaims(true))
 		signIn := onlineSignIn("nonce-1")

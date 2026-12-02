@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -9,31 +10,32 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The pod's init containers: workspace-fetch, the one container of the pod that holds the
-// provisioning token, which mounts nothing an agent of the issue can write; and workspace-init,
-// which works on the issue's volume without the token. The pod's one container is its kind's
-// (podKind.container).
-const (
-	fetchContainer = "workspace-fetch"
-	initContainer  = "workspace-init"
-)
+// The issue pod's one init container, workspace-init, provisions the repository clone with the
+// provisioning token. The pod's one main container is its kind's (podKind.container).
+const initContainer = "workspace-init"
 
 // The pod's volumes. ghVolume is the prefix of each launcher role's gh volume (roleVolume), the
 // projection of its role Secret's gh files, which only that role's namespace sees at GHConfigDir.
@@ -50,13 +52,15 @@ const (
 	ghVolume        = "gh"
 	roleHomesVolume = "role-homes"
 	roleProbeVolume = "role-probe"
-	// testPGVolume is the disk emptyDir an issue pod keeps its own test PostgreSQL's cluster on
-	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres.
+	// testPGVolume is the volume an issue pod keeps its own test PostgreSQL's cluster on
+	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres: a disk emptyDir, or
+	// a generic ephemeral volume of its own where runtime.kubernetes.test_postgres_disk sizes one
+	// (issuePod.mainVolumes).
 	testPGVolume = "testpg"
-	// workloadIdentityTokenVolume is the projected ServiceAccount token a microVM issue pod's
-	// launcher exchanges for a Google one to serve the pod's metadata endpoint
-	// (WorkloadIdentityDir, workloadIdentityVolumes), when the deployment names that endpoint
-	// (runtime.kubernetes.sandbox.microvm.metadata).
+	// workloadIdentityTokenVolume is the projected ServiceAccount token a microVM pod's launcher,
+	// an issue pod's or the controller's, exchanges for a Google one to serve the pod's metadata
+	// endpoint (WorkloadIdentityDir, ControllerWorkloadIdentityDir, workloadIdentityVolumes), when
+	// the deployment names that endpoint (runtime.kubernetes.sandbox.microvm.metadata).
 	workloadIdentityTokenVolume = "workload-identity-token"
 	// sessionWriterTokenVolume is the projected ServiceAccount token a pod's launcher gives its
 	// session proxy, which exchanges it to impersonate the session database's service account
@@ -77,30 +81,35 @@ const (
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
 )
 
-// The Legion pool every pod runs on: its taint, tolerated, and its label, selected
-// (the cluster's `legion` NodePool). The gVisor RuntimeClass's own selector also
-// matches another pool, so the pool label is what keeps a pod on Legion's nodes.
+// poolKey is the label of the retired Legion pool, a node pool that set Legion's pods apart from
+// the cluster's general nodes. Legion's pods share the general nodes, so no pod selects or
+// tolerates anything of the pool, and configure refuses a configured selector that names the key.
+// gvisor is the RuntimeClass of every pod that does not run in a microVM (placement).
 const (
-	poolKey   = "legion.dev/pool"
-	poolValue = "legion"
-	gvisor    = "gvisor"
+	poolKey = "legion.dev/pool"
+	gvisor  = "gvisor"
 )
 
-// A microVM issue pod's placement (placement): GKE Sandbox's microVM RuntimeClass, which adds the
-// node affinity and the toleration of the sandbox's own nodes (sandbox.gke.io/runtime) to the pod
-// at admission, on the nodes of the ComputeClass the pod names by computeClassKey. That key is the
-// node label of a custom ComputeClass and the key of the taint GKE puts on the class's nodes,
+// A microVM pod's placement (placement): the RuntimeClass the microvm block names
+// (MicroVM.RuntimeClass), which adds the node affinity and the toleration of the
+// sandbox's own nodes (sandbox.gke.io/runtime) to the pod at admission, on the nodes of the
+// ComputeClass the pod names by computeClassKey. That key is the node label of a custom
+// ComputeClass and the key of the taint GKE puts on the class's nodes,
 // `cloud.google.com/compute-class=<class>:NoSchedule`, which the pod tolerates itself: GKE's pages
 // say the RuntimeClass adds the sandbox's own toleration, and not that anything adds the class's.
-const (
-	microVMRuntimeClass = "microvm"
-	computeClassKey     = "cloud.google.com/compute-class"
-)
+const computeClassKey = "cloud.google.com/compute-class"
 
-// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler stop-eviction annotation
-// keys podTemplate sets unconditionally (probeManifest sets only the first): Karpenter's own
-// (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request for
-// extended-duration protection.
+// kataDefaultMemoryAnnotation is the pod annotation by which a microVM pod, an issue's or the
+// controller's, asks its Kata hypervisor for the guest memory, in MiB, that the guest boots with
+// before its container's limit is added (MicroVM.DefaultMemory). podTemplate sets it on a microVM
+// pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
+const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
+
+// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
+// Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
+// for extended-duration protection. podTemplate sets both against eviction, unconditionally;
+// probeManifest sets only the first; and cachePodTemplate sets the first and the second as "true",
+// so the cluster autoscaler may move a cache pod and remove the node it held.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -112,16 +121,20 @@ const podUser = 1000
 // runtimeOwned are the main container's variables the runtime sets itself, the whole of each
 // value: with the composed names (composed), whose value the operator begins and the runtime
 // finishes, and, where the deployment names an exchange audience, the exchange identity's two
-// (exchangeOwned), it is exactly what the container is told by the runtime
-// (TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime). The shared validator refuses a
-// name of any of them in a spec's Env and as a secret's pointer (Runtime.specOwned), and CheckPod
-// refuses a runtime-owned one, or an exchange one where the deployment names the audience, in the
-// operator's pod — a composed one is the operator's to set, since composing is what the runtime
-// does with it. The image probe's
-// container sets none of its own. The two CLAUDE_* names and claudelaunch.SessionVariable are told
-// a Claude role alone, as the controller's Slack channels are the controller's, and owned in every
-// pod: an operator that could place a Claude Code worker's configuration directory, let the clock
-// prompt it or name another session for its launcher to keep would be undoing the launch
+// (exchangeOwned), it is exactly what the container is told by the runtime under Dispatch's shared
+// bearer (TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime). Under
+// dispatch_token_broker a launch into a pod that carries an exchange identity is told
+// DISPATCH_TOKEN_BROKER (brokerOwned) in place of DISPATCH_TOKEN_FILE, which stays owned, since a
+// launch into a kept pod without that identity carries the transition token behind it. The shared
+// validator refuses a name of any of them in a spec's Env and as a secret's pointer
+// (Runtime.specOwned), and CheckPod refuses a runtime-owned one, or an exchange or broker one where
+// the deployment names the audience or sets the broker, in the operator's pod — a composed one is
+// the operator's to set, since composing is what the runtime does with it. The image probe's
+// container sets one variable of its own, which no worker carries, so it is in probeOwned and not
+// here. The two CLAUDE_* names and claudelaunch.SessionVariable are told a Claude role alone, as
+// the controller's Slack channels are the controller's, and owned in every pod: an operator that
+// could place a Claude Code worker's configuration directory, let the clock prompt it or name
+// another session for its launcher to keep would be undoing the launch
 // (claudelaunch.Environment). CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, CLAUDE_CODE_USE_FOUNDRY and
 // the rest of Claude Code's own variables are not here, and stay the operator's to set.
 // runtime.SessionExclusiveVariable is told a launch that resumes a recorded Oh My Pi session alone,
@@ -149,23 +162,31 @@ var runtimeOwned = func() map[string]bool {
 		// What holds a resumed Oh My Pi to the session it resumes (mainEnvironment).
 		runtime.SessionExclusiveVariable: true,
 	}
-	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> gitConfigEnv sets.
-	for _, entry := range gitConfigEnv() {
+	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets, and the
+	// reviewer's (gitConfigEnvFor): its two pairs more, no global or system configuration, and the
+	// head and the default branch its role-init checks its own clone out at (agentEnv).
+	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
 		owned[entry.Name] = true
 	}
+	owned["LEGION_DEFAULT_BRANCH"] = true
+	owned[workspace.ReviewHeadEnv] = true
 	return owned
 }()
 
-// composed are the main container's variables neither side sets alone: the operator's pod env may
-// set one, the runtime extends the value the operator wrote with what this launch adds
-// (roleOperatorEnv), and a launch spec may not set one. A spec's own pair would be a second pair
-// of that name in the process's environment, where the C library's lookup answers with the first,
-// so the value the runtime composed could go unread — and for the spend attributes the runtime's
-// pairs are written last on purpose (runtime.SpendAttributesVariable). The composing is the shape
-// settingsOverlays has had here all along; what this set adds is the refusal, which the overlays
-// are not held to: no spec has ever been refused for naming PI_CONFIG_FILES, and taking that away
-// is a change of its own.
-var composed = map[string]bool{runtime.SpendAttributesVariable: true}
+// composed are the main container's variables neither side sets alone, each with the text
+// podVariables names its setter by, which CheckPod's refusal of a provider key of that name prints:
+// the operator's pod env may set one, the runtime composes the value the launch's role is told
+// (roleOperatorEnv), and a launch spec may not set one (Runtime.specOwned, which refuses it as
+// `Env sets <name>, which the runtime sets itself`). A spec's own pair would be a second pair of
+// that name in the process's environment, where the C library's lookup answers with the first, so
+// the value the runtime composed could go unread — and for the spend attributes the runtime's
+// pairs are written last on purpose (runtime.SpendAttributesVariable). Oh My Pi refuses to start
+// on a settings overlay whose file is not there, so a spec's own value could start a role on a
+// file its pod lacks.
+var composed = map[string]string{
+	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+}
 
 // runtimeOwnedOrComposed is every variable a launch spec may not set where the deployment names no
 // exchange audience (Runtime.specOwned): the runtime's own and the composed ones together, since
@@ -173,7 +194,9 @@ var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 // the union is built once here rather than per launch.
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
-	maps.Copy(names, composed)
+	for name := range composed {
+		names[name] = true
+	}
 	return names
 }()
 
@@ -193,11 +216,34 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 	return names
 }()
 
+// brokerOwned is the one variable the runtime sets itself only where the deployment sets
+// dispatch_token_broker (Options.Dispatch.Broker), as exchangeOwned is only where it names an
+// exchange audience: a deployment without the setting tells no role DISPATCH_TOKEN_BROKER, so the
+// name stays the operator's pod env's and a launch spec's to set, as it was before the setting
+// existed. The runtime tells it, as 1, to every role of a pod that carries an exchange identity
+// under the setting (launch.brokersDispatch), and so never beside DISPATCH_TOKEN_FILE. It is no
+// address: a role started under another word holds its credential for its life and is never
+// relaunched for the word (handedAddresses leaves it out).
+var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
+
+// runtimeOwnedComposedExchangeOrBroker is every variable a launch spec may not set under
+// dispatch_token_broker, which configure takes only beside an exchange audience:
+// runtimeOwnedComposedOrExchange and brokerOwned together, built once.
+var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
+	names := maps.Clone(runtimeOwnedComposedOrExchange)
+	maps.Copy(names, brokerOwned)
+	return names
+}()
+
 // specOwned is every variable a launch spec may not set under r (runtime.ValidateSpawnSpec): the
-// runtime's own and the composed ones, and the exchange identity's two where the deployment names
-// an exchange audience (exchangeOwned).
+// runtime's own and the composed ones, the exchange identity's two where the deployment names
+// an exchange audience (exchangeOwned), and DISPATCH_TOKEN_BROKER where it sets
+// dispatch_token_broker as well (brokerOwned), as PodExchange reads the two.
 func (r *Runtime) specOwned() map[string]bool {
-	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" {
+	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
+	case ExchangeAndBroker:
+		return runtimeOwnedComposedExchangeOrBroker
+	case ExchangeIdentity:
 		return runtimeOwnedComposedOrExchange
 	}
 	return runtimeOwnedOrComposed
@@ -269,16 +315,17 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 
 // legionVolumeNames are the volumes Legion puts in a pod, an issue pod's, the controller's or the
 // probe's, whose names the operator's volumes may not take: the shared ones, the role homes, the
-// test database's, and each launcher role's private ones. The agent-secrets volumes are reserved
-// whether or not this deployment enrolls, the workload identity token whether or not an issue pod
-// of it serves the metadata endpoint, the session writer token whether or not its session
-// database names a writer audience, and the test database's whether or not it sets
-// `runtime.kubernetes.test_postgres`: an operator's pod may never claim them. The exchange
-// identity's (agentSecretsExchangeVolume) is Legion's only where exchange says the deployment names
-// an exchange audience: one that names none keeps that name the operator's, as it was before the
-// key existed. Every launcher
-// role, the controller's included, has a key volume when the pod enrolls and a gh volume always.
-func legionVolumeNames(exchange bool) []string {
+// test database's, and each launcher role's private ones, for every role of roles (the runtime's
+// issue roles, a role the deployment defines among them, then the controller). The agent-secrets
+// volumes are reserved whether or not this deployment enrolls, the workload identity token whether
+// or not a pod of it, an issue's or the controller's, serves the metadata endpoint, the session
+// writer token whether or not its session database names a writer audience, and the test
+// database's whether or not it sets `runtime.kubernetes.test_postgres`: an operator's pod may
+// never claim them. The exchange identity's (agentSecretsExchangeVolume) is Legion's only where
+// exchange says the deployment names an exchange audience: one that names none keeps that name
+// the operator's, as it was before the key existed. Every launcher role, the controller's
+// included, has a key volume when the pod enrolls and a gh volume always.
+func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
@@ -286,12 +333,38 @@ func legionVolumeNames(exchange bool) []string {
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
 	}
-	for _, role := range launcherRoles {
-		names = append(names, roleVolume("launcher", role), roleVolume("private", role), roleVolume(stateVolume, role), roleVolume(ghVolume, role),
-			roleVolume(agentSecretsKeyVolume, role))
+	for _, role := range roles {
+		for _, prefix := range slotVolumePrefixes {
+			names = append(names, roleVolume(prefix, role))
+		}
 	}
 	slices.Sort(names)
 	return names
+}
+
+// slotVolumePrefixes are the prefixes of the volumes Legion gives each slot of a pod, each named
+// roleVolume(prefix, slot): its launcher token, private, state and gh directories, and its key
+// directory where the pod enrolls with the secrets broker.
+var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
+
+// agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
+// for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
+// of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
+// and "" where name has no such form. No check at the daemon's boot can know the plans that come
+// later, so an operator's volume of that form could take the name of that agent's slot volume at a
+// pod's build (PodVolumeWarnings). A name of an agent no plan can name, such as `cache`, which is
+// no role, collides with nothing.
+func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
+	for _, prefix := range slotVolumePrefixes {
+		agent, ok := strings.CutPrefix(name, prefix+"-")
+		if !ok {
+			continue
+		}
+		if _, numbered := claim.NumberedAgentRole(agent, roles); numbered {
+			return prefix, claim.Agent(agent)
+		}
+	}
+	return "", ""
 }
 
 // legionMountPaths are where Legion mounts a volume in the containers the operator's mounts join,
@@ -299,20 +372,21 @@ func legionVolumeNames(exchange bool) []string {
 // one: an operator's mount may be neither at, under, nor above one. AgentSecretsKeyDir and
 // AgentSecretsTokenDir are reserved whether or not this deployment enrolls, AgentSecretsExchangeDir
 // only where exchange says it names an exchange audience (one that names none keeps the path the
-// operator's, as it was before the key existed), GHConfigDir whether or
-// not the pod is an issue's, FeedDir, which TreeRoot already covers, is named for the read-only
-// mount every issue pod's container carries there, RolesDir is where an issue pod mounts every
-// role's own volumes, which each role's namespace covers whole, HomeMountsDir is where an issue
-// pod's roles container mounts what belongs under the home (homeMountsView), which each role's
-// namespace covers too once it has bound each back, RoleProbeDir is the image probe's volume
-// for its role-namespace check, and TestPGLogFile is reserved whether or not the deployment
-// serves a test database: it is where each role's namespace binds the pod's test server log when
-// the pod serves one.
+// operator's, as it was before the key existed), GHConfigDir whether or not the pod is an issue's,
+// RolesDir is where an issue pod mounts every role's own volumes, which each role's namespace
+// covers whole, HomeMountsDir is where an issue pod's roles container mounts what belongs under the
+// home (homeMountsView), which each role's namespace covers too once it has bound each back,
+// RoleProbeDir is the image probe's volume for its role-namespace check, ControllerWorkloadIdentityDir
+// is where the controller's pod mounts the metadata endpoint's token, reserved whether or not that
+// pod runs in a microVM or the deployment names the endpoint (an issue pod's, WorkloadIdentityDir,
+// is under RolesDir), and TestPGLogFile is reserved whether or not the deployment serves a test
+// database: it is where each role's namespace binds the pod's test server log when the pod serves
+// one.
 func legionMountPaths(exchange bool) []string {
 	paths := []string{
-		TreeRoot, FeedDir, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
+		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		TestPGLogFile,
+		ControllerWorkloadIdentityDir, TestPGLogFile,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -351,30 +425,39 @@ type launch struct {
 	// issue pod and the project controller's build differently is the kind's.
 	kind podKind
 	// microVM is where the pod runs when it runs in a microVM (Options.Sandbox's MicroVM), decided
-	// once from the issue (prepare), and nil for a gVisor pod: the controller's always, and every
-	// launch built other than by prepare. Every facet of the pod a microVM pod builds differently
-	// reads it (placement, the label, the disk's class, the launcher's flags, the workload
-	// identity token, and the shape the template records, launch.shapeKey); a role started in a
-	// pod the launch keeps reads none of them.
+	// once (prepare): an issue pod's from its issue, the controller's from the project's type
+	// (SandboxConfig.Controller). It is nil for a gVisor pod and for every launch built other than
+	// by prepare. Every facet of the pod a microVM pod builds differently reads it (placement, the
+	// label, the launcher's flags, the workload identity token, the shape the template records,
+	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
+	// launch keeps reads none of them.
 	microVM *MicroVM
 	// roles are the pod's launcher roles, all of them served by the pod's one container: the roles
 	// of the kind its labels name (podKindOf).
 	roles []claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
-	// which workspace-init provisions on the issue's volume (workspace.Location under TreeRoot), or
-	// the root of the controller's own volume, TreeRoot.
+	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
+	// the controller's own volume, TreeRoot.
 	workspace string
+	// roleWorkspace is the workspace the launch's role is told it works in (LEGION_WORKSPACE): the
+	// issue's workspace, and for the reviewer the reviewer's own clone of the issue on the same
+	// volume (workspace.ReviewLocation under TreeRoot), which its role-init makes. Empty for the
+	// controller, whose pod has no workspace.
+	roleWorkspace string
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
 	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount
-	// whatever the spec carries), and the Dispatch bearer when Dispatch is configured.
+	// whatever the spec carries), and the Dispatch bearer when Dispatch is configured with one
+	// (DispatchCredential.Bearer) — or, under dispatch_token_broker, the transition token for a
+	// launch that keeps a pod with no exchange identity (relaunch's dispatchCredential), and no
+	// Dispatch token at all for every other launch.
 	secrets map[string]string
 	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
 	prompt string
-	// cacheURL is the address of the issue's repository's cache (cacheURL, set by
-	// issuePod.provision), which its fetch container is told (fetchEnvironment).
+	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
+	// pod but the controller's), which workspace-init is told.
 	cacheURL string
 	// gitHubDirs are the directories of the pod's gh bundle, sorted, whose files each role's gh
 	// volume projects — a GitHub owner, or one of its repositories as `<owner>/<repo>` — and
@@ -388,6 +471,11 @@ type launch struct {
 	// claude is what a Claude Code launch needs beyond an Oh My Pi one, resolved once in prepare
 	// and zero for every other backend (claudeInputs).
 	claude claudeInputs
+	// omp is the session an Oh My Pi launch that trades an exchange identity starts its agent
+	// under (ompInputs): prepare fills it where the configuration trades, and relaunch clears it
+	// for a launch that keeps a pod that trades nothing, so it is zero for a Claude Code launch and
+	// for every launch that trades nothing, and its readers ask nothing else.
+	omp ompInputs
 	// kept is what the live pod this launch keeps rather than replaces already carries for its
 	// role, read from that pod's stored template (relaunch's keptBy). Nil is a launch that builds
 	// the pod itself — every replacing launch, and every caller that only builds a manifest — whose
@@ -397,12 +485,13 @@ type launch struct {
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
 // it: the facets of the pod the role's own start command names, which a pod cannot be changed to
-// carry (INFRA-484). A pod that has drifted from the configuration is replaced by an update round,
-// which first asks every role in it to do the steps of its update message (supervise.UpdateTask)
-// and answer, and not by the launch that finds it; so the launch starts its role as that pod was
-// built, and the role runs degraded — without the secrets broker, without an overlay added
-// since — until the round replaces the pod. It can still do those steps and answer the round,
-// which a process that refused to start could not.
+// carry. A pod that has drifted from the configuration is not replaced by the launch that finds
+// it: an update round replaces it for a drift that breaks, first asking every role in it to do the
+// steps of its update message (supervise.UpdateTask) and answer, and a release of it
+// (its idle release, a close) for a drift that drains. So the launch starts its role as that pod
+// was built, and the role runs degraded — without the secrets broker, without an overlay the pod
+// was not made with or cannot be shown to hold — until the pod is replaced. It can still do those
+// steps and answer a round, which a process that refused to start could not.
 type keptPod struct {
 	// enrolled is the enrollment decision (Runtime.enrollsIn) read of this pod when the launch
 	// began: the runtime enrols its pods and the pod carries that enrollment for the role, both
@@ -414,17 +503,30 @@ type keptPod struct {
 	// token that audience projects (carriesExchangeIdentity), the file the role's
 	// AGENT_SECRETS_MACHINE_TOKEN_FILE would name.
 	trades bool
-	// overlays are the role's own overlay files (Options.RoleConfigFiles) the pod's container
-	// actually holds, in configuration order: the only ones its generation's PI_CONFIG_FILES may
-	// name (heldRoleOverlays, roleOperatorEnv).
-	overlays []string
-	// variantFiles are the overlay files of the project's declared variants
-	// (Options.ExperimentVariants) the pod's container actually holds, in configuration order:
-	// what the pod holds for every role, as overlays is (heldRoleOverlays). Which of them a
-	// launch is told is a launch's own question, and launch.overlays asks it once — a launch
-	// names the files of the arms its unit was drawn into (runtime.SpawnSpec.Variants), and of
-	// those only the ones this list holds, after the role's own (roleOperatorEnv).
-	variantFiles []string
+	// told is the role's whole PI_CONFIG_FILES in this pod, in order (roleOperatorEnv): the entries
+	// the pod's record holds for the role (settingsOverlaysAnnotation), the operator's and then
+	// the role's own as the pod was made with them, or, for a pod with no record the daemon can
+	// read, the configuration's as it reads now; then the files of the arms this launch's unit
+	// was drawn into (runtime.SpawnSpec.Variants). Each is among them only where the pod can be
+	// shown to hold it (overlayHolding, overlayAnswer.told): Oh My Pi refuses to start on an
+	// entry that is not there.
+	told []string
+	// carried are the arms of the launch's unit whose every file is among told, in the unit's
+	// order: the arms the launch's spend attributes name (roleOperatorEnv).
+	carried []runtime.Variant
+	// leftOut is each entry the launch does not tell its role, once, as `<source> <file>: <why>`:
+	// a candidate for told that the pod cannot be shown to hold, and an entry that a launch
+	// building a pod now would tell this role and the pod's record does not hold. source is the
+	// key that names the entry (overlayEntry), and why the reason it is left out
+	// (overlayAnswer.told, overlayNotRecorded). A launch that leaves any out logs them in one line
+	// once its start is sent, with notCarried and overlaysRecord (relaunch).
+	leftOut []string
+	// notCarried is each arm of the launch's unit that carried lacks, as `<experiment>/<arm>`:
+	// the role runs outside such an arm, though it is still told the arm's files that the pod holds.
+	notCarried []string
+	// overlaysRecord is how the launch read the pod's settings overlays record for its role
+	// (recordedOverlays).
+	overlaysRecord overlayRecordState
 	// store is the session store this pod was built under (heldSessionStore), the kind alone: it
 	// is all a start command names, since the URL itself is in the file the pod projects or its
 	// own launcher writes (sessionDSNFile). A pod created before the store was configured carries
@@ -450,8 +552,9 @@ type keptPod struct {
 // install is made once, at its own image's pin, so a pod kept after the deployment moved its pin
 // and its digest together holds the install of the old pin, whose digest is the old one. A role
 // started in such a pod is told the digest its pod was built under (keptPod.checker), so its shim
-// starts against the install its pod holds, and it can push its work and answer the update round
-// that replaces the pod (leakCheckDrift), where told the digest now it would start no agent at all.
+// starts against the install its pod holds and every push stays checked, until a release of the
+// pod builds the next one under the setting (leakCheckDrift, which drains); told the digest now it
+// would start no agent at all.
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
 
 // leakChecker is the manifest digest this launch's generation is told (leakguard.CheckerVar): the
@@ -462,6 +565,105 @@ func (l launch) leakChecker(r *Runtime) string {
 		return l.kept.checker
 	}
 	return r.leakCheck.ManifestSHA256
+}
+
+// settingsOverlaysAnnotation records on a pod template's metadata the PI_CONFIG_FILES entries the
+// pod's launches are told (overlayRecord). It is written where the template is built (podTemplate),
+// so exactly when the daemon makes a pod: with the Sandbox's first template and with the template
+// of each pod a launch builds, and never by a launch that keeps a pod. Agent Sandbox makes a pod
+// again from the template its Sandbox stores, so the record describes the pod that runs. A launch
+// that keeps the pod composes its role's PI_CONFIG_FILES from the record (keptBy), so the role is
+// told the settings overlays entries its pod was made for, whatever the configuration names since,
+// each where the pod can be shown to hold its file (keptOverlays). It is no part of the pod's
+// shape (podShapeRecord), and no reading of a pod's drift reads it: a change of the entries alone
+// replaces no pod and opens no round.
+const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
+
+// overlayRecord is what settingsOverlaysAnnotation holds. Roles has a key for each role of the
+// pod's kind (launch.roles), written whatever the role is told, so a role that is told nothing
+// reads apart from a role the record does not know. Arms is one list for the pod: the files of
+// every arm the project declares (Options.ExperimentVariants), which the pod mounts for every role
+// of it. They stand under no role, because the arms a launch runs in are its unit's. Every list is
+// written, an empty one as `[]`, and encoding/json sorts the roles, so equal configurations encode
+// alike.
+type overlayRecord struct {
+	Roles map[claim.Role]roleOverlayRecord `json:"roles"`
+	Arms  []string                         `json:"arms"`
+}
+
+// roleOverlayRecord is the entries one role's launches are told in a pod, as overlayRecord holds
+// them: Operator, the entries of the operator's own PI_CONFIG_FILES (operatorOverlays), then Own,
+// the role's own (Options.RoleConfigFiles), each in its order.
+type roleOverlayRecord struct {
+	Operator []string `json:"operator"`
+	Own      []string `json:"own"`
+}
+
+// overlayRecordState is how a launch that keeps a pod read the pod's settings overlays record for
+// its role (recordedOverlays).
+type overlayRecordState string
+
+const (
+	// overlaysRecorded is a template whose record holds a key for the role: the launch tells the
+	// entries recorded there.
+	overlaysRecorded overlayRecordState = "recorded"
+	// overlaysUnrecorded is a template that carries no record: a pod made before the record
+	// existed, whose launch tells the configuration's entries.
+	overlaysUnrecorded overlayRecordState = "none"
+	// overlaysUnreadable is a template whose record does not decode, or holds no key for the role:
+	// the launch reads it as a pod with no record.
+	overlaysUnreadable overlayRecordState = "unreadable"
+)
+
+// settingsOverlaysRecord is the record of a pod whose kind runs roles, as its template's
+// annotation holds it (overlayRecord): for each of roles, the operator's entries and the role's
+// own as the configuration reads now, and the files of every declared arm. An encoding failure is
+// unreachable — every field is a string — and is logged and answered as "", which leaves the
+// template with no record: a launch that keeps the pod then reads it as one made before the
+// record existed.
+func (r *Runtime) settingsOverlaysRecord(roles []claim.Role) string {
+	operator := recordList(r.operatorOverlays())
+	record := overlayRecord{Roles: make(map[claim.Role]roleOverlayRecord, len(roles)), Arms: recordList(r.variantFiles)}
+	for _, role := range roles {
+		record.Roles[role] = roleOverlayRecord{Operator: operator, Own: recordList(r.roleConfigFiles[role])}
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		r.log.Error("sandbox runtime: the settings overlays record cannot be encoded; the pod is built with none", "error", err)
+		return ""
+	}
+	return string(encoded)
+}
+
+// recordList is files as a record writes a list: an empty list where there is none, which
+// encoding/json writes as `[]`, where it writes a nil one as `null`.
+func recordList(files []string) []string {
+	if files == nil {
+		return []string{}
+	}
+	return files
+}
+
+// recordedOverlays reads the settings overlays record off annotations, a stored pod template's,
+// for role: the entries the pod's launches are told for that role, and the files of the arms the
+// pod was made to hold. A template with no such annotation answers overlaysUnrecorded. One whose
+// annotation does not decode, or holds no key for role, answers overlaysUnreadable with why in
+// err; a launch reads either as a pod with no record, and neither as a template it cannot read
+// (keptBy), since no pod is replaced for its record.
+func recordedOverlays(annotations map[string]string, role claim.Role) (entries roleOverlayRecord, arms []string, state overlayRecordState, err error) {
+	raw, written := annotations[settingsOverlaysAnnotation]
+	if !written {
+		return roleOverlayRecord{}, nil, overlaysUnrecorded, nil
+	}
+	var record overlayRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return roleOverlayRecord{}, nil, overlaysUnreadable, err
+	}
+	entries, named := record.Roles[role]
+	if !named {
+		return roleOverlayRecord{}, nil, overlaysUnreadable, fmt.Errorf("the record holds no key for the role %s", role)
+	}
+	return entries, record.Arms, overlaysRecorded, nil
 }
 
 // enrollsIn is the one decision whether a generation of role started now in a pod holds the
@@ -521,71 +723,50 @@ func (l launch) trades(r *Runtime) bool {
 	return r.tradesIn(nil, l.spec.Role)
 }
 
-// overlays are this launch's settings overlays, which its generation is told in PI_CONFIG_FILES
-// after the operator's own (roleOperatorEnv): the role's own overlays, then the overlays of each
-// arm this launch's unit was drawn into (runtime.SpawnSpec.Variants), in the order the project's
-// file declares the experiments, which outrank them. They are the ones a kept pod holds, which
-// may be fewer than role_config_files and the declared variants now name, and all of the
-// configuration's for a launch that builds the pod. This is the one place a launch's variants
-// decide what it is told, for a kept pod as for a fresh one: the pod holds every declared
-// variant's overlays for every role of it (keptPod.variantFiles).
+// brokersDispatch is whether this launch's role holds no Dispatch token and trades its pod's
+// exchange identity for one of its own: the deployment sets dispatch_token_broker and the pod the
+// role runs in carries that identity (trades). Such a role is told DISPATCH_TOKEN_BROKER=1
+// (mainEnvironment), and its launch carries neither the bearer nor the transition token; under
+// the setting, a launch that is not one keeps a pod built before the identity, and carries the
+// transition token or waits for that pod's round (relaunch's dispatchCredential).
+func (l launch) brokersDispatch(r *Runtime) bool {
+	return r.dispatch.Broker && l.trades(r)
+}
+
+// overlays are this launch's settings overlays, and the arms it runs in.
 //
-// A pod built before an arm's mount was added holds none of that arm's files, so a unit recorded
-// in it starts its role without them — in neither arm, until the update round replaces the pod —
-// since Oh My Pi refuses to start on an entry that is not there and a role that never starts
-// never answers that round (INFRA-484). Each such drop is logged once, at the launch that makes
-// it, naming the issue, the role, the experiment and the arm.
+// For a launch that builds its pod, files are what its generation is told in PI_CONFIG_FILES
+// after the operator's own value (roleOperatorEnv): the role's own overlays, then the overlays of
+// each arm this launch's unit was drawn into (runtime.SpawnSpec.Variants), in the order the
+// project's file declares the experiments, which outrank them. carried is every arm of the unit:
+// the pod the launch builds mounts every file the configuration names.
 //
-// carried are the arms the launch runs in: each arm of l.spec.Variants, in its order, of which
-// the launch names every overlay — every arm for a launch that builds its pod, and for one that
-// keeps a pod, each arm none of whose overlays the pod lacks. An arm the pod holds only some of
-// is not carried, though the launch still names the overlays it holds. They are what the launch's
-// spend attributes name as its arms (roleOperatorEnv, runtime.SpendArmsAttribute), so each model
-// call of this generation says which arm's files it ran with, which nothing else records.
+// For a launch that keeps a pod, files are the role's whole PI_CONFIG_FILES in that pod, the
+// operator's entries among them, and carried the arms whose every file is among them: what keptBy
+// read of the pod when the launch began (keptPod.told, keptPod.carried), the entries the pod's
+// record holds, or for a pod with no record the configuration's, then the files of the unit's
+// arms, each where the pod can be shown to hold it. They may be fewer than the configuration now
+// names, and a role started without one works without it until the pod is replaced, where a
+// role told an entry that is not there would not start at all. An arm the pod holds only some of
+// is not carried, though the launch still names the files of it that the pod holds.
+//
+// carried is what the launch's spend attributes name as its arms (roleOperatorEnv,
+// runtime.SpendArmsAttribute), so each model call of this generation says which arm's files it ran
+// with, which nothing else records.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
-	own := r.roleConfigFiles[l.spec.Role]
 	if l.kept != nil {
-		own = l.kept.overlays
+		return l.kept.told, l.kept.carried
 	}
-	var variants []string
-	for _, variant := range l.spec.Variants {
-		held := variant.ConfigFiles
-		var dropped []string
-		if l.kept != nil {
-			held, dropped = splitHeld(l.kept.variantFiles, variant.ConfigFiles)
-		}
-		variants = append(variants, held...)
-		if len(dropped) > 0 {
-			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the update round replaces the pod",
-				"issue", l.spec.Issue, "role", l.spec.Role, "experiment", variant.Experiment, "variant", variant.Name,
-				"dropped", dropped)
-			continue
-		}
-		carried = append(carried, variant)
-	}
-	return withVariantOverlays(own, variants), carried
+	return withVariantOverlays(r.roleConfigFiles[l.spec.Role], runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
-// splitHeld is want in two, each part in want's order: the files held holds, and the files it
-// does not. For one variant's overlays against a kept pod, that is the share the pod carries,
-// which the launch names, and the share it lacks, which the launch's one log line names.
-func splitHeld(held, want []string) (kept, missing []string) {
-	for _, file := range want {
-		if slices.Contains(held, file) {
-			kept = append(kept, file)
-		} else {
-			missing = append(missing, file)
-		}
-	}
-	return kept, missing
-}
-
-// withVariantOverlays is one PI_CONFIG_FILES list: a role's own overlays and then the variants'
-// own, which outrank them, and own itself where there is no variant overlay to add, so a
-// deployment whose project declares no experiment of its own and writes no `memory` block, and
-// one whose variants name no overlay, hands the launch the list it handed before any experiment
-// existed (launch.overlays, its one caller; the image probe's values are
-// runtime.RoleOverlayValues').
+// withVariantOverlays is the PI_CONFIG_FILES share of a launch that builds its pod, after the
+// operator's value: a role's own overlays and then the variants' own, which outrank them, and own
+// itself where there is no variant overlay to add, so a deployment whose project declares no
+// experiment of its own and writes no `memory` block, and one whose variants name no overlay,
+// hands the launch the list it handed before any experiment existed (launch.overlays, its one
+// caller; a launch that keeps its pod is told keptPod.told instead, and the image probe's values
+// are runtime.RoleOverlayValues').
 func withVariantOverlays(own, variants []string) []string {
 	if len(variants) == 0 {
 		return own
@@ -630,6 +811,113 @@ type claudeInputs struct {
 	mcp string
 }
 
+// ompInputs is the session an Oh My Pi launch that trades an exchange identity (launch.trades)
+// starts its agent under, decided before the pod is touched as a Claude Code launch's is
+// (claudeInputs): the id its agent command names (agentArgv) is the id the runtime answers for the
+// launch (nameSession, LaunchSession), which the daemon registers for the pod at the shim's hello,
+// before the agent registers (supervise's ensureRegistered). prepare fills it where the
+// configuration trades, and relaunch clears it, once it knows the pod it keeps, for a launch into
+// a kept pod that trades nothing (keptPod.trades). So an Oh My Pi launch's is zero exactly when
+// the launch trades nothing, and each reader decides from it alone (agentArgv, nameSession,
+// ompResumeRefusal), save the lane agentArgv's first case owns: a resume of a session the claim
+// records with no file (spec.ResumeSession), which agentArgv passes as the one word
+// `--resume=<id>` whether the launch trades or not, so that lane needs no resume. A launch that
+// trades nothing names no id the runtime chose and keeps the argv it had before the runtime chose
+// one, since its pod may run the Oh My Pi of an image older than `--session-id`, which refuses a
+// flag it does not know, and a role that trades nothing gains nothing from a chosen id.
+type ompInputs struct {
+	// session is the id the agent command names: the one the claim recorded when the launch
+	// resumes, and a fresh UUIDv7 otherwise (ompSessionOf). It is "" for a resume that has no id
+	// to resume by, which a launch that trades is refused for (ompResumeRefusal).
+	session string
+	// resume is whether agentArgv passes session as `--resume <id>`, a recorded session's id,
+	// rather than as `--session-id <id>`, a fresh one. It is false for a resume by
+	// spec.ResumeSession, which agentArgv's first case passes as `--resume=<id>` before it reads
+	// resume.
+	resume bool
+}
+
+// ompSessionOf is the session an Oh My Pi launch of spec starts its agent under when it trades: a
+// fresh UUIDv7 for a launch that starts a session, and for one that resumes, the session id the
+// resume names with no file (spec.ResumeSession: the claim records the session and no file of
+// it), else the session id the claim recorded beside its file (spec.ResumeSessionID), or, for a
+// claim that recorded none, the id the recorded file's name gives, "" where the name gives none. Oh My Pi names a session file
+// `<timestamp>_<id>.jsonl`, and the id is read by the rule the claim's file-id hold is
+// (supervise.RecordedHolds, HoldFileID), so the launch resumes by a name the supervisor held to the
+// claim before it asked for the resume (holdRecorded). Nothing is refused here: whether the
+// launch trades, and so needs an id at all, is known only once relaunch knows the pod it keeps
+// (ompResumeRefusal).
+func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
+	if spec.ResumeSession != "" {
+		return ompInputs{session: spec.ResumeSession}, nil
+	}
+	if spec.ResumeSessionFile == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return ompInputs{}, fmt.Errorf("choose its Oh My Pi session id: %w", err)
+		}
+		return ompInputs{session: id.String()}, nil
+	}
+	if spec.ResumeSessionID != "" {
+		return ompInputs{session: spec.ResumeSessionID, resume: true}, nil
+	}
+	for _, hold := range supervise.RecordedHolds("", spec.ResumeSessionFile) {
+		if hold.Kind == supervise.HoldFileID {
+			return ompInputs{session: hold.Name, resume: true}, nil
+		}
+	}
+	return ompInputs{resume: true}, nil
+}
+
+// ompResumeRefusal refuses a launch that trades and resumes (l.omp.resume, which relaunch clears
+// for a launch that keeps a pod that trades nothing), when the id it would pass as `--resume <id>`
+// is none Oh My Pi reads as a session id: there is none, because the claim recorded none and its
+// file's name gives none (`--resume <id>` takes no path), or the id has a shape no session id has
+// (sessionIDFault), such as one an argument parser would take for a flag. relaunch asks it once
+// the pod it keeps is known and before anything of the pod is touched, so the refusal reaches the
+// supervisor as the launch's own. A launch that trades nothing resumes by the file as before and
+// is refused nothing, and a resume of a claim's session recorded with no file (spec.ResumeSession)
+// is not l.omp.resume at all (ompSessionOf): agentArgv's first case owns it, passing that id as
+// the one word `--resume=<id>`, which carries any id a two-word `--resume <id>` cannot, one that
+// begins with `-` included.
+func (l launch) ompResumeRefusal() error {
+	if !l.omp.resume {
+		return nil
+	}
+	if l.omp.session == "" {
+		return fmt.Errorf("the recorded session %s gives no session id to resume by: its name is not an Oh My Pi session file's, <timestamp>_<id>.jsonl",
+			l.spec.ResumeSessionFile)
+	}
+	fault := sessionIDFault(l.omp.session)
+	if fault == "" {
+		return nil
+	}
+	source := "the session id its claim recorded"
+	if l.spec.ResumeSessionID == "" {
+		source = "the session id the name of " + l.spec.ResumeSessionFile + " gives"
+	}
+	return fmt.Errorf("%s, %+q, %s: no `--resume <id>` can pass it", source, l.omp.session, fault)
+}
+
+// sessionIDFault is why id, the non-empty id ompResumeRefusal holds, cannot be passed as a word of
+// its own in Oh My Pi's argv and be read as the session id it is, and "" for an id that can: one
+// that begins with `-` (an argument parser reads such a word as a flag), or holds white space or a
+// control character. An empty id is a resume with no id at all, which ompResumeRefusal refuses
+// before it asks. No id the runtime chooses has any of them (ompSessionOf's UUIDv7). The bound on
+// a session name's length is the registration's (claim.MaxSessionNameBytes), and no recorded name
+// past it gets this far (holdRecorded refuses the resume first).
+func sessionIDFault(id string) string {
+	switch {
+	case strings.HasPrefix(id, "-"):
+		return "begins with -, which an argument parser reads as a flag"
+	case strings.ContainsFunc(id, unicode.IsSpace):
+		return "holds white space"
+	case strings.ContainsFunc(id, unicode.IsControl):
+		return "holds a control character"
+	}
+	return ""
+}
+
 // runsClaude is whether the launch's role runs Claude Code rather than the image's Oh My Pi: its
 // agent command, its launcher file and three of its variables are the Claude lane's.
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
@@ -647,14 +935,15 @@ func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime
 // its issue's pod, which refuses a spec with no repository (issuePod.prepare). The labels the kind
 // gives the pod must name that kind back (podKindOf), so a launch and the Sandbox it leaves cannot
 // disagree on the pod's roles. It decides the pod's sandbox too, once: an issue pod's is its
-// issue's (SandboxConfig.Of), and the controller's pod runs in gVisor whatever the configuration
-// names. The system prompt is composed here (runtime.ComposePrompt), and a prompt whose start
-// frame no launcher would read is refused here too (runtime.PromptTooLarge, wrapped so the
-// supervisor can tell it from a launch that failed). So is a Claude Code spec that names its
-// session by its id alone (ResumeSession), whoever was to resolve that id: a Claude Code claim's
-// recorded session is its transcript's path, which the id is read from (claudelaunch.ResumeSession),
-// and supervise forgets a Claude Code session recorded with no file rather than look it up, so no
-// Claude Code command is started on an id it would find no transcript of.
+// issue's (SandboxConfig.Of), and the controller's pod's the project's type
+// (SandboxConfig.Controller), which no canary list moves. The system prompt is composed here
+// (runtime.ComposePrompt), and a prompt whose start frame no launcher would read is refused here
+// too (runtime.PromptTooLarge, wrapped so the supervisor can tell it from a launch that failed).
+// So is a Claude Code spec that names its session by its id alone (ResumeSession), whoever was
+// to resolve that id: a Claude Code claim's recorded session is its transcript's path, which the
+// id is read from (claudelaunch.ResumeSession), and supervise forgets a Claude Code session
+// recorded with no file rather than look it up, so no Claude Code command is started on an id it
+// would find no transcript of.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -669,7 +958,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
-	if _, issue := l.kind.(issuePod); issue && r.sandboxConfig.Of(spec.Issue) == SandboxMicroVM {
+	where := r.sandboxConfig.Controller()
+	if _, issue := l.kind.(issuePod); issue {
+		where = r.sandboxConfig.Of(spec.Issue)
+	}
+	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
 	}
 	if l.runsClaude() {
@@ -693,6 +986,16 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
+	// An Oh My Pi launch that trades starts its agent under an id the runtime chose (ompInputs).
+	// Here trades is the configuration's answer, for the pod a launch builds; relaunch clears the
+	// choice for a launch that keeps a pod that trades nothing, once it knows that pod (keptBy).
+	if !l.runsClaude() && l.trades(r) {
+		omp, err := ompSessionOf(spec)
+		if err != nil {
+			return launch{}, refuse("%v", err)
+		}
+		l.omp = omp
+	}
 	if err := l.kind.prepare(&l); err != nil {
 		return launch{}, refuse("%v", err)
 	}
@@ -703,7 +1006,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	case named != l.kind:
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
-	l.roles = named.roles()
+	l.roles = named.roles(r.issueRoles)
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return launch{}, refuse("%w", err)
@@ -715,8 +1018,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	if r.dispatchToken != "" {
-		secrets[dispatchTokenKey] = r.dispatchToken
+	// The shared bearer, when Dispatch is configured with one. Under dispatch_token_broker no
+	// launch carries it: a launch that keeps a pod with no exchange identity is given the
+	// transition token instead, once relaunch knows it keeps that pod (dispatchCredential).
+	if r.dispatch.Bearer != "" {
+		secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
 	l.secrets, l.prompt = secrets, prompt
 	// The prompt travels to the pod in the start command's Files, one frame a launcher reads whole
@@ -757,17 +1063,26 @@ func SessionFromVolume(file, root string) (string, error) {
 
 // agentArgv is the command the shim runs, the launch's own harness: the Claude Code command for a
 // Claude role (claudeArgv), and otherwise the image's Oh My Pi with its two explicit extensions,
-// the Envoy plugin first, `--model @default` so the session runs the model the pod's overlay puts
-// on the `default` role, `--resume` on the session being resumed — the recorded file, or for a
-// claim that records no file the session's id (ResumeSession), which the launcher replaces with the
-// file it looks up where it was told the id (launcherCommand) and which Oh My Pi resolves itself
-// where the launch has the agent resolve it (ResumeByAgent) — then RPC mode and
-// `--append-system-prompt` naming the file the launcher writes the launch's system prompt to
-// (systemPromptPath), never the text: Oh My Pi 18.16.0 reads a value with no newline as a path
-// and appends that file's contents, so the prompt meets no argv bound however long the
-// deployment's instructions grow (TestOhMyPiAppendsTheWholePromptFileItIsNamed). Were the file
-// missing, Oh My Pi would silently take the path itself as the prompt's text, which is why the
-// launcher writes every Files entry before it starts the child (launcherCommand). For a plain
+// the Envoy plugin first, `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says
+// why every launch names one), the session, then RPC mode and `--append-system-prompt` naming the
+// file the launcher writes the launch's system prompt to (systemPromptPath), never the text.
+//
+// The session: a launch that resumes a claim's session that records no file names the session's
+// id as one `--resume=<id>` (ResumeSession), which the launcher replaces with the file it looks up
+// where it was told the id (launcherCommand) and which Oh My Pi resolves itself where the launch
+// has the agent resolve it (ResumeByAgent); a launch that trades runs under that same id
+// (ompSessionOf). Otherwise the session is the one prepare chose where the launch trades an
+// exchange identity (ompInputs, which is zero for a launch that trades nothing): `--session-id
+// <id>` for a launch that starts a session and `--resume <id>` for one that resumes, and no path,
+// while the start command still names the recorded file (launcherCommand's ResumeFile), by which
+// the launcher looks the session up. A launch that trades nothing names no chosen id:
+// `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
+//
+// Oh My Pi 18.16.0 reads an `--append-system-prompt` value with no newline as a path and appends
+// that file's contents, so the prompt meets no argv bound however long the deployment's
+// instructions grow (TestOhMyPiAppendsTheWholePromptFileItIsNamed). Were the file missing, Oh My
+// Pi would silently take the path itself as the prompt's text, which is why the launcher writes
+// every Files entry before it starts the child (launcherCommand). For a plain
 // launch the two roots are the image's own (envoyPlugin, legionPlugin); for an installing launch
 // (l.spec.Plugins set, LEGION-164) they are the pair launcherCommand's install wrapper lands under
 // this generation's own directory (pluginRoots), installed before Oh My Pi starts rather than the
@@ -780,16 +1095,6 @@ func SessionFromVolume(file, root string) (string, error) {
 // route's `enabledModels` still bounds the session's model. The two plugins are roots the worker
 // image leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named
 // by --extension twice, which the boot gate's pod lane refuses an image for.
-//
-// `--model @default` rides every launch, not the resuming one alone: @default is Oh My Pi's name
-// for the `default` model role, which every pod's operator overlay sets, the operator's current
-// role is resolved per launch, and a resumed session without the flag runs the session file's
-// recorded model. From Oh My Pi 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch
-// under this role alias appends a replacement `model_change` for its resolved model, which later
-// launches without the flag read; that replacement is the role as it stood at the launch that
-// wrote it, so it stands in for no later launch's flag. A profile with no `default` role is not
-// refused here: Oh My Pi launches silently on a built-in model instead, which is the deployment's
-// to notice (deploy/kubernetes/operator-route/README.md, "Changing a role's model").
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -798,12 +1103,16 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.spec.Plugins != nil {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", "@default")
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
-	case l.spec.ResumeSessionFile != "":
-		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
+	case l.omp.resume:
+		argv = append(argv, "--resume", l.omp.session)
+	case l.omp.session != "":
+		argv = append(argv, "--session-id", l.omp.session)
+	case l.spec.ResumeSessionFile != "":
+		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
 	}
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }
@@ -825,31 +1134,34 @@ func (l launch) agentArgv(agent []string) []string {
 func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, generationDir(l.spec.Generation)+"/"+claudeMCPFile, l.claude.session, l.claude.resume,
-		systemPromptPath(l.spec.Generation))
+	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
 }
 
 // labels are the pod's resource labels, as its kind gives them (podKind.labels).
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }
 
 // diskSpec is the claim of l's pod's disk, wherever it is declared: claimSpec of the runtime's
-// storage class and volume size, for the launch's microVM block (nil for a gVisor pod). The
-// controller's Sandbox declares it as the claim template it owns, and so does the Sandbox of an
-// issue whose pod keeps its volume (keptVolume). Every other issue pod declares it as the template
-// of its own ephemeral volume. So the disks are provisioned alike and differ only in who deletes
-// them.
+// storage class and volume size, for the launch's kind and microVM block (nil for a gVisor pod).
+// The controller's Sandbox declares it as the claim template it owns, and so does the Sandbox of
+// an issue whose pod keeps its volume (keptVolume). Every other issue pod declares it as the
+// template of its own ephemeral volume. So the disks are provisioned alike and differ only in who
+// deletes them.
 func (r *Runtime) diskSpec(l launch) corev1.PersistentVolumeClaimSpec {
-	return claimSpec(r.storageClass, r.volumeSize, l.microVM)
+	return claimSpec(r.storageClass, r.volumeSize, l.kind, l.microVM)
 }
 
-// claimSpec is the claim of a pod's disk: ReadWriteOnce at size (runtime.kubernetes.issue_volume),
-// on the microVM block's StorageClass for a microVM pod (MicroVM.StorageClass, microVM not nil)
-// and on storageClass (runtime.kubernetes.storage_class) for every other, the controller's
-// included. Whatever declares an issue's disk takes its class from here: a launch (diskSpec) and
-// the boot census, which runs before any runtime is built (IssueDisks.templates).
-func claimSpec(storageClass string, size resource.Quantity, microVM *MicroVM) corev1.PersistentVolumeClaimSpec {
-	if microVM != nil {
-		storageClass = microVM.StorageClass
+// claimSpec is the claim of the disk of a pod of kind: ReadWriteOnce at size
+// (runtime.kubernetes.issue_volume), on the class microVMDiskClass gives where it names one, a
+// microVM issue pod's (MicroVM.StorageClass), and on storageClass
+// (runtime.kubernetes.storage_class) for every other pod, the controller's in either sandbox
+// included. Whatever declares a pod's disk takes its class from here: a launch (diskSpec) and the
+// boot census, which runs before any runtime is built (IssueDisks.templates). An issue pod's test
+// database disk is claimed here too, at its own size (issuePod.mainVolumes), so the test database's
+// disk is always on the class of the issue's own.
+func claimSpec(storageClass string, size resource.Quantity, kind podKind, microVM *MicroVM) corev1.PersistentVolumeClaimSpec {
+	if class := microVMDiskClass(kind, microVM); class != "" {
+		storageClass = class
 	}
 	return corev1.PersistentVolumeClaimSpec{
 		AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -858,6 +1170,20 @@ func claimSpec(storageClass string, size resource.Quantity, microVM *MicroVM) co
 			Requests: corev1.ResourceList{corev1.ResourceStorage: size},
 		},
 	}
+}
+
+// microVMDiskClass is the class the microVM block gives the disk of a pod of kind running in
+// microVM (nil in gVisor): the block's own for an issue pod (MicroVM.StorageClass, which New
+// refuses empty while an issue pod may run in a microVM), and "" for the controller's, whose disk
+// stays on runtime.kubernetes.storage_class in either sandbox: the CRD holds its Sandbox's claim
+// template immutable (replaceSupersededSandbox), so a class that followed the sandbox would take a
+// new Sandbox, and a new volume, at every change of the project's type. The disk (claimSpec) and
+// the shape that records it (podShape) both read it.
+func microVMDiskClass(kind podKind, microVM *MicroVM) string {
+	if _, issue := kind.(issuePod); issue && microVM != nil {
+		return microVM.StorageClass
+	}
+	return ""
 }
 
 // sandboxManifest is the Sandbox a relaunch creates when none exists: Suspended, so no pod starts
@@ -887,23 +1213,32 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // podTemplate is the pod a launch runs (decisions 7 and 10). Every pod mounts one disk at the same
 // volume name (issueVolume), from the source its kind gives it (podKind.disk): an issue pod's is
 // its own ephemeral claim, made with the pod and deleted with it, or, where the pod keeps its
-// volume (keptVolume), the kept claim its Sandbox owns and that outlives the pod; the
-// controller's is the claim its Sandbox owns and that outlives every pod it makes. The pod runs as
-// the operator's ServiceAccount (the namespace's default when the operator names none), and its
-// launcher containers mount the providers Secret's configured keys and the operator's mounts, are
-// told the operator's variables, and start Oh My Pi on the pod's baseline (`--pod-safety`,
+// volume (keptVolume), the kept claim its Sandbox owns and that outlives the pod; the controller's
+// is the claim its Sandbox owns and that outlives every pod it makes. The pod runs as its kind's
+// ServiceAccount (podKind.serviceAccount: the operator's, the namespace's default when the operator
+// names none, and for the controller's pod the controller's own account where one is named), and
+// its launcher containers mount the providers Secret's configured keys and the operator's mounts,
+// are told the operator's variables, and start Oh My Pi on the pod's baseline (`--pod-safety`,
 // internal/podsafety). Its init containers and the volumes only they mount are its kind's
-// (podKind). Beyond the Legion pool's selector and tolerations, and a microVM pod's ComputeClass
-// (placement), it asks nothing of its placement: an ephemeral disk is made where the pod is
-// scheduled, so the scheduler puts such a pod wherever the pool has room. A claim that outlives
-// its pods binds each later pod to the zones of its volume. The controller applies a template only
-// to the next pod it creates, so the template is rebuilt for every relaunch. Its metadata
+// (podKind). Beyond the operator's scheduling and a microVM pod's ComputeClass (placement), it
+// asks nothing of its placement: an ephemeral disk is made where the pod is scheduled, so the
+// scheduler puts such a pod wherever a node has room. A claim that outlives its pods binds each
+// later pod to the zones of its volume. The controller applies a template only to the next pod
+// it creates, so the template is rebuilt for every relaunch. Its metadata
 // carries, beside the two stop-eviction annotations, the configuration the pod is built from
 // (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). A microVM pod's labels carry
-// labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets carry
-// exactly the labels a gVisor pod's do.
+// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
+// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
+// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
+// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
+// entries and the role's own, and the files of every arm the project declares, as the
+// configuration reads when the pod is made. This is the one write of that record, so a launch that
+// later keeps the pod tells its role the entries the pod was made with that it can be shown to
+// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
+// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
+// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
+// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -911,7 +1246,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		RestartPolicy:                 corev1.RestartPolicyAlways,
 		TerminationGracePeriodSeconds: new(int64(math.Ceil(r.terminationGrace.Seconds()))),
 		AutomountServiceAccountToken:  new(false),
-		ServiceAccountName:            r.pod.ServiceAccount,
+		ServiceAccountName:            l.kind.serviceAccount(r),
 		EnableServiceLinks:            new(false),
 		// OnRootMismatch: every file on the pod's disk is already the pod user's, so the kubelet skips
 		// re-owning the whole volume at each mount; on a full volume that walk took about 35 s.
@@ -934,15 +1269,20 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	labels := r.labels(l)
-	if l.microVM != nil {
-		labels[labelSandbox] = string(SandboxMicroVM)
-	}
 	annotations := map[string]string{
 		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
 		podShapeAnnotation: r.podShapes[l.shapeKey()],
+		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+	}
+	if l.microVM != nil {
+		labels[labelSandbox] = string(SandboxMicroVM)
+		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
+	}
+	if record := r.settingsOverlaysRecord(l.roles); record != "" {
+		annotations[settingsOverlaysAnnotation] = record
 	}
 	return podTemplate{
 		Metadata: podMetadata{Labels: labels, Annotations: annotations},
@@ -1040,7 +1380,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
 // agentSecretsVolumes are, for a pod the runtime enrolls with the secrets broker
@@ -1091,12 +1431,15 @@ func brokerTokenProjection(broker *AgentSecrets) *corev1.ServiceAccountTokenProj
 const workloadIdentityTokenSeconds = 3600
 
 // workloadIdentityVolumes are, for a microVM launch whose block names the metadata endpoint
-// (MicroVM.Metadata), the one projected ServiceAccount token the pod's launcher exchanges for a
-// Google one at Google's security token service: for the Workload Identity pool's audience, which
-// is the audience that exchange takes, at launcher.WorkloadIdentityTokenFile, readable by the pod's
-// group, which is the fsGroup every file of the pod's volumes carries (podTemplate). Its one mount
-// is the issue pod's container's, under RolesDir (issuePod.launcherContainer). None for any other
-// launch, a gVisor pod's and the controller's included.
+// (MicroVM.Metadata), an issue pod's or the controller's, the one projected ServiceAccount token
+// the pod's launcher exchanges for a Google one at Google's security token service: for the
+// Workload Identity pool's audience, which is the audience that exchange takes, at
+// launcher.WorkloadIdentityTokenFile, readable by the pod's group, which is the fsGroup every file
+// of the pod's volumes carries (podTemplate). Its one mount is the pod's one container's: an issue
+// pod's under RolesDir, where no role's namespace shows it (issuePod.launcherContainer), and the
+// controller's at ControllerWorkloadIdentityDir in the single-role form, where its agent can read
+// it, and under RolesDir in the roles-dir form a writer audience gives it
+// (controllerPod.launcherContainer). None for any other launch, a gVisor pod's included.
 func workloadIdentityVolumes(l launch) []corev1.Volume {
 	if l.microVM == nil || l.microVM.Metadata == nil {
 		return nil
@@ -1238,15 +1581,53 @@ func (r *Runtime) mountsProviders() bool {
 	return len(r.providerKeys) > 0 || len(r.providersSecrets) > 0 || r.sessionStore.DSNSecretKey() != ""
 }
 
-// providersKeys are the providers Secret's keys every pod mounts, sorted: what the image probe
-// names when the kubelet cannot mount one.
-func (r *Runtime) providersKeys() []string {
-	keys := slices.Concat(slices.Collect(maps.Values(r.providerKeys)), r.providersSecrets)
-	if key := r.sessionStore.DSNSecretKey(); key != "" {
-		keys = append(keys, key)
+// providersEntries name the settings whose keys of the providers Secret every pod mounts, sorted:
+// what the image probe names when the kubelet cannot mount one. A provider key is named by its
+// variable (providerEntry: provider_keys.<VAR>, or the words for one that holds a token's run) and
+// the session database's URL by its setting, never by the key of the Secret that holds it: a
+// provider_keys value can be the provider's key itself, pasted where its name goes, and this
+// refusal is printed as it is. A providers secret is a launch secret's fixed name.
+func (r *Runtime) providersEntries() []string {
+	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
+	for i, entry := range entries[:len(r.providerKeys)] {
+		entries[i] = providerEntry(entry)
 	}
-	slices.Sort(keys)
-	return keys
+	if r.sessionStore.DSNSecretKey() != "" {
+		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
+	}
+	slices.Sort(entries)
+	return entries
+}
+
+// providersEntryOf is the settings whose key of the providers Secret is key, by providersEntries'
+// names, sorted and joined with " and ", so two provider_keys variables that read one key are
+// both named the same way each run; or "" when none is.
+func (r *Runtime) providersEntryOf(key string) string {
+	var entries []string
+	for variable, secretKey := range r.providerKeys {
+		if secretKey == key {
+			entries = append(entries, providerEntry(variable))
+		}
+	}
+	if slices.Contains(r.providersSecrets, key) {
+		entries = append(entries, key)
+	}
+	if dsn := r.sessionStore.DSNSecretKey(); dsn != "" && dsn == key {
+		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
+	}
+	slices.Sort(entries)
+	return strings.Join(entries, " and ")
+}
+
+// providerEntry is variable, a provider_keys variable, as providersEntries and providersEntryOf name
+// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
+// variable holds one (redact.TokenShaped). providerVarName takes capitals, so an upper-case token
+// pasted where the variable goes, such as an access key's id, passes the loader.
+func providerEntry(variable string) string {
+	if redact.TokenShaped(variable) {
+		return "a provider_keys variable that holds a token's run"
+	}
+	return "provider_keys." + variable
 }
 
 // sessionDSNPointer is OMP_SESSION_SQL_DSN_FILE naming the mounted session database URL, none
@@ -1320,21 +1701,41 @@ func (r *Runtime) operatorEnv() []corev1.EnvVar {
 	return env
 }
 
+// operatorOverlays are the entries of the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod
+// env) as the configuration reads now, in order, its empty entries left out as Oh My Pi leaves
+// them out (capabilities.OverlayEntries): what a pod's record holds as each role's operator
+// entries (settingsOverlaysRecord), and what a launch that keeps a pod with no record reads its
+// role's entries from (keptOverlays). A launch that builds its pod tells the operator's value as
+// the operator wrote it (roleOperatorEnv).
+func (r *Runtime) operatorOverlays() []string {
+	return capabilities.OverlayEntries(r.pod.Env[settingsOverlays])
+}
+
 // settingsOverlays is Oh My Pi's list of settings overlays, which the operator's pod env may set
 // and a role's own overlays extend (roleOperatorEnv).
 const settingsOverlays = "PI_CONFIG_FILES"
 
-// roleOperatorEnv is operatorEnv as the launch's role is told it: two names carry the operator's
-// own value with this launch's share of it written in — settingsOverlays and
-// runtime.SpendAttributesVariable — and every other entry is the operator's as the operator wrote
-// it. The `composed` set is the subset of those two a launch spec is refused for naming: the
-// spend attributes alone, since no spec has ever been refused for naming PI_CONFIG_FILES.
+// roleOperatorEnv is operatorEnv as the launch's role is told it: two names carry a value this
+// launch composes — settingsOverlays and runtime.SpendAttributesVariable — and every other entry
+// is the operator's as the operator wrote it. Both are `composed`, so a launch spec that names
+// either is refused (Runtime.specOwned).
 //
-// PI_CONFIG_FILES carries the launch's own overlays (launch.overlays, the role's from
-// Options.RoleConfigFiles and then those of the arms its unit was drawn into, from
-// runtime.SpawnSpec.Variants) after the operator's, so each of them outranks the operator's, and
-// is inserted in name order when the operator's pod env names none. A role with none is told
-// operatorEnv unchanged.
+// For a launch that builds its pod, PI_CONFIG_FILES carries the launch's own overlays
+// (launch.overlays, the role's from Options.RoleConfigFiles and then those of the arms its unit
+// was drawn into, from runtime.SpawnSpec.Variants) after the operator's own value, so each of them
+// outranks the operator's, and is inserted in name order when the operator's pod env names none.
+// A role with none is told operatorEnv unchanged.
+//
+// For a launch that keeps a pod, PI_CONFIG_FILES is the entries that pod was made with and can be
+// shown to hold, in the order it was made with — or, for a pod with no record the daemon can read,
+// the configuration's entries it can be shown to hold, in the configuration's order — then the
+// files of the unit's arms it can be shown to hold (keptPod.told, launch.overlays), and it
+// replaces the operator's value: the configuration as it reads now may name a file the pod was
+// made too early to hold, and Oh My Pi refuses to start on an entry that is not there, so a role
+// told that value would never start in the pod its launch keeps. Where nothing is told, a role
+// whose operator sets the variable is told an empty value, never the operator's, and a role whose
+// operator sets none is told no variable. The role runs without each entry left out
+// (keptPod.leftOut) until the pod is replaced.
 //
 // runtime.SpendAttributesVariable carries the launch's issue, its role and the arms it runs in
 // after the operator's own attributes (runtime.SpendResourceAttributes), so a pod's resource
@@ -1345,24 +1746,17 @@ const settingsOverlays = "PI_CONFIG_FILES"
 // Every launch has a role, so this entry is in every role's environment, inserted in name order
 // where the operator sets no attributes at all. It is the launch's own, not the pod's: it travels
 // in the generation's start command (launchEnvironment), so no pod is replaced for it.
-//
-// The overlays are the launch's, not the configuration's, so a role started in a live pod the
-// launch keeps is told only the files that pod holds (keptPod): Oh My Pi refuses to start on an
-// entry that is not there, and a role of a drifted pod that never starts never answers the update
-// round that is to replace that pod (INFRA-484). A role whose kept pod holds none of its overlays
-// is told operatorEnv unchanged, exactly as a role with none configured is, and runs without them
-// until the round replaces its pod.
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	overlays, carried := l.overlays(r)
+	told := strings.Join(overlays, ":")
 	env := composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string {
-		own := strings.Join(overlays, ":")
 		switch {
-		case own == "":
+		case l.kept != nil, operator == "":
+			return told
+		case told == "":
 			return operator
-		case operator == "":
-			return own
 		default:
-			return operator + ":" + own
+			return operator + ":" + told
 		}
 	})
 	spec := l.spec
@@ -1415,9 +1809,8 @@ const (
 )
 
 // xdgEnvironment is the four XDG base directories on the image's HOME: what the issue pod's
-// workspace-init is told (initEnvironment), the one container of a pod told any of them besides
-// what each role is told — workspace-fetch is told none (fetchEnvironment). A role is told none of
-// them but the config home, at whose path it sees its own; its cache and data homes are the issue's
+// workspace-init is told (initEnvironment). A role is told none of the three home-directory ones
+// but the config home, at whose path it sees its own; its cache and data homes are the issue's
 // scratch's and its state home a directory per role there (roleEnvironment).
 func xdgEnvironment() []corev1.EnvVar {
 	return []corev1.EnvVar{
@@ -1442,8 +1835,8 @@ const scratchRoot = TreeRoot + "/scratch"
 // the issue's, one directory every role of it is told the
 // same: the temporary directory, the cache and data homes and bun's install cache directly under
 // scratchRoot, and the two Go caches (goBuildCache, goModCache), as uv's cache already was
-// (uvCacheDir). A directory per role is what this replaces, by the human's decision of
-// 2026-10-20: the roles of an issue already share the pod, the issue's disk whole, the one
+// (uvCacheDir). A directory per role is what this replaces: the roles of an issue already
+// share the pod, the issue's disk whole, the one
 // workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and
 // write what the others write, so a cache per role bought an isolation the pod does not have and
 // cost a copy of every cache per role. Bun hardlinks out of its install cache into whatever it
@@ -1542,10 +1935,11 @@ const (
 	// (`go help module-auth`) in a directory it then makes read-only, which only `go build
 	// -modcacherw` leaves writable. They are the issue's rather than the tree's because each issue
 	// has a volume of its own; a pair is 751 MiB of build cache and 375 MiB of module cache for this
-	// repository, so the six roles of an issue pod with a pair each would hold five redundant
-	// copies, about 5.5 GiB of the issue's volume spent on nothing. They keep their own place at
-	// `/legion/go`, beside the workspaces rather than under the issue's scratch (scratchRoot),
-	// where they were the issue's one pair before the rest of the scratch became the issue's too.
+	// repository, so roles with a pair each would hold a redundant copy for each role but one, five
+	// for Legion's six roles, about 5.5 GiB of the issue's volume spent on nothing. They keep their
+	// own place at `/legion/go`, beside the workspaces rather than under the issue's scratch
+	// (scratchRoot), where they were the issue's one pair before the rest of the scratch became the
+	// issue's too.
 	// The state home is the one directory of that scratch no two roles share: Oh My Pi's browser
 	// broker takes its lock as an abstract unix socket named from a path under the state home, one
 	// name across every container of the pod, so one state home would block every role's broker
@@ -1554,64 +1948,44 @@ const (
 	goModCache   = TreeRoot + "/go/mod"
 )
 
-// fetchEnvironment is `workspace-init fetch`'s: the image's PATH alone, its own TMPDIR, the mounted
-// provisioning token, and, for an issue pod, its repository's cache — its address, which resolves
-// only while the cache is Ready, so the fetch waits for it, and its bearer token's file, from the
-// same Secret — which `fetch` streams a fresh feed from alone before it asks GitHub for the delta,
-// and the default branch the daemon recorded for the issue (LEGION_DEFAULT_BRANCH), which the
-// delta brings current beside the one GitHub names now, since `workspace-init provision` starts an
-// issue with no branch there. It is a variable and not a flag so that an image from before it
-// ignores it rather than refusing the command, and a daemon from before it leaves it unset, which
-// the fetch reads as no recorded default. Its git reads no configuration but its own, so it is
-// told no config home.
-func fetchEnvironment(l launch) []corev1.EnvVar {
-	return []corev1.EnvVar{
+// initEnvironment is workspace-init provision's contract: the image's PATH, its in-memory TMPDIR,
+// the mounted provisioning token, the repository cache URL and bearer-token file, and the four XDG
+// base directories (xdgEnvironment). Its PATH names no directory on the issue's disk, so the git
+// and jj it resolves are never ones an agent put there; it carries no tool-path variables. A pod's
+// own ephemeral disk is created with the pod and empty, so its provision is the first. A kept volume
+// (keptVolume) holds the clone and the workspace that the issue's earlier pods left, and its
+// provision reuses what the volume holds (workspace.Provision). Nothing here sizes a wait on
+// another pod: each issue pod provisions its own clone on the issue's own disk, which no other pod
+// mounts at the same time, so no two provisions share a repository.
+func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
+	return append([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
 		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
 		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
-		{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch},
-	}
-}
-
-// initEnvironment is `workspace-init provision`'s contract (research runtime §2.3), the one
-// provisioning every role of the issue pod shares. Its PATH is the image's alone, naming no
-// directory on the issue's disk, so the git and jj it resolves from PATH are never ones an agent
-// put there; it carries no tool-path variables, and it is never pointed at the provisioning token.
-// It carries no role's session path either: a missing transcript must not prevent sibling
-// launchers from starting, and no session lives on the disk at all (INFRA-80). It expects nothing
-// of the disk. A pod's own ephemeral disk is created with the pod and empty, so its provision is
-// the first. A kept volume (keptVolume) holds the clone and the workspace that the issue's
-// earlier pods left, and its provision reuses what the volume holds (workspace.Provision). Nothing
-// here sizes a wait on another pod: each issue pod provisions its own clone on the issue's own
-// disk, which no other pod mounts at the same time, so no two provisions share a repository.
-func (r *Runtime) initEnvironment(launch) []corev1.EnvVar {
-	return append([]corev1.EnvVar{{Name: "PATH", Value: imagePath}}, xdgEnvironment()...)
+	}, xdgEnvironment()...)
 }
 
 // ProvisionBound satisfies runtime.Runtime: workspace.FetchBudget plus workspace.CloneTimeout plus
 // workspace.CheckoutTimeout. Each term is the real bound of one step whose duration follows the
-// repository's size, and the three run one after the other: workspace-fetch's whole budget (its
-// wait for the repository cache, then one FetchTimeout for the verification of what the cache
-// streamed, then one of its own for the delta from GitHub), workspace-init's shared clone of
-// the feed, whose size-following steps share one CloneTimeout, and the issue's own checkout, the
-// one command that writes the whole working copy (`jj sparse reset`, workspace.Provision), under
-// CheckoutTimeout. It is how much longer than the boot timeout a launch may wait for its pod's
-// launcher, counted from when it first sees one of the pod's init containers running
-// (awaitRoleLauncher). The fetch started no later than that, the shared clone after the fetch
-// ended and the checkout after the clone, so the three end inside the bound, each failing on its
-// own, naming why, when it runs out, while the commands between them take the moments they do.
-// The stream from the repository cache is the one part of the fetch outside those bounds: it
-// ends when it falls below the low-speed bound rather than on any clock
+// repository's size: FetchBudget is the fill's wait for the repository cache, then one
+// BucketFetchTimeout for its attempt on the cache's bucket, then one FetchTimeout for the
+// verification of what the cache's /tar streamed when that attempt failed, then one of its own for
+// the GitHub transfer; CloneTimeout is the fill's jj steps; and CheckoutTimeout is the issue's
+// checkout, the one command that writes the whole working copy (`jj sparse reset`,
+// workspace.Provision). workspace-init runs them in that order. It is how much longer than the boot
+// timeout a launch may wait for its pod's launcher, counted from when it first sees workspace-init
+// running (awaitRoleLauncher). The stream from the repository cache is the one part of the fill
+// outside those bounds: it ends when it falls below the low-speed bound rather than on any clock
 // (workspace.CacheStreamLowSpeedBytes), so a stream that keeps receiving runs on into the slack
-// this bound holds over what its fetch actually waited and checked.
+// this bound holds over what its fill actually waited and checked.
 //
-// The sum counts no term for the commands that keep CommandTimeout, and never has: workspace-
-// init's dozen other commands, local work that waits on no other pod. What covers them is the
-// boot timeout past the sum, so the sum is no worst case: when the fetch and the clone each run
-// their whole bound, whatever those commands take comes out of the checkout's hour and that boot
-// timeout. A test shortens the sum (provisionBound).
+// The sum counts no term for the commands that keep CommandTimeout, and never has: workspace-init's
+// local work that waits on no other pod. What covers them is the boot timeout past the sum, so the
+// sum is no worst case: when the fill and the jj steps each run their whole bound, whatever those
+// commands take comes out of the checkout's hour and that boot timeout. A test shortens the sum
+// (provisionBound).
 func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
@@ -1639,13 +2013,14 @@ func (r *Runtime) LaunchBound() time.Duration {
 // its agents (podKind.agentEnv: a tree agent its tree, issue, workspace and the gh files its
 // credential is read from, the controller LEGION_CONTROLLER=1), then the rest of the variables
 // every tmux pane is told (runtime/tmux/spawn.go, panePairs), then the operator's
-// (runtime.kubernetes.pod, with the two names this runtime composes carrying the launch's share
-// of the operator's own value: the role's overlays after the operator's in PI_CONFIG_FILES, and
-// the launch's issue and role after the operator's attributes in OTEL_RESOURCE_ATTRIBUTES, so
-// every pod's attributes name the issue it serves — roleOperatorEnv), then the spec's own,
-// then one `<NAME>_FILE` pointer per secret into the generation's private launcher directory,
-// then one per providers secret into the providers
-// mount, then OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
+// (runtime.kubernetes.pod, with the two names this runtime composes carrying the launch's own
+// value: in PI_CONFIG_FILES the role's overlays and its arms' after the operator's, or, in a pod
+// the launch keeps, the entries that pod was made with and can be shown to hold in place of the
+// operator's, and in OTEL_RESOURCE_ATTRIBUTES the launch's issue and role after the operator's
+// attributes, so every pod's attributes name the issue it serves — roleOperatorEnv), then the
+// spec's own, then one `<NAME>_FILE` pointer per secret into the generation's private launcher
+// directory, then one per providers secret into the providers mount, then OMP_SESSION_STORAGE=sql
+// and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
 // session database every session is a row in (Options.SessionStore, sessionDSNFile) — of the pod
 // the generation runs in, which is the configuration's store for a launch that builds the pod and
 // the kept pod's own otherwise (launch.sessionStore). Oh My Pi refuses to start on an unreadable
@@ -1663,8 +2038,10 @@ func (r *Runtime) LaunchBound() time.Duration {
 // image's, so no directory of the issue's disk leads PATH. The GIT_CONFIG pairs are the GitHub
 // credential of every git the role runs, in the issue's clone or outside it, and two settings that
 // would run a program another role planted in the clone, the fsmonitor and the hooks, turned off
-// (gitConfigEnv); other settings of the shared clone can still run one. A Claude Code role, and no
-// other, is also told Claude Code's own three (claudelaunch.Environment, runsClaude) and the
+// (GitConfigEnv); other settings of the shared clone can still run one. The reviewer's git reads
+// no global or system configuration either, and the fsmonitor off and the hooks at /dev/null
+// after those pairs (gitConfigEnvFor). A Claude Code role, and no other, is also told Claude
+// Code's own three (claudelaunch.Environment, runsClaude) and the
 // session its launcher keeps (claudelaunch.SessionVariable). An Oh My Pi role that resumes a
 // recorded session, and no other launch, is told last that the session is its alone
 // (runtime.SessionExclusiveVariable=1).
@@ -1692,7 +2069,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, gitConfigEnv()...)
+	env = append(env, gitConfigEnvFor(spec.Role)...)
 	// The shared public leak check every write of this role runs first: its `legion gh` and its
 	// pushes each resolve PUBLIC_LEAK_CHECK before anything else (leakguard's Resolve) and, told
 	// the deployment's checker (leakguard.CheckerVar), refuse the write when they find no check.
@@ -1733,6 +2110,12 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if l.trades(r) {
 		add(machineIdentityVariable, kubernetesIdentity)
 		add(machineTokenFileVariable, AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile)
+	}
+	// Under dispatch_token_broker, the word that this role's Dispatch credential is the token that
+	// identity trades for, and nothing else (brokersDispatch): its launch carries no Dispatch
+	// token, so it is told no DISPATCH_TOKEN_FILE either (the pointers below follow l.secrets).
+	if l.brokersDispatch(r) {
+		add(shimwire.DispatchTokenBrokerVariable, "1")
 	}
 	// The pod's own test database, when the deployment serves one (runtime.kubernetes.test_postgres):
 	// an issue pod's roles alone, whose launcher serves it before it accepts a role start
@@ -1815,30 +2198,31 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	return env
 }
 
-// gitConfigPairs are the git configuration entries gitConfigEnv sets: the helper for
+// gitConfigPairs are the git configuration entries GitConfigEnv sets: the helper for
 // https://github.com reset, then set to `legion git-credential` (workspace.GitHubCredentialHelper),
 // and credential.useHttpPath on for github.com, so git hands the helper the path whose owner picks
-// the token; then core.fsmonitor off and core.hooksPath at /dev/null, so no git a role runs starts
-// the fsmonitor program or a hook any configuration file names. The issue's roles share the
+// the token (workspace.GitHubCredentialPairs, which the leak guard's read of a push's destination
+// also carries); then core.fsmonitor off and core.hooksPath at /dev/null, so no git a role runs
+// starts the fsmonitor program or a hook any configuration file names. The issue's roles share the
 // clone, and each can write its `.git/config` and hooks, so without these a `git status` or `git
 // commit` of one role would run a program another planted, with the first role's credentials.
 // These are two of the settings that can do so, not all: a diff driver, a filter driver or a
 // signing program a role plants in the shared clone still runs in a sibling's git, and the roles
-// are no boundary against each other's code (docs/kubernetes.md).
-var gitConfigPairs = [][2]string{
-	{"credential.https://github.com.helper", ""},
-	{"credential.https://github.com.helper", workspace.GitHubCredentialHelper},
-	{"credential.https://github.com.useHttpPath", "true"},
+// are no boundary against each other's code (docs/kubernetes.md). Last come the four pack
+// settings of workspace.PackWindowConfig, so every git a role runs, the git jj runs for a push or a
+// fetch among them, maps packs in small windows whatever image the deployment runs; a role's own
+// `-c` still overrides one for its command.
+var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]string{
 	{"core.fsmonitor", ""},
 	{"core.hooksPath", "/dev/null"},
-}
+}, workspace.PackWindowConfig())
 
 // GitConfigPairs is gitConfigPairs, the git settings every process of a pod gets, for `legion
 // gh`, which hands the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key
 // and value alike (cmd/legion's ghChildGitConfig).
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
-// gitConfigEnv is gitConfigPairs as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>,
+// GitConfigEnv is gitConfigPairs as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>,
 // which git reads after every configuration file, the repository's own `.git/config` among them,
 // as it reads `-c`. Every git a role process runs then answers https://github.com from the role's
 // gh files, in the issue's clone or outside it: a clone the setup command makes
@@ -1850,13 +2234,34 @@ func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 // LEGION_GH_OWNERS_DIR (ghAgentEnv), and a fork of a repository of such an owner, whose own owner
 // has no directory, from the directory of the fork's parent or else its source, which it reads
 // from GitHub with GH_CONFIG_DIR's token; `legion gh` adds its own entry after these
-// (withGitHubUseHTTPPath, cmd/legion/gh.go).
-func gitConfigEnv() []corev1.EnvVar {
+// (withGitHubUseHTTPPath, cmd/legion/gh_child.go). Exported for rolegitconfig, which prints it
+// for a Job that runs no daemon.
+func GitConfigEnv() []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: "GIT_CONFIG_COUNT", Value: strconv.Itoa(len(gitConfigPairs))}}
 	for i, pair := range gitConfigPairs {
 		env = append(env,
 			corev1.EnvVar{Name: "GIT_CONFIG_KEY_" + strconv.Itoa(i), Value: pair[0]},
 			corev1.EnvVar{Name: "GIT_CONFIG_VALUE_" + strconv.Itoa(i), Value: pair[1]})
+	}
+	return env
+}
+
+// gitConfigEnvFor is role's git environment: GitConfigEnv, and for the reviewer
+// workspace.ReviewGitEnv of gitConfigPairs followed by the fsmonitor off and the hooks at
+// /dev/null (workspace.ReviewGitConfig), which git reads last and so takes, with no global or
+// system configuration. gitConfigPairs stay first for `legion gh`, which hands the git gh runs only
+// the pairs that are one of them (cmd/legion's ghChildGitConfig), so that git keeps its fsmonitor
+// off and its hooks at /dev/null too. The reviewer's own git, the image's git wrapper, also puts
+// the reviewer's two settings in front of every subcommand, and --no-ext-diff and --no-textconv
+// after the ones that read a diff (packages/daemon/docker/git).
+func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
+	if role != claim.RoleReviewer {
+		return GitConfigEnv()
+	}
+	var env []corev1.EnvVar
+	for _, entry := range workspace.ReviewGitEnv(slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())) {
+		name, value, _ := strings.Cut(entry, "=")
+		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
 	return env
 }
@@ -1928,43 +2333,46 @@ func podPath(legionDir string) string {
 	return strings.Join(entries, ":")
 }
 
-// nodeSelector is the Legion pool's label and the configured selector, which configure keeps off
-// the pool's key.
+// nodeSelector is a copy of the configured selector, which configure keeps off poolKey: a pod
+// selects no node label the operator did not name. It is a copy so that a pod's own selector
+// (placement's microVM class) never writes the operator's.
 func (r *Runtime) nodeSelector() map[string]string {
-	selector := map[string]string{poolKey: poolValue}
-	for key, value := range r.scheduling.NodeSelector {
-		selector[key] = value
-	}
-	return selector
+	return maps.Clone(r.scheduling.NodeSelector)
 }
 
-// tolerations are the Legion pool's taint, tolerated, then the configured ones.
+// tolerations are a copy of the configured tolerations: a pod tolerates no taint the operator did
+// not name. It is a copy so that a pod's own list (placement's microVM class) never writes the
+// operator's.
 func (r *Runtime) tolerations() []corev1.Toleration {
-	return append([]corev1.Toleration{{
-		Key: poolKey, Operator: corev1.TolerationOpEqual, Value: poolValue, Effect: corev1.TaintEffectNoSchedule,
-	}}, r.scheduling.Tolerations...)
+	return slices.Clone(r.scheduling.Tolerations)
 }
 
 // placement is where a launch's pod runs: its RuntimeClass, node selector and tolerations. A
-// gVisor pod's are every other pod's: gVisor, on the Legion pool (nodeSelector, tolerations). A
-// microVM pod (launch.microVM) runs under microVMRuntimeClass on the Legion pool's nodes of its
-// ComputeClass: its selector is the gVisor pod's with computeClassKey set to that class, in place
-// of any class the operator's selector names, and its tolerations are the gVisor pod's, less any
-// the operator gave of computeClassKey, which tolerates the class being replaced, then the taint
-// GKE puts on that class's nodes. The RuntimeClass adds the sandbox's own selector and toleration
-// at admission.
+// gVisor pod's are every other pod's (the repository cache pods' and the image probe's, which run
+// in gVisor whatever the sandbox block says): gVisor, under the operator's selector and
+// tolerations alone (nodeSelector, tolerations), on the cluster's general nodes. A microVM pod
+// (launch.microVM), an issue's or the controller's, runs under the microvm block's RuntimeClass
+// (MicroVM.RuntimeClass) on the
+// nodes of its ComputeClass: its selector is the gVisor pod's with computeClassKey set to that
+// class, in place of any class the operator's selector names, and its tolerations are the gVisor
+// pod's, less any the operator gave of computeClassKey, which tolerates the class being replaced,
+// then the taint GKE puts on that class's nodes. The RuntimeClass adds the sandbox's own selector
+// and toleration at admission.
 func (r *Runtime) placement(l launch) (runtimeClass string, selector map[string]string, tolerations []corev1.Toleration) {
 	selector, tolerations = r.nodeSelector(), r.tolerations()
 	if l.microVM == nil {
 		return gvisor, selector, tolerations
 	}
 	class := l.microVM.ComputeClass
+	if selector == nil {
+		selector = map[string]string{}
+	}
 	selector[computeClassKey] = class
 	tolerations = slices.DeleteFunc(tolerations, func(t corev1.Toleration) bool { return t.Key == computeClassKey })
 	tolerations = append(tolerations, corev1.Toleration{
 		Key: computeClassKey, Operator: corev1.TolerationOpEqual, Value: class, Effect: corev1.TaintEffectNoSchedule,
 	})
-	return microVMRuntimeClass, selector, tolerations
+	return l.microVM.RuntimeClass, selector, tolerations
 }
 
 // restrictedContainer is the Pod Security "restricted" container context

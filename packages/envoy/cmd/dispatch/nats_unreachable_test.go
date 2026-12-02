@@ -45,6 +45,7 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 // durables, and an agent view relays a session's frame. Before INFRA-555 the boot exited on the
 // first failed connect.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
@@ -108,6 +109,8 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 // 200 throughout, and true again once the traffic moves. The deploy's measuring job counts its
 // limits from the cut; with nats.go's default pings the probe read true for minutes into it.
 func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
+	// Not parallel: it holds a step to a wall-clock bound load could break (the 5 s within which
+	// /healthz must report the cut).
 	database := storetest.Open(t)
 	srv, natsURL := testnats.Start(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
@@ -314,6 +317,24 @@ func holdsAll(line string, parts ...string) bool {
 // logged reports whether the process has written a line holding all of parts.
 func (p *dispatchProcess) logged(parts ...string) bool {
 	return len(p.logLines(parts...)) > 0
+}
+
+// loggedAt is the moment the process wrote its first line holding all of parts, by the process's
+// own clock: the `time=` field slog's text handler writes at the head of every line. A test that
+// measures how long the process waited reads its two moments here rather than timing its own
+// reads of the output, which a loaded runner stretches in either direction.
+func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
+	t.Helper()
+	lines := p.logLines(parts...)
+	if len(lines) == 0 {
+		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+	}
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("read the time of %q: %v", lines[0], err)
+	}
+	return at
 }
 
 // waitForLog waits up to within for a line holding all of parts, polling rather than sleeping a

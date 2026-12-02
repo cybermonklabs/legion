@@ -29,6 +29,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 type client struct {
@@ -77,9 +80,32 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // Redirects are refused (redirects.Refused): every call this client makes carries a Proof header
 // of this session's own (doProof), and a 3xx answered for the broker - by the broker, or by
 // anyone who can answer for it - must not hand that proof to a host the deployment never named.
+//
+// Its transport is http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlstimeout.Transport, tlsTimeouts), which hands the call the transport's own error, so the call
+// fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
-	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{Timeout: leasetime.RenewClientTimeout})}
+	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
+		Timeout:   leasetime.RenewClientTimeout,
+		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+	})}
 }
+
+// tlsTimeouts is the record agent-secrets writes to its standard error when a call of one of its
+// clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client
+// (newClient); every client internal/cipherclient.HTTPClient makes once main has set it
+// (recordTLSTimeouts): each trade, the sign-in issuer's calls, the pool identity's Google token
+// exchange, the GitHub Actions token endpoint and the external-account exchange; the Google
+// userinfo read of `--owner me`, on that same transport (internal/cipher/secretstore/gcp's
+// userinfo); and the result grant's trade (cmdResultGrant). The line names the host the call went
+// to, the phases of a fresh Go handshake and a curl handshake to it, this process's CPU and the
+// cgroup's, at most once a minute. Its curl starts as cmd.Start starts it (startTLSTimeoutCurl). A
+// test replaces it.
+var tlsTimeouts = &tlstimeout.Recorder{Client: "agent-secrets", Stderr: os.Stderr, Start: startTLSTimeoutCurl}
+
+// startTLSTimeoutCurl is the start of the record's curl (tlstimeout.Recorder.Start): cmd.Start,
+// with nothing to do once the wait is over, since agent-secrets reaps no child it did not start.
+func startTLSTimeoutCurl(cmd *exec.Cmd) (func(), error) { return func() {}, cmd.Start() }
 
 // route is path's URL at the broker, built from the address as configured (Raw) to be sent and
 // signed, never printed: a message names it through c.baseURL.Call.
@@ -272,11 +298,12 @@ func (c *client) doProof(ctx context.Context, signer proofSigner, method, path s
 // doProofStatus is doProof, also answering the 2xx status (doStatus).
 //
 // A signer that can register itself again (reenroller) gets exactly one retry when the broker
-// says the enrollment its proof named is not live. Nothing renews a sign-in's or a machine's own
-// session enrollment otherwise, so after BROKER_LEASE_SECONDS every call on that box would fail
-// with the dead id still in its record, and only signing in again would cure it — making a
-// second box key and a second sign-in on the person's list. One retry, because a second refusal
-// is the broker saying no to the enrollment this call just made, which no further retry changes.
+// says the enrollment its proof named is not live. A sign-in's enrollment its renewer did not keep
+// (signin_renewer.go), and a machine's own session enrollment, end after BROKER_LEASE_SECONDS, and
+// every call on that box would then fail with the dead id still in its record, and only signing
+// in again would cure it — making a second box key and a second sign-in on the person's list. One
+// retry, because a second refusal is the broker saying no to the enrollment this call just made,
+// which no further retry changes.
 func (c *client) doProofStatus(ctx context.Context, signer proofSigner, method, path string, body []byte) (int, []byte, error) {
 	return c.doProofBuilt(ctx, signer, method, path, func(bool) ([]byte, error) { return body, nil })
 }
@@ -359,47 +386,25 @@ type RequestResult struct {
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus two optional, unsigned fields, session_id (wake-only) and github_app, the
-// narrowing this request's grant will be released with. The v8 top-level
-// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead.
-// github_app is left out when the run asks for no narrowing, so such a run sends the body it
-// always sent; it narrows nothing by itself, the release being what applies a narrowing, and the
-// broker checks it before it asks a person to approve the request.
+// request object plus one optional, unsigned field, session_id (wake-only). The v8 top-level
+// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
+// as does a run's target (its one detail's locations).
 type createRequestBody struct {
-	Request   string           `json:"request"`
-	SessionID *string          `json:"session_id"`
-	GitHubApp *GitHubNarrowing `json:"github_app,omitempty"`
-}
-
-// brokerTookNoNarrowing reports whether err is a broker from before POST /v1/requests took a
-// github_app field: its readJSON refuses an unknown field with 400 INVALID_REQUEST, and refuses
-// it before the request machine runs, so nothing was written and the signed request object's jti
-// is unspent. Every refusal of the narrowing itself has a code of its own (INVALID_NARROWING,
-// NARROWING_NOT_APPLICABLE, NARROWING_OWNER_NOT_LISTED, NARROWING_BEHIND_AIRLOCK,
-// NARROWING_REFUSED), and a request object the broker would not take is REQUEST_INVALID, so none
-// of them reads as an older broker and none is sent again.
-func brokerTookNoNarrowing(err error) bool {
-	var refusal *apiError
-	return errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_REQUEST"
+	Request   string  `json:"request"`
+	SessionID *string `json:"session_id"`
 }
 
 // CreateRequest builds and signs a credential-request object carrying one
-// agent_secret authorization_detail per requested name and lifetimeSeconds, the grant's lifetime
-// (nil for until the session ends) (Signer.SignRequestObject, audience == the broker's own base
-// URL), then calls POST /v1/requests with that object nested in the body and the outer call still
-// authenticated with a session Proof header. It returns both the decoded result and the exact raw
-// response bytes, for --json's "print the response body verbatim" requirement.
-//
-// narrowing is the narrowing the release will ask for, sent as github_app so the broker refuses a
-// narrowing it cannot serve before anybody is asked to approve the request; nil sends no such
-// field. A broker from before that field refuses the whole body (brokerTookNoNarrowing) without
-// reading the request object, so the same signed object is sent once more without the field and
-// that second call's own result and raw bytes are what this answers. Once only: a second refusal
-// is about something else, which sending it again cannot mend. When the session registers again
-// on the way (doProofBuilt), the object is signed again, by the key the session now holds.
-func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, narrowing *GitHubNarrowing) (RequestResult, []byte, error) {
+// agent_secret authorization_detail per requested name, locations on it for a run's target (nil
+// for none), and lifetimeSeconds, the grant's lifetime (nil for until the session ends)
+// (Signer.SignRequestObject, audience == the broker's own base URL), then calls POST /v1/requests
+// with that object nested in the body and the outer call still authenticated with a session Proof
+// header. It returns both the decoded result and the exact raw response bytes, for --json's
+// "print the response body verbatim" requirement. When the session registers again on the way
+// (doProofBuilt), the object is signed again, by the key the session now holds.
+func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
 	sign := func() (string, error) {
-		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds)
+		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
 			return "", fmt.Errorf("sign request object: %w", err)
 		}
@@ -413,23 +418,16 @@ func (c *client) CreateRequest(ctx context.Context, signer Signer, names []strin
 	if sessionID != "" {
 		sessionIDPtr = &sessionID
 	}
-	body := func(narrowing *GitHubNarrowing) func(bool) ([]byte, error) {
-		return func(reregistered bool) ([]byte, error) {
-			if reregistered {
-				signed, err := sign()
-				if err != nil {
-					return nil, err
-				}
-				requestObject = signed
+	return c.postRequest(ctx, signer, func(reregistered bool) ([]byte, error) {
+		if reregistered {
+			signed, err := sign()
+			if err != nil {
+				return nil, err
 			}
-			return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, GitHubApp: narrowing})
+			requestObject = signed
 		}
-	}
-	result, raw, err := c.postRequest(ctx, signer, body(narrowing))
-	if narrowing == nil || !brokerTookNoNarrowing(err) {
-		return result, raw, err
-	}
-	return c.postRequest(ctx, signer, body(nil))
+		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr})
+	})
 }
 
 // postRequest is one POST /v1/requests with the body build makes (doProofBuilt), answering the
@@ -529,37 +527,33 @@ func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) er
 
 // --- POST /v1/grants/{id}/values, POST /v1/grants/{id}/revoke ---
 
-// GitHubNarrowing is POST /v1/grants/{id}/values's github_app object: one release's narrowing of
-// its GitHub App tokens, as the request names it and as the answer names what the broker applied.
-// POST /v1/requests takes the same object, where it says which narrowing the release will ask
-// for, so the broker checks it before a person is asked to approve the request.
-type GitHubNarrowing struct {
-	Owner        string   `json:"owner"`
-	Repositories []string `json:"repositories,omitempty"`
-	ReadOnly     bool     `json:"read_only,omitempty"`
-}
-
-// GrantValues is POST /v1/grants/{id}/values's exact response shape. GitHubApp is the narrowing
-// the broker applied: nil when it applied none, and always from a broker from before narrowing.
-// Airlock is how to reach the values this release did not hand over, nil when every granted name
-// was handed over — which is every release of a broker with no rules file.
+// GrantValues is POST /v1/grants/{id}/values's exact response shape. Locations is the grant's
+// target as its request signed it, the locations record.TargetLocations made, nil for a grant with
+// no target and from a broker from before the target. GitHubLeftOut names, for each GitHub profile
+// and each account of its release, every entry of the profile's permissions the installation on
+// that account does not hold, which its token leaves out: "<permission>" or
+// "<permission>:<level>"; nil when nothing was left out. Airlock is how to reach the values this
+// release did not hand over, nil when every granted name was handed over — which is every
+// release of a broker with no rules file.
 type GrantValues struct {
-	Values    map[string]string `json:"values"`
-	ExpiresAt *time.Time        `json:"expires_at"`
-	GitHubApp *GitHubNarrowing  `json:"github_app"`
-	Airlock   *AirlockRelease   `json:"airlock"`
+	Values        map[string]string              `json:"values"`
+	ExpiresAt     *time.Time                     `json:"expires_at"`
+	Locations     []string                       `json:"locations"`
+	GitHubLeftOut map[string]map[string][]string `json:"github_left_out"`
+	Airlock       *AirlockRelease                `json:"airlock"`
 }
 
 // AirlockRelease is POST /v1/grants/{id}/values's airlock object: how a session reaches the
-// values the airlock holds back — the proxy it sends their requests through, the certificate
-// authority that proxy's certificates are signed by, the password every connection to it opens
-// with, and one entry per name held back. A name this object holds is released: it is in
-// "names" and in no other field of the answer, never in "values".
+// values the airlock holds back — the proxy it sends their requests through, the roots that
+// proxy's certificates chain to, the password every connection to it opens with, and one entry
+// per name held back. A name this object holds is released: it is in "names" and in no other
+// field of the answer, never in "values".
 type AirlockRelease struct {
 	// The URL the command points HTTPS_PROXY at.
 	ProxyURL string `json:"proxy_url"`
-	// The PEM certificate the command must trust to reach the proxy, which signs a certificate
-	// for each host it carries a request to.
+	// The PEM root certificates the command must trust to reach the proxy, one or more blocks
+	// one after another, all of which the trust bundle takes. The proxy signs a certificate for
+	// each host it carries a request to.
 	CACertificate string `json:"ca_certificate"`
 	// The password every proxy connection authenticates with: one of this grant's own
 	// placeholders, the first (name, slot) pair in sorted order.
@@ -579,6 +573,10 @@ type AirlockName struct {
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
 	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the command puts the
+	// name's placeholder in: empty for a kind that declares none, and nil where the member is
+	// absent, which is a capability's name and a broker from before the field.
+	Variables []string `json:"variables,omitzero"`
 }
 
 // releaseCall is what this client says of one release to the broker, which logs it with the
@@ -596,20 +594,19 @@ type releaseCall struct {
 // says reports whether call names anything, which is what puts it in a release's body.
 func (call releaseCall) says() bool { return len(call.Command) > 0 || call.Reason != "" }
 
-// GrantValues releases grantID's values, asking the broker to narrow its GitHub App tokens when
-// narrowing is not nil, and naming what call says of the release; with neither it sends no body,
-// the release as the grant holds it. A broker from before the command or the reason field
-// refuses a body holding it, 400 INVALID_NARROWING naming the unknown field, and releases nothing
-// (callRefused), so the same release is sent once more without either: a newer client releases
-// from an older broker as before, only unlogged. This stays: a client can meet an older broker
-// on every future independent rollout.
-func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string, narrowing *GitHubNarrowing, call releaseCall) (GrantValues, error) {
+// GrantValues releases grantID's values, naming what call says of the release; when it says
+// nothing it sends no body, the release as the grant holds it. A broker from before the command
+// or the reason field refuses a body holding it, 400 INVALID_NARROWING naming the unknown field,
+// and releases nothing (callRefused), so the same release is sent once more without either: a
+// newer client releases from an older broker as before, only unlogged. This stays: a client can
+// meet an older broker on every future independent rollout.
+func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string, call releaseCall) (GrantValues, error) {
 	if err := pathID("a grant id", grantID); err != nil {
 		return GrantValues{}, err
 	}
-	raw, err := c.release(ctx, signer, grantID, narrowing, call)
+	raw, err := c.release(ctx, signer, grantID, call)
 	if call.says() && callRefused(err) {
-		raw, err = c.release(ctx, signer, grantID, narrowing, releaseCall{})
+		raw, err = c.release(ctx, signer, grantID, releaseCall{})
 	}
 	if err != nil {
 		return GrantValues{}, err
@@ -621,15 +618,12 @@ func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string,
 	return values, nil
 }
 
-// release is one POST /v1/grants/{id}/values, its body holding narrowing and what call says
-// where each is given, and no body when none is.
-func (c *client) release(ctx context.Context, signer Signer, grantID string, narrowing *GitHubNarrowing, call releaseCall) ([]byte, error) {
+// release is one POST /v1/grants/{id}/values, its body holding what call says, and no body when
+// it says nothing.
+func (c *client) release(ctx context.Context, signer Signer, grantID string, call releaseCall) ([]byte, error) {
 	var body []byte
-	if narrowing != nil || call.says() {
-		encoded, err := json.Marshal(struct {
-			GitHubApp *GitHubNarrowing `json:"github_app,omitempty"`
-			releaseCall
-		}{narrowing, call})
+	if call.says() {
+		encoded, err := json.Marshal(call)
 		if err != nil {
 			return nil, fmt.Errorf("encode the release: %w", err)
 		}

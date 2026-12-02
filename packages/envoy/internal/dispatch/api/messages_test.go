@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func createIssueMessage(t *testing.T, handler http.Handler, issueKey string, input map[string]any, login string) model.Message {
@@ -26,7 +29,37 @@ func createIssueMessage(t *testing.T, handler http.Handler, issueKey string, inp
 	return decodeBody[model.Message](t, response)
 }
 
+// answerWhileHeld runs request on a goroutine of its own and answers its response, moving fake -
+// the server's clock - through the waits the listener calls a stand-in holds leave the request
+// in until it answers (answerWhileCallsAreHeld).
+func answerWhileHeld(
+	t *testing.T, fake *clocktest.Fake, calls *listenerCalls, request func() *httptest.ResponseRecorder,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- request() }()
+	return answerWhileCallsAreHeld(t, fake, calls, answered)
+}
+
+// createIssueMessageWhileHeld is createIssueMessage for a create whose listener calls a stand-in
+// holds: the create runs on a goroutine of its own while fake moves through the waits those calls
+// leave it in (answerWhileHeld).
+func createIssueMessageWhileHeld(
+	t *testing.T, fake *clocktest.Fake, calls *listenerCalls,
+	handler http.Handler, issueKey string, input map[string]any, login string,
+) model.Message {
+	t.Helper()
+	response := answerWhileHeld(t, fake, calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Message](t, response)
+}
+
 func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Message deliveries", "before")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -46,13 +79,26 @@ func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
 }
 
 // newTargetedMessageHandler is the mux a targeted-delivery test drives, with the store behind
-// it: an ordinary test server pointed at that test's fake Envoy listener. An optional window
-// shortens the listener client's timeout, for a test that exercises a receipt timeout.
-func newTargetedMessageHandler(t *testing.T, envoyURL string, window ...time.Duration) (http.Handler, *store.Store) {
+// it: an ordinary test server pointed at that test's fake Envoy listener.
+func newTargetedMessageHandler(t *testing.T, envoyURL string) (http.Handler, *store.Store) {
+	t.Helper()
+	return newTargetedMessageHandlerOn(t, envoyURL, nil)
+}
+
+// newTargetedMessageHandlerOn is newTargetedMessageHandler on a server whose clock, which a
+// comment's mention lookups, every listener call's window and the listener take-over's backoff
+// run on, is clock (nil is the real one): a test whose lookups or sends must be answered however
+// late the listener answers them passes clocktest.Held(), and a test of a receipt timeout or of a
+// send that meets a listener take-over passes a fake and moves it to the end of each window its
+// stand-in holds and through each backoff of the take-over (answerWhileCallsAreHeld). A held
+// clock freezes every timer of the server's, the listener take-over's backoff and the
+// related-item check's allowance among them, so a row on it that met a retryable failure would
+// wait to the binary's deadline, where testwait ends it by name; no row on it meets one today.
+func newTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest.Fake) (http.Handler, *store.Store) {
 	t.Helper()
 	options := testServerOptions{envoyURL: envoyURL}
-	if len(window) > 0 {
-		options.envoyTimeout = window[0]
+	if clock != nil {
+		options.clock = clock
 	}
 	handler, database, _ := newTestServer(t, options)
 	return handler, database
@@ -73,6 +119,7 @@ func bearerRequest(t *testing.T, handler http.Handler, method, path string, body
 }
 
 func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Message threading", "before")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "before")
@@ -105,6 +152,7 @@ func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T
 }
 
 func TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Message threading", "before")
 	root := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Ship the build tonight"}, "alice")
@@ -118,7 +166,7 @@ func TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain(t *testing.
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
 	if !strings.Contains(events.Body.String(), `"reply_body":"Ship the build tonight"`) {
-		t.Fatalf("message.created event missing reply_body preview: %s", events.Body.String())
+		t.Fatalf("message.answered event missing reply_body preview: %s", events.Body.String())
 	}
 
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+root.ID, nil, "alice")
@@ -149,6 +197,7 @@ func TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain(t *testing.
 }
 
 func TestMessageReferencingAnotherMessageCreatesAToKindMessageRef(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Message refs", "before")
 	target := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The decision"}, "alice")
@@ -168,11 +217,20 @@ func TestMessageReferencingAnotherMessageCreatesAToKindMessageRef(t *testing.T) 
 }
 
 func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T) {
+	t.Parallel()
 	// starting is a listener behind its starting gate past the take-over window: it answers every
 	// send 503, a failure Dispatch does not queue, so the attempt fails and a person retries it.
+	// The send that meets it waits that take-over out before it settles. The server runs on a fake
+	// clock the test moves through each backoff of the take-over while that create runs
+	// (answerWhileCallsAreHeld), and the stand-in counts every call it serves, so no move cuts one
+	// short; every other request is answered at once, with the fake standing still.
 	starting := false
 	sent := []map[string]any{}
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`))
@@ -186,7 +244,9 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 			}
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Fatalf("decode listener send: %v", err)
+				t.Errorf("decode listener send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, request)
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
@@ -196,7 +256,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		}
 	}))
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Targeted message", "before")
 
 	created := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -276,7 +336,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}
 
 	starting = true
-	failed := createIssueMessage(t, handler, issue.Key, map[string]any{
+	failed := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 		"body": "Retry me", "target": "session:s1", "delivery": "btw",
 	}, "alice")
 	if len(failed.Deliveries) != 1 || failed.Deliveries[0].State != "failed" ||
@@ -357,6 +417,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 }
 
 func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T) {
+	t.Parallel()
 	handler, database := newTargetedMessageHandler(t, "")
 	issue := createInteractionIssue(t, handler, "TEST", "Targeted input", "before")
 
@@ -437,6 +498,7 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 }
 
 func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
+	t.Parallel()
 	capabilities := []string{"aside", "btw"}
 	sendStatus := http.StatusOK
 	sendError := ""
@@ -512,10 +574,20 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 }
 
 func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
-		handler, _ := newTargetedMessageHandler(t, "http://127.0.0.1:1")
+		// Nothing listens on port 1, so every listener call is refused: a take-over's failure, which
+		// the send waits out before it settles. The server runs on a fake clock the test moves
+		// through each backoff of that take-over while the create runs (answerWhileCallsAreHeld).
+		// No stand-in serves a call here to count, so calls stays empty, and each move fires only
+		// a deadline no further off than takeoverMaxBackoff: a backoff, never the window of a call
+		// on its way to the port, which is armed CallWindow ahead of the fake.
+		clock := clocktest.New(time.Now())
+		var calls listenerCalls
+		calls.on(clock)
+		handler, _ := newTargetedMessageHandlerOn(t, "http://127.0.0.1:1", clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Refused listener", "before")
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{
+		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
 		}, "alice")
 		if got := message.Deliveries; len(got) != 1 || got[0].State != "failed" ||
@@ -525,35 +597,37 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 	})
 
 	t.Run("timeout", func(t *testing.T) {
-		// An unanswered read is what a listener take-over gives, so the send asks again for the
-		// take-over window before it settles; every one of those reads is cancelled the same way.
-		// The listener client's window is a short one, so those reads cost a fraction of a second
-		// each rather than the client's five.
+		// An unanswered read is what a listener take-over gives, but the read's window ends on the
+		// server's clock CallWindow past its start, past the test server's take-over window
+		// (testTakeoverWindow), so the send makes one try and settles. The read is cancelled at
+		// the end of its window, which the test moves there once the stand-in holds the read.
 		cancelled := make(chan struct{})
 		var cancelledOnce sync.Once
+		var calls listenerCalls
 		listener := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			defer calls.took()()
+			defer calls.holding()()
 			<-r.Context().Done()
 			cancelledOnce.Do(func() { close(cancelled) })
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandler(t, listener.URL, 300*time.Millisecond)
+		clock := clocktest.New(time.Now())
+		calls.on(clock)
+		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Timeout listener", "before")
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{
+		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
 		}, "alice")
 		if got := message.Deliveries; len(got) != 1 || got[0].State != "failed" ||
 			got[0].Error == nil || !strings.HasPrefix(*got[0].Error, "envoy listener: ") {
 			t.Fatalf("timeout delivery = %#v", got)
 		}
-		select {
-		case <-cancelled:
-		case <-time.After(time.Second):
-			t.Fatal("listener request was not cancelled after the Dispatch timeout")
-		}
+		testwait.Receive(t, "the cancel of the listener request once Dispatch's timeout ended it", cancelled)
 	})
 }
 
 func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
+	t.Parallel()
 	roleRequests := 0
 	roleLive := true
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -569,10 +643,14 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Fatalf("decode listener delivery: %v", err)
+				t.Errorf("decode listener delivery: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			if input["target_session"] != "s1" {
-				t.Fatalf("role delivery target = %v, want s1", input["target_session"])
+				t.Errorf("role delivery target = %v, want s1", input["target_session"])
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
 		default:
@@ -710,6 +788,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 }
 
 func TestCreateMessageAuthenticatesBeforeReadingTheBody(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/messages", strings.NewReader("{"))
 	request.Header.Set("Authorization", "Bearer invalid")
@@ -722,9 +801,14 @@ func TestCreateMessageAuthenticatesBeforeReadingTheBody(t *testing.T) {
 }
 
 func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *testing.T) {
+	t.Parallel()
 	sendStatus := http.StatusOK
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			writeSessionRecord(t, w, sessions, "s1")
@@ -743,7 +827,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 
 	// The deployment's shared token holds no scope, so it cannot open a conversation with a
 	// session; the person's own browser does it below.
@@ -751,8 +835,8 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		"body": "Can I send this?", "delivery": "btw",
 		"actor": map[string]any{"kind": "session", "id": "s2"},
 	})
-	if scopeless.Code != http.StatusForbidden || !strings.Contains(scopeless.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's creation: status=%d body=%s, want 403 %s", scopeless.Code, scopeless.Body.String(), codeScopeRequired)
+	if scopeless.Code != http.StatusForbidden || !strings.Contains(scopeless.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's creation: status=%d body=%s, want 403 %s", scopeless.Code, scopeless.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	first := postAgentMessage(t, handler, "s1", map[string]any{
@@ -777,11 +861,17 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	}
 
 	// A listener behind its starting gate past the take-over window: a failure Dispatch does not
-	// queue, so the attempt fails and the person retries it.
+	// queue, so the attempt fails and the person retries it. The send waits that take-over out
+	// before it settles: the server runs on a fake clock the test moves through each backoff of
+	// the take-over while this request runs (answerWhileCallsAreHeld), and the stand-in counts
+	// every call it serves, so no move cuts one short. Every other request here is answered at
+	// once, with the fake standing still.
 	sendStatus = http.StatusServiceUnavailable
-	failed := postAgentMessage(t, handler, "s1", map[string]any{
-		"body": "Second question", "delivery": "btw",
-	}, "alice")
+	failed := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return postAgentMessage(t, handler, "s1", map[string]any{
+			"body": "Second question", "delivery": "btw",
+		}, "alice")
+	})
 	if failed.Code != http.StatusCreated {
 		t.Fatalf("failed issue-less message: status=%d body=%s", failed.Code, failed.Body.String())
 	}
@@ -831,6 +921,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 }
 
 func TestAgentConversationReplyStaysInThatAgentsConversation(t *testing.T) {
+	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner",` +
 		`"capabilities":["aside","btw","steer"]},{"session_id":"s2","title":"reviewer",` +
 		`"capabilities":["aside","btw","steer"]}]`
@@ -928,7 +1019,12 @@ func decodeDeliveryFrame(t *testing.T, send map[string]any) deliveryFrame {
 // records every send; `live` toggles whether s1 is listed.
 func sessionListener(t *testing.T, live *bool, sent *[]map[string]any) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(sessionListenerHandler(t, live, sent))
+}
+
+// sessionListenerHandler is what sessionListener serves, for a test that wraps each call it takes.
+func sessionListenerHandler(t *testing.T, live *bool, sent *[]map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			if !*live {
@@ -946,7 +1042,9 @@ func sessionListener(t *testing.T, live *bool, sent *[]map[string]any) *httptest
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Fatalf("decode listener send: %v", err)
+				t.Errorf("decode listener send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			*sent = append(*sent, request)
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
@@ -954,22 +1052,35 @@ func sessionListener(t *testing.T, live *bool, sent *[]map[string]any) *httptest
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
-	}))
+	}
 }
 
 func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
+	t.Parallel()
 	live := false
 	sent := []map[string]any{}
-	listener := sessionListener(t, &live, &sent)
+	// The listener holds no record of s1, which is what a listener take-over answers too, so the
+	// create's send waits that take-over out before it settles. The server runs on a fake clock
+	// the test moves through each backoff of the take-over while the create runs
+	// (answerWhileCallsAreHeld), and the stand-in counts every call it serves, so no move cuts one
+	// short; every other request is answered at once, with the fake standing still.
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
+	serve := sessionListenerHandler(t, &live, &sent)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
+		serve(w, r)
+	}))
 	defer listener.Close()
 	// A deployment with no publisher, so a session the listener holds no record of fails the
 	// attempt rather than being queued by Dispatch (message_queue_publish.go).
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "Failed then answered", "before")
 
 	// The listener listed no session, so Dispatch recorded the attempt as failed - yet the
 	// message did reach the session, which now answers through the attempt it was handed.
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{
+	message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 		"body": "Did you get this?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
 	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" {
@@ -1016,6 +1127,7 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 }
 
 func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -1109,6 +1221,7 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 // page groups the reply under the thread root it answers, so the event has to name that root's
 // target or the open card never refreshes.
 func TestUntargetedSessionReplyNamesItsThreadTarget(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -1185,6 +1298,7 @@ func threadTargetOf(t *testing.T, database *store.Store, messageID string) (stri
 // - whatever shape the thread has: the root may be the message answered or an ancestor of it,
 // the thread may carry no target at all, and an agent conversation has no issue.
 func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -1301,6 +1415,7 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 // not off the issue event log, so the frame has to name the same conversation the stored
 // event does - on the first attempt and on a retry, which derives it from the stored row.
 func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -1368,8 +1483,14 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 // A targeted message's attempt is committed as pending before the listener is called and
 // settled by a second transaction afterwards, so no Envoy send runs with a transaction open.
 // A sender that dies in between leaves the attempt pending: a retry records its own attempt,
-// and the session's own reply still lands on the pending one.
+// and the session's own reply still lands on the pending one. The server's clock is held, so
+// the listener client's window on the send never ends while the stand-in reads the attempt's
+// row: the send answers once that read is done, however long it takes. The server's lapse of a
+// message's delivery claim is what is left of the run (messageClaimLapse = runLeft), so the
+// claim the test writes at the database's now() is live whenever the retry reads it, however late
+// in the run that comes.
 func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
+	t.Parallel()
 	var database *store.Store
 	stateDuringSend := "not observed"
 	envelopeDuringSend := "not observed"
@@ -1417,8 +1538,8 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	var handler http.Handler
-	handler, database = newTargetedMessageHandler(t, listener.URL)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	served.messageClaimLapse = runLeft(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Durable targeted attempt", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "This attempt must be durable before its send.", "target": "session:s1", "delivery": "steer",
@@ -1433,7 +1554,8 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 
 	// A sender is still working on attempt 1: the row is pending and its claim is live.
 	if _, err := database.Pool.Exec(context.Background(), `
-		update message_deliveries set state = 'pending', envelope_id = null where message_id = $1 and attempt = 1
+		update message_deliveries set state = 'pending', envelope_id = null, claimed_at = now()
+		where message_id = $1 and attempt = 1
 	`, message.ID); err != nil {
 		t.Fatalf("strand attempt 1: %v", err)
 	}
@@ -1481,8 +1603,11 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 // idempotency key - the listener deduplicates that key against the send that did land - rather
 // than allocating a new attempt, whose new key delivers the message a second time to an agent that
 // already has it. The stalled sender, answered at last, finds the attempt resumed by someone else
-// and leaves it as the retry settled it.
+// and leaves it as the retry settled it. The server's clock is held, so the listener client's
+// window on the stalled send never ends while the test reads its attempt, lapses its claim and
+// retries it: that send answers only once the test lets it go.
 func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
+	t.Parallel()
 	var listenerState struct {
 		sync.Mutex
 		keys      []string
@@ -1490,7 +1615,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	}
 	listenerState.delivered = map[string]struct{}{}
 	held := make(chan struct{})
-	release := make(chan struct{})
+	release, letGo := heldUntilReleased(t)
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1524,10 +1649,8 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer listener.Close()
-	letGo := sync.OnceFunc(func() { close(release) })
-	defer letGo()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	t.Cleanup(listener.Close)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded targeted attempt", "before")
 
 	body := "The sender stalls while the listener is still answering."
@@ -1546,11 +1669,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 		handler.ServeHTTP(recorder, request)
 		answered <- recorder
 	}()
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the send never reached the listener")
-	}
+	testwait.Receive(t, "the send's arrival at the listener that holds it", held)
 	select {
 	case recorder := <-answered:
 		t.Fatalf("the send should not have completed while its listener holds it: status=%d body=%s", recorder.Code, recorder.Body.String())
@@ -1596,12 +1715,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	// The stalled sender is answered at last. Its claim is no longer the row's, so it records
 	// nothing and answers with the attempt as the retry settled it.
 	letGo()
-	var late *httptest.ResponseRecorder
-	select {
-	case late = <-answered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stalled sender never answered")
-	}
+	late := testwait.Receive(t, "the stalled sender's answer once its listener let it go", answered)
 	if late.Code != http.StatusCreated {
 		t.Fatalf("the stalled sender: status=%d body=%s", late.Code, late.Body.String())
 	}
@@ -1637,11 +1751,17 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 // its own. While the key carried the attempt number, that retry was a key no dedupe layer had
 // ever seen and the agent was handed the same instruction twice. The key is now stable across
 // the attempts of one message in one mode, so the stream recognises the repeat, answers
-// duplicate, and the retry's row says so instead of claiming a delivery that never happened. A
-// missed receipt is tried again inside the listener take-over window (takeoverRetry) under the
-// same key, so the attempt is recorded failed only when every try of that window missed; this
-// listener misses every one until the message's own request has answered.
+// duplicate, and the retry's row says so instead of claiming a delivery that never happened. The
+// listener client's window and the take-over's tries run on the server's clock, a fake the test
+// moves through each held call's window (answerWhileCallsAreHeld), so the stand-in's lookups,
+// which it answers at once, are never cut by a window a loaded machine ran out. The first send's
+// window ends CallWindow past its start on that clock, past the test server's take-over window
+// (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt
+// is recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
+// same-key tries).
 func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing.T) {
+	t.Parallel()
+	var calls listenerCalls
 	var listenerState struct {
 		sync.Mutex
 		keys      []string
@@ -1651,6 +1771,7 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 	listenerState.delivered = map[string]struct{}{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			writeSessionRecord(t, w, sessions, "s1")
@@ -1676,9 +1797,12 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 			listenerState.delivered[key] = struct{}{}
 			listenerState.Unlock()
 			if missing {
-				// Past the window the handler below gives the client, so Dispatch records the
-				// attempt failed while the agent already has the message.
-				time.Sleep(400 * time.Millisecond)
+				// Held past the window the client gives the call, which ends on the server's
+				// clock where the test moves it once the send is held here, so Dispatch records
+				// the attempt failed while the agent already has the message.
+				done := calls.holding()
+				<-r.Context().Done()
+				done()
 			}
 			if held {
 				_, _ = w.Write([]byte(`{"event_id":"target-envelope-2","recipient":"s1","duplicate":true}`))
@@ -1690,12 +1814,16 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL, 150*time.Millisecond)
+	clock := clocktest.New(time.Now())
+	calls.on(clock)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
 
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "The send landed; the answer did not.", "target": "session:s1", "delivery": "steer",
-	}, "alice")
+	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			"body": "The send landed; the answer did not.", "target": "session:s1", "delivery": "steer",
+		}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -1777,8 +1905,12 @@ func readMessageAttemptHistory(t *testing.T, database *store.Store, messageID st
 // message onto one key has to keep this green. A refusal is a listener take-over's failure, tried
 // again inside the take-over window (takeoverRetry) under the same key, so the attempt is recorded
 // failed only when every try of that window was refused; this listener refuses every one until
-// the message's own request has answered.
+// the message's own request has answered. The take-over's backoffs run on the server's clock, a
+// fake the test moves through each of them while that request runs (answerWhileCallsAreHeld),
+// and the stand-in counts every call it serves, so no move cuts one short.
 func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
+	t.Parallel()
+	var calls listenerCalls
 	var listenerState struct {
 		sync.Mutex
 		answering bool
@@ -1787,6 +1919,7 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	listenerState.delivered = map[string]struct{}{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			writeSessionRecord(t, w, sessions, "s1")
@@ -1818,12 +1951,16 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	clock := clocktest.New(time.Now())
+	calls.on(clock)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A send that never landed", "before")
 
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Nothing reached the listener.", "target": "session:s1", "delivery": "steer",
-	}, "alice")
+	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			"body": "Nothing reached the listener.", "target": "session:s1", "delivery": "steer",
+		}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -1868,6 +2005,7 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 // message takes the same path without a 409: the new attempt's route is that pinned session, not
 // whoever holds the role now.
 func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"session:s1", "role:planner"} {
 		t.Run(target, func(t *testing.T) {
 			var listenerState struct {
@@ -1974,6 +2112,7 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 // held - appends a SECOND message.delivery receipt for one attempt. The card's history is
 // event-sourced, so that renders the attempt twice under a colliding React key.
 func TestASupersededAttemptIsNotSettledAgainByItsOriginalSender(t *testing.T) {
+	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer","btw"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -2118,6 +2257,7 @@ func messageDeliveryReceiptRows(t *testing.T, database *store.Store, messageID s
 // so the settle transaction still owes the attempt its message.delivery: without it the
 // conversation has a delivered, answered attempt no delivery event ever describes.
 func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	replied := 0
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -2163,7 +2303,10 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	}))
 	defer listener.Close()
 	var database *store.Store
-	handler, database = newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so the listener client's window on the send never ends while
+	// the session's reply is written from inside it: the send answers only once that reply is
+	// done, however long it takes.
+	handler, database = newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Answered mid-send", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "target": "session:s1", "delivery": "steer",
@@ -2202,6 +2345,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 // answered first; only answeredReceipt, built from the row settleDeliveryAttempt just read,
 // gets this right.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	replied := 0
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -2248,7 +2392,10 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 	}))
 	defer listener.Close()
 	var database *store.Store
-	handler, database = newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so the listener client's window on the send never ends while
+	// the session's reply is written from inside it: the send errors only once that reply is
+	// done, however long it takes.
+	handler, database = newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Answered before an erroring send returns", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this before the send errors.", "target": "session:s1", "delivery": "steer",
@@ -2272,6 +2419,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 // receipts - the conversation card, the issue log, a NATS consumer - would show the refused
 // delivery as delivered.
 func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.T) {
+	t.Parallel()
 	const refusal = "the session could not accept this steer"
 	var handler http.Handler
 	replied := 0
@@ -2318,7 +2466,10 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 	}))
 	defer listener.Close()
 	var database *store.Store
-	handler, database = newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so the listener client's window on the send never ends while
+	// the session's refusal is written from inside it: the send answers only once that refusal
+	// is done, however long it takes.
+	handler, database = newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Refused mid-send", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Refuse this while it is still in flight.", "target": "session:s1", "delivery": "steer",
@@ -2358,6 +2509,7 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 // the resumed send paid exactly as it found them, or the attempt carries two receipts saying
 // the same thing.
 func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	answerTheSend := false
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -2402,7 +2554,10 @@ func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testi
 		}
 	}))
 	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The server's clock is held, so the listener client's window on the resumed send never ends
+	// while the session's reply is written from inside it: that send answers only once the reply
+	// is done, however long it takes.
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Message answered under a resumed claim", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while a lapsed sender is still out there.", "target": "session:s1", "delivery": "steer",
@@ -2483,6 +2638,7 @@ func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testi
 // (lookUpRoleHolderReply); once the original recipient has answered, its reply is the attempt's,
 // and the new holder is answered with it.
 func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
+	t.Parallel()
 	roleHolder := "s1"
 	roleLookups := 0
 	sends := []map[string]any{}
@@ -2611,6 +2767,7 @@ func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []mes
 // attempts, and each row is what the per-message read it replaces hands back. Another issue's
 // message is not listed.
 func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T) {
+	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2686,6 +2843,7 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 }
 
 func TestIssueMessageListWithoutMessagesIsAnEmptyArray(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "No messages", "before")
 
