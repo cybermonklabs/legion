@@ -29,12 +29,11 @@
 nats_version=v2.15.1
 
 # The run's state, global because the caller's EXIT trap reads it after its run has returned.
-proof_label=''
-evidence=''
+# lib/live-rig.sh alone sets and reads the first four.
+# shellcheck disable=SC2034
+proof_label='' evidence='' driver='' started=''
 work=''
-driver=''
 check=setup
-started=''
 check_started=''
 
 begin() { check=$1; check_started=$SECONDS; echo "== $check"; }

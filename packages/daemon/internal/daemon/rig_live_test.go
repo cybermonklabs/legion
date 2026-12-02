@@ -84,6 +84,14 @@ const (
 	rigSessionAge = 5 * time.Minute
 )
 
+// liveOmpPathEnv names the Oh My Pi every pane of the rig runs, which scripts/e2e/lib/live-rig.sh
+// hands the driver from the script's own LEGION_OMP_PATH, and liveDaemonLogEnv the file the
+// daemon's log goes to, daemon.log in the run's evidence (RIG.md).
+const (
+	liveOmpPathEnv   = "LEGION_OMP_PATH"
+	liveDaemonLogEnv = "LEGION_E2E_DAEMON_LOG"
+)
+
 // rigLeaveOutEnv names a part a run leaves out, which a negative control of a proof sets:
 // rigLeaveOutListener starts no listener, and the empty value runs every part.
 const (

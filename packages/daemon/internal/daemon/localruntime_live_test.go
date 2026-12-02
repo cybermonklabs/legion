@@ -51,6 +51,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -73,6 +74,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -900,6 +902,52 @@ func startTicks(pid int) (ticks uint64, running bool, err error) {
 		return 0, false, fmt.Errorf("malformed /proc/%d/stat starttime: %w", pid, err)
 	}
 	return ticks, true, nil
+}
+
+// endRoleProcesses kills every process that generation left under stateHome, each whose
+// environment names stateHome as its XDG_STATE_HOME and generation as its LEGION_GENERATION, which
+// every process a pane starts inherits, and waits up to 5 s for them to go: what the generation's
+// PID namespace's end takes with it in a pod (internal/launcher's role-init, Kill(-1, SIGKILL) at
+// the generation's end), which a process-group kill does not reach — Oh My Pi's worker-daemon
+// broker and the named services it runs, each in a session of its own. The state home is the
+// claim's, every generation the same one, so the generation keeps the sweep to the namespace that
+// ended: a later generation of the claim that runs beside an earlier one's process keeps its
+// processes, as its own namespace does in a pod. It runs once the pane's process group has ended,
+// before the pane is reported gone, so no next launch of the claim starts while they run. It
+// answers the pids it killed.
+func endRoleProcesses(stateHome string, generation uint64) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	// Each variable as /proc/<pid>/environ holds it: NUL-terminated, and the first one or one after
+	// a NUL.
+	wanted := [][]byte{
+		[]byte("XDG_STATE_HOME=" + stateHome + "\x00"),
+		[]byte("LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"),
+	}
+	holds := func(env, variable []byte) bool {
+		return bytes.HasPrefix(env, variable) || bytes.Contains(env, append([]byte{0}, variable...))
+	}
+	var killed []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		env, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil || !holds(env, wanted[0]) || !holds(env, wanted[1]) {
+			continue
+		}
+		if syscall.Kill(pid, syscall.SIGKILL) == nil {
+			killed = append(killed, pid)
+		}
+	}
+	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		return !slices.ContainsFunc(killed, alive)
+	})
+	slices.Sort(killed)
+	return killed
 }
 
 // alive is whether pid names a process at all.
