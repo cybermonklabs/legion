@@ -23,17 +23,6 @@ import (
 // another: no report and no prompt assigns work, starts a fix or allows an approval, since
 // Dispatch's state of each check decides and each reader reads it itself.
 
-// readerOf is the work of to among readers, nil where to is no current reader.
-func readerOf(readers []ciReader, to roleRecipient) *record.CIReader {
-	for _, r := range readers {
-		if r.role == to.role && r.issue == to.issue {
-			reader := r.reader
-			return &reader
-		}
-	}
-	return nil
-}
-
 // ciReceivers is who is told of a settlement of issue's pull request: the architect that owns the
 // issue (owningArchitect), the role of the step the issue stands in, and the implementer, whose
 // code the checks ran on, except in merging, where the merge and what breaks it are the merger's.
@@ -140,7 +129,8 @@ func (e *Engine) testingNext(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // nextSentence is the sentence that says what Legion does next (next.Next), and names no act of
 // the one told: "" where Legion does nothing next. It is the one builder of these sentences, which
-// the reports (runsBody) and the wake of a released claim (settlementDetail) both read.
+// the reports (runsBody) and the wake of a released claim (settlementDetail) both read. The fix's
+// check is quoted, as tellChecks quotes a check's name (strconv.Quote).
 func nextSentence(next ciNextOf) string {
 	switch next.Next {
 	case record.CINextEndHoldCI:
@@ -148,9 +138,9 @@ func nextSentence(next ciNextOf) string {
 			"A failure there starts a fix where the task takes one; otherwise Legion tells the owner once. Nothing is asked of you now.", next.Task, next.Head)
 	case record.CINextEndHoldFix:
 		return fmt.Sprintf("Legion holds task %s before its retro while fix %d runs for check %s at %s. Nothing is asked of you now.",
-			next.Task, next.Fix, next.Check, next.Head)
+			next.Task, next.Fix, strconv.Quote(next.Check), next.Head)
 	case record.CINextFixRuns:
-		return fmt.Sprintf("Fix %d of task %s runs for check %s at %s. That failure is the fix's.", next.Fix, next.Task, next.Check, next.Head)
+		return fmt.Sprintf("Fix %d of task %s runs for check %s at %s. That failure is the fix's.", next.Fix, next.Task, strconv.Quote(next.Check), next.Head)
 	case record.CINextTestingMove:
 		if next.Tested != "" && !next.testedHoldsSet {
 			return fmt.Sprintf("Legion holds the testing step of task %s: %s.", next.Task, offHeadWaitReason(next.Tested, next.Head))
@@ -281,7 +271,7 @@ func (e *Engine) reportRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		return e.enqueue(ctx, tx, to.row, record.CINews{Purpose: record.CINewsRuns, Role: string(token), Generation: issue.Generation,
-			Task: w.Task, Repo: pr.Repo, PullRequest: pr.Number, Head: head, Reader: readerOf(readers, to), Next: next.Next,
+			Task: w.Task, Repo: pr.Repo, PullRequest: pr.Number, Head: head, Reader: readerOf(readers, to, false), Next: next.Next,
 			Tested: next.Tested, Runs: runs, Statuses: statuses, Body: runsBody(issue.Key, pr.Number, head, runs, statuses, next)})
 	})
 }

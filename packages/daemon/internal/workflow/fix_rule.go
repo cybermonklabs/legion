@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -155,7 +156,7 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		if err != nil {
 			return err
 		}
-		reader := stepReaderOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(role)})
+		reader := readerOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(role)}, true)
 		if reader == nil {
 			return nil
 		}
@@ -214,10 +215,10 @@ func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 // ciFailedNotice is the ci-failed notice to the owner of issue, on w, the walk of its run, of
 // check failing at head where no fix takes it, why saying what keeps a fix from it: what failed,
 // and the owner's acts (acts, ciActsOf): the move back, and the stop of its task only where that
-// stop is taken.
+// stop is taken. The check is quoted, as tellChecks quotes a check's name (strconv.Quote).
 func ciFailedNotice(issue record.Issue, w Walk, check, head, why string, acts ciActs) record.Notice {
 	return record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect, Phase: record.StandsAt(issue), Reason: fmt.Sprintf(
-		"Check %s fails at %s of task %s of %s, and %s. Decide with the person: %s.", check, head, w.Task, issue.Key, why, acts.decide())}
+		"Check %s fails at %s of task %s of %s, and %s. Decide with the person: %s.", strconv.Quote(check), head, w.Task, issue.Key, why, acts.decide())}
 }
 
 // joinFix is the fix rule's branch of an open fix of the task, pass.open: a failure that no fix
@@ -265,7 +266,7 @@ func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, place in
 	// end (afterFix). A fix opened now could not take that step's commits, which stay on its
 	// branch beside the last fix until its run ends, so the failure waits with no row written: the
 	// fix rule reads it again at the fact that takes the way.
-	if latest != nil && latest.State == record.FixEnded && latest.Way == 0 {
+	if latest != nil && latest.State == record.FixEnded && fixWay(latest.Way) == wayPending {
 		e.logOnCommit(ctx, "workflow: a failed CI check waits for the way after the last fix", "issue", issue.Key, "task", w.Task,
 			"fix", latest.Fix, "check", check, "head", pass.head)
 		return nil
@@ -316,9 +317,10 @@ func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, place in
 
 // ciFailureSentence is the sentence that names a failure of state's check at head: the check, the
 // head and how its CI job ended (its ci_case). The daemon holds no name of the job before a fix
-// reads it, so the job is the check's.
+// reads it, so the job is the check's. The check and the case are Dispatch's text, read into the
+// implementer's prompt, so each is quoted as tellChecks quotes a check's name (strconv.Quote).
 func ciFailureSentence(state record.CheckState, head string) string {
-	return fmt.Sprintf("Check %s fails at %s: CI job of the check ended %s.", state.Check, head, state.CICase)
+	return fmt.Sprintf("Check %s fails at %s: CI job of the check ended %s.", strconv.Quote(state.Check), head, strconv.Quote(state.CICase))
 }
 
 // assignRepair gives the implementer its one repair assignment of the failure of state's check at
@@ -492,7 +494,7 @@ func (e *Engine) fixClaimFailed(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return false, err
 	}
 	next := "The step beside it goes on, and what runs next is decided when it ends."
-	switch ended.Way {
+	switch fixWay(ended.Way) {
 	case wayReturn:
 		next = fmt.Sprintf("The task returns to step %d.", ended.ReturnTo)
 	case wayAfterFix:
@@ -501,10 +503,18 @@ func (e *Engine) fixClaimFailed(ctx context.Context, tx pgx.Tx, issue record.Iss
 		next = "Each step keeps its result."
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason: fmt.Sprintf("The implementer's claim failed while it ran fix %d of task %s (check %s at %s): %s. "+
-			"The fix ended, and Legion starts no second fix for this check at this head.%s %s "+
-			"Where the check still fails at the task's end you are told; send the task back with request_backward_move to start the implementer again.",
-			fix.Fix, fix.Task, fix.Check, fix.Head, failure, besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix), next)})
+		Reason: fixClaimFailedReason(*fix, failure, besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix), next)})
+}
+
+// fixClaimFailedReason is the reason of the worker-died notice of a claim of the implementer that
+// failed while it ran fix (fixClaimFailed): the fix, its check quoted as tellChecks quotes a
+// check's name (strconv.Quote) and its head, failure, the claim's own failure, beside, where the
+// work beside the fix stands, and next, what runs after it.
+func fixClaimFailedReason(fix record.TaskFix, failure, beside, next string) string {
+	return fmt.Sprintf("The implementer's claim failed while it ran fix %d of task %s (check %s at %s): %s. "+
+		"The fix ended, and Legion starts no second fix for this check at this head.%s %s "+
+		"Where the check still fails at the task's end you are told; send the task back with request_backward_move to start the implementer again.",
+		fix.Fix, fix.Task, strconv.Quote(fix.Check), fix.Head, failure, beside, next)
 }
 
 // fixMadeCommits says whether fix ended with commits of its own: it has an end
@@ -577,7 +587,7 @@ func (e *Engine) endFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 }
 
 // afterFix takes the way after the latest fix of w's task once (R7a's three ways): only where that
-// fix has ended, its way is not taken (Way 0, never wayNone), and no step of the task runs; it
+// fix has ended, its way is not taken (wayPending, never wayNone), and no step of the task runs; it
 // does nothing otherwise, and the end of the last step running beside the fix calls it again
 // (besideFix). It writes the way on the fix row in the transaction of its act, so the way is taken
 // once. The first two ways return the task, held or not, by the one move out of a hold
@@ -591,7 +601,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		return nil
 	}
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.State != record.FixEnded || fix.Way != 0 {
+	if err != nil || fix == nil || fix.State != record.FixEnded || fixWay(fix.Way) != wayPending {
 		return err
 	}
 	if runs, err := e.taskStepRuns(ctx, tx, issue, w); err != nil || runs {
@@ -603,7 +613,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	}
 	_, head := taskHead(pr)
 	way, place := fixWayOf(*fix, len(w.Steps), head)
-	fix.Way = way
+	fix.Way = int(way)
 	if err := e.store.UpdateFix(ctx, tx, *fix); err != nil {
 		return err
 	}
@@ -632,11 +642,17 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		return err
 	}
 	steps := w.steps()
-	reason := fmt.Sprintf("fix %d of task %s, for check %s failed at %s, ended at %s", fix.Fix, w.Task, fix.Check, fix.Head, fix.EndHead)
-	if err := e.moveFromHold(ctx, tx, issue, w, steps[place-1], steps[fix.Place-1], handoff, pr, reason); err != nil {
+	if err := e.moveFromHold(ctx, tx, issue, w, steps[place-1], steps[fix.Place-1], handoff, pr, wayMoveReason(*fix)); err != nil {
 		return err
 	}
 	return e.mergeForwardAfterFix(ctx, tx, issue.Key)
+}
+
+// wayMoveReason is the reason of the move the way after fix makes (afterFix), which the started
+// step's task and the move's notice carry: the fix, its task, its check quoted as tellChecks quotes
+// a check's name (strconv.Quote), the head the check failed at and the head the fix ended at.
+func wayMoveReason(fix record.TaskFix) string {
+	return fmt.Sprintf("fix %d of task %s, for check %s failed at %s, ended at %s", fix.Fix, fix.Task, strconv.Quote(fix.Check), fix.Head, fix.EndHead)
 }
 
 // movedFrom says whether the moves lead from the head from to the head to: to is from, or a chain
@@ -717,7 +733,7 @@ func (e *Engine) moveFromHold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // that is earlier. The second: the branch holds new commits, or the fix got a failed step's
 // report, so the steps after it run again. The third, in each other case, and where no step comes
 // after the fix's: each step keeps its result.
-func fixWayOf(fix record.TaskFix, steps int, taskHead string) (way, place int) {
+func fixWayOf(fix record.TaskFix, steps int, taskHead string) (way fixWay, place int) {
 	next := fix.Place + 1
 	madeCommits := fixMadeCommits(fix) || (taskHead != "" && taskHead != fix.Head)
 	switch {
@@ -730,7 +746,7 @@ func fixWayOf(fix record.TaskFix, steps int, taskHead string) (way, place int) {
 	case madeCommits || fix.GotReport:
 		way, place = wayAfterFix, next
 	}
-	if way == 0 || place > steps {
+	if way == wayPending || place > steps {
 		return wayOn, 0
 	}
 	return way, place

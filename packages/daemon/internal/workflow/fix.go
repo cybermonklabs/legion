@@ -86,9 +86,10 @@ func (e *Engine) fixBranchOf(issue record.Issue, fix record.TaskFix) string {
 // pushes only there, names that branch and its commits in its report, records each result at the
 // pull request's head, and what it does where GitHub refuses the push; and, where the daemon holds a
 // push of that branch (facts.Pushed), where those commits stand for a new pod. No text names a ref
-// the daemon holds no push of.
+// the daemon holds no push of. The check is Dispatch's text read into an agent's prompt, so it is
+// quoted as a Go string (strconv.Quote), as tellChecks quotes a check's name.
 func besideStepSentence(facts startFacts) string {
-	sentence := fmt.Sprintf(" A fix of this task runs: check %s failed at %s. Leave that failure to the fix.", facts.Check, facts.Head)
+	sentence := fmt.Sprintf(" A fix of this task runs: check %s failed at %s. Leave that failure to the fix.", strconv.Quote(facts.Check), facts.Head)
 	if facts.Branch == "" {
 		return sentence
 	}
@@ -105,8 +106,8 @@ func besideStepSentence(facts startFacts) string {
 // the failure is the fix's and where the step pushes until it ends (besideStepSentence); and, for
 // an implementation step of a task that takes a fix, each check that a CI job runs and that fails
 // at the task's head, each of which goes to that step (record.CIFailureToImplementer), so the fix
-// rule tells its implementer of it no second time. Every other start says nothing more, the fix's
-// own among them, whose task is the fix's (fixTask).
+// rule tells its implementer of it no second time (failedChecksSentence). Every other start says
+// nothing more, the fix's own among them, whose task is the fix's (fixTask).
 func (e *Engine) fixLines(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (string, error) {
 	facts, err := e.startFacts(ctx, tx, issue, w)
 	switch {
@@ -126,7 +127,13 @@ func (e *Engine) fixLines(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 			return "", err
 		}
 	}
-	return fmt.Sprintf(" Failed CI checks at %s: %s.", facts.Head, strings.Join(facts.Failed, ", ")), nil
+	return failedChecksSentence(facts.Head, facts.Failed), nil
+}
+
+// failedChecksSentence is the sentence an implementation step's start says of the checks a CI job
+// runs that fail at head (fixLines), each quoted (quotedList).
+func failedChecksSentence(head string, failed []string) string {
+	return fmt.Sprintf(" Failed CI checks at %s: %s.", head, quotedList(failed))
 }
 
 // ownFacts is what fix's own start is told of the fix itself (startFacts), ciCase being how the
@@ -160,7 +167,7 @@ func (e *Engine) unboundFacts(issue record.Issue, w Walk, place int, open record
 // (facts.FixDir). The sentences of the fix come after the line that follows it, the `Continue …
 // Phase: …` line (taskOpening), and ahead of the step's own lines, which open with its `Task:`
 // line; each is built from the start's facts alone: what it fixes (fixSentence), each other check
-// it holds, the merge forward its implementer owes, which the fix makes first
+// it holds (alsoFailedSentence), the merge forward its implementer owes, which the fix makes first
 // (owedMergeSentence), and how it pushes (fixPushSentence). FixTask composes a world's fix task
 // with it too.
 func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record.PullRequest, fix record.TaskFix, facts startFacts) (string, error) {
@@ -171,7 +178,7 @@ func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record
 	}
 	sentences := fixSentence(fixing.Key, facts)
 	for _, check := range facts.Failed {
-		sentences += fmt.Sprintf(" Check %s failed at %s too: CI job of the check ended %s.", check, facts.Head, facts.Cases[check])
+		sentences += alsoFailedSentence(check, facts.Head, facts.Cases[check])
 	}
 	// The reports of the steps that failed to the fix's own step before it started wait on its row
 	// (record.TaskFix.Reports, besideFix): this task is the first thing that can name the entry its
@@ -179,6 +186,13 @@ func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record
 	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(fixing, fix, facts.Branch, facts.FixDir)
 	standing.lines = sentences + standing.lines
 	return task(fixing, standing, record.PhaseRow{}, pr, ""), nil
+}
+
+// alsoFailedSentence is the sentence a fix's task says of another check whose failure at head the
+// fix holds, its job having ended in ciCase (fixTaskText): the check and the case quoted, as
+// fixSentence quotes the fix's.
+func alsoFailedSentence(check, head, ciCase string) string {
+	return fmt.Sprintf(" Check %s failed at %s too: CI job of the check ended %s.", strconv.Quote(check), head, strconv.Quote(ciCase))
 }
 
 // fixJobRead applies the answer of the read of a fix's failed job (record.FixJobRead): the fix
@@ -213,12 +227,14 @@ func fixReader(fix record.TaskFix) *record.CIReader {
 	return &record.CIReader{Fix: fix.Fix, Entry: fix.Entry}
 }
 
-// stepReaderOf is the work to reads its task's CI news for at a step, among readers (ciReaders),
-// nil where to's step is no current reader. It never answers a fix's reader, which is the
-// implementer's work for the fix, not for a step of its own.
-func stepReaderOf(readers []ciReader, to roleRecipient) *record.CIReader {
+// readerOf is the work to reads its task's CI news for, among readers (ciReaders), nil where to is
+// no current reader. ofStep says whether only the work of a step answers: a start told of a fix
+// (tellStepsOfFix's reader) and a repair assigned to an implementation step take the step's own
+// work, never a fix's reader, which is the implementer's work for the fix (fixReader); a report of
+// the runs (reportRuns) goes to whatever work to reads for, the fix's among them.
+func readerOf(readers []ciReader, to roleRecipient, ofStep bool) *record.CIReader {
 	for _, r := range readers {
-		if r.role == to.role && r.issue == to.issue && r.reader.Fix == 0 {
+		if r.role == to.role && r.issue == to.issue && (!ofStep || r.reader.Fix == 0) {
 			reader := r.reader
 			return &reader
 		}
@@ -234,9 +250,8 @@ func stepReaderOf(readers []ciReader, to roleRecipient) *record.CIReader {
 // (fixReader). A task held at its end runs no step, so a hold for its CI or its fix prompts no
 // retro that was never made: the hold's own release decides. A released claim is a reader all the
 // same, which the row wakes. It is the one owner of who reads a task's CI news and for which work:
-// a settlement's receivers (ciReceivers, readerOf), the fix rule's repair assignment in a step
-// (fixFailure) and the fix-started rows (tellStepsOfFix, stepReaderOf) each take their reader from
-// it.
+// a settlement's receivers (ciReceivers), the fix rule's repair assignment in a step (fixFailure)
+// and the fix-started rows (tellStepsOfFix) each take their reader from it, through readerOf.
 func (e *Engine) ciReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]ciReader, error) {
 	var readers []ciReader
 	standsAt := record.StandsAt(issue)
@@ -478,21 +493,23 @@ type startFacts struct {
 // fixSentence is the sentence of a fix's task that names what it fixes, from its start facts: its
 // check, the head the check failed at, and its CI job as the read found it: its name, how it ended
 // (CICase) and its page; its name and how to find its run where Dispatch holds no page; and the
-// read's error and how to find the run where the read found no job. The job's name and page are a
-// CI system's, and the read's error can carry Dispatch's own answer, so each is quoted, as other
-// writers' text inside a sentence of the daemon's is (quotedList): it stays one value on one line,
-// and nothing in it reads as the daemon's own words.
+// read's error and how to find the run where the read found no job. The check and the case its job
+// ended in are Dispatch's, the job's name and page a CI system's, and the read's error can carry
+// Dispatch's own answer, so each is quoted, as other writers' text inside a sentence of the
+// daemon's is (quotedList): it stays one value on one line, and nothing in it reads as the
+// daemon's own words.
 func fixSentence(key string, facts startFacts) string {
 	find := fmt.Sprintf("find its run from %s with dispatch results --issue %s", facts.Head, key)
+	check := strconv.Quote(facts.Check)
 	switch {
 	case facts.Job == "" && facts.ReadFailed != "":
-		return fmt.Sprintf(" This is a fix: check %s failed at %s (Dispatch could not be read for its job: %q; %s).", facts.Check, facts.Head, facts.ReadFailed, find)
+		return fmt.Sprintf(" This is a fix: check %s failed at %s (Dispatch could not be read for its job: %q; %s).", check, facts.Head, facts.ReadFailed, find)
 	case facts.Page == "":
-		return fmt.Sprintf(" This is a fix: check %s failed at %s (CI job %s; Dispatch holds no address of its page, so %s).", facts.Check, facts.Head,
+		return fmt.Sprintf(" This is a fix: check %s failed at %s (CI job %s; Dispatch holds no address of its page, so %s).", check, facts.Head,
 			jobOf(record.TaskFix{JobName: facts.Job}), find)
 	}
-	return fmt.Sprintf(" This is a fix: check %s failed at %s (CI job %s ended %s, page %q).", facts.Check, facts.Head,
-		jobOf(record.TaskFix{JobName: facts.Job}), facts.CICase, facts.Page)
+	return fmt.Sprintf(" This is a fix: check %s failed at %s (CI job %s ended %s, page %q).", check, facts.Head,
+		jobOf(record.TaskFix{JobName: facts.Job}), strconv.Quote(facts.CICase), facts.Page)
 }
 
 // ciReader is one current reader of a task's CI news: the role, the issue whose role it is (the
@@ -577,7 +594,7 @@ func (e *Engine) tellStepsOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 				continue
 			}
 		}
-		reader := stepReaderOf(readers, to)
+		reader := readerOf(readers, to, true)
 		if e.toldByStart(start, fix) {
 			continue
 		}
@@ -729,11 +746,12 @@ type fixStarted struct {
 // the fix's, so the step's report does not fail for it (the testing step leaves each check a CI job
 // runs to its task's end); and how it pushes until its step ends, where it records each result and
 // what it does where GitHub refuses its push. The owner is told what it accepts on instead of where
-// it records.
+// it records. The check is quoted at each mention, as fixSentence quotes it.
 func fixStartedBody(key string, news fixStarted, role claim.Role, branch string) string {
 	fix := news.fix
+	check := strconv.Quote(fix.Check)
 	body := fmt.Sprintf("A fix of task %s of %s runs: check %s failed at %s (CI job %s). It is step %d (%s) again, in a working copy of its own.",
-		fix.Task, key, fix.Check, fix.Head, jobOf(fix), fix.Place, news.step)
+		fix.Task, key, check, fix.Head, jobOf(fix), fix.Place, news.step)
 	body += " Leave that failure to the fix: your report does not fail for it, and you run its job no more."
 	if branch == "" {
 		return body + " Until your step ends, push nothing to the branch of the task."
@@ -741,7 +759,7 @@ func fixStartedBody(key string, news fixStarted, role claim.Role, branch string)
 	body += pushBesideSentence(branch)
 	if role == claim.RoleArchitect {
 		return body + fmt.Sprintf(" Accept only where each check but %s reads yes at the head of the pull request. %s is the fix's, and it does not hold your acceptance. "+
-			"A result at a commit of your own branch counts for nothing.", fix.Check, fix.Check) + refusedPushSentence
+			"A result at a commit of your own branch counts for nothing.", check, check) + refusedPushSentence
 	}
 	return body + recordAtHead(fix.Head)
 }
@@ -754,13 +772,24 @@ func prRepo(issue record.Issue, pr *record.PullRequest) string {
 	return issue.Repo
 }
 
-// The ways a fix's end takes (record.TaskFix.Way), after R7a's three: wayReturn returns the task
-// to an earlier step, wayAfterFix runs again the steps after the fix's own, and wayOn leaves each
-// step its result.
+// fixWay is the way a fix's end takes, which record.TaskFix.Way stores as its number (the
+// fix_beside_steps migration holds the column to 0 through 4): each read of a fix's way converts
+// the stored number to it, and each write converts it back, so the code names a way by these alone.
+type fixWay int
+
 const (
-	wayReturn   = 1
-	wayAfterFix = 2
-	wayOn       = 3
+	// wayPending is the way of a fix whose end has not decided one yet: the zero value, which a
+	// fix holds from its start until its end takes one of R7a's three or a stop takes wayNone.
+	wayPending fixWay = 0
+	// wayReturn returns the task to an earlier step.
+	wayReturn fixWay = 1
+	// wayAfterFix runs again the steps after the fix's own.
+	wayAfterFix fixWay = 2
+	// wayOn leaves each step its result.
+	wayOn fixWay = 3
+	// wayNone is the way of a fix a stop, a leave or a new generation ended: it takes none of
+	// R7a's three, and no later end of a step takes one for it (afterFix, besideFix).
+	wayNone fixWay = 4
 )
 
 // startFacts is the typed facts of a start of the step of issue's task standing in issue.Phase on w
@@ -871,7 +900,7 @@ func (e *Engine) boundFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // push took whole. false for every other start.
 func (e *Engine) keptFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int) (startFacts, bool, error) {
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.Way != wayAfterFix || place <= fix.Place {
+	if err != nil || fix == nil || fixWay(fix.Way) != wayAfterFix || place <= fix.Place {
 		return startFacts{}, false, err
 	}
 	role := RoleFor(w.steps()[place-1])
