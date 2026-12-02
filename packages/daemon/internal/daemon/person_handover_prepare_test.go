@@ -145,7 +145,7 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
 // of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from the issue's detail: a session's approval, a
+// (dispatch.Client.ParkedLabelled), and never from a read of the issue alone: a session's approval, a
 // carried approval, a changes request and a version event read nothing and carry no view, and a
 // read that fails fails the preparation, so the event is delivered again. The view is the issue's
 // own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
@@ -236,7 +236,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 				t.Fatalf("prepareArtifact: %v", err)
 			}
 			if client.reads[key] != 0 {
-				t.Fatalf("the detail of %s was read %d times, want none: the listing holds what the decision reads", key, client.reads[key])
+				t.Fatalf("%s was read alone %d times, want none: the listing holds what the decision reads", key, client.reads[key])
 			}
 			if client.parkedReads[project] != tc.listings {
 				t.Fatalf("the parked labelled issues of %s were read %d times, want %d", project, client.parkedReads[project], tc.listings)
@@ -321,7 +321,7 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 		t.Fatalf("the boot read the event logs %v, want one read of %s alone", client.logReads, unrecorded)
 	}
 	if len(client.reads) != 0 {
-		t.Fatalf("the boot read %v from Dispatch, want no issue detail: its listing shows every row it prepares", client.reads)
+		t.Fatalf("the boot read %v from Dispatch, want no read of an issue alone: its listing shows every row it prepares", client.reads)
 	}
 
 	client.logErrs = map[string]error{unrecorded: errors.New("Dispatch is restarting")}
