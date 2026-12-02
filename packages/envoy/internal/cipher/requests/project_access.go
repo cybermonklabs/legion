@@ -550,41 +550,32 @@ func privateProjects(secrets []SecretProject) []string {
 // hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
-// JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatch
-// ends that long before its context does, and JudgeDispatchOn that long before the run's end, so
-// a read Dispatch is slow to answer fails while there is still time to write the run's
-// request.judged row (judge.Runner.write).
+// JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatchOn
+// ends that long before the run's end, so a read Dispatch is slow to answer fails while there is
+// still time to write the run's request.judged row (judge.Runner.write).
 const JudgeRowReserve = time.Second
 
 // judgeDispatchKey marks a context JudgeDispatchOn made.
 type judgeDispatchKey struct{}
 
-// JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
-// ended JudgeDispatchBound from now or JudgeRowReserve before ctx's own end, whichever comes first,
-// and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
-// bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
-// shares the phase's bound rather than starting one of its own. It is JudgeDispatchOn on the wall
-// clock, for a run whose end is the deadline ctx reports. The machine's own reads for the judge
-// run the same bound on Machine.Clock (Machine.judgeDispatch), which with a nil Clock is this one.
-func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
-	end, _ := ctx.Deadline()
-	return JudgeDispatchOn(ctx, clock.Real(), end)
-}
-
-// judgeDispatch is JudgeDispatch's bound on the machine's clock (Machine.Clock), for the run's end
-// judgeRunEnd reads, so a test that hands the machine a clocktest.Fake moves the fake past the
-// bound.
+// judgeDispatch is the judge's bound on Dispatch (JudgeDispatchOn) on the machine's clock
+// (Machine.Clock), the wall clock when it is nil, for the run's end judgeRunEnd reads, so a test
+// that hands the machine a clocktest.Fake moves the fake past the bound.
 func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
 	end, _ := judgeRunEnd(ctx)
 	return JudgeDispatchOn(ctx, m.clock(), end)
 }
 
-// JudgeDispatchOn is JudgeDispatch armed on c, for a run that ends at end on c: ctx, ended
-// JudgeDispatchBound from c's now or JudgeRowReserve before end, whichever comes first, and marked
-// as JudgeDispatch marks it; a zero end is a run with no end of its own. A context already under
-// the bound is answered as it is. The run's end is given rather than read from ctx, because a
-// context a clock other than the wall clock made need not report its deadline (a
-// clocktest.Fake's does not); the judge's Dispatch phase is made here, on the judge's clock.
+// JudgeDispatchOn is the one bound every read of Dispatch on the model judge's path runs under,
+// armed on c for a run that ends at end on c: ctx, ended JudgeDispatchBound from c's now or
+// JudgeRowReserve before end, whichever comes first, and marked so a test can tell each read of a
+// run made under it (UnderJudgeDispatch) from one that bypassed it; a zero end is a run with no
+// end of its own. A context already under the bound is answered as it is, so a read inside the
+// judge's phase shares the phase's bound rather than starting one of its own. The run's end is
+// given rather than read from ctx, because a context a clock other than the wall clock made need
+// not report its deadline (a clocktest.Fake's does not). The judge's Dispatch phase is made here,
+// on the judge's clock, and the machine's own reads for the judge on the machine's clock
+// (Machine.judgeDispatch).
 func JudgeDispatchOn(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
@@ -606,8 +597,8 @@ func judgeRunEnd(ctx context.Context) (time.Time, bool) {
 	return ctx.Deadline()
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, JudgeDispatch's and the
-// machine's judgeDispatch included, or derived from one.
+// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, the machine's judgeDispatch
+// included, or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked

@@ -149,8 +149,9 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 }
 
 // boundLog is askLog for the judge's path: every question asked of Dispatch, under which of the
-// machine's judge methods, whether it was asked under JudgeDispatch's bound, and that bound's
-// deadline, so two reads under one bound show the same deadline.
+// machine's judge methods, whether it was asked under the judge's bound on Dispatch
+// (UnderJudgeDispatch), and that bound's deadline, so two reads under one bound show the same
+// deadline.
 type boundLog struct {
 	inner projectaccess.Access
 	mu    sync.Mutex
@@ -217,11 +218,12 @@ func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Re
 
 // TestNoDispatchReadOnTheJudgesPathSkipsItsBound: every question the machine asks Dispatch for the
 // model judge — its policy check (JudgePolicy), its project check (JudgeProject) and its approval's
-// checks before the transaction (ApplyJudgeDecision) — is asked under JudgeDispatch, whatever
-// context the caller passed, so no read of a judge's run can spend the time its row needs. The
-// request is one each of them asks Dispatch about: a human-tier secret tagged TEAM, whose reason
-// names TEAM's issue. The test lists each question, and a method that asked Dispatch nothing at all
-// is a failure too, since a list without it cannot say whether its reads are bounded.
+// checks before the transaction (ApplyJudgeDecision) — is asked under the judge's bound on
+// Dispatch (Machine.judgeDispatch), whatever context the caller passed, so no read of a judge's
+// run can spend the time its row needs. The request is one each of them asks Dispatch about: a
+// human-tier secret tagged TEAM, whose reason names TEAM's issue. The test lists each question,
+// and a method that asked Dispatch nothing at all is a failure too, since a list without it cannot
+// say whether its reads are bounded.
 func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 	t.Parallel()
 	m, enr, req := judgeHeldTeamRequest(t)
@@ -254,7 +256,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 	}
 	for _, q := range asked {
 		if !q.bounded {
-			t.Errorf("%s asked %q outside JudgeDispatch's bound", q.by, q.question)
+			t.Errorf("%s asked %q outside the judge's bound on Dispatch", q.by, q.question)
 		}
 	}
 }
@@ -263,7 +265,8 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 // (restrictedOperator) is asked before the project facts the decision rests on, so the facts'
 // atDecision read is the last read of Dispatch before the transaction and the facts are under
 // projectaccess.CacheTTL old when the decision is made; and for the model judge every read of its
-// approval shares one JudgeDispatch bound, the same deadline, never one bound after another.
+// approval shares one bound on Dispatch (Machine.judgeDispatch), the same deadline, never one
+// bound after another.
 func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T) {
 	t.Parallel()
 	m, _, req := judgeHeldTeamRequest(t)
@@ -287,7 +290,7 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	}
 	for _, q := range asked {
 		if q.deadline.IsZero() || !q.deadline.Equal(asked[0].deadline) {
-			t.Errorf("the judge's approval asked %q under the deadline %v, the first under %v; want one JudgeDispatch bound for all its reads", q.question, q.deadline, asked[0].deadline)
+			t.Errorf("the judge's approval asked %q under the deadline %v, the first under %v; want one bound on Dispatch for all its reads", q.question, q.deadline, asked[0].deadline)
 		}
 	}
 }
