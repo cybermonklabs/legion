@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,92 @@ func TestCredentialRoutesAnswerFeatureOffWithNilClient(t *testing.T) {
 			}](t, response)
 			if answer.Code != "FEATURE_OFF" {
 				t.Fatalf("code = %q, want FEATURE_OFF", answer.Code)
+			}
+		})
+	}
+}
+
+func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
+	// Not parallel: captureLog replaces the default logger.
+	var brokerCalls atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		brokerCalls.Add(1)
+		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	t.Cleanup(broker.Close)
+	configured := newCredentialTestHandler(t, broker.URL)
+	unconfigured := newCredentialTestHandler(t, "")
+	configuredToken := mintPersonalToken(t, configured, "alice", actingTokenName, nil).Token
+	unconfiguredToken := mintPersonalToken(t, unconfigured, "alice", actingTokenName, nil).Token
+	code := map[string]any{"code": "ABCD-1234"}
+	for _, route := range []struct {
+		method, path     string
+		body             any
+		notesActingAgent bool
+		withoutBroker    string // successful body; empty means FEATURE_OFF
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/signins", nil, false, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			logged := captureLog(t)
+			separator := "?"
+			if strings.Contains(route.path, "?") {
+				separator = "&"
+			}
+			target := route.path + separator + "session=" + actingSession
+			calls := brokerCalls.Load()
+			on := agentRequest(t, configured, route.method, target, route.body, configuredToken)
+			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
+				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
+			}
+			if got := brokerCalls.Load() - calls; got != 1 {
+				t.Fatalf("with broker: %d broker calls, want 1", got)
+			}
+
+			off := agentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
+			if route.withoutBroker == "" {
+				want := errorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || decodeBody[errorBody](t, off) != want {
+					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
+				}
+			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
+				t.Fatalf("without broker: status = %d, body = %s, want 200 %s", off.Code, body, route.withoutBroker)
+			}
+
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("access log = %q, want one line per request", lines)
+			}
+			want := []string{"caller_kind=token", "caller=alice"}
+			if route.notesActingAgent {
+				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
+			}
+			for i, line := range lines {
+				for _, field := range want {
+					if !strings.Contains(line+" ", " "+field+" ") {
+						t.Fatalf("request %d: access line %q does not carry %q", i+1, line, field)
+					}
+				}
 			}
 		})
 	}
