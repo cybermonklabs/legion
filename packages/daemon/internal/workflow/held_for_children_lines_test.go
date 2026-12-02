@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -182,6 +184,166 @@ func noticesSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) 
 	return notices, nil
 }
 
+// heldChildParent is the parent heldChildOn holds for its children: a child of LEGION-208.
+const heldChildParent = "LEGION-209"
+
+// heldChildOn is heldChildParent held for its children on one line, in a rig of its own, as
+// heldParentOn holds LEGION-208, but as a child of the root LEGION-208: on `implementer reviewer`,
+// its review passes while LEGION-210 is in the workflow beneath it, so the pass holds it from
+// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
+// one whose row of run_retros holds retro_beside_merge false. It is where the writes of a held
+// parent that is a child run: a person's todo, which re-enters it, and a person's backlog or done,
+// which is its leave.
+func heldChildOn(t *testing.T, oldLine bool) *retroRig {
+	t.Helper()
+	const key, generation = heldChildParent, 3
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, key, "LEGION-208", phase.Admitted, 43)
+	seedStepsPlan(t, r.pool, key, generation, "implementer", "reviewer")
+	firstStep(t, r.pool, r.engine, key)
+	from := phase.Merging
+	if oldLine {
+		walksTodaysLine(t, r.pool, key, generation)
+		from = phase.Retro
+	}
+	r.walkTo(t, key, phase.Reviewing)
+	r.member(t, "LEGION-210", key, phase.Implementing, 0)
+	r.at(time.Hour)
+	approvesReviewOf(t, r.pool, r.engine, key)
+	want := record.Hold{From: from, Reason: record.HoldForChildren}
+	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != want {
+		t.Fatalf("%s after its review stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
+	}
+	return r
+}
+
+// onOldLine says whether h's parent walks the line of a run whose run_retros row holds
+// retro_beside_merge false, whose retro is a phase of its line (Walk.Line), so a row can hold a
+// parent of its own on the same line (heldChildOn).
+func (h heldParent) onOldLine() bool {
+	return slices.Contains(h.line, phase.Retro)
+}
+
+// rigWrite is one write a row of the table makes in a fact's transaction (retroRig.written).
+type rigWrite func(ctx context.Context, tx pgx.Tx) (intake.Result, error)
+
+// applying is the write of fact as the engine applies it (Engine.Apply), its request judged on the
+// record as the fact reads it (requestRefusal).
+func (r *retroRig) applying(fact intake.Fact) rigWrite {
+	return func(ctx context.Context, tx pgx.Tx) (intake.Result, error) { return r.engine.Apply(ctx, tx, fact) }
+}
+
+// written is what writes, made in order, each in a fact of its own that settles once it is made
+// (Engine.SettleFact), leave of key in r's store, in one transaction that is then rolled back, so
+// nothing they write stays for the next row: the refusal code of each; where key then stands
+// (record.StandsAt), in which phase, held for which reason, at which generation and status, and
+// the status Dispatch shows it in; and each outbox row they queued, of any issue (comparedRow). The
+// rows' texts are no part of it: the text that names what a held parent waits before names the
+// phase its hold is from (intake.HeldParentWaitsBefore), which is the one difference of the lines.
+func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
+	t.Helper()
+	var got string
+	err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		mark, err := lastOutboxIDIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		refused := []string{}
+		for _, write := range writes {
+			fact := r.engine.OpenFact(ctx)
+			result, err := write(fact, tx)
+			if err != nil {
+				return err
+			}
+			if err := r.engine.SettleFact(fact, tx); err != nil {
+				return err
+			}
+			refused = append(refused, refusalCode(result))
+		}
+		after, err := r.engine.store.Issue(ctx, tx, key)
+		if err != nil || after == nil {
+			return fmt.Errorf("read %s after the writes: %+v, %w", key, after, err)
+		}
+		hold := "none"
+		if after.Hold != nil {
+			hold = fmt.Sprintf("%q", after.Hold.Reason)
+		}
+		queued, err := queuedRowsSince(ctx, tx, mark)
+		if err != nil {
+			return err
+		}
+		got = fmt.Sprintf("refused %q; %s, stands at %s, hold %s, generation %d, status %s, Dispatch shows %q; queued %v", refused,
+			after.Phase, record.StandsAt(*after), hold, after.Generation, after.Status, after.DispatchStatus, queued)
+		return errReaderRolledBack
+	})
+	if !errors.Is(err, errReaderRolledBack) {
+		t.Fatalf("the writes' transaction: %v", err)
+	}
+	return got
+}
+
+// queuedRowsSince is each outbox row queued after mark in tx, of any issue, oldest first, as
+// comparedRow names it.
+func queuedRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
+	rows, err := tx.Query(ctx, `select id, issue, kind, payload from outbox where id > $1 order by id`, mark)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	queued := []string{}
+	for rows.Next() {
+		var row record.OutboxRow
+		var kind string
+		if err := rows.Scan(&row.ID, &row.Issue, &kind, &row.Payload); err != nil {
+			return nil, err
+		}
+		row.Kind = record.OutboxKind(kind)
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return nil, err
+		}
+		queued = append(queued, comparedRow(row.Issue, payload))
+	}
+	return queued, rows.Err()
+}
+
+// comparedRow is one outbox row of issue as the rows of two writes are compared (retroRig.written):
+// its issue and kind, then, for a notice, its kind, role and phase; for a supervise row, its op,
+// role, phase and the run of the retro it starts; for a Dispatch status, the status it writes; for
+// a step record, its place and role and whether it ends the step, with how; for a role message, its
+// role; and for a merge-forward message, its role and step.
+func comparedRow(issue string, payload record.OutboxPayload) string {
+	row := fmt.Sprintf("%s %s", issue, payload.OutboxKind())
+	switch p := payload.(type) {
+	case record.Notice:
+		return fmt.Sprintf("%s %s %s %s", row, p.Kind, p.Role, p.Phase)
+	case record.SuperviseRequest:
+		return fmt.Sprintf("%s %s %s %s retro run %d", row, p.Op, p.Role, p.Phase, p.RetroRun)
+	case record.StatusWrite:
+		return fmt.Sprintf("%s %s", row, p.Status)
+	case record.StepRecord:
+		ended := "starts"
+		if p.EndedAt != nil && p.Result != nil {
+			ended = "ends " + *p.Result
+		}
+		return fmt.Sprintf("%s %s %d %s %s", row, p.Kind, p.Step, p.Role, ended)
+	case record.RoleMessage:
+		return fmt.Sprintf("%s to %s", row, p.Role)
+	case record.MergeForwardMessage:
+		return fmt.Sprintf("%s %s %s", row, p.Role, p.Step)
+	}
+	return row
+}
+
+// laterPlan is version 3 of the owner's plan of LEGION-208's run at generation, the version after
+// the one seedStepsPlan seeds, giving task, as register_plan's route records it (planGiven).
+func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven {
+	t.Helper()
+	return intake.PlanGiven{Issue: "LEGION-208", Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
+		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{task}}}
+}
+
 // heldParentAsks are the three kinds of merge-forward ask the record can hold of #42's head while
 // LEGION-208 is held for its children: the merger's, made in merging; the implementer's, made in
 // implementing; and the implementer's, made in a later phase.
@@ -205,8 +367,9 @@ type heldParentReader struct {
 }
 
 // heldParentReaders is every reader of the inventory of dispatch://INFRA-6539's round 4 that
-// decides from where a held parent stands, each answering for one parent; the readers that write
-// rows of their own that a later reader would read come last.
+// decides from where a held parent stands, each answering for one parent, and every write of its
+// round 5 that can move such a parent, each answering what it leaves of it (retroRig.written); the
+// readers that write rows of their own that a later reader would read come last.
 func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -435,6 +598,97 @@ func heldParentReaders() []heldParentReader {
 					record.RetroTaskHolds(*stopped, 1), StoppedStepRole(*stopped), notices), nil
 			})
 		}},
+		{"workflow retryOrEscalate: the architect's retry of the hold and its escalation, and where each leaves the held parent", func(t *testing.T, h heldParent) any {
+			by, generation := claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), h.issue(t).Generation
+			var answers []string
+			for _, decision := range []intake.RetryOrEscalateDecision{intake.RetryDecision, intake.EscalateDecision} {
+				answers = append(answers, fmt.Sprintf("%s: %s", decision, h.r.written(t, key, h.r.applying(intake.RetryOrEscalate{Issue: key,
+					Decision: decision, Reason: "the runner is back", By: by, Generation: generation}))))
+			}
+			return answers
+		}},
+		{"workflow restartPhase: the operator's restart of each role, which api's restartWorkedPhase applies, and where it leaves the held parent", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, role := range roles {
+				answers = append(answers, fmt.Sprintf("the %s: %s", role, h.r.written(t, key, h.r.applying(intake.RestartPhase{Issue: key, Role: role}))))
+			}
+			return answers
+		}},
+		{"workflow backward: each requester's move back of the held parent (request_backward_move) to each phase before the merge of either line, and where it leaves it", func(t *testing.T, h heldParent) any {
+			by, generation := claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), h.issue(t).Generation
+			var answers []string
+			for _, requester := range append([]claim.Role{claim.RoleArchitect}, roles...) {
+				for _, to := range []phase.Phase{phase.Planning, phase.Implementing, phase.Reviewing, phase.Retro} {
+					move := intake.BackwardMove{Issue: key, Requester: requester, To: to, Reason: "the head drops the migration"}
+					if requester == claim.RoleArchitect {
+						move.By, move.Generation = by, generation
+					}
+					answers = append(answers, fmt.Sprintf("the %s's to %s: %s", requester, to, h.r.written(t, key, h.r.applying(move))))
+				}
+			}
+			return answers
+		}},
+		{"workflow transition: a failed step's move of the held parent, the tester's fail and a review's request for changes, whose task stops where no earlier step takes its work back (stopUnreturned)", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, trigger := range []TriggerKind{TriggerTesterFailed, TriggerReviewRejected} {
+				answers = append(answers, fmt.Sprintf("%s: %s", trigger, h.r.written(t, key, func(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
+					issue, err := h.r.engine.store.Issue(ctx, tx, key)
+					if err != nil || issue == nil {
+						return intake.Result{}, fmt.Errorf("read %s: %+v, %w", key, issue, err)
+					}
+					pr, err := h.r.engine.store.PullRequest(ctx, tx, key)
+					if err != nil {
+						return intake.Result{}, err
+					}
+					return intake.Result{}, h.r.engine.transition(ctx, tx, *issue, trigger, "", record.PhaseRow{}, pr, "the head drops the migration")
+				})))
+			}
+			return answers
+		}},
+		{"workflow dispatchIssue and releaseHeldRoot: a person's todo on the held root", func(t *testing.T, h heldParent) any {
+			return h.r.written(t, key, h.r.applying(h.r.moved(t, key, "todo", "")))
+		}},
+		{"workflow dispatchIssue, leave and beginLinger: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, status := range []string{"backlog", "done"} {
+				answers = append(answers, status+": "+h.r.written(t, key, h.r.applying(h.r.moved(t, key, status, ""))))
+			}
+			return answers
+		}},
+		{"workflow dispatchIssue and ReenterChild: a person's todo on a held parent that is a child (heldChildOn)", func(t *testing.T, h heldParent) any {
+			c := heldChildOn(t, h.onOldLine())
+			return c.written(t, heldChildParent, c.applying(c.moved(t, heldChildParent, "todo", "")))
+		}},
+		{"workflow dispatchIssue and leave: a person's backlog and done on a held parent that is a child (heldChildOn)", func(t *testing.T, h heldParent) any {
+			c := heldChildOn(t, h.onOldLine())
+			var answers []string
+			for _, status := range []string{"backlog", "done"} {
+				answers = append(answers, status+": "+c.written(t, heldChildParent, c.applying(c.moved(t, heldChildParent, status, ""))))
+			}
+			return answers
+		}},
+		{"workflow planGiven and afterVersion: a later version of the plan that changes only the text of the held parent's running task, and one that changes its steps", func(t *testing.T, h heldParent) any {
+			generation := h.issue(t).Generation
+			return []string{
+				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget and its tests.", "implementer", "reviewer")))),
+				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+			}
+		}},
+		{"workflow restartTask: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot) or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
+			issue := h.issue(t)
+			stop := h.r.applying(ownersStop(t, issue, "a"))
+			return []string{
+				h.r.written(t, key, stop, h.r.applying(h.r.moved(t, key, "todo", ""))),
+				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+			}
+		}},
+		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
+			merged := h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+			return []string{
+				h.r.written(t, key, merged),
+				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), "a")), merged),
+			}
+		}},
 		{"workflow tellChecks: the roles a settlement of the head's checks tells", func(t *testing.T, h heldParent) any {
 			mark := h.r.mark(t)
 			applyRefusingNothing(t, h.r.pool, h.r.engine, settledAt("head", 1, "unit"))
@@ -474,9 +728,11 @@ func heldParentReaders() []heldParentReader {
 // by every reader that decides from where an issue stands, or from the phase a hold is from, as a
 // parent held from retro for its children is on the line of a run whose row of run_retros holds
 // retro_beside_merge false: each reader gives the two the same answer, since both stand at their
-// retro (record.StandsAt). The one difference is the release of the hold (StartHeldRetro): it
-// starts the merger and the retro together where the hold is from merging, and the retro alone
-// where it is from retro, and the texts that name what the release starts say so.
+// retro (record.StandsAt), and each write that can move such a parent while its hold stands leaves
+// it where the same write leaves the other. The one difference is the release of the hold
+// (StartHeldRetro): it starts the merger and the retro together where the hold is from merging,
+// and the retro alone where it is from retro, and the texts that name what the release starts say
+// so.
 func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 	t.Parallel()
 	newLine, oldLine := heldParentOn(t, false), heldParentOn(t, true)

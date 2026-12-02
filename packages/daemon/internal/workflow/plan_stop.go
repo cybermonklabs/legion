@@ -22,15 +22,18 @@ import (
 //
 // The stop itself: the end of the step the issue stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
-// hold), the task keeps its place and becomes stopped with why (record.Store.StopTask), and the
-// issue is held from the phase that place derives for the stopped task (record.HoldTaskStopped), as
-// a failed claim's hold is written (claimFailed). The hold keeps the task's place (moveTask) and the
-// slot of the phase it is from (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch
-// status, since held has none (PhaseStatus). The process of the step's role is stopped with its
-// session kept (the op step_stop, whose source is the daemon's, said as its reason), except for
-// accepting, whose architect is the owner itself and runs no process of Legion's for the step, and a
-// phase no role works. The task's state is the caller's to have read: a task done or left is no task
-// to stop (StopTask refuses it).
+// hold), the task becomes stopped with why (record.Store.StopTask), and the issue is held for the
+// stopped task (record.HoldTaskStopped) from the phase it stands at (record.StandsAt), as a failed
+// claim's hold is written (claimFailed). The task keeps its place where that phase is its place's
+// (record.PlacedAt). Where it is not, as for a parent held from merging for its children, the task
+// moves first to the place of that phase (moveTask), its retro's, where a parent so held stands on
+// a run whose run_retros row holds retro_beside_merge false, so the hold and the place agree
+// (writeIssueOn). The hold keeps the slot of the phase it is from (record.KeepsSlot reads
+// record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
+// process of the step's role is stopped with its session kept (the op step_stop, whose source is
+// the daemon's, said as its reason), except for accepting, whose architect is the owner itself and
+// runs no process of Legion's for the step, and a phase no role works. The task's state is the
+// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(issue, w.Task); refusal != nil {
 		return refusal, nil
@@ -44,9 +47,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 			return nil, err
 		}
 	}
-	from := record.PlacedAt(issue)
+	from := record.StandsAt(issue)
 	if step, ok := standingStep(w, issue); ok {
 		if err := e.nameEnd(ctx, issue, step, end); err != nil {
+			return nil, err
+		}
+	}
+	if record.PlacedAt(issue) != from {
+		if err := e.moveTask(ctx, tx, &issue, &w, from, w.State); err != nil {
 			return nil, err
 		}
 	}
@@ -128,9 +136,9 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Iss
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task
 // stops where it stands, in the fact's own transaction, as stopTask stops it, its running step
 // ending stopped, with the reason that its owner stopped it. The architect the issue's notices
-// reach is told in a task-stopped notice that names the architect that made the call
-// (Notice.StoppedBy): the daemon's notice executor publishes it only where that is another
-// claim, since the caller is answered by its own call.
+// reach is told in a task-stopped notice of the phase the stop holds the issue from (stopTask)
+// that names the architect that made the call (Notice.StoppedBy): the daemon's notice executor
+// publishes it only where that is another claim, since the caller is answered by its own call.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -216,7 +224,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
-	from := record.PlacedAt(*issue)
+	from := record.StandsAt(*issue)
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
 	refusal, err := e.stopTask(ctx, tx, *issue, w, why, why, stepStopped)
 	if err != nil || refusal != nil {
