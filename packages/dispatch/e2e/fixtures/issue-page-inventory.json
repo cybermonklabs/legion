@@ -1,7 +1,7 @@
 {
-  "commit": "6d7d73b1d126fb9c1ab3fab98945baf8a3ff14ce",
-  "recordedAtHead": "6d7d73b1d126fb9c1ab3fab98945baf8a3ff14ce",
-  "recordedAt": "2026-12-01T18:16:55.562Z",
+  "commit": "a7b18b02c27e487f640c78cc13b1eedd72481585",
+  "recordedAtHead": "a7b18b02c27e487f640c78cc13b1eedd72481585",
+  "recordedAt": "2026-12-02T00:55:11.339Z",
   "open-1440": [
     {
       "name": "1 references on block",
@@ -396,6 +396,10 @@
       "role": "link"
     },
     {
+      "name": "LAY-2 · question by Planner (issue layout)",
+      "role": "link"
+    },
+    {
       "name": "LAY-2 plan-md block",
       "role": "link"
     },
@@ -577,10 +581,6 @@
     },
     {
       "name": "View in document",
-      "role": "link"
-    },
-    {
-      "name": "Which addresses must the new page still answer?",
       "role": "link"
     },
     {
@@ -1178,6 +1178,10 @@
       "role": "link"
     },
     {
+      "name": "LAY-2 · question by Planner (issue layout)",
+      "role": "link"
+    },
+    {
       "name": "LAY-2 plan-md block",
       "role": "link"
     },
@@ -1339,10 +1343,6 @@
     },
     {
       "name": "View in document",
-      "role": "link"
-    },
-    {
-      "name": "Which addresses must the new page still answer?",
       "role": "link"
     },
     {
@@ -1912,6 +1912,10 @@
       "role": "link"
     },
     {
+      "name": "LAY-2 · question by Planner (issue layout)",
+      "role": "link"
+    },
+    {
       "name": "LAY-2 plan-md block",
       "role": "link"
     },
@@ -2089,10 +2093,6 @@
     },
     {
       "name": "View in document",
-      "role": "link"
-    },
-    {
-      "name": "Which addresses must the new page still answer?",
       "role": "link"
     },
     {
@@ -2618,6 +2618,10 @@
       "role": "link"
     },
     {
+      "name": "LAY-2 · question by Planner (issue layout)",
+      "role": "link"
+    },
+    {
       "name": "LAY-2 plan-md block",
       "role": "link"
     },
@@ -2775,10 +2779,6 @@
     },
     {
       "name": "View in document",
-      "role": "link"
-    },
-    {
-      "name": "Which addresses must the new page still answer?",
       "role": "link"
     },
     {
