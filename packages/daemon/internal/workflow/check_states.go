@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -300,8 +301,8 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 //
 // A newer state of a check a CI job runs that says its job ended at the head without a pass
 // (ciJobFailed), where the state the daemon held there before said no such failure, is told to the
-// implementer at once, in the same transaction and in any phase (tellCIFailure): the failure does
-// not wait for the tester's or the reviewer's step to end, and it moves nothing.
+// implementer at once, in the same transaction (tellCIFailure): the failure does not wait for the
+// tester's or the reviewer's step to end, and it moves nothing.
 //
 // While the issue is in testing and its tester has completed, the event decides the testing move
 // again (decideTesting), whatever head it names: an event at another head can still be the one the
@@ -362,11 +363,11 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 }
 
 // ciJobFailed says whether a state of a check is one of a check a CI job runs whose job ended at
-// its head without a pass: the state names a CI case that is an end, as this module's own list of
-// the cases that are not (cicase.NotEnded) says, the case is not a success, and the state is not
-// yes. A cancelled or skipped job ended without a pass too.
+// its head without a pass: the state names a CI case that is an end (cicase.Ended, the envoy
+// module's list of the cases the event's schema closes ci_case to), the case is not a success,
+// and the state is not yes. A cancelled or skipped job ended without a pass too.
 func ciJobFailed(state, ciCase string) bool {
-	return ciCase != "" && !cicase.NotEnded(ciCase) && ciCase != "success" && state != stateYes
+	return cicase.Ended(ciCase) && ciCase != "success" && state != stateYes
 }
 
 // sameFailure says whether two states of one check at one head say the same failure: the same
@@ -377,13 +378,26 @@ func sameFailure(a, b record.CheckState) bool {
 
 // tellCIFailure tells the implementer of issue that state, a check a CI job runs, fails at its
 // head: one message on the implementer's role topic (record.RoleMessage) naming the pull request,
-// the check, the head, the job's case and the state, written in the state event's own transaction.
-// The implementer reads the job's log and decides whose failure it is. Only a state at the head of
-// the open pull request on record, in its repository, is told: a head the pull request has left is
-// no head the implementer works on. It tells no other role, starts no implementer and moves
-// nothing, so the tester or the reviewer that works goes on. Linger holds a member of a closed tree
-// where it stood (record.TreeLingers), so nobody is told there, as tellChecks tells nobody.
+// the check, the head, the job's case and the state, written in the state event's own
+// transaction. The implementer reads the job's log and decides whose failure it is. Only a state
+// at the head of the open pull request on record, in its repository, is told: a head the pull
+// request has left is no head the implementer works on. It tells no other role, starts no
+// implementer and moves nothing, so the tester or the reviewer that works goes on.
+//
+// It tells nobody where tellChecks tells the implementer nothing. In merging, a held issue
+// standing there among them (record.StandsIn), the merge and what breaks it are the merger's to
+// decide, and the merger asks the implementer when it needs it. A parent waiting in
+// awaiting_children has no role working it, and its next testing round runs the checks again.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers), so nobody is told
+// there either.
+//
+// The check's id and the state's reason are Dispatch's text, and the message is read into the
+// implementer's prompt, so each is quoted as a Go string (strconv.Quote), as tellChecks quotes a
+// check's name: the quotes bound it, and a quote or a newline inside it is escaped.
 func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, state record.CheckState) error {
+	if issue.Phase == phase.AwaitingChildren || record.StandsIn(issue, phase.Merging) {
+		return nil
+	}
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return err
@@ -400,10 +414,10 @@ func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	answer := state.State
 	if state.Reason != "" {
-		answer += " (" + state.Reason + ")"
+		answer += " (" + strconv.Quote(state.Reason) + ")"
 	}
 	body := fmt.Sprintf("Pull request #%d: check %s fails at %s, where its CI job ended %s; its state there is %s. Nothing moved on it: read the job's log and decide whose failure it is.",
-		pr.Number, state.Check, state.Head, state.CICase, answer)
+		pr.Number, strconv.Quote(state.Check), state.Head, state.CICase, answer)
 	for _, to := range addressed {
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
