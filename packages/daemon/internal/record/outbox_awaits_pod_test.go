@@ -124,14 +124,16 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 	})
 }
 
-// The read of when each start's wait for its pod began dates each role whose start waits by its
-// row's awaits_pod_since, the moment its first try that waits ended, and by nothing else: the
-// checker's row, queued at the store's now(), began to wait at first, and its second try, which
-// waits too, keeps that moment; the critic's began to wait at second; and the tester's, whose last
-// error reads as the same wait but whose try did not end in one, is dated by nothing, as
-// StartsWaitingForPod lists it nowhere. The roles the read dates are the roles StartsWaitingForPod
-// lists. The control is the read dating each wait by its row's created_at in place of its
-// awaits_pod_since.
+// The read of the starts that wait for their pod, and of when each wait began, lists each role
+// whose start waits once, in the order its row was queued, and dates it by its row's
+// awaits_pod_since, the moment its first try that waits ended, and by nothing else. The critic's
+// row is queued first and began to wait at second. The checker's, queued after it at the store's
+// now(), began to wait at first, and its second try, which waits too, keeps that moment. The
+// tester's, whose last error reads as the same wait but whose try did not end in one, is listed
+// nowhere, as StartsWaitingForPod lists it nowhere. So the critic comes before the checker, which
+// is the order of their rows alone: by name and by date the checker is first. The controls are the
+// read dating each wait by its row's created_at in place of its awaits_pod_since, and the read
+// listing the roles from the newest row to the oldest.
 func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -139,37 +141,29 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		checker := queueWaitingChecker(t, records, tx, first)
-		triedOnce(t, records, tx, checker, second, podWaitText, &second)
-		for _, start := range []struct {
-			role        claim.Role
-			awaitsPodAt *time.Time
-		}{{role: "critic", awaitsPodAt: &second}, {role: claim.RoleTester}} {
-			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, start.role, "Do the step.", second))
+		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		ids := map[claim.Role]int64{}
+		for _, role := range []claim.Role{"critic", "checker", claim.RoleTester} {
+			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, role, "Do the step.", first))
 			must(t, err)
-			triedOnce(t, records, tx, id, second, podWaitText, start.awaitsPodAt)
+			ids[role] = id
 		}
+		triedOnce(t, records, tx, ids["checker"], first, podWaitText, &first)
+		triedOnce(t, records, tx, ids["checker"], second, podWaitText, &second)
+		triedOnce(t, records, tx, ids["critic"], second, podWaitText, &second)
+		triedOnce(t, records, tx, ids[claim.RoleTester], second, podWaitText, nil)
 
-		since, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
+		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 		must(t, err)
-		want := map[claim.Role]time.Time{"checker": first, "critic": second}
-		if len(since) != 1 || len(since[podWaitIssue]) != len(want) {
-			t.Fatalf("the waits for their pod of the starts of LEGION began %v, want %s's checker at %s and critic at %s alone",
-				since, podWaitIssue, first, second)
+		want := []WaitingStart{{Role: "critic", Since: second}, {Role: "checker", Since: first}}
+		got := waiting[podWaitIssue]
+		if len(waiting) != 1 || len(got) != len(want) {
+			t.Fatalf("the starts of LEGION that wait for their pod are %v, want those of %s alone, %v", waiting, podWaitIssue, want)
 		}
-		for role, at := range want {
-			if got, ok := since[podWaitIssue][role]; !ok || !got.Equal(at) {
-				t.Errorf("the %s's wait for its pod began %v, want %s, when its first try that waits ended", role, got, at)
-			}
-		}
-		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
-		must(t, err)
-		if len(waiting[podWaitIssue]) != len(since[podWaitIssue]) {
-			t.Fatalf("the starts of %s that wait for their pod are %v, and the read dates %v; want the same roles", podWaitIssue, waiting[podWaitIssue], since[podWaitIssue])
-		}
-		for _, role := range waiting[podWaitIssue] {
-			if _, dated := since[podWaitIssue][role]; !dated {
-				t.Errorf("the %s's start waits for its pod, and the read dates no wait of it", role)
+		for i, start := range want {
+			if got[i].Role != start.Role || !got[i].Since.Equal(start.Since) {
+				t.Errorf("start %d of %s that waits for its pod is the %s's, waiting since %s; want the %s's, since %s: the order of their rows, each dated when its first try that waits ended",
+					i+1, podWaitIssue, got[i].Role, got[i].Since, start.Role, start.Since)
 			}
 		}
 	})

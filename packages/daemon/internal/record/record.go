@@ -3548,10 +3548,10 @@ type Store interface {
 	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
-	// StartsWaitingForPodSince is, for each issue of project and each role StartsWaitingForPod
-	// lists, when that role's wait began: the oldest awaits_pod_since of its start rows that wait,
+	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
+	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
 	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
-	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string]map[claim.Role]time.Time, error)
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
@@ -3690,6 +3690,14 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+}
+
+// WaitingStart is a role whose start row waits because its issue's pod was built before the
+// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
+// rows that wait (Store.StartsWaitingForPodSince).
+type WaitingStart struct {
+	Role  claim.Role
+	Since time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

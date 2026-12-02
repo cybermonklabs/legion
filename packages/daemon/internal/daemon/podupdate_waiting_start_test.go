@@ -194,8 +194,8 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	rig.sweepsSettled(2)
 
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
-		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q",
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q, with no mark of a drift that breaks",
 			c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
 	}
 	if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {

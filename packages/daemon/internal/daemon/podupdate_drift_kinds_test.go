@@ -459,7 +459,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
@@ -490,7 +490,7 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
 	}

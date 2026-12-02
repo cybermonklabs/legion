@@ -4446,37 +4446,36 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, when the wait of each role whose start
-// row waits for the issue's pod began (StartsWaitingForPod's rows, pods.StartWaitsForPodSQL): the
-// oldest awaits_pod_since of that role's waiting rows. RetryOutbox writes that column, by the
-// daemon's clock, at the first try of a row that ends in the wait and keeps it at each later one,
-// so it is the moment the wait began; a row's created_at is not, since a start may begin to wait
-// long after its row was queued. The daemon's walk reads this against the moment of a decline of
-// the pod (internal/daemon's waitBegan).
-func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string]map[claim.Role]time.Time, error) {
+// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
+// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
+// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
+// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
+// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
+// It is the daemon's walk's one read of the starts that wait: the roles open a round over the pod,
+// and the dates are read against the moment of a decline of it (internal/daemon's
+// startsWaitingForPod).
+func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
-		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` group by issue, payload->>'role'`, project)
+		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
+		group by issue, payload->>'role' order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	defer rows.Close()
-	since := map[string]map[claim.Role]time.Time{}
+	waiting := map[string][]WaitingStart{}
 	for rows.Next() {
 		var issue string
-		var role claim.Role
-		var at time.Time
-		if err := rows.Scan(&issue, &role, &at); err != nil {
+		var start WaitingStart
+		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		if since[issue] == nil {
-			since[issue] = map[claim.Role]time.Time{}
-		}
-		since[issue][role] = at
+		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	return since, nil
+	return waiting, nil
 }
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
