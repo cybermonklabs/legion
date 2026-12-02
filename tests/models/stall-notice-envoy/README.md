@@ -233,9 +233,11 @@ late-copy control stays paired so its counterexample still includes S1's actual 
 Deep retains the original larger scenario bounds. Its recorded combined safety check visited
 2,363,713 states in 139.39 seconds; the two current-form Told exports took 607.96 and 566.12
 seconds. The paired late-copy control was refuted after 293,632 states in 324.94 seconds.
-These measurements set a per-kind allowance: five minutes for safety, witnesses, ordinary
-violations and planted faults, and fifteen minutes for temporal checks. No per-property
-timeout is needed. These are checker allowances, not predictions of the full deep duration.
+Deep allows five minutes for safety, witnesses, ordinary violations and planted faults, and
+fifteen minutes for temporal checks other than `toldCurrent`. The deep simulator gets 30 minutes
+per invocation, and `toldCurrent` gets 25 minutes. On the [standard Arm runner](https://github.com/cybermonklabs/legion/actions/runs/46775727595/job/143101624941),
+simulation completed 200,000 samples of up to 120 steps in 1,516.4 seconds, and TLC checked
+2,363,720 states for `toldCurrent` in 826.0 seconds. The five-minute fast-check limit is unchanged.
 
 Each entry's transpile to TLA+ (`quint compile --target=tlaplus`) has its own bound,
 `timeouts.transpile`, from measurement rather than the stage's timeout: 15.8 to 28.4 s per
@@ -244,10 +246,10 @@ entry on GitHub's runners (runs
 [46582859485](https://github.com/cybermonklabs/legion/actions/runs/46582859485)) and about
 21 s per planted fault on the 4-vCPU ci leg (run
 [46646751357](https://github.com/cybermonklabs/legion/actions/runs/46646751357)). At ci it is
-2 minutes, about four times the slowest. At deep it is 1 minute, twice the slowest: the
-validator counts fifteen transpiles there, and at 2 minutes the deep sum is 21,300 s, over the
-job's 21,000 s; at 1 minute it is 20,400 s. A transpile past its bound fails every check of its
-entry with NORESULT naming the bound, so a slow transpile cannot pass a check.
+2 minutes, about four times the slowest. At deep it is 1 minute, twice the slowest.
+The deep budget counts fifteen transpiles. The one-minute transpile allowance leaves room
+for the longer `toldCurrent` check within the 21,000-second TLC budget.
+A transpile past its bound fails every check of its entry with `NORESULT` naming the bound.
 
 `TestMergeStateAgreesWithTheModel` drives production `Reader.Pass`, `readChunk`, claim and answer
 application, webhook observation, subscription scans, and publication. Its GitHub boundary

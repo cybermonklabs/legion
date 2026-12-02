@@ -923,7 +923,7 @@
         { "name": "readsOnEachPush", "kind": "hold" },
         { "name": "noTriggerLost", "kind": "hold" },
         { "name": "told", "kind": "hold", "temporal": true },
-        { "name": "toldCurrent", "kind": "hold", "temporal": true },
+        { "name": "toldCurrent", "kind": "hold", "temporal": true, "timeout": "25m" },
         { "name": "toldBeforeTheChange", "kind": "violate", "temporal": true },
         { "name": "toldDespiteALostEvent", "kind": "violate", "temporal": true },
         { "name": "toldWithoutEvents", "kind": "violate", "temporal": true },
@@ -1076,6 +1076,7 @@
           "simulate": {
             "samples": 200000,
             "steps": 120,
+            "timeout": "30m",
             "main": "stall_notice_envoy_checks.qnt",
             "module": "stall_notice_envoy_sim"
           },
