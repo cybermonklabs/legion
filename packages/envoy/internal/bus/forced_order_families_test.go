@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -327,16 +326,13 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 // which the replacement-lost row's R3 topology did once at a load of 1,176 ("delivered []"). The
 // control in the row: the consumer has no leader when the registration answers. A server whose
 // info answers a consumer no member has applied "not found" (forcedorder.InfoFindsAnUnappliedConsumer)
-// never lets the registration find the held candidate, so the row skips there.
+// holds the other order at this site instead (aRegistrationWhoseHeldCandidateReadsAbsent).
 func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
 	// hooking the server at once, and holds the new consumer's assignment at that hook's hold points
 	// (Hooks.Hold at MetaApply).
 	skipOnARefusedServer(t)
-	if !forcedorder.InfoFindsAnUnappliedConsumer() {
-		t.Skipf("nats-server %s answers the info of a consumer no member has applied \"consumer not found\", so no registration settles its held create with the candidate unled", natsserver.VERSION)
-	}
 	r := newForcedRig(t, forcedorder.Topologies[2])
 	ctx := context.Background()
 	s := r.pendingSession(t, "ses_forced_answered_unled")
@@ -352,6 +348,10 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	var holds []*testnats.Hold
 	for _, srv := range r.Servers.Servers {
 		holds = append(holds, r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(Stream), replacement))
+	}
+	if !forcedorder.InfoFindsAnUnappliedConsumer() {
+		aRegistrationWhoseHeldCandidateReadsAbsent(t, r, other, s, holds)
+		return
 	}
 	again, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {
@@ -371,6 +371,92 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	t.Cleanup(func() { released.Stop() })
 	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, other, again, s.id) })
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the registration answered before it was led")
+}
+
+// aRegistrationWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
+// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// ends at its bound, its info answers not found, and the registration retires it and reserves a
+// fresh candidate. The holds are released once that reservation is written, so the held candidate
+// is applied after all, beside the fresh one. The registration answers the fresh candidate; the
+// held one stays retired while the server holds it, until the sweep's cleanup (forcedCleanup)
+// deletes it and drops it from the record, after which the stream holds no consumer of the
+// session that the record does not name; and the fresh one delivers every message after the
+// saved start. The control: the server answers the held candidate's info "not found" when the
+// fresh one is reserved, so the retirement followed that answer.
+func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, other *SessionConsumers, s *pendingSession, holds []*testnats.Hold) {
+	t.Helper()
+	ctx := context.Background()
+	type answer struct {
+		start SessionConsumerStart
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		start, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		answered <- answer{start, err}
+	}()
+	held := ""
+	for _, hold := range holds {
+		event := hold.Reached(t)
+		t.Logf("held %s", event)
+		if held != "" && event.Consumer != held {
+			t.Fatalf("the holds parked the applies of %s and %s, want one candidate's on every member", held, event.Consumer)
+		}
+		held = event.Consumer
+	}
+	fresh := ""
+	for deadline := time.Now().Add(forcedLed); fresh == ""; time.Sleep(20 * time.Millisecond) {
+		_, candidate, retired := forcedSelection(t, r.conn, s.id)
+		if candidate != "" && candidate != held && slices.Contains(retired, held) {
+			fresh = candidate
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the registration did not retire %s and reserve a fresh candidate within %s (candidate %q, retired %v)", held, forcedLed, candidate, retired)
+		}
+	}
+	js, err := r.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.ConsumerInfo(Stream, held); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, natsgo.ErrConsumerNotFound)
+	}
+	for _, hold := range holds {
+		hold.Release()
+	}
+	var got answer
+	select {
+	case got = <-answered:
+	case <-time.After(forcedLed):
+		t.Fatalf("the other process's registration did not answer within %s of the release", forcedLed)
+	}
+	if got.err != nil {
+		t.Fatalf("the other process's registration: %v", got.err)
+	}
+	if got.start.Name != fresh {
+		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
+	}
+	for deadline := time.Now().Add(forcedLed); ; time.Sleep(20 * time.Millisecond) {
+		if _, err = js.ConsumerInfo(Stream, held); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, forcedLed, err)
+		}
+	}
+	if current, _, retired := forcedSelection(t, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {
+		t.Fatalf("the record names current %s and retired %v while the server holds %s; want current %s and %s retired", current, retired, held, fresh, held)
+	}
+	forcedCleanup(t, other, s.id)
+	if current, _, retired := forcedSelection(t, r.conn, s.id); current != fresh || slices.Contains(retired, held) {
+		t.Fatalf("after the cleanup the record names current %s and retired %v; want current %s and %s dropped", current, retired, fresh, held)
+	}
+	if names := forcedSessionNames(t, other, s.id); !slices.Equal(names, []string{fresh}) {
+		t.Fatalf("after the cleanup the stream holds %v for %s, want only the current %s", names, s.id, fresh)
+	}
+	delivery := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, other, got.start, s.id) })
+	requireDeliveredFrom(t, delivery, s.seqs[forcedAcked:], s.seqs, "the fresh candidate the registration answered after it retired the held one")
 }
 
 // consumerLed reports whether info, a consumer's info as the server consumers are connected to

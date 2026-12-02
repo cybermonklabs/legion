@@ -87,9 +87,11 @@ func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserve
 var findsNoUnappliedConsumer = map[string]bool{"2.15.3": true}
 
 // InfoFindsAnUnappliedConsumer reports whether the linked nats-server answers the info of a
-// consumer whose assignment no member has applied (findsNoUnappliedConsumer). Only there can a
-// row that holds every member's apply of a new consumer (testnats.MetaApply) past its create's
-// wait see the create settled by an info that finds the candidate, unled.
+// consumer whose assignment no member has applied (findsNoUnappliedConsumer). It switches a row
+// that holds every member's apply of a new consumer (testnats.MetaApply) past its create's wait
+// between the two orders that hold can make: where it is true, the call settles the create with
+// an info that finds the candidate, unled; where it is false, the info answers not found, the call
+// retires the candidate and creates a fresh one, and the held candidate is applied after all.
 func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[natsserver.VERSION] }
 
 // AwaitEveryCopyStored is the wait a row makes before each create by start sequence on a server

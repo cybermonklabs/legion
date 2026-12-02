@@ -4,6 +4,7 @@ package consumernames
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -299,12 +300,9 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 // TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage's R3 topology
 // did once on 2.10.29 at a load of 861 ("delivered 0 of 30"). The control in the row: the consumer
 // has no leader when Ensure answers. A server whose info answers a consumer no member has applied
-// "not found" (forcedorder.InfoFindsAnUnappliedConsumer) never lets Ensure find the held candidate,
-// so the row skips there.
+// "not found" (forcedorder.InfoFindsAnUnappliedConsumer) holds the other order at this site
+// instead (anEnsureWhoseHeldCandidateReadsAbsent).
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
-	if !forcedorder.InfoFindsAnUnappliedConsumer() {
-		t.Skipf("nats-server %s answers the info of a consumer no member has applied \"consumer not found\", so no Ensure settles its held create with the candidate unled", natsserver.VERSION)
-	}
 	r := newProtocolRig(t, forcedorder.Topologies[2])
 	ctx := context.Background()
 	seqs := r.publish(t, "names.unled")
@@ -314,6 +312,10 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 	var holds []*testnats.Hold
 	for _, srv := range r.Servers.Servers {
 		holds = append(holds, r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(testStream), fresh))
+	}
+	if !forcedorder.InfoFindsAnUnappliedConsumer() {
+		anEnsureWhoseHeldCandidateReadsAbsent(t, r, seqs, holds)
+		return
 	}
 	names := r.live.names("p1")
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
@@ -335,6 +337,99 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 	t.Cleanup(func() { released.Stop() })
 	held := r.heldConsumer(t, sel.Record.Current, seqs)
 	r.ReleaseAndLand(t, held)
+}
+
+// anEnsureWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
+// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// ends at its bound, its info answers not found, and Ensure retires it and reserves a fresh
+// candidate. The holds are released at that reservation (Config.Reserved, before the fresh
+// candidate's create is sent), so the held candidate is applied after all, beside the fresh one.
+// Ensure answers the fresh candidate; the held one stays retired while the server holds it, until
+// Cleanup deletes it and drops it from the record, after which the stream holds no consumer of the
+// logical name that the record does not name; and the fresh one delivers every message from the
+// start the first create was given. The control: the server answers the held candidate's info
+// "not found" when the fresh one is reserved, so the retirement followed that answer.
+func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []uint64, holds []*testnats.Hold) {
+	t.Helper()
+	ctx := context.Background()
+	const logical = "ses-unled"
+	names := r.live.names("p1")
+	held, fresh := "", ""
+	names.cfg.Reserved = func(ctx context.Context, _ string, op Op) error {
+		if held == "" {
+			held = op.Candidate
+			return nil
+		}
+		fresh = op.Candidate
+		for _, hold := range holds {
+			event := hold.Reached(t)
+			t.Logf("held %s", event)
+			if event.Consumer != held {
+				t.Fatalf("a hold parked the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
+			}
+		}
+		if _, err := r.live.js.Consumer(ctx, testStream, held); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, jetstream.ErrConsumerNotFound)
+		}
+		for _, hold := range holds {
+			hold.Release()
+		}
+		return nil
+	}
+	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: r.live.family.create(logical), First: first(seqs[0])})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if fresh == "" || sel.Record.Current != fresh {
+		t.Fatalf("Ensure answered %s, want a fresh candidate reserved in place of the held %s (reserved %q)", sel.Record.Current, held, fresh)
+	}
+	for deadline := time.Now().Add(protocolLed); ; time.Sleep(50 * time.Millisecond) {
+		if _, err = r.live.js.Consumer(ctx, testStream, held); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, protocolLed, err)
+		}
+	}
+	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
+		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
+	}
+	if deleted, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
+		t.Fatalf("Cleanup = %d, %v; want the held candidate %s deleted", deleted, err, held)
+	}
+	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || slices.Contains(record.Retired, held) {
+		t.Fatalf("the record after the cleanup = %+v, %v; want current %s and %s dropped", record, err, fresh, held)
+	}
+	if got := r.consumersOf(t, logical); !slices.Equal(got, []string{fresh}) {
+		t.Fatalf("after the cleanup the stream holds %v for %s, want only the current %s", got, logical, fresh)
+	}
+	r.awaitLed(t, fresh)
+	if got := r.delivered(t, fresh, seqs); !slices.Equal(got, seqs) {
+		t.Fatalf("the fresh candidate %s delivered %v; want every message from the first create's start, %v", fresh, got, seqs)
+	}
+}
+
+// consumersOf is every consumer of testStream that names logical in its metadata, sorted.
+func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
+	t.Helper()
+	ctx := context.Background()
+	stream, err := r.live.js.Stream(ctx, testStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister := stream.ListConsumers(ctx)
+	var names []string
+	for info := range lister.Info() {
+		if info.Config.Metadata[LogicalMetadataKey] == logical {
+			names = append(names, info.Name)
+		}
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list the consumers of %s: %v", testStream, err)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // On nats-server 2.10.29 a replica that creates a consumer with no stored state clamps a start past
