@@ -195,8 +195,8 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 		t.Fatalf("close the silent process's connection: %v", err)
 	}
 	// The lock goes once the server has ended the closed connection's backend, which the third
-	// poll must find gone. The read is the call's own (testHookFanout.heldKeys), on the request pool
-	// under the viewer of the call's caller, alice.
+	// poll must find gone. The read runs as the hook call's own does, on the request store under
+	// the viewer of its caller, alice.
 	viewed := store.WithViewer(ctx, personViewer(t, served.deps.System, "alice"))
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
 		held, err := served.testHooks.heldKeys(viewed)

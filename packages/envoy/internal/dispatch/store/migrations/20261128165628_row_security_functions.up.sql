@@ -152,8 +152,11 @@ $$;
 -- Unicode white space trimmed from both ends and the ASCII letters lowered, nothing else. Its body
 -- is graphcensus.CanonicalLoginSQL over its argument
 -- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it), which builds each white
--- space character it trims with chr() from its code point: the body is ASCII, so this migration
--- applies in a database of any encoding, even one that cannot hold those characters.
+-- space character it trims with chr() from its code point. The body is ASCII, so creating this
+-- function does not fail in a database whose encoding cannot hold those characters, such as
+-- SQL_ASCII, which store.TestTheMigrationRefusesADatabaseItCannotRead migrates through this file
+-- before 20261130131125 refuses it; calling the function there can still fail, as chr() raises
+-- for a code point too large for the encoding (above 127, or 255 in a single-byte one).
 -- user_threads_login and Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to
 -- "k") and trim ASCII space alone, so a login put through either can name a person other than the
 -- one graphstore names a party and access.Resolve names the viewer's person. Each rule below that

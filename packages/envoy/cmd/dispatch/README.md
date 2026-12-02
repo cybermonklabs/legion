@@ -75,6 +75,20 @@ Each item below names a variable, then its purpose.
   Set it only once no client a deployment runs still calls `/api/v1`.
   The web app sets no `User-Agent` of its own, so its requests carry its browser's and the access log does not name it.
 
+- `DISPATCH_SEARCH_HEDGE_AFTER`
+
+  How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it: a Go duration below 15 s, such as `9s`.
+  It is off by default.
+  Unset or empty, a meaning statement that runs out its 15 s `statement_timeout` is followed by one keyword read of 1 s, the fallback after the bound (`GET /api/v1/search`, Routes, below).
+  Set, the keyword statement runs on a second connection of the pool, in a read transaction of its own, under a `statement_timeout` of what is left of the 15 s, so both statements end within the bound (`runHedgedMeaningSearch`, `internal/dispatch/api/search.go`).
+  Both statements run as `dispatch_app` under the searcher's viewer, as every statement of a request does (Database migrations, below).
+  The meaning answer wins whenever it comes within the bound: the search answers it in full and cancels the keyword statement if it still runs, whose connection pgx then closes and whose backend Postgres ends within its 1 s `client_connection_check_interval`.
+  A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.
+  A search whose meaning statement answers before the hedge runs no second statement, and a search at a past time keeps its own split of the bound, 9 s and then 6 s, whatever the setting (Reads at a past time, below).
+  What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the request pool's connections (`store.requestPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
+  Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
+  Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
+
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
@@ -2533,6 +2547,7 @@ A transaction that `Begin` or `BeginTx` opens sends the settings in the round tr
 A context that carries no viewer is refused before any SQL (`store.ErrNoViewer`), unless it carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool as the owner.
 The server marks its lifetime and the contexts of the API's background loops, and clears the mark on every request's context, so a request that lost its viewer fails rather than reading as the owner.
 A read that must run under a viewer on a context taken from the lifetime, such as a live subscription's start, calls `store.RequireViewer` first.
+So does a hedged search, whose meaning read and keyword read run on connections of their own beside the request that made it, so neither runs as the server's own work (`runHedgedMeaningSearch`).
 One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()` and `dispatch_viewer_credential()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app` (migration `20261128165628_row_security_functions`).
 The policies and the functions below read the viewer through these alone.
 Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project, and no caller.
@@ -2540,13 +2555,14 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261201042917_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261202101401_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
 The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The migration is the last of its release: a `do` block, `grant`, `revoke` and `alter default privileges` are statements the census does not read, so they take the census's exemptions from every pending migration after them ("Pre-deploy census", below).
+Because it must stay the release's last migration, a later merge of `main` that brings a newer migration moves its version past `main`'s again.
 
 **Each table is in one class.**
 `store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
@@ -2590,8 +2606,13 @@ Each answers from such a read only what the viewer sees: a hidden target answers
 `store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
 `Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
 A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
-Its callers write only the rows a write derives from its own text or from an answer it settles: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the answerer of an ask the write settles, the node of the person who answered and the `answered_by` and `decided_by` tuples to them (`graphstore.UncausedTuple.ToAnswerer`), in statements of their own while the write's other facts stay under the request role.
+Its callers write only the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
+The facts of the write's actor are the answerer of an ask the write settles, the node of the person who answered and the `answered_by` and `decided_by` tuples to them, and the session the route's actor check accepted, its node and the `authored_by`, `alias_of` and `followed_by` its write states of it (`graphstore.PlanAuthored`, `graphstore.QueueAuthored`, the follow of an ask by its own writer).
 An answer may name a person its writer does not see: the approval carry answers an open approval request in its approver's name, inside the request of whoever uploads the approved text again.
+A session that a shared-token request names only in its body is seen by no viewer but its own while a project is private (`access.SessionClause`), so without the owner's section `graph_nodes`' policy refused its own node and its comment on a public issue answered 404.
+A session group's membership of that same session, which puts itself in a group or takes itself out, is written as the owner too (`delivery`'s `insertMembers`, `store.AsOwner`); every other member a request names stays under the request role, and a member its caller does not see is refused.
+Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
+The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 `TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
@@ -2667,7 +2688,19 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261201042900_row_security_spec_sources` gives `spec_sources` (class P, brought by a later merge of `main`) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
 
-- `20261201042917_dispatch_app_role`, the role above, last.
+- `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
+
+- `20261202081226_row_security_controllers_search_records` gives a policy to the three tables the merge of `main` at `399b1872` brought, with catalog-only statements as above.
+  `project_controllers` (class P) takes the project policy of `spec_sources`.
+  `search_records` (class SR) passes a record only to the viewer who made it (`dispatch_search_record_made_by_viewer`: a session's search by the viewer's session, a person's, a personal token's or a broker token's by the viewer's person; a caller that names neither names no viewer), and only within the projects that viewer sees, as the read route's rule holds a reader to them (`dispatch_search_record_visible`, which runs as its owner, so a private project the viewer does not see is not read as no project).
+  Its check is the maker alone, so a search's own record is never refused.
+  `search_opened_hits` (class SH) follows the record it names (`dispatch_search_record_id_visible`), so a hit opened on another viewer's record, while a project is private, answers as one on a record no search has.
+  The read route reads both tables as the owner under its own rule (`searchRecordSeenSQL`), and the sweep deletes on the system pool.
+
+- `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, brought by the merge of `main` at `e95fb04f` (#5814), with catalog-only statements as above.
+  `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
+
+- `20261202101401_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -5831,7 +5864,9 @@ Each item below names a field of the line, then what it holds.
 
 - `search_fallback`
 
-  `keyword` when a canceled meaning statement caused a bounded keyword read.
+  `keyword` when a canceled meaning statement caused a bounded keyword read, whose answer the search then gave: its hits, marked `degraded: "meaning_timeout"`, on a `200`, or `503 SEARCH_TIMEOUT` where it failed or found nothing.
+  With `DISPATCH_SEARCH_HEDGE_AFTER` set, a search whose meaning statement runs past the hedge names `keyword` the same way once its meaning statement has run out, and `keyword-cancelled` where, after the hedge started the keyword read, the meaning statement answered or failed otherwise than at its bound, and the search discarded the read, cancelling it if it still ran: on a `200` that is a full answer.
+  So a `200` naming `keyword` is a marked answer, whichever way the keyword read was started, and a line naming neither ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
 - `web_build`
@@ -5924,7 +5959,6 @@ A search at a cut still stores its record (Search, above), on the server's conte
 **A read at a cut takes the caller's viewer.**
 On the request pool each read-only transaction of a read at a cut begins with the viewer's settings (Database migrations, above), so a read at a cut sees only what the viewer sees now.
 Each shadow reads its table's present rows under row security, and finds each row's events at the cut through a function that runs as its owner, given that row's key alone (migration `20261129182417_owner_lookups`): the events of a row the viewer reads are that row's own, and a read of `events` by an id in its payload keeps its index only as the owner.
-A repository mapping deleted since the cut has no present row to read, so its lookup applies the policy of `repo_projects` to each mapping it answers.
 `TestEveryShadowKeepsTheViewer` fails on a shadow that reads rows of another scope with no key the viewer read.
 
 **The headers of an answer at a cut.**
@@ -6087,7 +6121,13 @@ An ask whose wording at the cut no record gives, because a restore of its decide
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
 A search at a cut does not broaden a query that matches nothing, because the term statistics count only the present text.
-Its keyword and meaning statements have the same 15 s bound as a search of the present, with the same bounded keyword fallback on a meaning timeout.
+Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
+A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.
+It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword statement that setting starts beside a running meaning statement is a search of the present's alone (Required configuration, above).
+The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
+While the meaning statement at a cut held the whole 15 s, such a search on production answered `503 SEARCH_TIMEOUT` and found nothing, and a fallback of 1 s after it cannot hold a keyword statement of 2.9 s.
+As at the present, a nonempty fallback page is answered with `degraded: "meaning_timeout"`, and an empty or failed one with `503 SEARCH_TIMEOUT` (`GET /api/v1/search`, [Routes](#routes)).
+That 503's message names the bound that ran out, 9 s for the meaning statement at a cut.
 Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
@@ -7100,9 +7140,9 @@ Each item below names a path with its method and identity, then its purpose.
   A stop-word-only query returns `200` with no results.
   `400 CAP_EXCEEDED` over 1,000 characters (`contracts.SearchQueryMax`, UTF-16 units after trimming), since the query rides in the URL;
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
-  Each statement has a 15 s limit and checks for disconnects every second.
+  Each statement has a 15 s limit (9 s for meaning at a cut) and checks for disconnects each second.
   The second search for the rarest words has its own statement limit.
-  If the meaning statement times out, Dispatch logs the error and tries keywords once for at most 1 s within the request deadline.
+  If the meaning statement times out, Dispatch logs it and tries keywords once within the request deadline, for at most 1 s (6 s at a cut), or beside it where `DISPATCH_SEARCH_HEDGE_AFTER` hedges.
   It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
   Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.

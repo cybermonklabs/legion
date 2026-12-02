@@ -315,11 +315,11 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
 	served, calls, _ := heldRosterServerOn(t, testServerOptions{clock: fake})
-	reader := asPerson(t, served, "alice")
 	// Past the run (pastTheRun), so the second read below is inside the silence however slow the
 	// machine.
 	served.rosters.silenceTTL = pastTheRun
 	bound := rosterTestStart.Add(routeRosterTimeout)
+	reader := asPerson(t, served, "alice")
 
 	answer := make(chan routeRoster, 1)
 	go func() { answer <- readRoster(t, served, reader) }()
@@ -396,9 +396,9 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
 	served, calls, _ := heldRosterServerOn(t, testServerOptions{clock: fake})
-	reader := asPerson(t, served, "alice")
 	served.rosters.silenceTTL = pastTheRun
 	bound := rosterTestStart.Add(routeRosterTimeout)
+	reader := asPerson(t, served, "alice")
 
 	answer := make(chan routeRoster, 1)
 	go func() { answer <- readRoster(t, served, reader) }()

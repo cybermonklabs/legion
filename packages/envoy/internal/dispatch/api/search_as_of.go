@@ -83,8 +83,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
 		" as r from q cross join lateral dispatch_text_version_matches(q.tsq, " + searchAsOfLiteral(versions) + ") found" +
-		" join text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq" + onlyKinds + "),\n" +
-		posts + searchAsOfIssues
+		" join text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq where true" + onlyKinds + "),\n" + posts + searchAsOfIssues
 }
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that

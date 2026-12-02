@@ -27,11 +27,6 @@
 --
 --   F3, owner candidates under the viewer rule, where no row the viewer reads gives the key:
 --
---   - A repository mapping deleted since the cut has no row to read under row security, so
---     dispatch_repo_project_mappings_at reads the mappings at the cut as the owner and applies
---     repo_projects' own policy to each mapping it answers, in the policy's order: the R5 fast
---     path first, then the mapping's project in the viewer's list or dispatch_sees_project, so a
---     mapping it answers is one the viewer reads at the present when its repository's row stands.
 --   - A person's reads of their own words and a session's newest event are keyed by the person's
 --     login or the session's id, which no row gives: dispatch_session_last_event,
 --     dispatch_person_answer_events, dispatch_person_ask_replies and
@@ -165,39 +160,6 @@ as $$
 			order by e.seq desc limit 1),
 		exists (select from public.events e
 			where e.project_key = $1 and e.type in ('project.created', 'project.updated') and e.created_at > $3)
-$$;
-
--- The repo_projects shadow: each repository's mapping as its newest settings.repo_project.updated
--- at the cut gives it, none where that event is a delete (events_repo_project), of the mappings
--- repo_projects' policy passes for the viewer (F3).
-create function public.dispatch_repo_project_mappings_at(cut timestamptz)
-returns table (repo text, project text, created_by jsonb, created_at timestamptz, is_default boolean, renamed_to text)
-language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
-as $$
-	select m.mapping->>'repo', m.mapping->>'project', coalesce(m.mapping->'created_by', 'null'::jsonb),
-		coalesce((m.mapping->>'created_at')::timestamptz, m.created_at), coalesce((m.mapping->>'default')::boolean, false),
-		m.mapping->>'renamed_to'
-	from (
-		select distinct on (e.payload->'mapping'->>'repo')
-			e.payload->'mapping' as mapping, e.payload->>'deleted' as deleted, e.created_at
-		from public.events e
-		where e.type = 'settings.repo_project.updated' and e.created_at <= $1
-			and jsonb_typeof(e.payload->'mapping') = 'object'
-		order by e.payload->'mapping'->>'repo', e.id desc
-	) m
-	where m.deleted is distinct from 'true'
-		and ((select public.dispatch_caller_reads_every_row())
-			or m.mapping->>'project' = any((select public.dispatch_viewer_sees())::text[])
-			or public.dispatch_sees_project(m.mapping->>'project'))
-$$;
-
--- Whether any settings.repo_project.updated names the repository (events_repo_project).
-create function public.dispatch_repo_project_mapped(repo text)
-returns table (mapped boolean)
-language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
-as $$
-	select exists (select from public.events e
-		where e.type = 'settings.repo_project.updated' and e.payload->'mapping'->>'repo' = $1)
 $$;
 
 -- The asks shadows (asof/shadows_asks.go), and the statements of an ask's wording and anchor at a

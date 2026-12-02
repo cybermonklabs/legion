@@ -231,10 +231,10 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
 // longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and
-// search_coverage_project_counts, the base rows the read sums, is locked in another connection, so
-// the read waits however fast it would run, and the bound is what ends it: the answer's code,
-// which the route gives a statement Postgres ended at its statement_timeout alone, says so.
+// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_project_counts,
+// the base rows the read sums, is locked in another connection, so the read waits however fast it
+// would run, and the bound is what ends it: the answer's code, which the route gives a statement
+// Postgres ended at its statement_timeout alone, says so.
 //
 // The pool's trace (backendStatements) shows that the bound the message names is the bound the
 // statement ran under: on the connection that ran the coverage statement, the transaction it ran

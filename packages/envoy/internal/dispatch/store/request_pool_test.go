@@ -841,8 +841,8 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 
 	// The architect's condition on the read login
 	// (dispatch://INFRA-6168/comment/376a9599-69a3-4712-86c9-8be45209fcac): the read login of
-	// Dispatch's database (agent-infra's legion/dispatch-read.sh) holds no table SELECT on people or
-	// agent_tokens, only SELECT on each of their columns but people.refresh_token and
+	// Dispatch's database (the deployment repository's Dispatch read script) holds no table SELECT on
+	// people or agent_tokens, only SELECT on each of their columns but people.refresh_token and
 	// agent_tokens.token_hash, and no grant on a table a release makes until the CronJob that gives
 	// its grants runs after the deploy. A role with those grants, SELECT on every other table of
 	// schema public and none on a table a migration after this release's start makes

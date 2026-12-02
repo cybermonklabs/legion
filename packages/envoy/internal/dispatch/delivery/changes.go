@@ -124,8 +124,8 @@ const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 // queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
 // statements queued after it run under it in the batch's one round trip.
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+func queueLockChanges(batch *store.WriteBatch) {
+	batch.Queue("take the delivery change log's lock", lockChangesStatement)
 }
 
 // drainBatch is the most pending rows one transaction of the drain moves. On the pod it was

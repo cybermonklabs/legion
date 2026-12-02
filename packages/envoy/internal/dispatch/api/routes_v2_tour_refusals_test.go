@@ -471,14 +471,14 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 // other project of the tour's own (liveNamedToken, its project replaced). #4682's rule refuses it
 // as a project that does not exist, the 404 NOT_FOUND of pgx.ErrNoRows (issue_create.go,
 // projectVisibility), which /api/v1 answers too; force keeps the near-copy gate out of the way.
+// The project is public again once the row ends (madePrivateForTheRow), so the rows after it run
+// in a deployment that holds no private project.
 func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
 	body["force"] = true
 	request.Body = body
-	seedExec(t, tour.database, "the step's project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, body["project"])
+	madePrivateForTheRow(t, tour, "the step's project", body["project"].(string))
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
@@ -492,13 +492,12 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 // project of the tour's own made private, owned by alice, on a broker token that names one other
 // project (liveNamedToken, its project replaced): such a credential gets 404 PROJECT_NOT_FOUND and
 // records nothing, as the route's description says and /api/v1 answers since #4682
-// (going_routes.go, errProjectNotFound).
+// (going_routes.go, errProjectNotFound). The project is public again once the row ends
+// (madePrivateForTheRow).
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
-	seedExec(t, tour.database, "a project of the tour made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, private)
+	madePrivateForTheRow(t, tour, "a project of the tour", private)
 	body := maps.Clone(request.Body.(map[string]any))
 	body["project"] = private
 	request.Body = body
@@ -509,6 +508,22 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	tour.brokerTokens.Says(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
+}
+
+// madePrivateForTheRow makes the tour's project key private, owned by alice, and public again once
+// the row t runs ends. A deployment that holds a private project reads every row under its policy
+// (the R5 fast path is an open viewer's only while no project is private), so a later row run while
+// this one's project stayed private would meet row security the tour does not drive: the opened hit
+// another person sends for alice's search would answer as one for a record no search has, not
+// SEARCH_RECORD_NOT_YOURS (TestDispatchRLSReadsWritesAndSearch holds that answer).
+func madePrivateForTheRow(t *testing.T, tour *routeTour, what, key string) {
+	t.Helper()
+	seedExec(t, tour.database, what+" made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, key)
+	t.Cleanup(func() {
+		seedExec(t, tour.database, what+" made public again", `update projects set visibility = 'public' where key = $1`, key)
+	})
 }
 
 // tourNewerContentVersion is the markdown of a version holding an element no manifest of this

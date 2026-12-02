@@ -821,10 +821,9 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 // newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
 // (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
 // default logger points as each is written, and a nil clock is the real clock. Every bound and
-// timer that runs on the service's clock runs on serviceClock. Its document sockets' admission
-// reads on a request store beside database (storetest.Request), as production's does. It shuts
-// down through docstest.Shutdown, so a shutdown that never returns fails the test by name: on a
-// fake nothing moves, Shutdown's drain budget never ends.
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)

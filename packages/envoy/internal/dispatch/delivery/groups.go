@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -161,44 +162,79 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 // request's sessions, the members it checks), each of which ran under the session groups' own lock
 // (lockSessionGroups) before it, so the write holds the change log's lock for its writes, one round
 // trip, and its commit alone.
-func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
-	batch := &pgx.Batch{}
-	queueLockChanges(batch)
-	queue(batch)
+func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*store.WriteBatch)) (SessionGroup, error) {
+	var batch store.WriteBatch
+	queueLockChanges(&batch)
+	queue(&batch)
 	var group SessionGroup
-	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
+	batch.Queue("", sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
 		var err error
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
 }
 
 // refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
-// when groupID is nil).
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
+// when groupID is nil), in session order.
+//
+// The membership of the write's own actor - the session its route accepted, which puts itself in
+// a group - is read as the owner (store.AsOwner), and every other session's under the request
+// role: a session a shared-token request names in its body is seen by no viewer but its own while
+// a project is private (access.SessionClause), so its own request reads no membership of it, and
+// insertMembers, which writes that membership as the owner, would meet the members' primary key
+// (23505) where this refusal is owed. What the owner's read answers is the refusal itself: the
+// group that holds the actor's own session.
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, actor model.Actor) error {
 	if len(sessions) == 0 {
 		return nil
 	}
-	var held SessionInGroupError
-	err := tx.QueryRow(ctx, `
-		select m.session_id, g.id::text, g.name
-		from delivery_session_group_members m
-		join delivery_session_groups g on g.id = m.group_id
-		where m.session_id = any($1) and g.id is distinct from $2::uuid
-		order by m.session_id
-		limit 1
-	`, sessions, groupID).Scan(&held.Session, &held.GroupID, &held.GroupName)
-	if errors.Is(err, pgx.ErrNoRows) {
+	held := func(tx pgx.Tx, sessions []string) (*SessionInGroupError, error) {
+		var found SessionInGroupError
+		err := tx.QueryRow(ctx, `
+			select m.session_id, g.id::text, g.name
+			from delivery_session_group_members m
+			join delivery_session_groups g on g.id = m.group_id
+			where m.session_id = any($1) and g.id is distinct from $2::uuid
+			order by m.session_id
+			limit 1
+		`, sessions, groupID).Scan(&found.Session, &found.GroupID, &found.GroupName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &found, nil
+	}
+	own, others := actorMembership(sessions, actor)
+	var first *SessionInGroupError
+	if len(others) > 0 {
+		found, err := held(tx, others)
+		if err != nil {
+			return err
+		}
+		first = found
+	}
+	if own != "" {
+		var found *SessionInGroupError
+		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) (err error) {
+			found, err = held(tx, []string{own})
+			return err
+		}); err != nil {
+			return err
+		}
+		if found != nil && (first == nil || found.Session < first.Session) {
+			first = found
+		}
+	}
+	if first == nil {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return &held
+	return first
 }
 
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
@@ -267,7 +303,7 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseHeldSessions(ctx, tx, nil, sessions); err != nil {
+	if err := refuseHeldSessions(ctx, tx, nil, sessions, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
@@ -285,15 +321,83 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	// later write of it stamps its time under the lock, after this transaction commits, or later
 	// in this same transaction, so no later version holds an earlier time.
 	id := uuid.NewString()
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
-		batch.Queue(`
+	return writeSessionGroup(ctx, tx, id, func(batch *store.WriteBatch) {
+		batch.Queue("", `
 			insert into delivery_session_groups (id, name, created_by, updated_by) values ($1::uuid, $2, $3, $3)
 		`, id, name, actorJSON)
-		batch.Queue(`
-			insert into delivery_session_group_members (session_id, group_id)
-			select unnest($1::text[]), $2::uuid
-		`, sessions, id)
+		insertMembers(batch, id, sessions, actor)
 	})
+}
+
+// insertMembers queues the memberships of sessions in the group id on batch. The membership of the
+// write's own actor - the session its route accepted, which puts itself in a group - is its own
+// record of its own write, whose ends are that session and the group the same transaction writes,
+// so it is written as the owner (store.QueueAsOwner): a session a shared-token request names in its
+// body is seen by no viewer but its own while a project is private (access.SessionClause), and
+// delivery_session_group_members' policy refuses its row to its own request. Every other member is
+// a session the caller names, which the policy judges as it reads, under the request role: a
+// member the caller does not see stays refused. No statement returns a row the request reads.
+func insertMembers(batch *store.WriteBatch, id string, sessions []string, actor model.Actor) {
+	const insert = `
+		insert into delivery_session_group_members (session_id, group_id)
+		select unnest($1::text[]), $2::uuid`
+	own, others := actorMembership(sessions, actor)
+	if len(others) > 0 {
+		batch.Queue("", insert, others, id)
+	}
+	if own != "" {
+		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+			b.Queue("", insert, []string{own}, id)
+		})
+	}
+}
+
+// deleteMembers queues taking the memberships of sessions out of the group id on batch, the
+// write's own actor's as the owner and every other under the request role, as insertMembers writes
+// them.
+func deleteMembers(batch *store.WriteBatch, id string, sessions []string, actor model.Actor) {
+	const remove = `delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)`
+	own, others := actorMembership(sessions, actor)
+	if len(others) > 0 {
+		batch.Queue("", remove, id, others)
+	}
+	if own != "" {
+		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+			b.Queue("", remove, id, []string{own})
+		})
+	}
+}
+
+// actorMembership parts sessions between own, the session of actor where the write's own actor is
+// a session that sessions names, "" otherwise, and others, the rest in their order.
+func actorMembership(sessions []string, actor model.Actor) (own string, others []string) {
+	if actor.Kind != "session" || !slices.Contains(sessions, actor.ID) {
+		return "", sessions
+	}
+	others = make([]string, 0, len(sessions)-1)
+	for _, session := range sessions {
+		if session != actor.ID {
+			others = append(others, session)
+		}
+	}
+	return actor.ID, others
+}
+
+// holdsActor reports whether the group id holds the session of the write's own actor, read as the
+// owner (store.AsOwner) for the reason insertMembers writes that membership as the owner: while a
+// project is private its own request reads no membership of a session no viewer but its own sees.
+// A write whose actor is no session reads nothing.
+func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) (bool, error) {
+	if actor.Kind != "session" {
+		return false, nil
+	}
+	var held bool
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			select exists (select from delivery_session_group_members where group_id = $1::uuid and session_id = $2)
+		`, id, actor.ID).Scan(&held)
+	})
+	return held, err
 }
 
 // SessionGroupUpdate is one edit of a group: a new name, sessions to add and sessions to remove,
@@ -312,6 +416,12 @@ type SessionGroupUpdate struct {
 // (migration 0100) logs no update that moves updated_at alone, so writing one would leave a live
 // view answering the old updated_at while the read answers the new. That decision is a read under
 // the session groups' lock, so such an edit never takes the change log's lock.
+//
+// The sessions it decides on are the group's members as the request role reads them and, where
+// the group holds it, the session of the write's own actor (holdsActor), which that read leaves
+// out while its viewer does not see it: so a session takes itself out of a group, a group that
+// holds only that session is not empty, and adding itself again changes nothing. The group it
+// answers is read under the request role, as every read of a group is.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
@@ -320,6 +430,15 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, err
 	}
+	own, err := holdsActor(ctx, tx, id, actor)
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	held := current.Sessions
+	if own && !slices.Contains(held, actor.ID) {
+		held = append(slices.Clone(held), actor.ID)
+		slices.Sort(held)
+	}
 	name := current.Name
 	setsName := update.Name != nil && *update.Name != current.Name
 	if setsName {
@@ -327,7 +446,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	}
 	members := []string{}
 	removed := []string{}
-	for _, session := range current.Sessions {
+	for _, session := range held {
 		if slices.Contains(update.Remove, session) {
 			removed = append(removed, session)
 			continue
@@ -347,7 +466,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if !setsName && len(removed) == 0 && len(added) == 0 {
 		return current, nil
 	}
-	if err := refuseHeldSessions(ctx, tx, &id, added); err != nil {
+	if err := refuseHeldSessions(ctx, tx, &id, added, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	if setsName {
@@ -370,23 +489,18 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	// overwrote. The floor, the stored value, keeps a clock that stepped back from moving the
 	// column backwards, as issueUpdatedNow does for an issue (api/issue_patch.go); the step past it
 	// keeps two versions of a group from tying, which a reader comparing them could not order.
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
-		batch.Queue(`
+	return writeSessionGroup(ctx, tx, id, func(batch *store.WriteBatch) {
+		batch.Queue("", `
 			update delivery_session_groups
 			set name = $2, updated_by = $3,
 				updated_at = greatest(updated_at + interval '1 microsecond', clock_timestamp())
 			where id = $1::uuid
 		`, id, name, actorJSON)
 		if len(removed) > 0 {
-			batch.Queue(`
-				delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)
-			`, id, removed)
+			deleteMembers(batch, id, removed, actor)
 		}
 		if len(added) > 0 {
-			batch.Queue(`
-				insert into delivery_session_group_members (session_id, group_id)
-				select unnest($2::text[]), $1::uuid
-			`, id, added)
+			insertMembers(batch, id, added, actor)
 		}
 	})
 }
@@ -398,14 +512,14 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
-	queueLockChanges(batch)
-	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
+	var batch store.WriteBatch
+	queueLockChanges(&batch)
+	batch.Queue("", `delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(new(string))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrSessionGroupNotFound
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return batch.Send(ctx, tx)
 }

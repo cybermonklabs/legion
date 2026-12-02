@@ -102,11 +102,11 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 // out, marked as the server's own work as register marks a server's (store.WithSystemWork), whose
 // every page read is reported on reads after it returns. It watches the relay's own read through
 // aroundPage rather than replacing it, so what it counts is the read production makes. Its timers
-// run on the relayClock it returns (eventStreamRelay.clock), which moves only as the test moves
-// it: production's coalescing window (eventRelayCoalesce), read retry and gap re-reads, and every
-// wait of its listener at production's durations (pglisten.Listener.Clock), the redial backoff
-// among them. A test moves the clock only to the deadline it means (relayClock), so no row waits a
-// timer of the relay's out on the wall clock or shortens one, and no move ends a statement of the
+// run on the relayClock it returns (eventStreamRelay.clock), which moves only as the test moves it:
+// production's coalescing window (eventRelayCoalesce), read retry and gap re-reads, and every wait
+// of its listener at production's durations (pglisten.Listener.Clock), the redial backoff among
+// them. A test moves the clock only to the deadline it means (relayClock), so no row waits a timer
+// of the relay's out on the wall clock or shortens one, and no move ends a statement of the
 // listener.
 func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *relayClock) {
 	t.Helper()
