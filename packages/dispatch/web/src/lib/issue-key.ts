@@ -5,3 +5,10 @@
 export function issueProject(key: string): string {
   return key.split("-")[0] ?? key;
 }
+
+/** The number an issue key ends in, as its text: `12` of `CORE-12`, by the rule `issueProject`
+ *  reads the project by, and the empty text for a key that holds no hyphen. */
+export function issueNumber(key: string): string {
+  const hyphen = key.indexOf("-");
+  return hyphen === -1 ? "" : key.slice(hyphen + 1);
+}
