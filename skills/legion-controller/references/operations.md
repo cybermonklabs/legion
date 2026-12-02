@@ -21,7 +21,7 @@ These are the actions on an agent (stop, retry, suspend, resume_agent, compact a
 | `resume_agent` | Starts a suspended agent again in its recorded session with the task it owes. |
 | `stop` | Ends the agent at once, also in a turn, and retires it; only `retry` or its phase's start runs it again. Refused for a tree's root architect: suspend that agent. |
 | `retry` | Starts a failed or stopped agent again in its recorded session, with new launch budgets. A suspended agent takes `resume_agent`. |
-| `compact` | Summarizes the transcript and resends the task in the same session and workspace (follow the [`provider-errors` wake](skill://legion-controller/references/provider-errors.md) for provider errors and use `fresh_session` on `CLAIM_NOT_RUNNING`). |
+| `compact` | Summarizes the transcript and resends the task in the same session and workspace (for provider errors, [`provider-errors.md`](skill://legion-controller/references/provider-errors.md); else `CLAIM_NOT_RUNNING` takes `fresh_session` unless `failed` or `retired`). |
 | `fresh_session` | Starts the agent in a new session, leaving the old one and all it knew. Use it for an agent whose claim no process stands behind, or one still refused after `compact`. |
 
 1. Run the operation, read its answer, then read the claim in `read_state`.

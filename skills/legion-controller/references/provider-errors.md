@@ -5,17 +5,29 @@ Read this on a `provider-errors` wake.
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting.
 It tells an architect too, except for a tree root architect's own run, which comes to you alone.
 Name the run and model in the day's report, and send no architect anything.
-Act on `reason`, and compact only as below:
+
+Read the claim in `read_state` before each step, and after each `compact` or `fresh_session`:
+
+- `failed` or `retired`: take no `compact` and no `fresh_session`, at any step.
+  Such a claim is its architect's, or yours as `worker-died` for a tree root's architect.
+
+- `suspended`: take nothing; the resume of whoever suspended it, or the project's resume, runs it again.
+
+- Any other state: act on `reason`, and compact only as below.
+
+Then, by `reason`:
 
 - `a provider error (HTTP 408)`, HTTP 429, or HTTP 500 or above: wait.
 
 - `a provider error (HTTP 401)` or HTTP 403: name a credential failure in the day's report, and open one finding ask for the operator.
 
 - `a provider error` with no HTTP status: `compact` the agent once.
-  After a compaction that ran, a second such notice takes `fresh_session`.
-  When `compact` does not compact, `fresh_session` the agent only once `read_state` with `issue` shows the claim's `lastTurnEnd` after that answer and `providerErrorRun` above 0.
+  `compacted: true` puts the run back at zero, so a second such notice takes `fresh_session`.
+  `compacted: false`, `CLAIM_IN_A_TURN`, `CLAIM_UNSETTLED` and `COMPACTION_FAILED` compacted nothing and keep the run: note `providerErrorRun` in the `read_state` right after that answer, and `fresh_session` the agent only once a later `read_state` shows it higher, which is a new provider-error turn.
+  `CLAIM_NOT_RUNNING` for a claim that is not `failed`, `retired` or `suspended` is a claim no process stands behind: `fresh_session` it.
+  `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact: `fresh_session` it in place of the compaction.
   After your `fresh_session`, such a notice takes one finding ask for the operator, as the provider key may be unreadable, and no more `compact` or `fresh_session`.
 
 - `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: `dispatch ask` the operator to raise the cap.
 
-A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+While the project is paused, `compact` and `fresh_session` answer `PROJECT_PAUSED`: take nothing until the project resumes.

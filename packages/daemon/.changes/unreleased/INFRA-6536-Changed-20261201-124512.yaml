@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
   The `provider-errors` notice for a sixth turn that ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn.
-  A sixth turn whose error fails the claim now sends no notice.
-  The controller waits without compacting after an outage (HTTP 408, 429, or 500 and above).
+  A sixth turn whose error fails the claim now sends no notice, and a retry of a claim starts its run of provider errors again, so the run after a retry is told at its own sixth turn.
+  The controller takes no compaction and no fresh session for a claim that has failed or retired: its architect, or the controller's worker-died path for a tree root's architect, handles it. It takes nothing for a suspended claim.
+  For any other claim, the controller waits without compacting after an outage (HTTP 408, 429, or 500 and above).
   It reports HTTP 401 and 403 as credential failures and opens one finding ask without compacting.
   On a provider error with no HTTP status, it compacts the agent once.
   After a compaction that ran, a second such notice takes a fresh session.
-  If compaction did not run, the controller starts a fresh session only if a turn for that claim ended after the compaction answer and its run of provider errors is still above zero.
+  If compaction did not run (compacted false, CLAIM_IN_A_TURN, CLAIM_UNSETTLED or COMPACTION_FAILED), the controller starts a fresh session only once the claim's run of provider errors is higher than it read right after that answer, which is a new provider-error turn; CLAIM_NOT_RUNNING for a claim that is not failed, retired or suspended takes a fresh session.
   If that notice recurs after the fresh session, the controller opens one finding ask for the operator because the provider key may be unreadable.
   It does not compact or start another fresh session in that case.
   For the session's cost cap, it asks the operator to raise the cap without compacting.

@@ -790,7 +790,7 @@ carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
-A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the failure already holds the issue for its architect.
+A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the claim's failure already goes to whoever handles a failed claim: the issue's architect, or the controller (`worker-died`) for a tree root's architect.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -800,7 +800,10 @@ nothing is sent again for it, the reminders keep their pace, and a notice whose 
 a turn says that the daemon sends no task again for it.
 A notice whose sixth turn ended in HTTP 429 ends `A compaction does not clear a rate limit. Do not compact this agent.`
 
-The controller reads the cause in the notice:
+The controller reads the claim in `read_state` before each step and after each `compact` or `fresh_session`.
+It takes no `compact` and no `fresh_session` for a claim that reads `failed` or `retired`: such a claim is its architect's, or the controller's as `worker-died` for a tree root's architect.
+It takes nothing for a claim that reads `suspended`: the resume of whoever suspended it, or the project's resume, runs it again.
+For any other claim, the controller reads the cause in the notice:
 
 - `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
   The daemon retries any task it still owes.
@@ -809,16 +812,17 @@ The controller reads the cause in the notice:
   Do not compact.
 
 - For `a provider error` with no HTTP status, `compact` the agent once.
-  If compaction ran, start a fresh session with `fresh_session` on a second notice of this class.
-  If `compact` reports that it did not compact or the request is refused, use `read_state` with `issue`.
-  Start a fresh session only if that claim's `lastTurnEnd` is after the compaction answer and its `providerErrorRun` is above 0.
+  An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
+  An answer `compacted: false`, `CLAIM_IN_A_TURN`, `CLAIM_UNSETTLED` or `COMPACTION_FAILED` compacted nothing and keeps the run: note the claim's `providerErrorRun` in the `read_state` read right after that answer, and start a fresh session only once a later `read_state` shows a higher `providerErrorRun`, which is a new provider-error turn.
+  An answer `CLAIM_NOT_RUNNING` for a claim that is not `failed`, `retired` or `suspended` is a claim no process stands behind, and takes `fresh_session`.
+  An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
   If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
   Do not compact the agent or start another fresh session for it.
 
 - `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch.
   Do not compact.
 
-A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session` instead.
+While the project is paused, `compact` and `fresh_session` answer `PROJECT_PAUSED`: the controller takes nothing until the project resumes.
 
 The run goes back to zero four ways: at a turn of that claim that ends with no provider error, at
 a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
@@ -1043,8 +1047,8 @@ generation, which is what the restart above does.
 
 For an agent's first notice that says `a provider error` with no HTTP status, use `legion claims compact --claim <token>` once if the claim has a running Oh My Pi agent.
 Do not compact for an outage, a credential failure or the session's cost cap.
-Do not compact a failed claim.
-Its architect handles the failure.
+Do not compact a failed or retired claim.
+Its architect, or the controller for a tree root's architect, handles it.
 
 The daemon has Oh My Pi write a handoff document with its `handoff` request.
 It does not use Oh My Pi's `compact` request, whose summary request Anthropic refuses for a long Claude session.

@@ -57,6 +57,7 @@ Every launch opens with a start message: run the start procedure in `skill://leg
 | A scope question, a routing request | `skill://legion-controller/references/backlog-stewardship.md` |
 | A Slack mention | `skill://legion-controller/references/slack-mentions.md` |
 | An answer to a park ask; a deferral ask | `skill://legion-controller/references/park-asks.md`; `skill://legion-controller/references/park-asks.md#a-root-the-plan-defers` |
+| `provider-errors` | `skill://legion-controller/references/provider-errors.md` |
 | Any other wake, a GitHub mention | `skill://legion-controller/references/wakes.md` |
 
 ## Issues handed to Legion

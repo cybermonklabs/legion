@@ -40,10 +40,6 @@ It comes only when the stall's replacement failed the architect's claim and the 
 
 The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
 
-## `provider-errors`
-
-Six turns of an agent in a row ended in a provider error: act as `skill://legion-controller/references/provider-errors.md` says.
-
 ## A root architect's stuck tool call
 
 Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot recover from on its own: <reason>``. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
