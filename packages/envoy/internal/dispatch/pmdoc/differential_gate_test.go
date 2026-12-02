@@ -126,14 +126,11 @@ func TestDifferentialCompare(t *testing.T) {
 	defer writer.Flush()
 
 	counts := map[string]int{}
-	const maxReportedIDs = 20
 	flaggedIDs := map[string][]string{}
 	flag := func(class string, sides [2]diffSide) {
 		id := sides[1].dump.ID
 		counts[class]++
-		if ids := flaggedIDs[class]; len(ids) < maxReportedIDs {
-			flaggedIDs[class] = append(ids, id)
-		}
+		flaggedIDs[class] = append(flaggedIDs[class], id)
 		line, _ := json.Marshal(map[string]any{
 			"class": class, "id": id,
 			"base": sides[0].dump, "head": sides[1].dump,
@@ -307,12 +304,7 @@ func TestDifferentialCompare(t *testing.T) {
 		count := counts[line.key]
 		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, count)
 		if count > 0 {
-			ids := flaggedIDs[line.key]
-			suffix := ""
-			if more := count - len(ids); more > 0 {
-				suffix = fmt.Sprintf(" and %d more", more)
-			}
-			t.Errorf("%d %s: document IDs %q%s; every flagged document is in %s", count, line.key, ids, suffix, os.Getenv("PMDOC_DIFF_REPORT"))
+			t.Errorf("%d %s: document IDs %q; each document's readings are in %s", count, line.key, flaggedIDs[line.key], os.Getenv("PMDOC_DIFF_REPORT"))
 		}
 	}
 	for _, line := range []struct{ label, key string }{
