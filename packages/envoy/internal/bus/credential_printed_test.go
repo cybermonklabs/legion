@@ -124,6 +124,7 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 // cannot pass, and every client is closed and its close logged before the lines are read. The rows
 // that read an unreadable file skip under root, which reads a 0000 file.
 func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
+	t.Parallel()
 	seed, public := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed")
 	account, _ := madeUpSeed(t, nkeys.PrefixByteAccount, "a made-up account seed")
 	letter := byte('A')

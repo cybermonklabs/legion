@@ -1,7 +1,3 @@
-// The GCP writer's gcloud: finding it on PATH, the logins and settings it reads, the account it
-// chooses, and the tokens it lends, every run through the RunChild the CLI passes (runGcloud), so
-// a call that reaches its deadline, or an interrupt, ends gcloud with its whole process group.
-
 package gcp
 
 import (
@@ -20,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // gcloudTokenLife is how long this command takes an access token `gcloud auth print-access-token`
@@ -30,29 +27,26 @@ import (
 // it has passed, and gcloud answers the token it holds until that one nears its own expiry.
 const gcloudTokenLife = 5 * time.Minute
 
-// gcloudCommand is the gcloud a source runs: the path of the first gcloud on PATH, and run, the
-// CLI's tracker of the children its forms start (secretstore.RunChild), which runs it. gcloud
-// reads the configuration and account to use from the environment this command passes it
-// (gcloudEnv: CLOUDSDK_ACTIVE_CONFIG_NAME and CLOUDSDK_CORE_ACCOUNT, as the caller set them), never
-// a flag of this command's.
 type gcloudCommand struct {
 	path string
 	run  secretstore.RunChild
 	// deadline bounds each gcloud call that decides the sign-in, and the token's refresh: the
 	// writer's call deadline (secretstore.WriterOptions.CallDeadline).
 	deadline secretstore.CallDeadline
-	// settingsDeadline bounds readGcloudSettings (Options.GcloudSettingsDeadline).
+	// settingsDeadline bounds readGcloudSettings (Options.GcloudSettingsDeadline), on clock
+	// (Options.Clock).
 	settingsDeadline time.Duration
+	clock            clock.Clock
 }
 
 // findGcloud is the gcloud o finds (Options.FindGcloud, the first on PATH by default), run through
-// run, its calls bounded by deadline and o's GcloudSettingsDeadline.
+// run, its calls bounded by deadline and o's GcloudSettingsDeadline on o's Clock.
 func findGcloud(o Options, run secretstore.RunChild, deadline secretstore.CallDeadline) (gcloudCommand, error) {
 	path, err := o.FindGcloud()
 	if err != nil {
 		return gcloudCommand{}, err
 	}
-	return gcloudCommand{path: path, run: run, deadline: deadline, settingsDeadline: o.GcloudSettingsDeadline}, nil
+	return gcloudCommand{path: path, run: run, deadline: deadline, settingsDeadline: o.GcloudSettingsDeadline, clock: o.Clock}, nil
 }
 
 // lookPathGcloud is the path of the first gcloud on PATH. It is Options.FindGcloud's production
@@ -119,11 +113,11 @@ type gcloudSettings struct {
 // time against it.
 const DefaultGcloudSettingsDeadline = 5 * time.Second
 
-// readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline. Its error is never
-// the command's (signInWithGcloud).
+// readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline, on gcloud's clock.
+// Its error is never the command's (signInWithGcloud).
 func readGcloudSettings(ctx context.Context, gcloud gcloudCommand) (gcloudSettings, error) {
 	var settings gcloudSettings
-	ctx, cancel := context.WithTimeout(ctx, gcloud.settingsDeadline)
+	ctx, cancel := gcloud.clock.WithTimeout(ctx, gcloud.settingsDeadline)
 	defer cancel()
 	out, err := runGcloud(ctx, gcloud, "config", "list", "--format=json")
 	if err != nil {
@@ -135,9 +129,6 @@ func readGcloudSettings(ctx context.Context, gcloud gcloudCommand) (gcloudSettin
 	return settings, nil
 }
 
-// principal is who account's gcloud token acts as, by settings: account, or account impersonating
-// the service account gcloud is set to impersonate, or principalUnknown where an access token
-// file or a credential file override replaces account's own token.
 func (settings gcloudSettings) principal(account string) string {
 	switch {
 	case settings.Auth.AccessTokenFile != "" || settings.Auth.CredentialFileOverride != "":
@@ -192,10 +183,6 @@ func chooseGcloudAccount(chosen string, accounts []string, active, configured st
 	return "", fmt.Errorf("gcloud holds several logins (%s) and none is active: run the command again with CLOUDSDK_CORE_ACCOUNT set to the one to use", strings.Join(accounts, ", "))
 }
 
-// gcloudToken is the oauth2.TokenSource of one gcloud login: each Token runs
-// `gcloud auth print-access-token` for its account and takes the token to last gcloudTokenLife.
-// No error carries the token: a failure names the account and gcloud's exit status, never what
-// gcloud wrote on its standard error, which runGcloud discards.
 type gcloudToken struct {
 	ctx     context.Context
 	gcloud  gcloudCommand
@@ -277,8 +264,6 @@ func runGcloud(ctx context.Context, gcloud gcloudCommand, args ...string) ([]byt
 	return stdout.Bytes(), nil
 }
 
-// gcloudLoginList is what `gcloud auth list` answered, for a source that read it to learn
-// whether gcloud holds any login at all.
 type gcloudLoginList struct {
 	accounts []string
 	active   string

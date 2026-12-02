@@ -15,14 +15,16 @@ import {
 } from "../../components/TableShell";
 import {
   badgeMed,
-  card,
-  dangerText,
   successText,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  card,
+  dangerText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import {
   type PlannedStep,
   type ShownState,

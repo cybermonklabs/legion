@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1325,7 +1324,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -1351,7 +1350,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -2144,6 +2143,15 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=1: HoldDecisionsStep false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "true"}); boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=true: HoldDecisionsStep true, want only 1 to set it")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {
 				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")
@@ -2533,33 +2541,63 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a plan that puts merges, which its
-			// manifest stages for the next version, into a document that holds none. The same
-			// process started without it refuses that plan. A subprocess runs the shipped manifest
-			// alone, so this case writes the element that manifest stages now, and moves to the next
-			// staged element at each version that makes merges creatable; pmdoc's
+			// Its reader: a process started with it takes a document that puts a decision block,
+			// and a plan that puts plan_role, both of which its manifest stages for the next
+			// version, into a document that holds none. The same process started without it refuses
+			// each, as a typed block it reads but cannot write yet. A subprocess runs the shipped
+			// manifest alone, so this case writes the elements the shipped manifest stages now that
+			// stand in a document by themselves: decision and plan_role, since a reading sits in a
+			// decision or an ask and shaped is an attribute of an ask. It moves to the next staged
+			// element at each version that makes decision or plan_role creatable; pmdoc's
 			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// This manifest creates plan_task's merges, so each process, with the setting or without
+			// it, takes a plan that puts merges into a document that holds none.
 			t.Run("process", func(t *testing.T) {
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
+				staged := []struct{ element, name, content string }{
+					{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+					{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+				}
+				merges, err := json.Marshal(map[string]string{
+					"name":    "merges.md",
 					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
 				for _, run := range []struct {
-					env    map[string]string
-					status int
+					env     map[string]string
+					status  int
+					refuses bool
 				}{
-					{env: nil, status: http.StatusBadRequest},
+					{env: nil, status: http.StatusBadRequest, refuses: true},
 					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 				} {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A plan with a sub-owner", "Ship it.")
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), run.status)
+					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+					for _, document := range staged {
+						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+						if err != nil {
+							t.Fatal(err)
+						}
+						answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+						var refused struct {
+							Error string `json:"error"`
+						}
+						refusal := ""
+						if run.refuses {
+							refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+						}
+						if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+							t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+						}
+					}
+					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
+					if planned.status != http.StatusCreated {
+						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+					}
 				}
 			})
 		},
