@@ -694,9 +694,16 @@ func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
 func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]bool) IssueState {
 	root := r.rootOf(iss.key)
 	// The moment on the state is the moment of the start the issue waits to make: an issue
-	// running work, and one with no work left to run, waits to make none.
+	// with no work left to run waits to make none, and one whose work goes on while it holds
+	// no slot waits at the moment its slot was taken away for the wait, which is where the
+	// daemon's line stands it (record.Issue.ReleasedForWaitAt, record.LineEntry.Since).
 	due := time.Time{}
-	if !iss.running && !iss.workOver() {
+	switch {
+	case iss.running && !iss.slot && iss.forWait:
+		if last := len(iss.slots) - 1; last >= 0 {
+			due = iss.slots[last].Given
+		}
+	case !iss.running && !iss.workOver():
 		due = iss.dueAt
 	}
 	state := IssueState{
@@ -708,6 +715,12 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		Root:     root,
 		RootRank: r.rankOf(root),
 		Arrived:  iss.arrived(),
+		// The issue has run work since it arrived, so its next start is work coming back: the
+		// daemon's line stands it in the returned part of its band, ahead of the issues whose
+		// first phase has never started (record.PartReturned, record.Waiting, which stands a
+		// tree's own root there and a child, a queued root and a re-admitted issue in the
+		// starting part, each of which the run reads as having started nothing).
+		Returned: iss.started,
 		Due:      due,
 		Waiting:  waiting != "",
 		WaitKind: waiting,

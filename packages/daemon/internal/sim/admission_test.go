@@ -793,3 +793,36 @@ func TestALinkWaitLeavesThePhaseRunningAndGivesTheSlotBackToWorkUnderWay(t *test
 		"ACME-3": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
 	})
 }
+
+// The line offers a slot to work that came back before work that never started, whatever the
+// board's rank says: the daemon's line stands in two parts within each priority's band, the
+// issues it has already started whose work came back and then the issues whose first phase has
+// never started (record.PartReturned, record.PartStarting, record.Waiting). Every rule the
+// recorded releases ran reads the two parts the same way; they band no priority before them
+// (SlotRule.PriorityFirst at their tags), which the `rank` rule this runs under holds.
+func TestTheLineOffersWorkThatCameBackBeforeWorkThatNeverStarted(t *testing.T) {
+	t.Parallel()
+	// ACME-1 plans for an hour, stands in accepting for half of one, which keeps no slot, and
+	// its implementing falls due at 12:00; ACME-2 takes the slot its acceptance freed and is
+	// done at 12:00; ACME-3 reaches the line at 11:30 and has never started. Its board rank
+	// stands above ACME-1's, so only the line's two parts can decide the slot at 12:00.
+	back := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00"),
+		work(t, phase.Accepting, "11:00", "11:30"), work(t, phase.Implementing, "12:00", "13:00"))
+	back.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "b0"}}
+	holder := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+	holder.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "c0"}}
+	fresh := fixtureIssue(t, "ACME-3", "11:30", work(t, phase.Planning, "12:00", "13:00"))
+	fresh.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "a0"}}
+
+	got := runFixture(t, fixtureWindow(t, 1, back, holder, fresh), Options{
+		Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1,
+	})
+
+	// The slot ACME-2 gives back at 12:00 goes to ACME-1, whose work came back, and ACME-3
+	// waits for the one ACME-1 gives back at 13:00.
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "12:00-13:00"}, "13:00"),
+		"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+		"ACME-3": ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
+	})
+}

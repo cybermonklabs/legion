@@ -28,10 +28,11 @@ import (
 // implements, goes on working through the wait and takes a slot again when that issue is done;
 // a parent at admitted whose children are filed under it, which waits for them and gives its
 // slot back; a child with no priority of its own under the P0 root, which starts outside the
-// cap; two more children that the cap holds, whose order the line decides; a child the
-// architect files in backlog and releases only later, which holds its parent all the while; a
-// root that reaches todo while its own design gate stands closed, which is admitted all the
-// same; and a merge that closes an issue.
+// cap; two more children that the cap holds, whose order the line's priority bands decide; a
+// child the architect files in backlog and releases only later, which holds its parent all the
+// while; a root that reaches todo while its own design gate stands closed, which is admitted
+// all the same and which the line offers a freed slot after the work that came back, though
+// its board rank stands above it; and a merge that closes an issue.
 //
 // Differences the trace allows are the list traceAllows, each tied to one assumption of R3 by
 // number (sim.Assumptions). Any other difference fails the test, naming the step, the issue and
@@ -170,13 +171,18 @@ func traceSteps() []traceStep {
 		},
 		holds: []string{traceRootPhases, traceChildP3},
 	}, {
-		name: "the P3 child's work ends and Dispatch closes it, and the first root tests",
+		name: "the P3 child's work ends, the blocker's pull request merges and Dispatch closes both, and the first root tests",
 		at:   traceAt(9),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			standsIn(t, pool, traceRootPhases, phase.Testing, "testing")
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
+				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
 			moveChild(t, pool, admission, "the-p3-child-closes", traceChildP3, traceRootP0, "done", 2)
 		},
-		holds: []string{traceRootPhases, traceRootGated},
+		// One slot comes free and two issues of the one band wait for it: the second root,
+		// whose work came back when its blocker closed, and the gated root, which has never
+		// started and whose board rank stands above it. The line's returned part comes first.
+		holds: []string{traceRootPhases, traceRootLink},
 	}, {
 		name: "the architect releases the child it filed in backlog, and the first root is reviewed",
 		at:   traceAt(10),
@@ -184,7 +190,7 @@ func traceSteps() []traceStep {
 			standsIn(t, pool, traceRootPhases, phase.Reviewing, "needs_review")
 			releaseChild(t, pool, admission, "the-late-child", traceChildLate, traceRootP0, 2)
 		},
-		holds: []string{traceRootPhases, traceRootGated},
+		holds: []string{traceRootPhases, traceRootLink},
 	}, {
 		name: "the first root's reviewer approves and it moves into accepting",
 		at:   traceAt(11),
@@ -192,7 +198,7 @@ func traceSteps() []traceStep {
 			standsIn(t, pool, traceRootPhases, phase.Accepting, "needs_review")
 			tick(t, pool, admission, "the-acceptance")
 		},
-		holds: []string{traceRootGated, traceChildLate},
+		holds: []string{traceRootLink, traceChildLate},
 	}, {
 		name: "the first root's acceptance ends and Dispatch closes it",
 		at:   traceAt(12),
@@ -200,22 +206,14 @@ func traceSteps() []traceStep {
 			applyAsTheDaemon(t, pool, admission, "dispatch", "the-first-root-closes",
 				traceEvent(traceRootPhases, "a", "issue.closed", "done", 2), admission.engine)
 		},
-		holds: []string{traceRootGated, traceChildLate},
+		holds: []string{traceRootLink, traceChildLate},
 	}, {
 		name: "the last child's work ends and Dispatch closes it",
 		at:   traceAt(13),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			moveChild(t, pool, admission, "the-late-child-closes", traceChildLate, traceRootP0, "done", 3)
 		},
-		holds: []string{traceRootGated, traceRootP0},
-	}, {
-		name: "the blocker's pull request merges and Dispatch closes it",
-		at:   traceAt(14),
-		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
-				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
-		},
-		holds: []string{traceRootGated, traceRootLink, traceRootP0},
+		holds: []string{traceRootLink, traceRootP0, traceRootGated},
 	}}
 }
 
@@ -294,9 +292,9 @@ func traceWindow() window.Window {
 					},
 					Slots: []window.SlotSpan{
 						{Start: traceAt(0), End: traceAt(6), Kind: "wait", Reason: "blocked_by", ForWait: true},
-						{Start: traceAt(14)},
+						{Start: traceAt(9)},
 					},
-					Waits: []window.Wait{{Kind: "blockers", Start: traceAt(6), End: traceAt(14),
+					Waits: []window.Wait{{Kind: "blockers", Start: traceAt(6), End: traceAt(9),
 						EndedBy: "blocker_done", On: []string{traceBlocker}}},
 				})
 				in.BlockedBy = []window.BlockLink{{Blocker: traceBlocker, From: traceAt(6)}}
@@ -327,11 +325,12 @@ func traceWindow() window.Window {
 			}(),
 			// The root whose own design gate stands registered and unopened when it reaches the
 			// line: the daemon admits a root that never ran whatever its gate says, and its
-			// architect writes the design on the slot it takes.
+			// architect writes the design on the slot it takes. Its board rank stands above the
+			// second root's, so only the line's two parts can give that root the slot first.
 			traceRootGated: func() *window.Issue {
-				in := traceRoot(traceRootGated, "d", "", 2, window.IssueTimeline{
-					Segments: []window.WorkSegment{traceWork(phase.Admitted, 9, -1)},
-					Slots:    []window.SlotSpan{{Start: traceAt(9)}},
+				in := traceRoot(traceRootGated, "aa", "", 2, window.IssueTimeline{
+					Segments: []window.WorkSegment{traceWork(phase.Admitted, 13, -1)},
+					Slots:    []window.SlotSpan{{Start: traceAt(13)}},
 				})
 				in.Gates = []window.GateEvent{
 					{At: traceAt(2), Kind: "registered", Artifact: traceGatedSpec, Step: "spec", Version: 1},
@@ -374,7 +373,7 @@ func traceWindow() window.Window {
 			// request merges and Dispatch closes it.
 			traceBlocker: {
 				Key: traceBlocker, Project: testProject, Repo: traceRepo,
-				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(14), Status: "done"}},
+				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(9), Status: "done"}},
 				Rank:   []window.RankAt{{At: traceAt(0), Rank: "z"}},
 			},
 		},
@@ -382,8 +381,8 @@ func traceWindow() window.Window {
 			BaseBranch: "main",
 			PullRequests: []window.PullRequest{{
 				Number: 101, Issue: traceBlocker, State: "closed", Base: "main",
-				Created: traceAt(12), Merged: traceAt(14),
-				QueueStays: []window.QueueStay{{Entered: traceAt(13), Exited: traceAt(14), Merged: true,
+				Created: traceAt(7), Merged: traceAt(9),
+				QueueStays: []window.QueueStay{{Entered: traceAt(8), Exited: traceAt(9), Merged: true,
 					ExitCause: "merged", ExitCauseSource: "classifier"}},
 			}},
 		}},
