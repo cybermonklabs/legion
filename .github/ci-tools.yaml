@@ -8,7 +8,7 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# the crane, changie, gotestsum, sqlc, elan, pulumi-cli and temurin-jre rows are their own pins.
 # Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
@@ -56,7 +56,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, sqlc, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -242,6 +242,37 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # sqlc checks Dispatch's delivery queries and generated Go. The release publishes no checksum
+  # file, so these digests are the sha256 of the downloaded release tarballs.
+  - name: sqlc
+    version: 1.31.1
+    digest: 497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354
+    digest_of: the release tarball sqlc_1.31.1_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # sqlc for an arm64 runner: the same release, built for aarch64.
+  - name: sqlc-aarch64
+    version: 1.31.1
+    digest: b7cae247740d0c51a1e657479e5b2d21e6fef428f596682a01bc55bf4ab8a23d
+    digest_of: the release tarball sqlc_1.31.1_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_arm64.tar.gz
     mirror_member: ""
 
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools

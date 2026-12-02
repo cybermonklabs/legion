@@ -189,9 +189,8 @@
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's control over its nine installs with nowhere to go reads it through this verb, so
-#       the bound the rig holds the twenty corrupted cases to and the bound that step holds
-#       those nine installs to cannot drift apart.
+#       job's control over installs with nowhere to go reads it through this verb, so
+#       the bound on the corrupted cases and the bound on those installs cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-untried <name>]
@@ -277,7 +276,7 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
+STAGED_ROWS="crane changie gotestsum sqlc mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
@@ -363,9 +362,9 @@ RESERVED_SUFFIX=".invalid"
 # all, which is the reading the probe refuses the job for.
 PROBE_BOUND=15
 
-# The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# twenty-nine installs whose control accepts a failure are the timed ones; the head's own ten,
-# which no control lets fail, are not checked against it.
+# The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote.
+# Installs whose control accepts a failure are timed; the head's installs that must succeed
+# are not checked against this bound.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
 # `report` holds a case to, so a hung install would otherwise pass as a refusal.
@@ -1490,7 +1489,7 @@ seed_mise_jj() {
 }
 
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the step of the `tool-fallback` job that holds the nine installs with nowhere to go
+# script: the step of the `tool-fallback` job that holds the installs with nowhere to go
 # to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"

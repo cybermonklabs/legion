@@ -426,6 +426,16 @@ def install_gotestsum(job, workflow=""):
     )
 
 
+def install_sqlc(job, workflow=""):
+    return reads(
+        (".github/actions/install-sqlc/**", at(job, "Install sqlc", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-sqlc/action.yml#ci_tools_fetch` fetches the tarball "
+                                  "of the sqlc row, or sqlc-aarch64 on an arm64 runner"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-sqlc/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
+                                        "sources it, and ci_tools_fetch reads that row's two sources"),
+    )
+
+
 def install_model_tools(job, workflow=""):
     return reads(
         (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
@@ -2791,7 +2801,7 @@ TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
-TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
+TOOL_NOWHERE_STEP = "Check the installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
 TOOL_FINAL_STEP = "Print what every tool answers now"
 TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"

@@ -530,6 +530,7 @@ packages/envoy:
       - internal/oidc                           # 44 s
       - internal/dispatch/delivery/measures     # 6 s
       - internal/dispatch/delivery/citebody     # 1 s
+      - internal/dispatch/delivery/deliverydb
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
