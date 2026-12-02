@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { type DispatchWritingBox, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import type { DispatchWritingBox } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -57,10 +58,10 @@ import type {
   ReplyParent,
   ReplyTarget,
 } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
-import { composerNameOf } from "./useKeptDrafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
  *  key that names the press, sent as `Idempotency-Key`. */
@@ -221,12 +222,14 @@ function composerHeld(): boolean {
 
 /** Every source the picker reads when a door opens over the composer, and a read no handler
  *  answers fails its test: the issue's collaborators (its people and the roles nobody is
- *  running), the project's components and the search behind the kinds that need a query. The
- *  rows that are about a stopped role answer the collaborators themselves. The pills under a
- *  draft draw each reference as the stored record will (`RefLink`), so an issue a pill names is
- *  read for its title (`summaryOf`), and a session the registry does not list is asked about
- *  once: Dispatch holds no record of one here. */
+ *  running), everyone who has signed in, whom `@` offers beside the issue's people, the project's
+ *  components and the search behind the kinds that need a query. The rows that are about a
+ *  stopped role answer the collaborators themselves. The pills under a draft draw each reference
+ *  as the stored record will (`RefLink`), so an issue a pill names is read for its title
+ *  (`summaryOf`), and a session the registry does not list is asked about once: Dispatch holds
+ *  no record of one here. */
 let collaboratorsRead: Mock<typeof api.getIssueCollaborators>;
+let usersRead: Mock<typeof api.listUsers>;
 let architectureRead: Mock<typeof api.getArchitecture>;
 let searchRead: Mock<typeof api.search>;
 let knownRead: Mock<typeof api.getKnownSessions>;
@@ -241,6 +244,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   collaboratorsRead = spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators());
+  usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
   knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
@@ -250,6 +254,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   collaboratorsRead.mockRestore();
+  usersRead.mockRestore();
   architectureRead.mockRestore();
   searchRead.mockRestore();
   knownRead.mockRestore();
@@ -2991,6 +2996,9 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
+    // Escape is the box's again.
+    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     field.focus();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Discard" }));
@@ -3019,6 +3027,9 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
+    // Escape is the box's again.
+    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Discard" })).toBeDefined();

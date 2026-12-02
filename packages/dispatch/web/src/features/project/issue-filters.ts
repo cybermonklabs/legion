@@ -41,19 +41,6 @@ export interface IssueFiltersState {
   readonly matches: (issue: IssueSummary, lastReadSequence: number) => boolean;
 }
 
-/** The one query key for a project's issue list: the plain list, or the server-filtered list
- *  when labels are active. List and Board build their keys here, so one set of labels is one
- *  key in both; `api/queries.ts` then forks on `open`, so the open-only read of a view that
- *  hides closed issues is a key of its own under the same prefix. */
-export function projectIssuesQueryKey(
-  project: string,
-  labels: readonly string[]
-): readonly unknown[] {
-  return labels.length === 0
-    ? ["issues", "project", project]
-    : ["issues", "project", project, "labels", labels];
-}
-
 /** The project page's own parameters, under the names they have always had. A module-level
  *  constant: `useAddressFields` memoizes what it reads on this object's identity, so a spec
  *  built in a render would hand every render new arrays. */

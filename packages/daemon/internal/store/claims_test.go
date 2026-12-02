@@ -569,6 +569,34 @@ func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The work of the workflow start a claim's launch is for (supervise.Claim.Start) is two columns of
+// the claim's own, written with its launching write: a daemon restarted while the launch waited,
+// and a machine rebuilt over its row after a refused write, read it back and judge the launch by
+// it before it starts a process. The claim launching for the start of testing on run 3 reads it
+// back as written; once its process started, the start is cleared, and reads back as no start at
+// all.
+func TestAClaimsStartWorkRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State, want.Generation, want.Locator = supervise.StateLaunching, 3, nil
+	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if got := onlyClaim(t, store); got.Start != want.Start {
+		t.Fatalf("the launching claim reads back the start %+v, want %+v", got.Start, want.Start)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+
+	want.Start = supervise.StartWork{}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim again: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+}
+
 // The two columns are nullable and have no default (the migration adds only nullable columns), so
 // every row the claims table held before the migration holds null in both. Such a row reads back as
 // no recorded launch, "" at generation 0, which names no process: that reviewer's next task waits for

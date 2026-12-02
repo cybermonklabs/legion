@@ -1,4 +1,4 @@
-import { actorActText } from "@legion/contracts";
+import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -15,21 +15,23 @@ import {
   calloutSuccessBorder,
   calloutSuccessText,
   calloutSuccessTimestampText,
-  card,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   pageHairBorder,
-  pageInkText,
   pageLabelChip,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
-  textMutedOnSurface,
   textPrimaryOnSuccessCallout,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import {
+  card,
+  linkHoverText,
+  linkText,
+  pageInkText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionBadge, askResolutionReason } from "../refs/actor";
 import { issueArtifactItemPath } from "../refs/routes";
