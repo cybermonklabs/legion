@@ -119,30 +119,7 @@ func (r *rig) smokeListener() {
 // the claim's role. A read of the list the listener does not answer counts as no row, so a run
 // that left the listener out fails here, at registration.
 func (r *rig) smokeRegistration(token claim.Token) {
-	var (
-		session string
-		row     rigSessionRow
-		found   bool
-		readErr error
-	)
-	listed := testwait.Holds(3*time.Minute, time.Second, func() bool {
-		held, ok := r.heldClaim(token)
-		if !ok || held.Session == "" {
-			return false
-		}
-		session = held.Session
-		row, found, readErr = r.sessionRow(session)
-		return found && row.State == notify.StateLive && row.LastSeen >= r.booted.UnixMilli()
-	})
-	switch {
-	case session == "":
-		r.fails("registration", "%s registered no session with the daemon within 3m of its boot", token)
-	case !found:
-		r.fails("registration", "the listener's session list holds no row for session %s of %s within 3m (its last read: %v)", session, token, readErr)
-	case !listed:
-		r.fails("registration", "the listener lists session %s of %s as %s, want it live and seen since the daemon's boot at %s",
-			session, token, row.raw, clockAt(r.booted))
-	}
+	session := r.registered("registration", token)
 	var holder, state string
 	var err error
 	if !testwait.Holds(time.Minute, time.Second, func() bool {
@@ -151,7 +128,6 @@ func (r *rig) smokeRegistration(token claim.Token) {
 	}) {
 		r.fails("role", "the listener names %q (%q) the holder of %s, want session %s, live (%v)", holder, state, token, session, err)
 	}
-	r.note("the listener lists %s's session: %s", token, row.raw)
 	r.note("GET /v1/roles/%s names %s, %s", token, holder, state)
 }
 
@@ -169,15 +145,16 @@ func (r *rig) smokeUsers(tokens ...claim.Token) {
 		users    map[string]int
 		panes    map[string]string
 		sessions map[claim.Token]string
+		conns    map[claim.Token]string
 	)
 	connected := testwait.Holds(paneReady, time.Second, func() bool {
-		users, panes, sessions = map[string]int{}, map[string]string{}, map[claim.Token]string{}
+		users, panes, sessions, conns = map[string]int{}, map[string]string{}, map[claim.Token]string{}, map[claim.Token]string{}
 		for _, token := range tokens {
 			if held, ok := r.heldClaim(token); ok {
 				sessions[token] = held.Session
 			}
 		}
-		own, allMembers := map[claim.Token]bool{}, true
+		allMembers := true
 		for _, c := range r.nats.connections() {
 			user := r.nats.userOf(c)
 			users[user]++
@@ -188,24 +165,43 @@ func (r *rig) smokeUsers(tokens ...claim.Token) {
 			allMembers = allMembers && user == "members"
 			for token, session := range sessions {
 				if session != "" && (c.Name == "omp-"+session || strings.HasPrefix(c.Name, "omp-"+session+" ")) {
-					own[token] = true
+					conns[token] = c.Name
 				}
 			}
 		}
 		for _, token := range tokens {
-			if !own[token] {
+			if _, ok := conns[token]; !ok {
 				return false
 			}
 		}
 		return allMembers && users["listener"] > 0 && users["daemon"] > 0 && users["dispatch"] > 0
 	})
 	r.note("NATS connections by user: %v; the panes' by name: %v", users, panes)
+	var missing []string
+	for _, token := range tokens {
+		if _, ok := conns[token]; ok {
+			continue
+		}
+		session, held := sessions[token]
+		switch {
+		case !held:
+			missing = append(missing, fmt.Sprintf("%s (no claim held)", token))
+		case session == "":
+			missing = append(missing, fmt.Sprintf("%s (no session yet)", token))
+		default:
+			missing = append(missing, fmt.Sprintf("%s (session %s)", token, session))
+		}
+	}
+	if len(missing) > 0 {
+		r.fails("users", "/connz shows no connection of its own for %s within %s; it shows %v and the panes %v",
+			strings.Join(missing, ", "), paneReady, users, panes)
+	}
 	if !connected {
-		r.fails("users", "/connz shows %v and the panes %v; want each session %v as members by its own connection, every pane as members, and the listener, the daemon and Dispatch each as its own user",
-			users, panes, sessions)
+		r.fails("users", "/connz shows %v and the panes %v; want every pane as members, and the listener, the daemon and Dispatch each as its own user",
+			users, panes)
 	}
 	for _, token := range tokens {
-		r.note("%s's session %s is on NATS as members (omp-%s)", token, sessions[token], sessions[token])
+		r.note("%s's session %s is on NATS as members, by its own connection %q", token, sessions[token], conns[token])
 	}
 	refused := make(chan error, 1)
 	probe, err := nats.Connect(r.nats.url, nats.Name("legion-rig grant probe"), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -459,12 +455,12 @@ func (r *rig) smokeFront(token claim.Token) {
 // smokeController reads the project's controller, which the daemon launched through the rig's
 // runtime: its launch in the window and the working directory the tmux runtime gives it, its
 // session the live holder of the controller's role and live in the listener's own session list,
-// seen since the daemon's latest boot, as step 2 reads the worker's, and the first tick the
-// daemon published to that role (record.TickNotice, the admission's tickWake) stored once for that
-// session and shown in the controller's transcript once. A tick carries nothing that tells one
-// tick from the next, so the delivery is matched by the listener's event id of the stored
-// envelope, which the plugin's card names as its `id` (envoy-client's renderInbound). The delivery
-// is given 10 minutes, since a message that arrives during a turn is shown when that turn ends.
+// seen since the daemon's latest boot, and the first tick the daemon published to that role
+// (record.TickNotice, the admission's tickWake) stored once for that session and shown in the
+// controller's transcript once. A tick carries nothing that tells one tick from the next, so the
+// delivery is matched by the listener's event id of the stored envelope, which the plugin's card
+// names as its `id` (envoy-client's renderInbound). The delivery is given 10 minutes, since a
+// message that arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -499,22 +495,7 @@ func (r *rig) smokeController(token claim.Token) {
 	}
 	r.note("%s runs in window %s from %s (generation %d, pid %d), and its session %s holds its role, %s",
 		token, window, workDir, launch.spec.Generation, launch.pid, holder, state)
-	var (
-		row     rigSessionRow
-		found   bool
-		readErr error
-	)
-	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
-		row, found, readErr = r.sessionRow(held.Session)
-		return found && row.State == notify.StateLive && row.LastSeen >= r.booted.UnixMilli()
-	}) {
-		if !found {
-			r.fails("controller-registration", "the listener's session list holds no row for %s's session %s within 3m (its last read: %v)", token, held.Session, readErr)
-		}
-		r.fails("controller-registration", "the listener lists %s's session %s as %s, want it live and seen since the daemon's boot at %s",
-			token, held.Session, row.raw, clockAt(r.booted))
-	}
-	r.note("the listener lists %s's session: %s", token, row.raw)
+	r.registered("controller-registration", token)
 	var ticks []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
 		ticks = r.controllerNotices(string(record.TickNotice))
@@ -632,6 +613,39 @@ func (r *rig) smokeKilledGroup(token claim.Token) {
 }
 
 // ---- the smoke's reads --------------------------------------------------------------------------
+
+// registered reads that token's session, the one the daemon records at the pane's
+// claims/register, before its plugin registers with Envoy, in the listener's own session list:
+// live, and seen since the daemon's latest boot. It answers that session, and notes the row. Where
+// the row is not so within 3 minutes, the step fails at assertion. A read of the list the
+// listener does not answer counts as no row.
+func (r *rig) registered(assertion string, token claim.Token) (session string) {
+	var (
+		row     rigSessionRow
+		found   bool
+		readErr error
+	)
+	listed := testwait.Holds(3*time.Minute, time.Second, func() bool {
+		held, ok := r.heldClaim(token)
+		if !ok || held.Session == "" {
+			return false
+		}
+		session = held.Session
+		row, found, readErr = r.sessionRow(session)
+		return found && row.State == notify.StateLive && row.LastSeen >= r.booted.UnixMilli()
+	})
+	switch {
+	case session == "":
+		r.fails(assertion, "%s registered no session with the daemon within 3m of its boot", token)
+	case !found:
+		r.fails(assertion, "the listener's session list holds no row for session %s of %s within 3m (its last read: %v)", session, token, readErr)
+	case !listed:
+		r.fails(assertion, "the listener lists session %s of %s as %s, want it live and seen since the daemon's boot at %s",
+			session, token, row.raw, clockAt(r.booted))
+	}
+	r.note("the listener lists %s's session: %s", token, row.raw)
+	return session
+}
 
 // rigChildRunning is the first live child of pid that runs the program at path, by the kernel's
 // record (/proc/<child>/exe), and 0 where none does. The children are every thread's
