@@ -33,6 +33,12 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // it exits. The test stops the real binary ten times in parallel, each with its own NATS server
 // so another listener cannot take the role message from the shared queue group.
 //
+// The signal line must appear within roleForwardTimeout (2 s) of the forward's publish:
+// the test holds back the stream's acknowledgement until it sees that line. The window
+// starts before the publish, and the acknowledgement must arrive before it ends. If the
+// window ends while the forward is held, it ended after the publish, so the test counts
+// the resulting forward failure as an error.
+//
 // One failure is not counted: a role forward whose window (roleForwardTimeout) ended before it was
 // published, which its line marks "window_ended_before_publish":true (finishRoleForward). The
 // window runs on the listener's own wall clock, which a loaded machine spends without the listener
