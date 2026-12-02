@@ -238,7 +238,8 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 // settlement: they change nothing a settlement reads, and the commit that later integrates them
 // marks the document owed itself. It runs the transaction a room's batch of one does
 // (appendUpdates), so it is gated on the room cursor ctx is marked with and announces the change
-// as any append does.
+// as any append does. It stores nothing when that cursor's instance has dropped an update the gate
+// refused (roomCursor.refusalDropped), a mark it reads under the document's lock (appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
 }

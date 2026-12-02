@@ -141,9 +141,12 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
 // marks the room's instance (roomCursor.dropRefused) before the unlock: the update leaves the
 // room's queue only when its call returns (StoreUpdateContext), so a writer that takes the
-// document's lock the unlock gives back reads it there, and finds the mark with it. The given
-// updates of a call with no flush are marked by no one: an update no class was recorded for names
-// no instance, and a commit's parked bytes are in no tree.
+// document's lock the unlock gives back reads it there, and finds the mark with it. A run of given
+// updates reads the mark of ctx's room cursor under the same lock and stores nothing for an
+// instance that has dropped an update the gate refused (roomCursor.refusalDropped), as a flush
+// does (Service.flushRun): the bytes a commit parked (storeParked) are given, and the caller's
+// own read of the mark came before the lock. A call with no cursor takes no mark and reads none:
+// an update no class was recorded for names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
@@ -270,6 +273,11 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		// stores nothing; its persistence's own call drops its update before it gets here
 		// (StoreUpdateContext).
 		updates, taking, _ = flush.service.flushRun(flush, through)
+	} else if roomCursorFrom(ctx).droppedRefusal() {
+		// The given run of an instance that has dropped an update the gate refused stores nothing
+		// either, read under the document's lock, which the refusal took the mark under: a call
+		// whose caller read the mark clear before this append had the lock finds it here.
+		return 0, nil
 	} else {
 		updates = given
 	}

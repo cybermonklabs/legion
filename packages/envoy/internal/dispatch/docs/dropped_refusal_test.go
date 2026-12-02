@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -11,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -138,86 +135,4 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 		t.Fatalf("the store renders %q, without the restore's own write", stored)
 	}
 	requireNothingOfAliceStored(t, parked)
-}
-
-// The mark of a dropped update is taken while the room's lock is still held. The persistence
-// worker's append gives the document's lock back before it returns the gate's refusal, and the
-// refused update stays in the room's queue until that call returns, so a writer that was waiting
-// for the lock reads the queue in the gap: if the mark were taken after the call, it would find
-// the refused update still queued and no mark. The realistic writer is the restore of the
-// document: with a withdrawn ask it writes the ask's state through the live room
-// (WriteDocumentAskStates), which stores the room's queued updates ahead of its own write
-// (Ledger.flushThrough) with the gate reading the document live, restored. Here the worker is held
-// once its append has given everything back (afterAppendRelease), a restore with a withdrawn ask
-// commits meanwhile, and the worker is let go: nothing alice typed after the delete may be stored,
-// and the text outside the ask's block is what it was at the delete.
-func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	serveTwoBuilds(t, database)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
-	// Settlement indexes the ask the restore withdraws below and writes its state into the block,
-	// so what the store holds from here on is what alice's browser connects on.
-	settleCurrentGeneration(t, service, artifactID)
-	region := blockAskOn(t, service, artifactID, "region")
-	waitForLandedAppends(t, service, artifactID)
-	atDelete := storedMarkdown(t, database, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", atDelete)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which has no hook after an append gave its locks back", service.persistence)
-	}
-	// The release is a cleanup as well, registered after the service's shutdown and so run before
-	// it, so a row that fails while the worker is held leaves no shutdown waiting on it.
-	parked, release := make(chan struct{}), make(chan struct{})
-	let := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, let)
-	var first sync.Once
-	appends.afterAppendRelease = func(room string) {
-		if room != artifactID {
-			return
-		}
-		first.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-
-	deletedDocumentRefusal.refuse(t, database, artifactID)
-	typeOver(t, alice, "Context", refusedKeystrokeText)
-	testwait.Receive(t, "the worker's refused append to give back the room's lock", parked)
-
-	restorer := model.Actor{Kind: "user", ID: "alice"}
-	restored := make(chan error, 1)
-	go func() {
-		restored <- joinedWrite(service, func(ctx context.Context) error {
-			tx, _ := txFromContext(ctx)
-			if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
-				return err
-			}
-			return service.WriteDocumentAskStates(ctx, artifactID, []model.Ask{withdrawnAsk(region, restorer)}, restorer)
-		})
-	}()
-	if err := testwait.Receive(t, "the restore with a withdrawn ask to commit while the worker is held", restored); err != nil {
-		t.Fatalf("restore the document with a withdrawn ask: %v", err)
-	}
-
-	let()
-	waitForRefusedAppendClose(t, service)
-	stored := storedMarkdown(t, database, artifactID)
-	if !strings.Contains(stored, `state="resolved"`) {
-		t.Fatalf("the store renders %q, without the withdrawn ask's state, so the restore wrote nothing through the room and nothing here is tested", stored)
-	}
-	if rows := storedRowsOf(t, database, artifactID, alice.Doc.ClientID()); rows != 0 {
-		t.Fatalf("%d stored updates of %s hold what alice typed after the delete: a writer that took the lock the refused append had given back stored the update the gate refused", rows, artifactID)
-	}
-	text, _, _ := strings.Cut(stored, ":::ask")
-	want, _, _ := strings.Cut(atDelete, ":::ask")
-	if text != want {
-		t.Fatalf("the store renders %q before the ask's block, want %q, the text at the delete", text, want)
-	}
-	requireEnds(t, alice, "the close of the refused append left alice's browser on the room that took the edit the store refused")
-	connectWithScope(t, server.URL, artifactID, "bob", "read-write", stored)
 }

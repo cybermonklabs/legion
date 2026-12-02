@@ -915,11 +915,14 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // On either refusal (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the
 // instance that parked them, which starts the instance's close as StoreUpdateContext's refusal of
 // a browser update does, and any other failed append fails the room. Such a refusal drops bytes
-// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped); bytes of an
-// instance its persistence has marked are dropped here unstored, as every later update of it is.
-// They wait for an edit the room lacks, so none of them builds on the dropped update, and bytes
-// whose append began before the mark was set are stored without harm; the browser that reconnects
-// to the room loaded after the close sends them again with the edit they wait for.
+// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped). Bytes of an
+// instance whose persistence has marked it are dropped unstored, as every later update of it is:
+// the read here, before the append, only spares the append its transaction, and the append reads
+// the mark again once it holds the document's lock (appendRoomTx), which is the read that
+// decides, since the refusal that marks the instance takes the mark under that lock. Bytes wait
+// for an edit the room lacks and can build on the update the gate refused as well; the browser
+// that reconnects to the room loaded after the close sends them again with the edit they wait
+// for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -934,6 +937,9 @@ func (s *Service) storeParked(room string) {
 		s.unlockState(room, state)
 		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
 			continue
+		}
+		if s.beforeParkedAppend != nil {
+			s.beforeParkedAppend(room)
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {
