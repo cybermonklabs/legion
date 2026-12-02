@@ -383,7 +383,7 @@ func SessionFileNotClean(file string) Refusal {
 func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
 		"the session file %q stands under none of the directories this pane keeps its own data in (%s); a pane registers the session file its own agent wrote",
-		file, namedDirs(dirs))}
+		file, NamedDirs(dirs))}
 }
 
 // SessionFileUnnamed refuses a registration that names no session file at all, under a
@@ -397,12 +397,14 @@ func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
 // (api's register, which requires the field), so this is the supervisor's own guarantee.
 func SessionFileUnnamed(dirs []string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
-		"this registration names no session file; a pane registers the session file its own agent wrote, under %s", namedDirs(dirs))}
+		"this registration names no session file; a pane registers the session file its own agent wrote, under %s", NamedDirs(dirs))}
 }
 
-// namedDirs is how a refusal names the directories a pane keeps its own data in: each as it
-// stands, in the order given, the last joined with `or`.
-func namedDirs(dirs []string) string {
+// NamedDirs is how a refusal names a list of directories: each as it stands, in the order given,
+// the last joined with `or`. The refusals here name the directories a pane keeps its own data
+// in, and the launch's own refusal of a session it found in none of its sessions directories
+// (internal/runtime/tmux) names those, so both read one join.
+func NamedDirs(dirs []string) string {
 	if len(dirs) < 2 {
 		return strings.Join(dirs, "")
 	}

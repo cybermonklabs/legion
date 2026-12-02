@@ -579,11 +579,52 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	return nil
 }
 
+// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
+// (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
+// which <reader>: <why>`).
+type roleOverlay struct {
+	config.KeyFile
+	reader string
+}
+
+// roleOverlays is every overlay a role names after the operator's own: each role's own
+// (`role_config_files`) and every declared arm's, whatever its experiment's mode is, since a
+// unit already drawn into an arm names that arm's files under any mode. The block's own arm
+// (config.Variant.MemoryBlock) names its reader in the block's own words, which the
+// documentation quotes, and every arm of the `experiments` key, `experiments.memory` included,
+// in the experiments'.
+func roleOverlays(cfg config.Config) []roleOverlay {
+	var overlays []roleOverlay
+	for _, role := range config.RoleConfigRoles {
+		for _, file := range cfg.RoleConfigFiles[role] {
+			overlays = append(overlays, roleOverlay{
+				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},
+				reader:  fmt.Sprintf("the %s's Oh My Pi could not read", role),
+			})
+		}
+	}
+	for _, declared := range cfg.ExperimentsDeclared() {
+		for _, variant := range declared.Variants {
+			reader := "a role drawn into that arm could not read"
+			if variant.MemoryBlock {
+				reader = "a memory-group role's Oh My Pi could not read"
+			}
+			for _, file := range variant.ConfigFiles {
+				overlays = append(overlays, roleOverlay{
+					KeyFile: config.KeyFile{Setting: variant.ConfigFilesField, Path: file},
+					reader:  reader,
+				})
+			}
+		}
+	}
+	return overlays
+}
+
 // paneOverlays is every Oh My Pi settings overlay a pane of this deployment names in its
 // PI_CONFIG_FILES, with the key the operator wrote each under: the operator's own
-// (`runtime.tmux.pi_config_files`), each role's own (`role_config_files`) and every declared
-// arm's, whatever its experiment's mode is, since a unit already drawn into an arm names that
-// arm's files under any mode. Legion names no overlay of its own, so these are the whole of it.
+// (`runtime.tmux.pi_config_files`), which every pane names, and each role's (roleOverlays).
+// Legion names no overlay of its own, so these are the whole of it.
 func paneOverlays(cfg config.Config) []config.KeyFile {
 	var overlays []config.KeyFile
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -591,17 +632,8 @@ func paneOverlays(cfg config.Config) []config.KeyFile {
 			overlays = append(overlays, config.KeyFile{Setting: "runtime.tmux.pi_config_files", Path: file})
 		}
 	}
-	for _, role := range config.RoleConfigRoles {
-		for _, file := range cfg.RoleConfigFiles[role] {
-			overlays = append(overlays, config.KeyFile{Setting: "role_config_files." + string(role), Path: file})
-		}
-	}
-	for _, declared := range cfg.ExperimentsDeclared() {
-		for _, variant := range declared.Variants {
-			for _, file := range variant.ConfigFiles {
-				overlays = append(overlays, config.KeyFile{Setting: variant.ConfigFilesField, Path: file})
-			}
-		}
+	for _, overlay := range roleOverlays(cfg) {
+		overlays = append(overlays, overlay.KeyFile)
 	}
 	return overlays
 }
@@ -630,34 +662,16 @@ func refuseOutsideThePaneUsersGroup(account paneuser.Account) error {
 }
 
 // checkRoleConfigFiles refuses an overlay of role_config_files, or of the project's `memory`
-// block, that is not a file a pane that names it could read, naming the key and the file: a
-// pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane of the daemon
-// runs on this host as this daemon's user. Under kubernetes the files are the pods' mounts',
-// which only the image probe reads. Every declared arm's overlays are read whatever its
-// experiment's mode is: a unit already drawn into an arm names that arm's files under any mode,
-// and only taking the arm out of the file takes them away. The block's own arm
-// (config.Variant.MemoryBlock) is refused in the block's own words, which the documentation
-// quotes, and every arm of the `experiments` key, `experiments.memory` included, in the
-// experiments' words.
+// block, that is not a file a pane that names it could read, naming the key, the file and the
+// role that reads it (roleOverlays): a pane's Oh My Pi refuses to start on an overlay it cannot
+// read, and every pane of such a deployment runs on this host as this daemon's user. A
+// deployment whose panes run as a Unix user of their own asks that user instead, of these
+// overlays and of the operator's own (paneUserProbe.keys). Under kubernetes the files are the
+// pods' mounts', which only the image probe reads.
 func checkRoleConfigFiles(cfg config.Config) error {
-	for _, role := range config.RoleConfigRoles {
-		for _, file := range cfg.RoleConfigFiles[role] {
-			if err := podsafety.CheckOverlay(file); err != nil {
-				return fmt.Errorf("role_config_files.%s names %s, which the %s's Oh My Pi could not read: %w", role, file, role, err)
-			}
-		}
-	}
-	for _, declared := range cfg.ExperimentsDeclared() {
-		for _, variant := range declared.Variants {
-			reader := "a role drawn into that arm could not read"
-			if variant.MemoryBlock {
-				reader = "a memory-group role's Oh My Pi could not read"
-			}
-			for _, file := range variant.ConfigFiles {
-				if err := podsafety.CheckOverlay(file); err != nil {
-					return fmt.Errorf("%s names %s, which %s: %w", variant.ConfigFilesField, file, reader, err)
-				}
-			}
+	for _, overlay := range roleOverlays(cfg) {
+		if err := podsafety.CheckOverlay(overlay.Path); err != nil {
+			return fmt.Errorf("%s names %s, which %s: %w", overlay.Setting, overlay.Path, overlay.reader, err)
 		}
 	}
 	return nil

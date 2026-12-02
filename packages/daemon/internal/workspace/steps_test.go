@@ -65,9 +65,9 @@ func stepSums(t *testing.T, lines []string) (steps, total int) {
 // A provision's step clock gives each instant of its run to exactly one step: each boundary reads
 // the clock once, and that instant ends one step and opens the next. On a clock that also moves on
 // at each read, the steps' durations add up to the total End logs exactly, and those of a run that
-// failed add up to its whole span; Fail names the step that was open. A nil Steps, the tmux
-// runtime's, logs nothing, and a step name that is not lower-case words joined by hyphens panics,
-// naming it.
+// failed add up to its whole span; Fail names the step that was open. The clock of a request that
+// names none, the tmux runtime's, logs nothing, and a step name that is not lower-case words
+// joined by hyphens panics on every clock, naming it.
 func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 	t.Parallel()
 	const perRead = 100 * time.Millisecond
@@ -127,9 +127,9 @@ func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a nil Steps", func(t *testing.T) {
+	t.Run("a request that names no step clock", func(t *testing.T) {
 		t.Parallel()
-		var steps *Steps
+		steps := StepsOf(nil)
 		steps.Begin("checkout")
 		steps.Fail()
 		steps.End()
@@ -138,7 +138,7 @@ func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 	t.Run("a name that is no step's", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"", "Checkout", "check out", "jj_init", "-checkout", "checkout-", "jj--init", "pack2"} {
-			for _, steps := range []*Steps{nil, NewSteps(newTestClock(), func(string) {})} {
+			for _, steps := range []Steps{StepsOf(nil), NewSteps(newTestClock(), func(string) {}), NewStepsReportedTo(func(string) {})} {
 				said := func() (said any) {
 					defer func() { said = recover() }()
 					steps.Begin(name)

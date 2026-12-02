@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -72,24 +73,36 @@ func (a paneActs) credentialDir(stateDir string) string {
 // as it needs them; the token comes from the request's own source, which is the daemon's
 // (workspace.GitHubSource), and a request that names another kind of source mints nothing, so the
 // provision fails there rather than reach GitHub as nobody.
+//
+// The workspace a provision makes stands where the request's own state directory, repository and
+// issue put it (workspace.Location), which the daemon locates here and the helper locates there:
+// the act answers that workspace or it is refused, so the directory the daemon hands its caller,
+// and starts panes in, is one it named itself and never one a helper chose.
 func (a paneActs) Provision(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
 	if a.host == nil {
 		return workspace.Provision(ctx, a.runner(), request)
 	}
+	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	located.DefaultBranch = request.DefaultBranch
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvision, Tools: a.tools,
 		StateDir: request.StateDir, Repo: request.Repo.String(), Issue: request.Issue,
 		DefaultBranch: request.DefaultBranch, CredentialHelper: request.CredentialHelper,
 	}
-	answers := PaneAnswers{Store: request.StoreLock, Slot: request.CheckoutSlot, Log: request.Log, Step: request.Steps.Begin}
+	answers := PaneAnswers{
+		Store: request.StoreLock, Slot: request.CheckoutSlot, Log: request.Log,
+		Step: workspace.StepsOf(request.Steps).Begin, Located: WorkspaceAt(located),
+	}
 	if source, ok := request.Source.(workspace.GitHubSource); ok {
 		asked.CredentialDir, answers.Token = source.Credentials(), source.Mint()
 	}
-	line, err := PaneAct(ctx, a.host, paneuser.OpWorkspace, asked, answers)
-	if err != nil {
+	if _, err := PaneAct(ctx, a.host, paneuser.OpWorkspace, asked, answers); err != nil {
 		return workspace.Workspace{}, err
 	}
-	return workspaceOf(line.Workspace)
+	return located, nil
 }
 
 // ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
@@ -169,7 +182,7 @@ func (a paneActs) ConfigureCloneCredential(ctx context.Context, stateDir string,
 	}
 	_, err := PaneAct(ctx, a.host, paneuser.OpConfigureCredential,
 		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
-		PaneAnswers{Wrote: wrote})
+		PaneAnswers{Wrote: wrote, CloneRoot: workspace.CloneRoot(stateDir)})
 	return err
 }
 
@@ -195,10 +208,10 @@ func (a paneActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) 
 	return err
 }
 
-// WorkspaceAt is a workspace as the request to a helper names it, and workspaceOf is the
-// workspace a helper's answer names. The repository travels as `owner/name`, the one spelling
-// both ends read it from, and the helper answers its own provisions with this same function
-// (cmd/legion's workspace act).
+// WorkspaceAt is a workspace as the request to a helper names it. The repository travels as
+// `owner/name`, the one spelling both ends read it from, and the helper answers its own
+// provisions with this same function (cmd/legion's workspace act), so neither end names a
+// workspace the other did not.
 func WorkspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
 	return paneuser.WorkspaceAt{
 		Dir: working.Dir, Bookmark: working.Bookmark, Clone: working.Clone,
@@ -206,24 +219,15 @@ func WorkspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
 	}
 }
 
-func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
-	working := workspace.Workspace{Dir: at.Dir, Bookmark: at.Bookmark, Clone: at.Clone, DefaultBranch: at.DefaultBranch}
-	if at.Repo == "" {
-		return working, nil
-	}
-	repo, err := ghrepo.Parse("the workspace the pane user's helper answered with", at.Repo)
-	if err != nil {
-		return workspace.Workspace{}, err
-	}
-	working.Repo = repo
-	return working, nil
-}
-
 // PaneAnswers is what the daemon answers an act's questions from while that act runs as the pane
 // user, each one nil where the act may ask for it and this daemon grants it to everyone: a nil
 // Store or Slot is a lock or a place that holds nothing back, as a workspace request with neither
 // holds nothing back in this process, and a nil Token mints nothing, which fails the act that
 // asked rather than reach GitHub as nobody.
+//
+// Located and CloneRoot are what the act may name back, which the daemon takes from the request
+// it sent rather than from the answer: an act that may name neither leaves them empty, and a
+// line naming anything else ends the act.
 type PaneAnswers struct {
 	// Store is the lock the daemon holds for every act on one repository's shared clone, and
 	// Slot the wait for one of the places it bounds its checkouts by, which answers the release
@@ -237,8 +241,13 @@ type PaneAnswers struct {
 	// daemon hands to the request's own Log and Steps.
 	Log  func(line string)
 	Step func(name string)
-	// Wrote takes each shared clone the credential fix-up rewrote.
-	Wrote func(clone string)
+	// Wrote takes each shared clone the credential fix-up rewrote, and CloneRoot is where every
+	// clone it may name stands (workspace.CloneRoot of the state directory the request named).
+	Wrote     func(clone string)
+	CloneRoot string
+	// Located is the one workspace the act may answer with, which the daemon located from the
+	// request it sent (workspace.Location): a provision's. Every other act answers none.
+	Located paneuser.WorkspaceAt
 }
 
 // PaneAct makes one act of this daemon's as the pane user: it sends request through host as op,
@@ -249,8 +258,8 @@ type PaneAnswers struct {
 //
 // A helper that ends without its done line ended mid-act, which is the act's error; an act that
 // answers an error of its own is that error here. The exchange is ordered, and a line out of its
-// order ends the act, naming the op and the line's kind and never a token: the helper's input is
-// closed, which ends it and every child it started.
+// order, or one carrying what the act may not name (readable), ends the act, naming the op and
+// the line's kind and never a token or anything else the line carried.
 //
 // Its callers in the daemon are this package's own acts: paneActs, and the boot gate
 // (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
@@ -296,6 +305,9 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 	}
 	if a.answered {
 		return fmt.Errorf("the %s helper wrote a %s line after it had answered", a.op, line.Kind)
+	}
+	if err := a.readable(line); err != nil {
+		return err
 	}
 	switch a.op {
 	case paneuser.OpConfigureCredential:
@@ -364,6 +376,44 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 		return nil
 	}
 	return a.outOfOrder(line.Kind, "no act of this op writes one")
+}
+
+// readable refuses a line whose fields the daemon may not read. The helper runs as the pane
+// user, which owns it and may write on its output, so every field of every line is untrusted
+// input: a step name that is no step name panics the step clock, and a workspace, a clone or a
+// path taken from a line would be a path of that user's choosing that the daemon then acts on.
+// So a line is held to what this act asked for — the workspace the daemon located and the
+// clones under its own clone root — and anything else ends the act, as a line out of its order
+// does. What is left is the text of a log line, which the daemon's own log prints and nothing
+// acts on, and the reason and the error of a done line, which the act answers its caller with.
+func (a *paneActRun) readable(line paneuser.ActLine) error {
+	switch line.Kind {
+	case paneuser.LineStep:
+		if !workspace.IsStepName(line.Text) {
+			return a.outOfOrder(line.Kind, "its text is no step name, which is lower-case words joined by hyphens")
+		}
+	case paneuser.LineClone:
+		if !underDir(a.answers.CloneRoot, line.Text) {
+			return a.outOfOrder(line.Kind, "it names no shared clone of this daemon's")
+		}
+	case paneuser.LineDone:
+		if line.Workspace != (paneuser.WorkspaceAt{}) && line.Workspace != a.answers.Located {
+			return a.outOfOrder(line.Kind, "it names a workspace this act did not ask for")
+		}
+		if line.Path != "" {
+			return a.outOfOrder(line.Kind, "no act of this op answers a path")
+		}
+	}
+	return nil
+}
+
+// underDir is whether path stands below dir, both read as they were written: a path that is no
+// clean absolute path under dir is none of this daemon's, whatever it would resolve to.
+func underDir(dir, path string) bool {
+	if dir == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	return strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // tookOfTheCredentialFixUp takes one line of the configure-credential act, which asks the daemon

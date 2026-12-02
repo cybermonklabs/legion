@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // The ops a daemon sends through a Switch. Each is one act the daemon may no longer make in its
@@ -71,8 +75,8 @@ const (
 // own process.
 //
 // answer is called with each line, without its newline and valid only for the length of the
-// call, and an error it returns ends the op: the helper's input is closed, which ends it and
-// every child it started, and Host returns that error.
+// call, and an error it returns ends the op: the helper's input is closed, which is how it is
+// told to stop, and Host returns that error.
 //
 // An op that asks the daemon questions while it runs — the `workspace` op asks for its lock, its
 // slot and its token — writes them as answer lines too, and the caller replies on the helper's
@@ -80,10 +84,12 @@ const (
 // the one way back: the answer function cannot return a reply, since a line that asks nothing
 // expects none.
 //
-// The context's end ends the helper: the daemon runs as another user and may signal none of the
-// pane user's processes, so a helper is stopped by closing its input, which is what it watches
-// (D13 of the plan of dispatch://INFRA-3930). The deadline of ctx rides in the request as well,
-// so a helper whose daemon is gone ends itself, and every child it started, when that passes.
+// The context's end stops the op, not the helper: the daemon runs as another user and may signal
+// none of the pane user's processes, so a helper is told to stop by the close of its input,
+// which is what it watches, and one that does not stop is left behind. Host then reads no more
+// of its output, waits for none of it and answers the context's error, so nothing the pane user
+// holds open holds an act of the daemon's. The deadline of ctx rides in the request as well, so
+// a helper whose daemon is gone ends itself, and every child it started, when that passes.
 type Switch interface {
 	Host(ctx context.Context, op string, request any, answer func(line []byte) error) error
 }
@@ -512,6 +518,12 @@ func (s *commandSwitch) argv(op string) []string {
 }
 
 // Host runs one op in a helper of its own and hands every line the helper writes to answer.
+//
+// Everything the helper does is the pane user's to choose: how long it takes, how long anything
+// it started holds its output open, and how long a line of that output is. So this call holds
+// to its own context and to lineBound, and a helper that outlives either is left behind rather
+// than waited for — the daemon may signal no process of that user's, so there is nothing else
+// to do with one.
 func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -527,30 +539,65 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	}
 
 	argv := s.argv(op)
-	// The command takes no context: its Cancel would kill a process of the pane user, which this
-	// daemon may not signal, and a kill that fails EPERM would leave the wait with nothing to
-	// stop. Closing the helper's input is what ends it and the group of every child it started.
+	// The command takes no context of os/exec's: that Cancel would kill a process of the pane
+	// user, which this daemon may not signal, and a kill that fails EPERM would leave the wait
+	// with nothing to stop. WaitDelay is what the wait below gives a child of the helper's that
+	// holds a pipe of os/exec's own open after the helper has exited.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.environ
+	cmd.WaitDelay = procgroup.WaitDelayNow()
 	said := &head{bound: stderrKept}
 	cmd.Stderr = said
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("the %s helper's input: %w", op, err)
 	}
-	answers, err := cmd.StdoutPipe()
+	// The helper's output is a pipe of this call's own, rather than one os/exec makes and closes
+	// in Wait: this call reads it after the wait it does not block on, and sets the deadlines
+	// that end that read.
+	answers, toTheDaemon, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("the %s helper's output: %w", op, err)
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start %s for the pane user %s: %w", op, s.account.Name, err)
-	}
+	defer answers.Close()
+	cmd.Stdout = toTheDaemon
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
-	// The context's end closes the input, which is how a helper of another user is stopped.
-	stopWatching := context.AfterFunc(ctx, closeInput)
+	// The context's end closes the input, which is how a helper of another user is told to stop,
+	// and bounds this call's read of its output by what an orderly stop takes: a helper told to
+	// stop ends the group of every child it started — the grace such a group gets between its
+	// signals, and the delay after it — and answers what it was going to answer, as a run ended
+	// at the request's own deadline answers that its group was ended. Nothing it writes past
+	// that is read, so neither a helper that will not stop nor a process of the pane user's
+	// holding its output open holds this call.
+	stopWatching := context.AfterFunc(ctx, func() {
+		closeInput()
+		_ = answers.SetReadDeadline(time.Now().Add(procgroup.StopGraceNow() + procgroup.WaitDelayNow()))
+	})
 	defer stopWatching()
+	if err := cmd.Start(); err != nil {
+		_ = toTheDaemon.Close()
+		return fmt.Errorf("start %s for the pane user %s: %w", op, s.account.Name, err)
+	}
+	// This end keeps no writer of the pipe, so the read ends as soon as the helper and everything
+	// it started have closed theirs.
+	_ = toTheDaemon.Close()
+	waited := make(chan error, 1)
+	var gone atomic.Bool
+	go func() {
+		err := cmd.Wait()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The helper exited and something it started held its standard error open past the
+			// delay, which os/exec then closed. That is no failure of the act: the answers came
+			// on this call's own pipe, and only what the helper said on its standard error,
+			// which a failed run quotes from, can have been cut short.
+			err = nil
+		}
+		gone.Store(true)
+		_ = answers.SetReadDeadline(time.Now().Add(procgroup.WaitDelayNow()))
+		waited <- err
+	}()
 
 	var answerErr error
 	if _, err := input.Write(append(line, '\n')); err != nil {
@@ -561,31 +608,88 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		replies.bind(input)
 		defer replies.unbind()
 	}
-	read := bufio.NewReader(answers)
-	for {
-		raw, err := read.ReadBytes('\n')
-		if given := bytes.TrimRight(raw, "\r\n"); len(given) > 0 && answerErr == nil {
-			if answerErr = answer(given); answerErr != nil {
-				// The caller is done with this op: end the helper, and read the rest of what it
-				// has already written so that it is never blocked on a full pipe.
-				closeInput()
-			}
+	read := bufio.NewReaderSize(answers, lineRead)
+	for answerErr == nil {
+		if gone.Load() && ctx.Err() == nil {
+			// The helper itself has gone, and something it started holds its output open: what
+			// is left of that output is read a line at a time, each read given the delay such
+			// a child always gets to close a pipe and no more.
+			_ = answers.SetReadDeadline(time.Now().Add(procgroup.WaitDelayNow()))
+		}
+		given, err := readLine(read)
+		// What a read this call gave up on part-way holds no whole line of the protocol, so it
+		// reaches the caller as nothing.
+		switch {
+		case errors.Is(err, errLongLine):
+			answerErr = fmt.Errorf("the %s helper wrote a line of more than %d bytes, which this daemon does not read", op, lineBound)
+		case len(given) > 0 && (err == nil || errors.Is(err, io.EOF)):
+			answerErr = answer(given)
 		}
 		if err != nil {
 			break
 		}
 	}
+	// The caller is done with this op, however it ended: the helper is told to stop by the close
+	// of its input, and is waited for no longer than whatever still holds a pipe of its own
+	// gets. A helper that answered and went as its own deadline passed is a helper that ended,
+	// so what the wait says outranks the end of that span wherever the two come together.
 	closeInput()
-	waitErr := cmd.Wait()
+	ending := time.NewTimer(procgroup.WaitDelayNow())
+	defer ending.Stop()
+	var waitErr error
+	ended := false
+	select {
+	case waitErr = <-waited:
+		ended = true
+	case <-ending.C:
+		select {
+		case waitErr = <-waited:
+			ended = true
+		default:
+		}
+	}
 	switch {
 	case answerErr != nil:
 		return answerErr
-	case waitErr != nil && ctx.Err() != nil:
+	case ended && waitErr == nil:
+		return nil
+	case ctx.Err() != nil:
 		return fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, ctx.Err())
-	case waitErr != nil:
-		return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, waitErr, said.firstLine())
+	case !ended:
+		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not", op, s.account.Name)
 	}
-	return nil
+	return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, waitErr, said.firstLine())
+}
+
+// lineBound is the longest answer line this daemon reads from a helper, and lineRead how much of
+// one it reads at a time. Every line is one JSON object, and the longest of them carry what a
+// program the helper ran printed — a run's two streams, the boot gate's refusal — so the bound
+// holds those many times over while a line past it, which a helper of the pane user's may write
+// with no newline in it at all, is refused rather than held in the daemon's memory.
+const (
+	lineBound = 4 << 20
+	lineRead  = 64 << 10
+)
+
+// errLongLine is a line past lineBound, which the read gives up on: what the helper wrote after
+// it is no longer the protocol, since nothing says where the next line begins.
+var errLongLine = errors.New("the helper's line is longer than this daemon reads")
+
+// readLine reads one line of a helper's output, without its newline, and the error that ended
+// the read: the end of the output, this call's own read deadline, or errLongLine. What a helper
+// wrote before ending without a newline is a line.
+func readLine(read *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := read.ReadSlice('\n')
+		if len(line)+len(part) > lineBound {
+			return bytes.TrimRight(line, "\r\n"), errLongLine
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return bytes.TrimRight(line, "\r\n"), err
+		}
+	}
 }
 
 // stderrKept is how much of a helper's standard error a failed run quotes from: sudo's refusal is

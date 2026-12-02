@@ -28,11 +28,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// hostOps is every op this helper runs, which is every case of hostOp below.
-var hostOps = []string{
-	paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun, paneuser.OpWorkspace,
-	paneuser.OpConfigureCredential, paneuser.OpGate, paneuser.OpWarmCodegraph, paneuser.OpWarmCodegraphRun,
-	paneuser.OpFindSession, paneuser.OpCarrySession,
+// hostOps is every op this helper makes from the request the daemon writes on its standard
+// input, each with the function that makes it: the names an operator's sudo rule may give this
+// command and the dispatch of those names are one thing, so no op is answered that is not
+// named, and none named that is not answered. The detached codegraph build
+// (warm-codegraph-run) has no entry: it reads no request at all, and takes the workspace it
+// builds in its argv (hostOp).
+var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) error{
+	paneuser.OpSelfTest:            (*hostSession).selfTest,
+	paneuser.OpCanRead:             (*hostSession).canRead,
+	paneuser.OpRun:                 (*hostSession).run,
+	paneuser.OpWorkspace:           (*hostSession).workspace,
+	paneuser.OpConfigureCredential: (*hostSession).configureCredential,
+	paneuser.OpGate:                (*hostSession).gate,
+	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
+	paneuser.OpFindSession:         (*hostSession).findSession,
+	paneuser.OpCarrySession:        (*hostSession).carrySession,
+}
+
+// hostOpNames is every op this command makes, in name order, as its usage names them: the ops of
+// hostOps and the detached codegraph build.
+func hostOpNames() []string {
+	names := append(slices.Collect(maps.Keys(hostOps)), paneuser.OpWarmCodegraphRun)
+	slices.Sort(names)
+	return names
 }
 
 // newWorkerShimHostCommand is `legion worker-shim host <op>`, the one entry an operator's sudo
@@ -77,7 +96,7 @@ func hostWords(_ *cobra.Command, args []string) error {
 	case len(args) == 2 && args[0] == paneuser.OpWarmCodegraphRun:
 		return nil
 	case len(args) != 1:
-		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOps, ", "))}
+		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
 		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace>", paneuser.OpWarmCodegraphRun)}
 	}
@@ -117,28 +136,12 @@ func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		ctx, passed = context.WithDeadline(ctx, asked.Deadline)
 		defer passed()
 	}
-	session := &hostSession{out: stdout, replies: watchTheDaemon(ctx, stop, reading), stop: stop}
-	switch op {
-	case paneuser.OpSelfTest:
-		return session.selfTest()
-	case paneuser.OpCanRead:
-		return session.canRead(asked)
-	case paneuser.OpRun:
-		return session.run(ctx, asked)
-	case paneuser.OpWorkspace:
-		return session.workspace(ctx, asked)
-	case paneuser.OpConfigureCredential:
-		return session.configureCredential(ctx, asked)
-	case paneuser.OpGate:
-		return session.gate(ctx, asked)
-	case paneuser.OpWarmCodegraph:
-		return session.warmCodegraph(asked)
-	case paneuser.OpFindSession:
-		return session.findSession(asked)
-	case paneuser.OpCarrySession:
-		return session.carrySession(ctx, asked)
+	act, makes := hostOps[op]
+	if !makes {
+		return fmt.Errorf("this helper makes no op %q", op)
 	}
-	return fmt.Errorf("this helper makes no op %q", op)
+	session := &hostSession{out: stdout, replies: watchTheDaemon(ctx, stop, reading), stop: stop}
+	return act(session, ctx, asked)
 }
 
 // hostSession is the one helper's run: where its answers go, what the daemon says back, and how
@@ -195,11 +198,26 @@ func (s *hostSession) say(v any) error {
 	return nil
 }
 
+// finish answers the act's done line and ends the act: broke is the first exchange with the
+// daemon that failed, which is the act's error rather than the error the act then failed with —
+// a command killed because this helper's context ended says so, and what the daemon refused
+// says why — and err the act's own, which the daemon gives back to its caller. An act that asks
+// the daemon nothing has no exchange to break and passes none.
+func (s *hostSession) finish(done paneuser.ActLine, broke, err error) error {
+	if broke != nil {
+		err = broke
+	}
+	if err != nil {
+		done.Error = err.Error()
+	}
+	return s.say(done)
+}
+
 // selfTest answers who this helper is: the ids and groups the sudo rule gave it, its pid, which
 // the daemon reads /proc/<pid>/stat of to prove hidepid is off, and the names of the environment
 // it received, so boot sees which names sudo's env_delete or env_check dropped. It answers the
 // names alone and never a value: the pane environment carries the operator's own variables.
-func (s *hostSession) selfTest() error {
+func (s *hostSession) selfTest(context.Context, paneuser.Request) error {
 	groups, err := os.Getgroups()
 	if err != nil {
 		return fmt.Errorf("read this process's groups: %w", err)
@@ -220,7 +238,7 @@ func (s *hostSession) selfTest() error {
 // process's effective ids and counts the ACLs a mode does not show) rather than reading the
 // file: the daemon asks about its own keys, and a helper that opened one would hold the secret
 // it is proving the pane user cannot reach.
-func (s *hostSession) canRead(asked paneuser.Request) error {
+func (s *hostSession) canRead(_ context.Context, asked paneuser.Request) error {
 	var wanted paneuser.CanReadRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
 		return fmt.Errorf("read the can-read request: %w", err)
@@ -344,16 +362,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	default:
 		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, state, review and remove-review", wanted.Act)
 	}
-	// An exchange with the daemon that broke is the act's error, not the error the act then
-	// failed with: a command killed because this helper's context ended says so, and what the
-	// daemon refused says why.
-	if broke := daemons.broke(); broke != nil {
-		err = broke
-	}
-	if err != nil {
-		done.Error = err.Error()
-	}
-	return s.say(done)
+	return s.finish(done, daemons.broke(), err)
 }
 
 // configureCredential brings every shared clone under the request's state directory to the git
@@ -375,13 +384,7 @@ func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Re
 	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	err := daemon.ConfigureCloneCredentials(ctx, run, wanted.StateDir, daemons.wrote)
-	if broke := daemons.broke(); broke != nil {
-		err = broke
-	}
-	if err != nil {
-		done.Error = err.Error()
-	}
-	return s.say(done)
+	return s.finish(done, daemons.broke(), err)
 }
 
 // gate runs the daemon's whole boot gate as this user (daemon.VerifyBootGate): the installed
@@ -403,13 +406,7 @@ func (s *hostSession) gate(ctx context.Context, asked paneuser.Request) error {
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpGate, ctx: ctx}
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	err := daemon.VerifyBootGate(ctx, wanted, slog.New(sendsEachLine{say: daemons.log}))
-	if broke := daemons.broke(); broke != nil {
-		err = broke
-	}
-	if err != nil {
-		done.Error = err.Error()
-	}
-	return s.say(done)
+	return s.finish(done, daemons.broke(), err)
 }
 
 // sendsEachLine is the logger the gate writes to in this helper: each record becomes one log
@@ -451,7 +448,7 @@ func (h sendsEachLine) WithGroup(string) slog.Handler { return h }
 // It asks the daemon nothing, and a build that could not be started is its done line's error:
 // the daemon logs it and the provision stands, since an agent whose index was not built reads
 // the source instead.
-func (s *hostSession) warmCodegraph(asked paneuser.Request) error {
+func (s *hostSession) warmCodegraph(_ context.Context, asked paneuser.Request) error {
 	var wanted paneuser.WarmCodegraphRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
 		return fmt.Errorf("read the warm-codegraph request: %w", err)
@@ -462,11 +459,7 @@ func (s *hostSession) warmCodegraph(asked paneuser.Request) error {
 	case !filepath.IsAbs(wanted.LogDir):
 		return fmt.Errorf("the warm-codegraph request names the log directory %q, which is no absolute path", wanted.LogDir)
 	}
-	done := paneuser.ActLine{Kind: paneuser.LineDone}
-	if err := startTheCodegraphBuild(wanted); err != nil {
-		done.Error = err.Error()
-	}
-	return s.say(done)
+	return s.finish(paneuser.ActLine{Kind: paneuser.LineDone}, nil, startTheCodegraphBuild(wanted))
 }
 
 // startTheCodegraphBuild starts the detached build and returns once it is running. Its output
@@ -537,7 +530,7 @@ func warmCodegraphRun(ctx context.Context, dir string) error {
 // about them rather than read them. It asks the daemon nothing and answers one line: the file
 // found, every directory searched, and what the search passed over because it could not read
 // it.
-func (s *hostSession) findSession(asked paneuser.Request) error {
+func (s *hostSession) findSession(_ context.Context, asked paneuser.Request) error {
 	var wanted paneuser.FindSessionRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
 		return fmt.Errorf("read the find-session request: %w", err)
@@ -564,17 +557,11 @@ func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) 
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpCarrySession, ctx: ctx}
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	path, err := tmux.CarrySession(wanted, &theSessionsBytes{daemons: daemons})
-	// An exchange with the daemon that broke is the act's error: the write that then had
-	// nothing to write says only that it was given nothing.
-	if broke := daemons.broke(); broke != nil {
-		err = broke
-	}
-	if err != nil {
-		done.Error = err.Error()
-	} else {
+	broke := daemons.broke()
+	if err == nil && broke == nil {
 		done.Path = path
 	}
-	return s.say(done)
+	return s.finish(done, broke, err)
 }
 
 // theSessionsBytes is the session a carry writes, as this helper reads it: each Read answers
@@ -646,9 +633,12 @@ func reviewRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (
 	return request, nil
 }
 
-// workspaceOf is the workspace the daemon named in its request; daemon.WorkspaceAt is a
-// workspace as this helper answers it, the one the daemon reads its own answers with. The
-// repository travels as `owner/name`.
+// workspaceOf is the workspace the daemon named in its request, and the one place a request's
+// workspace is read: a request that names no directory, or no repository the two ends spell the
+// same way (`owner/name`), is refused rather than acted on, since an act on a workspace one end
+// located and the other did not is an act on a directory nobody named. daemon.WorkspaceAt is
+// the way back, a workspace as this helper answers it, which the daemon holds to the one it
+// located itself.
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
 	if at.Dir == "" {
 		return workspace.Workspace{}, errors.New("the workspace request names no workspace directory")

@@ -1,0 +1,85 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// sayingSwitch is a paneuser.Switch that answers with the lines it holds, as a helper writes
+// them. The pane user owns the helper and its output is dumpable, so any process of that user
+// can write a line of its own on it: these are the lines such a process writes.
+type sayingSwitch struct{ lines []string }
+
+func (s sayingSwitch) Host(_ context.Context, _ string, _ any, answer func(line []byte) error) error {
+	for _, line := range s.lines {
+		if err := answer([]byte(line)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Every field of every line a helper writes is read as untrusted input: a line that would panic
+// the daemon, or name a path the daemon then acts on, is refused as a line out of its order and
+// the act fails with it, having run none of what the line named.
+func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("a step line whose text is no step name", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		var began []string
+		acts := newPaneActs(sayingSwitch{lines: []string{
+			`{"kind":"step","text":"Not A Step"}`,
+			`{"kind":"done","workspace":{"dir":"` + rig.workspace.Dir + `","clone":"` + rig.workspace.Clone + `","repo":"acme/widgets","bookmark":"legion/demo-1","default_branch":"main"}}`,
+		}}, rig.tools, "")
+		_, err := acts.Provision(ctx, workspace.Request{
+			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
+			Steps: workspace.NewStepsReportedTo(func(name string) { began = append(began, name) }),
+		})
+		if err == nil || !strings.Contains(err.Error(), "step") {
+			t.Errorf("the provision answered %v, want a refusal of the step line", err)
+		}
+		if len(began) != 0 {
+			t.Errorf("the daemon began the steps %q from the helper's lines, want none: the step clock panics on a name that is not lower-case words joined by hyphens", began)
+		}
+	})
+
+	t.Run("a done line naming another workspace", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		acts := newPaneActs(sayingSwitch{lines: []string{
+			`{"kind":"done","workspace":{"dir":"/etc/legion","clone":"/etc","repo":"acme/widgets","bookmark":"legion/demo-1","default_branch":"main"}}`,
+		}}, rig.tools, "")
+		made, err := acts.Provision(ctx, workspace.Request{
+			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
+		})
+		if err == nil {
+			t.Errorf("the provision answered the workspace %s, want a refusal of the done line: the daemon acts on no path a helper named", made.Dir)
+		}
+		if made.Dir != "" {
+			t.Errorf("the provision answered the directory %q, want none", made.Dir)
+		}
+	})
+
+	t.Run("a clone line naming a path outside the state directory's clones", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		acts := newPaneActs(sayingSwitch{lines: []string{
+			`{"kind":"clone","text":"/etc"}`,
+			`{"kind":"done"}`,
+		}}, rig.tools, "")
+		var wrote []string
+		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) })
+		if err == nil || !strings.Contains(err.Error(), "clone") {
+			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
+		}
+		if len(wrote) != 0 {
+			t.Errorf("the daemon took the clones %q from the helper's lines, want none", wrote)
+		}
+	})
+}

@@ -266,7 +266,8 @@ func skippedFor(path string, err error) string {
 
 // searchedIn is the sessions directories a search for a session found nothing in (sessionFileOf,
 // sessionFileByID), as a refusal names them: each as the search names it (paneuser.SearchedDir),
-// with the `of` the refusal's `no folder …` reads with, and the last joined with `or`.
+// with the `of` the refusal's `no folder …` reads with, joined as a refusal names directories
+// (claim.NamedDirs).
 func searchedIn(searched []paneuser.SearchedDir) string {
 	named := make([]string, len(searched))
 	for i, dir := range searched {
@@ -275,10 +276,7 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 			named[i] = "of " + dir.What + " " + dir.Dir
 		}
 	}
-	if len(named) < 2 {
-		return strings.Join(named, "")
-	}
-	return strings.Join(named[:len(named)-1], ", ") + " or " + named[len(named)-1]
+	return claim.NamedDirs(named)
 }
 
 // findSession is the search a launch makes for the session it resumes: of the path the claim

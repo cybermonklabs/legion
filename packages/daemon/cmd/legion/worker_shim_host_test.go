@@ -760,7 +760,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		var wrote []string
 		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
 			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
-			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }})
+			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }, CloneRoot: workspace.CloneRoot(state)})
 		if err != nil {
 			t.Fatalf("the configure-credential op: %v", err)
 		}
@@ -1518,6 +1518,9 @@ func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (
 		defer r.mu.Unlock()
 		r.begun = append(r.begun, name)
 	}
+	// The daemon locates the workspace of its own request, and the act may answer that one
+	// alone.
+	answers.Located = r.at()
 	return daemon.PaneAct(t.Context(), r.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvision, Tools: r.tools, StateDir: r.stateDir,
 		Repo: r.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",

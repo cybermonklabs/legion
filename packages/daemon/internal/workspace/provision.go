@@ -73,11 +73,12 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := request.Source.check(request.Repo); err != nil {
 		return Workspace{}, err
 	}
+	steps := StepsOf(request.Steps)
 
 	// Lstat, so a link left at the aside path is found, and removed rather than followed.
 	aside := removingPath(workspace.Dir)
 	if _, err := os.Lstat(aside); err == nil {
-		request.Steps.Begin("workspace-delete")
+		steps.Begin("workspace-delete")
 		if err := rolefile.RemoveTree(aside); err != nil {
 			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", workspace.Dir, err)
 		}
@@ -93,7 +94,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 	if exists {
-		request.Steps.Begin("update-stale")
+		steps.Begin("update-stale")
 		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -102,7 +103,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
-	source.steps = request.Steps
+	source.stepClock = steps
 	defer func() {
 		_ = source.remove()
 	}()
@@ -118,7 +119,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 
 	checkout, marked := !exists, false
 	if exists {
-		request.Steps.Begin("checkout-check")
+		steps.Begin("checkout-check")
 		// A workspace whose checkout never finished — registered with no files, then the checkout
 		// failed or the daemon stopped — is checked out now, or its pane would start in an empty
 		// working copy.
@@ -141,14 +142,14 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		}
 	}
 	if marked {
-		request.Steps.Begin("workspace-reset")
+		steps.Begin("workspace-reset")
 		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
 			return Workspace{}, err
 		}
 		exists = false
 	}
 
-	request.Steps.Begin("workspace-registration")
+	steps.Begin("workspace-registration")
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
 			return Workspace{}, err
@@ -161,7 +162,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 			return Workspace{}, err
 		}
 	}
-	request.Steps.Begin("configuration")
+	steps.Begin("configuration")
 	// Every workspace provisioning touches has its git worktree entry locked, one added before
 	// provisioning locked any included, so a bare `git worktree prune` that cannot see it skips it.
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
@@ -220,13 +221,13 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
 	// space it held is free before the new tree is written.
 	if marked {
-		request.Steps.Begin("workspace-delete")
+		steps.Begin("workspace-delete")
 		if err := rolefile.RemoveTree(aside); err != nil {
 			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", workspace.Dir, err)
 		}
 	}
 	if checkout {
-		request.Steps.Begin("checkout")
+		steps.Begin("checkout")
 		release, err := request.checkoutPlace(ctx)
 		if err != nil {
 			return Workspace{}, fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
