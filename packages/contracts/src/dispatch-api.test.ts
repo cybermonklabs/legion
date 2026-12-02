@@ -470,9 +470,9 @@ test("models the pull request close, its reason and its GitHub comment", () => {
     { comment_url: undefined },
     { extra: true },
   ]) {
-    expect(IssuePullRequestClosedEventPayloadSchema.safeParse({ ...payload, ...invalid }).success).toBe(
-      false
-    );
+    expect(
+      IssuePullRequestClosedEventPayloadSchema.safeParse({ ...payload, ...invalid }).success
+    ).toBe(false);
   }
 });
 

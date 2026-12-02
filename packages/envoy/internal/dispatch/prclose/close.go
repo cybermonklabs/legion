@@ -22,6 +22,14 @@ const (
 	freshReadsPerPass = 20
 )
 
+// ownCommentEcho is how far after its own comment an idle retry treats GitHub's updated_at
+// as an echo of that comment. In sampled pull requests, GitHub wrote updated_at up to one
+// second after the comment's created_at (cybermonklabs/legion#6335).
+// A person who changes the pull request within this minute can still reopen it after the
+// retry closes it; reopening counts as a change under R2. A shorter allowance can leave
+// the pull request open under a comment that says it closed, then post again seven days later.
+const ownCommentEcho = time.Minute
+
 // Closer closes stale pull requests under the delivery reconcile's lease.
 type Closer struct {
 	pool       *store.Pool
@@ -196,7 +204,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 }
 
 // acceptFreshTime uses GitHub's timestamp, not the old cached time, for a new idle attempt (R2, R3).
-// A retry may see the pass's own comment as the newest change, but never anything later.
+// A retry allows GitHub's update in response to the pass's own comment.
 func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 	if row.rule != ruleIdle {
 		return true
@@ -212,7 +220,7 @@ func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 		return false
 	}
 	if row.attempt.commentedAt != nil {
-		return !updated.After(*row.attempt.commentedAt)
+		return !updated.After(row.attempt.commentedAt.Add(ownCommentEcho))
 	}
 	return updated.Equal(*row.idleSince)
 }

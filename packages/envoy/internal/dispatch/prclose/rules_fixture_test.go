@@ -409,9 +409,11 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			comment.ID, comment.CreatedAt = int64(n)+900+1000*int64(len(f.comments[n])), time.Now().UTC()
+			comment.ID, comment.CreatedAt = int64(n)+900+1000*int64(len(f.comments[n])), time.Now().UTC().Truncate(time.Second)
 			comment.HTMLURL = fmt.Sprintf("%s#issuecomment-%d", pull.url(), comment.ID)
 			f.comments[n] = append(f.comments[n], comment)
+			pull.updated = comment.CreatedAt
+			f.pulls[n] = pull
 			if f.loseCommentAnswer {
 				f.loseCommentAnswer = false
 				w.WriteHeader(http.StatusInternalServerError)

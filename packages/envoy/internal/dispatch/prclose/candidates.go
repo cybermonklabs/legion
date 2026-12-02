@@ -95,7 +95,8 @@ left join lateral (
 	where p.repo = e.repo and p.number = e.number and p.issue_key = e.issue_key and p.rule = e.rule
 		and p.closed_at is null and p.entry_event is not distinct from e.entry_event
 		and ((e.state = 'closed' and p.comment_id is not null) or
-			(e.state = 'open' and (e.rule <> 'idle' or p.comment_id is null or e.event_at <= p.commented_at)))
+			(e.state = 'open' and (e.rule <> 'idle' or p.comment_id is null or
+				e.event_at <= p.commented_at + make_interval(secs => $4))))
 	order by p.attempted_at desc, p.id desc limit 1
 ) p on true
 where p.id is not null or (e.state = 'open' and (e.rule <> 'idle' or e.event_at < $2) and not exists (
@@ -107,7 +108,7 @@ where p.id is not null or (e.state = 'open' and (e.rule <> 'idle' or e.event_at 
 order by (p.id is null), (e.rule = 'idle'), coalesce(p.entered_at, e.entered_at) desc, e.repo, e.number`
 
 func (c *Closer) candidates(ctx context.Context, now time.Time) ([]candidate, error) {
-	rows, err := c.pool.Query(ctx, candidateStatement, now.Add(-backlogWait), now.Add(-idleAfter), c.envoy != nil)
+	rows, err := c.pool.Query(ctx, candidateStatement, now.Add(-backlogWait), now.Add(-idleAfter), c.envoy != nil, ownCommentEcho.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("list pull request close candidates: %w", err)
 	}
