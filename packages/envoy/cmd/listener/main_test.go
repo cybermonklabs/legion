@@ -2639,8 +2639,7 @@ func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool
 // bound; a row that really hangs still fails by name, inside it, and says what it waited for.
 //
 // A wait whose success is that nothing happens is not one of these: its span is what the row
-// asserts, so it keeps its own (the quiet windows, and the loop in
-// TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone whose only exit is its deadline).
+// asserts, so it keeps its own (the quiet windows).
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
