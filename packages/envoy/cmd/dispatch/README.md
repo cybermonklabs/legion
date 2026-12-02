@@ -6829,6 +6829,8 @@ Each item below names a path with its method and identity, then its purpose.
   Omitting or leaving `spec` blank gives an empty primary document at version 1.
   `repo` (`owner/name`) is the issue's own repository, which may be any repository at all:
   `400 INVALID_ISSUE` when it is not `owner/name`.
+  `due_date` (`YYYY-MM-DD`, `0001-01-01` to `9999-12-31`, or `null`; a day in the past is taken) sets the issue's due date on `POST /api/v1/issues` and `POST /api/v2/issues`:
+  any other value is `400 DUE_DATE_INPUT` and creates no issue.
   `parent` may be an issue of any project: `400 PARENT_INPUT` when no such issue exists, and `409 PARENT_INPUT` when the new issue would sit more than 32 links below its root, counting the links in every project.
   A credential that names one project gets the same `400 PARENT_INPUT` for a parent of a private project that it does not name, with the message of a parent that does not exist.
   A parent of another project passes on no repository, components, `legion` label or assignee:
@@ -6862,7 +6864,9 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}` (PATCH; cookie, trusted header, or bearer)
 
   Update an issue's `title`, `status`, `priority`, `labels` (or `labels_add`, which adds to the labels the issue holds when the write commits;
-  not with `labels`), `route`, `external_links`, `parent`, `rank`, `assignee`, `components` or `repo` (`null` clears it); its route file's description (`GET /api/v1`) and `patchIssue` in `internal/dispatch/api/issue_patch.go` give each field's rules.
+  not with `labels`), `route`, `external_links`, `parent`, `rank`, `assignee`, `components`, `repo` (`null` clears it) or `due_date`; its route file's description (`GET /api/v1`) and `patchIssue` in `internal/dispatch/api/issue_patch.go` give each field's rules.
+  `due_date` is a day `YYYY-MM-DD` from `0001-01-01` to `9999-12-31`, a day in the past included, and `null` clears it: any other value is `400 DUE_DATE_INPUT`, which changes nothing and writes no event.
+  A closed issue refuses `due_date` with `409 ISSUE_CLOSED`, alone or beside `rank`, `components` or `external_links`, until a reopen, and `PATCH /api/v2/issues/{key}` refuses `due_date` beside a status-change option with `400 STATUS_CHANGE_INPUT`.
   A `parent` may be an issue of any project, under the refusals a create meets, and one that would make the issue its own ancestor is `409 PARENT_INPUT`;
   a parent of another project passes on no repository, components or `legion` label, as on creation.
   A title is trimmed, and one over 1,000 characters is `400 CAP_EXCEEDED`, as on creation.
@@ -8476,6 +8480,10 @@ Each item below names a status and code, then its meaning.
   A body past the upload's size limit stays `413 CAP_EXCEEDED`, and a file part the server cannot spool to its temporary directory is `500 INTERNAL`, logged.
   A markdown document uploaded to an agent's conversation is refused with this code too:
   it holds files and images, and a document belongs to an issue or a project.
+
+- `400 DUE_DATE_INPUT`
+
+  An issue create or PATCH (`POST` / `PATCH /api/v1/issues` and `/api/v2/issues`) carries a `due_date` that is neither JSON `null` nor a calendar day `YYYY-MM-DD` from `0001-01-01` to `9999-12-31` formatting back to itself with no trimming; nothing is written and no event is appended.
 
 - `400 INVALID_SESSION_ID`
 
