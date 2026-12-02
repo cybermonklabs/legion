@@ -1,4 +1,4 @@
--- 20261201163533_task_copies.up.sql — the branch of each task of a plan, the needs whose join
+-- 20261202072600_task_copies.up.sql — the branch of each task of a plan, the needs whose join
 -- GitHub refused, the names a generation gave to its tasks, and the outbox kind that makes a task's
 -- branch on GitHub (task_branch).
 --
@@ -29,15 +29,15 @@
 -- pull request, and a later version of one task gives it to that task, as every release before
 -- this one did.
 --
--- The check is one list, so this migration names every kind, as
--- 20261201022639_project_controller_publish did: its thirty-seven kinds, in its order, and then
--- task_branch, thirty-eight in all. Its version stands above 20261201022639, the newest migration
--- before it that writes the list, so on any database this list is the last word: Migrate applies
--- every unrecorded migration in version order, and at a lower version that list, which does not
--- name task_branch, would be applied after this one and refuse the kind. A list here that left out
--- one of 20261201022639's kinds would refuse every row of that kind the daemon queues, and fail
--- the upgrade of a database that holds one pending. No start of a role waits for a task_branch row
--- (record's outboxInOrder waits for issue_branch alone).
+-- The check is one list, so this migration names every kind, as 20261201223438_merged_new_work
+-- did: its forty kinds, in its order, close_read, close_wait_publish and merge_read among them,
+-- and then task_branch, forty-one in all. Its version stands above 20261201223438, the newest
+-- migration of main that writes the list, so on any database this list is the last word: Migrate
+-- applies every unrecorded migration in version order, and at a lower version that list, which
+-- does not name task_branch, would be applied after this one and refuse the kind. A list here
+-- that left out one of 20261201223438's kinds would refuse every row of that kind the daemon
+-- queues, and fail the upgrade of a database that holds one pending. No start of a role waits for
+-- a task_branch row (record's outboxInOrder waits for issue_branch alone).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
@@ -45,8 +45,11 @@
 -- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and plan_branches hold the rows of
 -- every project that shares the database. It deletes each task_branch row first, since the earlier
 -- release decodes no such row and the check written again without the kind refuses it. It then
--- writes the check again as 20261201022639 wrote it, which keeps every other kind admitted, drops
+-- writes the check again as 20261201223438 wrote it, which keeps every other kind admitted, drops
 -- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
+-- A rollback past 20261201223438_merged_new_work or 20261201223437_done_by_checks runs this
+-- transaction before the way back of either: the ways back of a rollback run newest first, and
+-- each of theirs writes the check again without task_branch.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
 -- record's PutPlan, CarryPlan and planTaskColumns) and names neither plan_branches nor task_branch,
@@ -70,10 +73,11 @@
 --   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
 --   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
 --   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
---   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish'));
+--   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
+--   'close_read', 'close_wait_publish', 'merge_read'));
 -- alter table if exists plan_tasks drop column if exists branch, drop column if exists join_conflicts;
 -- drop table if exists plan_branches;
--- delete from schema_version where version = 20261201163533;
+-- delete from schema_version where version = 20261202072600;
 -- commit;
 alter table plan_tasks add column branch text not null default '',
   add column join_conflicts text[] not null default '{}';
@@ -98,4 +102,4 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
-  'task_branch'));
+  'close_read', 'close_wait_publish', 'merge_read', 'task_branch'));
