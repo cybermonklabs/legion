@@ -1446,7 +1446,7 @@
         "x-auth": "any"
       },
       "post": {
-        "description": "Open an ask on a document. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state.",
+        "description": "Open an ask on a document. Before an agent session's ask is written, a repeat check searches the document's project's answered question asks and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state.",
         "operationId": "postApiV1ArtifactsByIdAsks",
         "parameters": [
           {
@@ -1503,6 +1503,23 @@
                         }
                       },
                       "type": "object"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
                     }
                   ]
                 }
@@ -7056,7 +7073,7 @@
         "x-auth": "any"
       },
       "post": {
-        "description": "Open a question ask on an issue (options optional). After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state.",
+        "description": "Open a question ask on an issue (options optional). Before an agent session's ask is written, a repeat check searches answered question asks (of the project, the issue and its parent) and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state.",
         "operationId": "postApiV1IssuesByKeyAsks",
         "parameters": [
           {
@@ -7113,6 +7130,23 @@
                         }
                       },
                       "type": "object"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
                     }
                   ]
                 }
@@ -17302,6 +17336,9 @@
               "null"
             ]
           },
+          "forced": {
+            "$ref": "#/components/schemas/ForcedAsk"
+          },
           "replies": {
             "items": {
               "$ref": "#/components/schemas/CommentWithTrees"
@@ -17347,6 +17384,76 @@
           "route_status",
           "route_holder",
           "route_status_reason"
+        ],
+        "type": "object"
+      },
+      "AskRepeatCandidate": {
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "question": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "href",
+          "question",
+          "answer",
+          "answered_at",
+          "answered_by"
+        ],
+        "type": "object"
+      },
+      "AskRepeatError": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidates",
+          "code",
+          "error"
         ],
         "type": "object"
       },
@@ -20074,6 +20181,9 @@
                 "type": "null"
               }
             ]
+          },
+          "force": {
+            "type": "boolean"
           },
           "kind": {
             "type": "string"
@@ -23566,6 +23676,51 @@
           "experiment",
           "variant",
           "set_model_steps"
+        ],
+        "type": "object"
+      },
+      "ForcedAsk": {
+        "properties": {
+          "not_made": {
+            "type": "boolean"
+          },
+          "past": {
+            "items": {
+              "$ref": "#/components/schemas/ForcedMatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "past"
+        ],
+        "type": "object"
+      },
+      "ForcedMatch": {
+        "properties": {
+          "heading": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
         ],
         "type": "object"
       },
@@ -33131,6 +33286,12 @@
       },
       "Suggestions": {
         "properties": {
+          "asked_past": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": "array"
+          },
           "likely_duplicate": {
             "$ref": "#/components/schemas/DuplicateCandidate"
           },

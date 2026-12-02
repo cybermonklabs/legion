@@ -1365,6 +1365,23 @@ type DuplicateCandidate struct {
 	Href        string `json:"href"`
 }
 
+// AskRepeatCandidate is an earlier answered question ask or recorded decision section named by the
+// ask repeat check in a 409 POSSIBLE_REPEAT refusal or in advice.suggestions.asked_past on a
+// forced ask. Question and Answer hold the full first non-blank line (contracts.FirstNonEmptyLine)
+// without truncation; for a decision, Heading and Occurrence name the section in Ref's scored
+// version, Question and AnsweredBy are empty, and Answer repeats Heading.
+type AskRepeatCandidate struct {
+	Kind       string `json:"kind" enum:"ask,decision"`
+	Ref        string `json:"ref"`
+	Heading    string `json:"heading,omitempty"`
+	Occurrence int    `json:"occurrence,omitempty"`
+	Href       string `json:"href"`
+	Question   string `json:"question"`
+	Answer     string `json:"answer"`
+	AnsweredAt string `json:"answered_at"`
+	AnsweredBy string `json:"answered_by"`
+}
+
 // WriteSuggestion is one item the related-item check judges like what was just filed: a search
 // hit of the asking project in Suggestions.Related, and of another project in
 // Suggestions.OtherProjects. Ask is where an ask item stands (its latest answer, who gave
@@ -1414,6 +1431,7 @@ type Suggestions struct {
 	Missing         string               `json:"missing,omitempty"`
 	TitleMatches    []DuplicateCandidate `json:"title_matches,omitempty"`
 	LikelyDuplicate *DuplicateCandidate  `json:"likely_duplicate,omitempty"`
+	AskedPast       []AskRepeatCandidate `json:"asked_past,omitempty"`
 	NearCopyCheck   string               `json:"near_copy_check,omitempty"`
 }
 
@@ -2844,6 +2862,30 @@ type AskEventPayload struct {
 	// [] when nobody has a row. ask.asked_of carries the two people the hand-on moved the ask
 	// between instead (api/ask_asked_of.go, movedLogins). Absent on every other ask event.
 	ThreadLogins []string `json:"thread_logins,omitzero"`
+	// Forced is carried by ask.opened alone when an agent session created the ask with `force`
+	// past a repeat-check refusal or while the repeat check did not answer. Past holds the ask's
+	// own project's unrestricted matches alone (never matches of another project or items reserved
+	// to some readers within the project, which stay in near_copy_checks.restricted_candidates).
+	Forced *ForcedAsk `json:"forced,omitempty"`
+}
+
+// ForcedMatch is one earlier answered ask or recorded decision section that a forced ask went
+// past, as ask.opened and the single-ask reads record it.
+type ForcedMatch struct {
+	Kind       string `json:"kind" enum:"ask,decision"`
+	Ref        string `json:"ref"`
+	Heading    string `json:"heading,omitempty"`
+	Occurrence int    `json:"occurrence,omitempty"`
+}
+
+// ForcedAsk is AskEventPayload.Forced and the `forced` field of GET /api/v1/asks/{id} and GET
+// /api/v2/asks/{id}. Past carries no omitempty and no omitzero, so an empty list survives
+// encoding: on ask.opened, `{"past": []}` with NotMade false marks an ask forced past restricted
+// matches alone, while `{"past": [], "not_made": true}` marks a forced ask whose check did not
+// answer.
+type ForcedAsk struct {
+	Past    []ForcedMatch `json:"past"`
+	NotMade bool          `json:"not_made,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.

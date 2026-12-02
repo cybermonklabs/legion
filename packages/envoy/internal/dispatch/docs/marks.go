@@ -260,18 +260,33 @@ func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore b
 	return s.docTree(ctx, artifactID)
 }
 
+// LocateQuote checks that quote (at occurrence, when given) resolves cleanly in artifactID's live
+// document without placing a mark or modifying the document, answering the same target errors
+// MarkQuote would answer.
+func (s *Service) LocateQuote(ctx context.Context, artifactID, quote string, occurrence *int) (Anchored, error) {
+	tree, err := s.docTree(ctx, artifactID)
+	if err != nil {
+		return Anchored{}, err
+	}
+	r, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+	if err != nil {
+		return Anchored{}, err
+	}
+	blockID, err := pmdoc.BlockIDForRange(tree, r)
+	if err != nil {
+		return Anchored{}, err
+	}
+	return Anchored{Quote: quote, BlockID: blockID}, nil
+}
+
 // BlockForQuote returns the stable block that contains the one matching quote.
 // A quote spanning top-level siblings has no block identity.
 func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
-	tree, err := s.docTree(ctx, artifactID)
+	anchored, err := s.LocateQuote(ctx, artifactID, quote, nil)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
-	if err != nil {
-		return "", err
-	}
-	return pmdoc.BlockIDForRange(tree, r)
+	return anchored.BlockID, nil
 }
 
 // SuggestionKind returns the kind recorded on a verified browser or server suggestion mark. A

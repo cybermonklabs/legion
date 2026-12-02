@@ -338,6 +338,7 @@ var (
 	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PossibleRepeat        = both("POSSIBLE_REPEAT", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the

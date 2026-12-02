@@ -478,6 +478,7 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
+	AskQuestionNearRepeat   = Condition{"question a likely repeat of an earlier answered ask or decision"}
 )
 
 // The conditions of what a search, a going request and a related search name.

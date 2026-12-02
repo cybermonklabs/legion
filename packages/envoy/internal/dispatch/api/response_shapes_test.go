@@ -62,6 +62,10 @@ func TestResponseShapes(t *testing.T) {
 	agentState := userAgentState{ClearedBefore: new("2026-03-04T05:06:07Z"), ReadThrough: new("2026-03-04T05:06:08Z"), UnreadReplies: 3}
 	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-1"}, At: at}
 	candidates := []model.DuplicateCandidate{{Key: "TEST-2", Title: "A duplicate", Status: "open", SharedTerms: 3}}
+	repeatCandidates := []model.AskRepeatCandidate{{
+		Kind: "ask", Ref: "dispatch://TEST-2/ask/ask-1", Href: "/issues/TEST-2/asks/ask-1",
+		Question: "Approve?", Answer: "Yes.", AnsweredAt: "2026-03-04T05:06:07Z", AnsweredBy: "alice",
+	}}
 	mismatches := []model.EditPreconditionMismatch{{Scope: "block", BlockID: "b-1", Expected: "t-1", Current: new("t-2")}}
 	currentBlocks := []model.EditBlockPrecondition{{ID: "b-1", Token: "t-2"}}
 	targets := []pmdoc.Candidate{{Range: pmdoc.Range{From: 3, To: 9}, Context: "the quick brown fox"}}
@@ -240,6 +244,17 @@ func TestResponseShapes(t *testing.T) {
 				"error":      "possible duplicate of TEST-2: A duplicate",
 				"code":       "POSSIBLE_DUPLICATE",
 				"candidates": candidates,
+			},
+		},
+		{
+			name: "askRepeatError",
+			named: askRepeatError{
+				Candidates: repeatCandidates, Code: "POSSIBLE_REPEAT", Error: "question likely repeats an earlier answer",
+			},
+			before: map[string]any{
+				"error":      "question likely repeats an earlier answer",
+				"code":       "POSSIBLE_REPEAT",
+				"candidates": repeatCandidates,
 			},
 		},
 		{

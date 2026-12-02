@@ -144,6 +144,7 @@ type createAskInput struct {
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	Actor    *model.Actor       `json:"actor"`
+	Force    bool               `json:"force"`
 }
 
 func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owner) {
@@ -236,6 +237,47 @@ func (s *server) openAsk(
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
+	}
+
+	var repeatOutcome askRepeatOutcome
+	if actor.Kind == "session" {
+		caller, ok := s.authenticatedActor(w, r)
+		if !ok {
+			return model.Ask{}, nil, nil, false
+		}
+		// Before opening the owner transaction, refuse a missing or closed owner and an unresolvable
+		// anchor with no lock and no write, so those refusals stay ahead of 409 POSSIBLE_REPEAT.
+		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, refusedWhenClosed); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		if err := s.locateAnchor(r.Context(), s.deps.Store.Pool, owner, input.Anchor, docs.MarkAsk); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		ownerProject, err := s.askOwnerProject(r.Context(), s.deps.Store.Pool, owner)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		// The repeat check runs on a read transaction of its own, never inside the owner
+		// transaction (store.ErrNestedAcquire).
+		repeatOutcome = s.runAskRepeatGate(
+			r.Context(), ownerProject, deref(owner.IssueKey), deref(owner.ArtifactID),
+			actor, caller, input.Question, input.Force,
+		)
+		if len(repeatOutcome.Refuse) > 0 {
+			if s.recordNearCopyRefusal(r.Context(), repeatOutcome.Row, repeatOutcome.Check) {
+				code, status := refusalPair(r, apicode.PossibleRepeat)
+				WriteJSON(w, status, askRepeatError{
+					Candidates: askRepeatWireCandidates(repeatOutcome.Refuse),
+					Code:       code,
+					Error:      askRepeatErrorText(repeatOutcome.Refuse),
+				})
+				return model.Ask{}, nil, nil, false
+			}
+			repeatOutcome = repeatOutcome.unrecorded()
+		}
 	}
 
 	tx, err := s.begin(r.Context())
@@ -400,8 +442,10 @@ func (s *server) openAsk(
 	}
 	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
 	// user_threads trigger it fires.
+	payload := model.NewAskEventPayload(ask, askChanges)
+	payload.Forced = repeatOutcome.Forced
 	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
+		"ask.opened", actor, payload,
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -415,6 +459,17 @@ func (s *server) openAsk(
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
+	}
+	if repeatOutcome.Check != nil {
+		repeatOutcome.Row.ask = ask.ID
+		repeatOutcome.Row.issue = deref(owner.IssueKey)
+		repeatOutcome.Row.artifact = deref(owner.ArtifactID)
+		if repeatOutcome.RecordInTx {
+			if err := s.queueNearCopyCheck(ledger, repeatOutcome.Row, repeatOutcome.Check); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+		}
 	}
 	// The person read in the read phase above for a /api/v1 caller is set only now, after the
 	// payload is built:
@@ -444,6 +499,9 @@ func (s *server) openAsk(
 	}
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
+	if repeatOutcome.Check != nil && !repeatOutcome.RecordInTx {
+		s.recordNearCopyCheck(r.Context(), repeatOutcome.Row, repeatOutcome.Check)
+	}
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
 	// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
 	// result on the issue's own advice; one on an unlinked project document searches the
@@ -465,6 +523,8 @@ func (s *server) openAsk(
 		trees: trees,
 	})
 	trees.resolve()
+	suggestions.AskedPast = repeatOutcome.AskedPast
+	suggestions.NearCopyCheck = repeatOutcome.NearCopyCheck
 	return ask, advice, suggestions, true
 }
 
@@ -1053,7 +1113,8 @@ func parseAskListThread(r *http.Request) (bool, error) {
 // askRead is the body GET /api/v1/asks/{id} answers: the single-ask read is a thread with the
 // ask beside it.
 type askRead struct {
-	Ask shapedAsk `json:"ask"`
+	Ask    shapedAsk        `json:"ask"`
+	Forced *model.ForcedAsk `json:"forced,omitempty"`
 	askThread
 }
 
@@ -1061,10 +1122,11 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	caller, ok := s.authenticatedActor(w, r)
 	if !ok {
 		return
 	}
+	who := caller.Recorded()
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1123,19 +1185,31 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var openedEventID int64
+	if ask.OpenedEventID != nil {
+		openedEventID = *ask.OpenedEventID
+	}
+	forced, err := s.loadAskForced(r.Context(), s.deps.Store.Pool, caller, ask.ID, openedEventID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The single-ask read is a thread with the ask beside it, so it and every Inbox or ask-list
 	// thread serialise through one definition and carry the same keys.
 	//
 	// The ask, its replies, the wordings it went through and every answer it was given are one
 	// read of the table: the whole page the dashboard draws from this route in one query.
 	reader := s.readDisplayTrees(r.Context(), trees)
-	read := askRead{askThread: askThread{
-		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
-		Followers: followers,
-		askReach:  reaches[ask.ID],
-	}}
+	read := askRead{
+		Forced: forced,
+		askThread: askThread{
+			Replies:   shapedComments(replies, reader),
+			Edits:     askEditReads(edits, reader),
+			Answers:   askAnswerReads(answers, reader),
+			Followers: followers,
+			askReach:  reaches[ask.ID],
+		},
+	}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()

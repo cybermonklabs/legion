@@ -2301,7 +2301,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Before an agent session's ask is written, a repeat check searches the document's project's answered question asks and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "postApiV2ArtifactsByIdAsks",
         "parameters": [
           {
@@ -2380,6 +2380,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
                     }
                   ]
                 }
@@ -2428,6 +2431,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "POSSIBLE_REPEAT": 409,
           "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -10470,7 +10474,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Before an agent session's ask is written, a repeat check searches answered question asks (of the project, the issue and its parent) and recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless force is true; a check that does not answer in time lets the ask in. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyAsks",
         "parameters": [
           {
@@ -10549,6 +10553,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AskRepeatError"
                     }
                   ]
                 }
@@ -10596,6 +10603,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "POSSIBLE_REPEAT": 409,
           "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -25030,6 +25038,78 @@
         ],
         "type": "object"
       },
+      "AskRepeatCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "question": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "href",
+          "question",
+          "answer",
+          "answered_at",
+          "answered_by"
+        ],
+        "type": "object"
+      },
+      "AskRepeatError": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidates",
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
       "AskResolution": {
         "additionalProperties": false,
         "properties": {
@@ -25276,6 +25356,9 @@
               "null",
               "string"
             ]
+          },
+          "forced": {
+            "$ref": "#/components/schemas/ForcedAsk"
           },
           "id": {
             "type": "string"
@@ -28368,6 +28451,9 @@
                 "type": "null"
               }
             ]
+          },
+          "force": {
+            "type": "boolean"
           },
           "kind": {
             "type": "string"
@@ -31819,6 +31905,53 @@
           "experiment",
           "variant",
           "set_model_steps"
+        ],
+        "type": "object"
+      },
+      "ForcedAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "not_made": {
+            "type": "boolean"
+          },
+          "past": {
+            "items": {
+              "$ref": "#/components/schemas/ForcedMatch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "past"
+        ],
+        "type": "object"
+      },
+      "ForcedMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
         ],
         "type": "object"
       },
@@ -42140,6 +42273,12 @@
       "Suggestions": {
         "additionalProperties": false,
         "properties": {
+          "asked_past": {
+            "items": {
+              "$ref": "#/components/schemas/AskRepeatCandidate"
+            },
+            "type": "array"
+          },
           "likely_duplicate": {
             "$ref": "#/components/schemas/DuplicateCandidate"
           },
@@ -43014,6 +43153,7 @@
       "PLAN_OTHER_ISSUE": 409,
       "POSITION_INVALID": 400,
       "POSSIBLE_DUPLICATE": 409,
+      "POSSIBLE_REPEAT": 409,
       "POST_DELETED": 409,
       "PRECONDITION_FAILED": 409,
       "PRIORITY_CHANGED": 409,

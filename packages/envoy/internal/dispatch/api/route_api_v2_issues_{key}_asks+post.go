@@ -9,7 +9,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Auth: authAny, Versions: onlyV2,
 		Description: "Open a question ask on an issue, a bearer " +
 			"naming its session in actor: kind question (the default) and no other, at most 8 options with unique " +
-			"labels, urgency low, med (the default), high or blocking. " +
+			"labels, urgency low, med (the default), high or blocking. Before an agent session's ask is written, " +
+			"a repeat check searches answered question asks (of the project, the issue and its parent) and " +
+			"recorded decisions, refusing a likely repeat with 409 POSSIBLE_REPEAT and its candidates unless " +
+			"force is true; a check that does not answer in time lets the ask in. " +
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a " +
 			"related-item check searches the project for the question and waits at most 5 seconds; the advice's " +
 			"suggestions say whether it found related items (outcome, with the reason in missing when not made), how it " +
@@ -22,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: askWriteV2{}, Advice: writeAdvice{},
-			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
+			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: askOpenRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),

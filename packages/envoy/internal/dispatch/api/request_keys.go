@@ -71,9 +71,12 @@ import (
 //     starting over. The lease is renewed until that bound and no further, so a handler that runs
 //     on past it holds its key a lease longer at most.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
-//     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
-//     and a panic release the key, so the next attempt runs the handler again - unless the request
-//     committed a write (below).
+//     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429,
+//     a 409 POSSIBLE_REPEAT and a panic release the key, so the next attempt runs the handler again -
+//     unless the request committed a write (below). A 409 POSSIBLE_REPEAT wrote nothing, and storing
+//     its body would replay repeat-check matches, in its candidates and its error text, that the
+//     caller's access may no longer cover, whereas running the request again checks with the access
+//     it has then.
 //   - Every transaction the handler commits marks the key committed in that same transaction, when
 //     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
 //     whose holder never answered - its process died - is taken over by the first repeat past the
@@ -1526,7 +1529,32 @@ func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-// settleRequestKey records what claim's handler answered: a stored status finishes the row with
+// storedAnswer reports whether answer is kept under its key. Beyond storedStatus, a 409
+// POSSIBLE_REPEAT releases its key: the refusal wrote nothing, and storing its body would replay
+// repeat-check matches, in its candidates and its error text, that the caller's access may no
+// longer cover, whereas a retry runs the check again with the access it has then.
+func storedAnswer(answer *keyedAnswer) bool {
+	status := answer.finalStatus()
+	if !storedStatus(status) {
+		return false
+	}
+	if status == http.StatusConflict && !answer.passed && answerIsPossibleRepeat(answer.body.Bytes()) {
+		return false
+	}
+	return true
+}
+
+func answerIsPossibleRepeat(body []byte) bool {
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return false
+	}
+	return envelope.Code == apicode.PossibleRepeat.Name() || envelope.Code == apicode.PossibleRepeat.V1Name()
+}
+
+// settleRequestKey records what claim's handler answered: a stored answer finishes the row with
 // it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
 // the key (releaseRequestKey). A row another attempt has taken over is left as it is. A failure is
 // logged and the caller is still answered, since the handler has run: its row stays in flight, and
@@ -1535,7 +1563,7 @@ func storedStatus(status int) bool {
 // handler recorded on r for a /api/v1 answer's Link (withSuccessorValues), which its replay links.
 func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
 	status := answer.finalStatus()
-	if !storedStatus(status) || !keepsAnswer {
+	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}

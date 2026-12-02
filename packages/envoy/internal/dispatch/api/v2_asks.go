@@ -61,7 +61,14 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
 		askInvalidRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
+		{Condition: apicode.AskQuestionNearRepeat, Code: apicode.PossibleRepeat},
 	}...), more...)
+}
+
+// askOpenRefusalAnswers are the refusal bodies richer than {code, error} of an ask create:
+// anchorRefusalAnswers (409 TARGET_AMBIGUOUS) plus 409 POSSIBLE_REPEAT (askRepeatError).
+func askOpenRefusalAnswers() []routeAnswer {
+	return append(anchorRefusalAnswers(), routeAnswer{Status: http.StatusConflict, Body: askRepeatError{}})
 }
 
 // The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor).
@@ -118,6 +125,9 @@ type askV2 struct {
 	Thread *askThread `json:"thread,omitempty"`
 	// Mark is the caller's mark on the ask, with include=mark.
 	Mark *askMarkV2 `json:"mark,omitempty"`
+	// Forced is what the ask repeat check found when this ask was created with force, joined
+	// with any restricted candidates the reader may read.
+	Forced *model.ForcedAsk `json:"forced,omitempty"`
 }
 
 // askMarkV2 is the caller's own mark on an ask, as a mark of the caller's reads (the route map's
@@ -457,8 +467,9 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members
+// and any forced record visible to caller.
+func (s *server) readAskV2(ctx context.Context, r *http.Request, caller model.Actor, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
@@ -466,7 +477,12 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, incl
 	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
-	return rows[0], nil
+	row := rows[0]
+	row.Forced, err = s.loadAskForced(ctx, s.deps.Store.Pool, caller, row.ID, row.OpenedEventID)
+	if err != nil {
+		return askV2{}, err
+	}
+	return row, nil
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
@@ -759,7 +775,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, ok := s.authenticatedActor(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -770,7 +787,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, id, include)
+	row, err := s.readAskV2(r.Context(), r, caller, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
