@@ -19,10 +19,13 @@ const (
 	// controllerPublicationRevisionVersion is main's controller publication revision migration
 	// (20261201022640, #6622), the newest migration main at 5da5c22c embeds.
 	controllerPublicationRevisionVersion = 20261201022640
+	// fleetAlertLinesVersion is main's fleet alert lines migration (20261201074923, #6669), the
+	// newest migration main at 4e9b03a4 embeds.
+	fleetAlertLinesVersion = 20261201074923
 	// kindsAfterTheMergeHoldsVersion is the version of the migration this file tests, standing
 	// above main's 20261129140936, 20261130050204, 20261130114611, 20261130141605, 20261130141611,
-	// 20261201022639 and 20261201022640 so the first boot announces a newer schema version than
-	// main's and every upgraded database ends with the 38-kind list.
+	// 20261201022639, 20261201022640 and 20261201074923 so the first boot announces a newer schema
+	// version than main's and every upgraded database ends with the 38-kind list.
 	kindsAfterTheMergeHoldsVersion = 20261201151355
 )
 
@@ -30,7 +33,7 @@ const (
 // 20261130114611, 20261130141605, 20261130141611, 20261201022639 and 20261201022640 with main's
 // 20261201022639 list and dispatch://INFRA-4730's retention_end (38 kinds, without
 // merge_holds_changed). Migrating through it moves the store's schema version from main's
-// 20261201022640 to 20261201151355. Before it the check is main's 20261201022639 list, which
+// 20261201074923 to 20261201151355. Before it the check is main's 20261201022639 list, which
 // refuses retention_end, the negative control; every pending row of that list's 37 kinds,
 // project_controller_publish among them, is kept through it, and after it the check admits
 // exactly record.OutboxLanes(), retention_end among them, and refuses merge_holds_changed and
@@ -40,8 +43,8 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != controllerPublicationRevisionVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's controller publication revision %d", version, err, controllerPublicationRevisionVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != fleetAlertLinesVersion {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's fleet alert lines %d", version, err, fleetAlertLinesVersion)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {

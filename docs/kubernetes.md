@@ -5405,6 +5405,11 @@ The phase-entry rollback leaves both migrations in place.
 For their own steps, see **Rolling back or recovering controller publication** below.
 20261201151355_outbox_kinds_after_the_merge_holds writes the outbox's kind check again above 20261129140936_pull_request_conflict_notice, 20261130050204_claim_review_launch, 20261130114611_claim_start_work, 20261130141605_deployment_roles, 20261130141611_observed_step_role, 20261201022639_project_controller_publish and 20261201022640_controller_publication_revision with the thirty-seven-kind list of 20261201022639_project_controller_publish and `retention_end`, thirty-eight kinds in all, and touches none of the six, so the block holds over it; it carries no way back, since the earlier release writes no kind it leaves out, and its version is the schema version the first boot announces (its file says why).
 
+20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
+The block therefore holds over this migration and leaves the table standing.
+The earlier release names the table in no statement.
+This migration carries no way back.
+
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

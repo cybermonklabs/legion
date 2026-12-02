@@ -289,6 +289,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	// A registration's consumer calls are bounded on the clock d's routes run on
 	// (sessionDelivery.clock), as a test that holds the registration route's bounds on a fake
 	// hands them the same fake: the real clock for d on the real clock. Set before the relays
@@ -859,7 +860,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	planner := rig.registerSession(t, "ses_planner", "Planner")
 	tester := rig.registerSession(t, "ses_tester", "Tester")
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
-	stallSessionReads(t, rig.cold.sessions)
+	stallSessionReads(t, rig.cold.consumers, rig.cold.sessions)
 
 	response := rig.asHumanMovingClock(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
 		"body":        "Stand down and report status.",
