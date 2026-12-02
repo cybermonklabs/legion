@@ -548,9 +548,9 @@ func acceptedEntry(row record.PhaseRow) bool {
 	return record.AcceptedPhase(row.EntryFrom)
 }
 
-// ReturnFromChildren takes issue back from awaiting_children once no open Dispatch child stands
-// under it (dispatch://INFRA-3320 R12): the admission pass calls it on the pass that finds the
-// last open child gone (admit's childrenWaits), with nobody acting.
+// ReturnFromChildren takes issue back from awaiting_children (dispatch://INFRA-3320 R12), with
+// nobody acting: issue is a parent in awaiting_children under which no open Dispatch child stands
+// any longer. An issue in any other phase, or one that holds no start, is left as it stands.
 //
 //   - A held start of planning or implementing starts that phase, with the task the start held,
 //     which carries the reason its transition wrote. A held start of testing, reviewing or
