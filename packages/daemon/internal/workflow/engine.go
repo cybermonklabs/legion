@@ -86,10 +86,12 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// Deployment is the roles a step of this deployment names, each with its type
-	// (config.Config.Deployment): Legion's own and each role of `roles`. A stored step takes the
-	// type of its role here (planSteps). A Config that sets no roles takes Legion's own
-	// (plan.BuiltinRoles).
+	// Deployment is the roles a step may name, each with its type, as the deployment this engine
+	// is given defines them: a stored step takes the type of its role here (planSteps), and a task
+	// with a step of a role it does not define stops (Walk.lostAt). A Config that sets no roles
+	// takes Legion's own (plan.BuiltinRoles). The daemon gives its engine none yet, so that engine
+	// holds Legion's own roles alone until a later step of dispatch://INFRA-4333 gives it the
+	// settings' deployment (config.Config.Deployment), with each role of `roles`.
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -3523,9 +3525,23 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 // (noticeFor), so this child-status is the one notice of its start. A tree's own root gets no
 // notice here: the architect this would tell is the root's own, which the phase-finished of the
 // move out of admitted already tells (noticeFor).
+//
+// A first step whose role the engine's deployment no longer defines starts nothing: the move into
+// it stops the task where it stands, at admitted, and holds the issue (stopLostRole), whose owner
+// the task-stopped notice tells. So a held issue is told no start and logs none here, a root as
+// well as a child. The start of a child's own architect, which the gate's opening queues before
+// the move (gateOpened), stays: that architect owns the stopped child, and its next version of the
+// plan starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
+	}
+	first, err := e.phaseNow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if first == phase.Held {
+		return nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		e.logOnCommit(ctx, "workflow: the root of this tree takes its slot and starts its own first phase", "issue", issue.Key)
@@ -3537,10 +3553,6 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	} else {
 		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
-	}
-	first, err := e.phaseNow(ctx, tx, issue)
-	if err != nil {
-		return err
 	}
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
@@ -3576,13 +3588,14 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 }
 
 // stopLostRole stops w's task of issue, whose step at lost names a role the engine's deployment no
-// longer defines (Walk.lostAt): the daemon restarted with settings that dropped the role while a
-// task still had a step of it to run. The task stops where it stands as stop_task stops it
-// (stopTask), its step ending as end says, with the reason that names the step and the role, and
-// the task's owner is told once, in a task-stopped notice that names the lost role. The owner's
-// next version of the plan, or a person who defines the role again and sets the root back to
-// todo, starts the task again. It answers stopTask's refusal of a stop that cannot stand where the
-// issue stands now (a root that waits on a person before its first step), and writes nothing then.
+// longer defines (Walk.lostAt): the deployment the engine was given dropped the role while a task
+// still had a step of it to run. The task stops where it stands as stop_task stops it (stopTask),
+// its step ending as end says, with the reason that names the step and the role, and the task's
+// owner is told once, in a task-stopped notice that names the lost role. The owner's next version
+// of the plan, or a person who defines the role again and sets the root back to todo, starts the
+// task again. It answers stopTask's refusal of a stop that cannot stand where the issue stands now
+// (stopRefusal: a root that waits on a person before its first step, or a parent that waits on its
+// open children), and writes nothing then.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, lost record.TaskPlace, end StepEnd) (*intake.Refusal, error) {
 	why, told := lostStop(issue, w, lost)
 	if refusal, err := e.stopTask(ctx, tx, issue, w, why, told.Reason, end); err != nil || refusal != nil {
@@ -3630,12 +3643,15 @@ func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (string, record
 
 // stopLostRoles stops, at the daemon's boot, the task of each issue of the project in the workflow
 // whose task still has a step to run of a role the engine's deployment no longer defines
-// (Walk.lostStep), running or waiting: the settings are read at the start, so a restart is where a
-// role leaves the deployment while the store still names it. A task its plan already holds
-// (planHold) has nothing to stop: a todo on its root keeps it stopped while one of its steps names
-// a lost role (keepLostStop). A task whose stop cannot stand where its issue stands now (a root
-// that waits on a person before its first step) is passed over with one log line: the move into
-// its first step stops it then.
+// (Walk.lostStep), running or waiting: an engine's deployment is set when it is built (New), so a
+// boot is where a role leaves the deployment while the store still names it. A task its plan
+// already holds (planHold) has nothing to stop: a todo on its root keeps it stopped while one of
+// its steps names a lost role (keepLostStop). A task whose stop cannot stand where its issue stands
+// now, since no hold is from that phase (stopRefusal), is passed over with one log line: a root
+// that waits on a person before its first step in awaiting_person, and a parent that waits on its
+// open children in awaiting_children. Each stops later, on the move onto its lost step
+// (transition), which for the parent may be its return out of awaiting_children
+// (ReturnFromChildren).
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {

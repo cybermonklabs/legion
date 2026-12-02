@@ -13,8 +13,7 @@ import (
 )
 
 // stopTask stops w's task of issue where it stands, in the caller's transaction, or answers why
-// the task cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, the
-// owner's (taskStopped) and a failed step's with no step to take its work back (stopUnreturned), so
+// the task cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
 // is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
@@ -90,18 +89,24 @@ func StoppedStepRole(issue record.Issue) claim.Role {
 }
 
 // stopRefusal is the refusal of a stop of task of issue where issue stands, and nil where the
-// stop's hold can stand there. A root that waits on a person before its first step stands in
-// awaiting_person, which no hold is from: the issues table refuses such a hold
-// (issues_held_from_check), and a wait's columns outside awaiting_person (issues_awaiting_shape).
-// So its task cannot stop there, and the owner changes it with a later version of its plan, or
-// stops it once the person has answered (TaskAwaitsPerson). Every other place an issue of the
-// workflow stands is one a hold is from, held itself among them, since a held issue's place is
-// the phase its hold is from (record.StandsAt), except awaiting_children: no hold is from it
-// either (issues_held_from_check), and taskStopped refuses a stop there first, before it calls
-// stopTask (waitingRefusal).
+// stop's hold can stand there. No hold is from awaiting_person or awaiting_children: the issues
+// table refuses such a hold (issues_held_from_check). A root that waits on a person before its
+// first step stands in awaiting_person, and a wait's columns outside it (issues_awaiting_shape), so
+// its task cannot stop there, and the owner changes it with a later version of its plan, or stops
+// it once the person has answered (TaskAwaitsPerson). A parent that waits on its open Dispatch
+// children stands in awaiting_children, so its task cannot stop there either (WAITING_ON_CHILDREN).
+// The owner's stop_task there is refused before it comes this far, with the open children named
+// (waitingRefusal), so this refusal, which reads no children, answers a stop the daemon makes
+// itself. Every other place an issue of the workflow stands is one a hold is from, held itself
+// among them, since a held issue's place is the phase its hold is from (record.StandsAt).
 func stopRefusal(issue record.Issue, task string) *intake.Refusal {
-	if record.StandsAt(issue) == phase.AwaitingPerson {
+	at := record.StandsAt(issue)
+	if at == phase.AwaitingPerson {
 		return intake.TaskAwaitsPerson(issue.Key, task)
+	}
+	if at == phase.AwaitingChildren {
+		return refused(waitingOnChildren, fmt.Sprintf("%s waits in awaiting_children on its open Dispatch children, which no hold is from, so Legion cannot stop task %s there. This stop changed nothing.",
+			issue.Key, task)).Refusal
 	}
 	return nil
 }

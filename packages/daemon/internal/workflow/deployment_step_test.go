@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deploymentRoles is Legion's own roles of a step and the roles these tests' plans name, as the
-// settings of a deployment that defines them give the engine (config.Config.Deployment). A step's
-// type is read from its stored row, which each test writes; the types here are what a new plan's
-// rows would take.
+// deploymentRoles is Legion's own roles of a step and the roles these tests' plans name, as an
+// engine is given them by a deployment that defines them (Config.Deployment). A step's type is
+// read from its stored row, which each test writes; the types here are what a new plan's rows
+// would take.
 func deploymentRoles() plan.Deployment {
 	roles := plan.BuiltinRoles()
 	for name, typ := range map[string]plan.Type{"checker": plan.TypeTesting, "linter": plan.TypeTesting, "critic": plan.TypeReview, "audit": "security"} {
@@ -389,8 +389,8 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	}
 }
 
-// lostChecker is an engine whose deployment holds Legion's own roles and no checker: the settings
-// the daemon restarted with no longer define it.
+// lostChecker is an engine whose deployment holds Legion's own roles and no checker: a deployment
+// that no longer defines it.
 func lostChecker() *Engine {
 	engine := deploymentEngine()
 	engine.cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -427,10 +427,9 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	}
 }
 
-// A daemon that restarts with settings that no longer define the role of a step its task still has
-// to run stops that task at its boot: the checker running at step 2 is stopped (step_stop), the
-// task stops naming it, and the owner is told once. A task whose steps the deployment all defines
-// is left alone.
+// A boot under a deployment that no longer defines the role of a step its task still has to run
+// stops that task: the checker running at step 2 is stopped (step_stop), the task stops naming
+// it, and the owner is told once. A task whose steps the deployment all defines is left alone.
 func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -457,6 +456,125 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	applyRefusingNothing(t, kept, deploymentEngine(), intake.DaemonBooted{Boot: 1})
 	if task := taskOf(t, kept, deploymentEngine(), defined.Key); task.State != record.TaskRunning {
 		t.Fatalf("task a under a deployment that defines the checker = %s (%q) after the boot, want running", task.State, task.StoppedReason)
+	}
+}
+
+// A boot passes over a parent that waits on its open children while its task still has a step of
+// a role the deployment no longer defines to run: no hold is from awaiting_children, so the stop
+// cannot stand there (stopRefusal), and the boot applies. LEGION-208 waits holding the start of
+// reviewing at step 2 of `implementer reviewer checker` under a deployment that defines the
+// checker, and boots under one that does not: after the boot it still waits in awaiting_children
+// holding that start, its task running at step 2, and nothing is stopped or told. The move onto
+// the checker's step stops the task (TestAStepWhoseRoleTheDeploymentLostStopsTheTask).
+func TestABootPassesOverAParentThatWaitsOnItsChildren(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	waiting := waitsOnItsChild(t, pool, deploymentEngine(), "implementer", "reviewer", string(deploymentChecker))
+
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	assertWalksAt(t, pool, engine, waiting.Key, phase.AwaitingChildren, stepPlace(2))
+	if issue := issueOf(t, pool, engine, waiting.Key); issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s after the boot holds %+v, want the start of reviewing", waiting.Key, issue.ChildrenWait)
+	}
+	if stopped := noticesOf(t, pool, waiting.Key, "task-stopped"); len(stopped) != 0 {
+		t.Fatalf("the boot told the task-stopped notices %+v, want none", stopped)
+	}
+	if stops := superviseRowsOf(t, pool, waiting.Key, "step_stop"); len(stops) != 0 {
+		t.Fatalf("the boot queued the step stops %+v, want none", stops)
+	}
+}
+
+// A return out of awaiting_children onto a step whose role the deployment no longer defines starts
+// no role and stops the task at that step, naming it. LEGION-208 waits holding the start of
+// reviewing at step 3 of `implementer checker reviewer`, and its return on an open pull request
+// lands on the first step after the implementer's: step 2, the checker's, which the deployment no
+// longer defines. Nobody is started, the task stops at step 2 naming the checker, the issue is held
+// from step for the stopped task with its wait gone, and the owner is told once, in a task-stopped
+// notice that names the checker at step.
+func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	for _, role := range []claim.Role{claim.RoleImplementer, deploymentChecker, claim.RoleTester, claim.RoleReviewer} {
+		if starts := roleStartsOf(t, pool, cwParent, role); len(starts) != 0 {
+			t.Fatalf("the return started the %s %+v, want nobody: the deployment no longer defines the checker", role, starts)
+		}
+	}
+	const why = "step 2 names the role checker, which the deployment no longer defines"
+	if task := taskOf(t, pool, engine, cwParent); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", task.State, task.StoppedReason, task.Place, why)
+	}
+	want := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || issue.ChildrenWait != nil {
+		t.Fatalf("%s after the return stands in %s with hold %+v, holding %+v, want held %+v holding no start", cwParent, issue.Phase, issue.Hold, issue.ChildrenWait, want)
+	}
+	stopped := noticesOf(t, pool, cwParent, "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
+		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
+	}
+}
+
+// The owner's stop_task of a task at a step of a role the deployment defines names that role, the
+// one the plan gives the step (record.Issue.RoleAt), where the phase step names none: at step 2 of
+// `implementer checker`, the issue is held from step, the checker's process is stopped
+// (step_stop), and the task-stopped notice names the checker.
+func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := checkerAtStep2(t, pool)
+	stop := ownersStop(t, root, "a")
+
+	if result := applyFacts(t, pool, engine)("stop", stop); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+
+	want := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
+	}
+	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != deploymentChecker || stops[0].Reason != stopsBy {
+		t.Fatalf("the step stops = %+v, want one of the checker naming why", stops)
+	}
+	stopped := noticesOf(t, pool, root.Key, "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].StoppedBy != stop.By ||
+		stopped[0].Reason != stopsBy+", the architect "+string(stop.By) {
+		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, stopped by %s", stopped, stop.By)
+	}
+}
+
+// A child the waiting line starts whose first step names a role the deployment no longer defines
+// starts nothing: the move into that step stops its task where it stands, at admitted, naming the
+// step, and holds the child. So the architect above it is told no start (ChildStartedNotice), and
+// the owner is told once, in the task-stopped notice that names the checker.
+func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	recordedAt(t, pool, "LEGION-208", "LEGION-208")
+	recordedAt(t, pool, "LEGION-209", "LEGION-208")
+	seedStepsPlan(t, pool, "LEGION-209", 1, string(deploymentChecker), "implementer")
+
+	firstStep(t, pool, engine, "LEGION-209")
+
+	if started := noticesOf(t, pool, "LEGION-209", "child-status"); len(started) != 0 {
+		t.Fatalf("the child-status notices of LEGION-209 = %+v, want none: its task stopped before its first step", started)
+	}
+	want := record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+	if child := issueOf(t, pool, engine, "LEGION-209"); child.Phase != phase.Held || child.Hold == nil || *child.Hold != want {
+		t.Fatalf("LEGION-209 stands in %s with hold %+v, want held %+v", child.Phase, child.Hold, want)
+	}
+	const why = "step 1 names the role checker, which the deployment no longer defines"
+	stopped := noticesOf(t, pool, "LEGION-209", "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-209 was stopped: "+why {
+		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
 	}
 }
 

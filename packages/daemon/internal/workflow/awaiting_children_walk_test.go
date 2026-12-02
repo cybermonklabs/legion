@@ -128,7 +128,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := deploymentEngine()
 	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: deploymentChecker, Claim: "checker-claim", HandoffCommit: "head", Verdict: "pass", Summary: "All clear."})

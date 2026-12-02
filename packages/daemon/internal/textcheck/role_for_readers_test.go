@@ -123,7 +123,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, tests: []string{"TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody", "TestAnIssueAtAdmittedRunsNoStep", "TestADeploymentRoleOfAnyTypeStartsAndReports"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestABootStopsATaskWhoseRoleTheDeploymentLost"}},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAnOwnersStopAtADeploymentStepNamesItsRole"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, tests: []string{"TestATodoOnAStoppedRootStartsItsTaskAtStepOne"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                    {calls: 1, tests: []string{"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                     {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles"}},

@@ -132,16 +132,17 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 
 // A held reviewing that comes back past the implementer's step on an open pull request starts the
 // first step after it, at its place and under the role the plan names there: in `checker
-// implementer linter reviewer` two steps run as step, the checker's at step 1 and the linter's at
-// step 3. LEGION-208 waits in awaiting_children holding the start of reviewing, its task at step
-// 4, and the linter's row still holds the handoff of its last run. The return takes the task to
-// step 3 with the linter running, starts the linter once, on a task that names the start it held,
-// and clears the linter's handoff; it starts neither the checker, the first place that runs as
-// step, nor the reviewer, and tells the architect of no wait on its sign_off.
+// implementer linter reviewer` two steps of roles the deployment defines run as step, the
+// checker's at step 1 and the linter's at step 3. LEGION-208 waits in awaiting_children holding
+// the start of reviewing, its task at step 4, and the linter's row still holds the handoff of its
+// last run. The return takes the task to step 3 with the linter running, starts the linter once,
+// on a task that names the start it held, and clears the linter's handoff; it starts neither the
+// checker, the first place that runs as step, nor the reviewer, and tells the architect of no wait
+// on its sign_off.
 func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := deploymentEngine()
 	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 	seedTreeLifecycle(t, pool, waiting.Key)
 	seedStepsAt(t, pool, waiting.Key, waiting.Generation, 4, map[string]string{"checker": "testing", "linter": "testing"},
