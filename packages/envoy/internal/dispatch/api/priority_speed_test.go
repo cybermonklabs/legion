@@ -1,17 +1,16 @@
 // priority_speed_test.go is what the `advances` relation and the priorities read cost at a
 // deployment's size: a page of the issue listing with the relation read in place against the
 // same page without it, and the whole priorities body and its summary against fixed ceilings,
-// logged beside the paged listing they stand beside. The corpus both are measured over is one
-// build (priority_speed_seed_test.go), and what each number is held to is written at the test
-// that holds it.
+// logged beside the paged listing they stand beside. The corpus both are measured over is built
+// by priority_speed_seed_test.go, and what each number is held to is written at the test that
+// holds it.
 //
-// # One corpus, two tests
+// # A corpus of its own for each run
 //
-// A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once,
-// by whichever of the two runs first, and both sets of readings are taken over it in that run;
-// the other test reads its own out of what that run left here. Every number either test prints
-// is a reading taken against the one corpus, in the one run, minutes apart at most.
+// Each run of either test builds a corpus of its own and takes every reading over it
+// (measureSpeedCorpus), then holds its own. A database storetest.Open hands back lives as long as
+// the test it was opened for, so no reading outlives the run that took it, and go test -count=50
+// makes fifty measurements of each test, not one measurement compared fifty times.
 //
 // # What these numbers are, and what they are not
 //
@@ -76,12 +75,6 @@ import (
 // gives: twelve runs of each listing text on one connection gave five custom plans and seven
 // generic ones (pg_prepared_statements, 2026-11-20).
 const speedCustomPlans = 5
-
-// speedSettleReads is how many times countSpeedStatement reads one statement, beyond the warm-up,
-// to settle its buffer count on the fewest any read made. One read past the warm-up is enough once
-// the pages' hint bits are set; a few leaves room for a reader that needs more than one to settle,
-// at a cost of a few explains a statement.
-const speedSettleReads = 5
 
 // speedAdvancesRatio is the bound TestAdvancesListingSpeed holds its readings to, from the
 // issue's own checks: the relation read at no more than twice the same page without it, in rows
@@ -151,7 +144,7 @@ func (w speedWork) String() string {
 	return fmt.Sprintf("%s: %.0f rows and %.0f buffer accesses over %d plan nodes", w.name, w.rows, w.buffers, w.nodes)
 }
 
-// speedReadings is every reading the two tests report, taken over the one corpus: the page with
+// speedReadings is every reading the two tests report, taken over one run's corpus: the page with
 // the relation read under each of its two plans and the page without it under its own, the Go
 // side of reading each (speedScanAllocs), the three requests the priorities read is held by
 // (speedRequestWork), and the Go side of the body and of the summary (speedPriorityAllocs).
@@ -211,23 +204,6 @@ const (
 	speedSummaryAllocsPerRelation = 9.5
 )
 
-// measuredSpeedReadings is what the first of the two tests to run left behind. It is written and
-// read by tests of one package, which the testing package runs one after another; neither calls
-// t.Parallel, so nothing reads it while it is being written.
-var measuredSpeedReadings *speedReadings
-
-// speedCorpusReadings answers the readings, taking them over a corpus of its own the first time
-// it is asked. A build that fails leaves nothing behind, so the other test builds again rather
-// than reporting readings nobody took.
-func speedCorpusReadings(t *testing.T) speedReadings {
-	t.Helper()
-	if measuredSpeedReadings == nil {
-		taken := measureSpeedCorpus(t)
-		measuredSpeedReadings = &taken
-	}
-	return *measuredSpeedReadings
-}
-
 // TestAdvancesListingSpeed holds the `advances` relation's own cost on the listing: one page of
 // 250 issues by the statement the server runs, against the same page by the one statement text
 // that leaves the relation out (issueSummaryQuery's readAdvances). Both run on the same corpus
@@ -254,9 +230,8 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 // issue that states every priority the store holds, and the issues below both.
 func TestAdvancesListingSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
-	readings := speedCorpusReadings(t)
+	// the process.
+	readings := measureSpeedCorpus(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
 	for _, read := range []struct {
@@ -334,9 +309,8 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // in, and no bound holds them now.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
-	readings := speedCorpusReadings(t)
+	// the process.
+	readings := measureSpeedCorpus(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
 		t.Log(read.String())
@@ -553,23 +527,24 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 
 // countSpeedStatement counts the work of one statement under one of its two plans (speedWork), on
 // connection, a connection of the untraced pool: once to warm the connection, whose first run of a
-// statement can read catalog pages a later one does not, then speedSettleReads times to be
-// counted. The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared
-// statement run from its first execution, the plan a connection's later runs get
-// (speedCustomPlans), as analyzeGenericListingPlan reads it.
+// statement can read catalog pages a later one does not, then twice to be counted. The generic
+// plan is the one plan_cache_mode = force_generic_plan makes a prepared statement run from its
+// first execution, the plan a connection's later runs get (speedCustomPlans), as
+// analyzeGenericListingPlan reads it.
 //
-// The reads must agree on the plan's shape and its rows — the nodes, the walks, the rows the plan
-// produces and reads and throws away, and the rows it answers — which is the statement's work and
-// what the machine cannot move; two reads that answer different rows are a count of a different
-// plan, and the test stops. The buffer accesses are the fewest any read made (speedWork.buffers):
-// the first read of a heap page whose tuples a committed transaction wrote sets the page's hint
-// bits and, where the visibility map does not yet mark the page all-visible, fetches the heap
-// through an index-only scan, so a read before the pages settle accesses more buffers than the
-// read's own work (3,135 against 3,069 for the body's unplaced fault on a loaded arm64 CI runner,
-// 2026-11-23; a quiet amd64 node reads 3,069 every time of 40). The fewest is the settled floor,
-// the pages the plan touches once the hint bits are set, which is one number on either
-// architecture; the extra reads only ever add to it. A count of no rows or no buffer accesses is a
-// plan this read could not see into, so the test stops on that too.
+// The two counts must agree on the plan's shape and its rows — the nodes, the walks, the rows the
+// plan produces and reads and throws away, and the rows it answers — and on the buffer accesses,
+// which is the statement's work and what the machine cannot move, and the test stops where they do
+// not: two counts that answer different rows are counts of two plans, and two that access
+// different buffers over one plan are not the statement's work alone. What a statement accesses
+// moves with the state of the pages it reads, so the tables it reads are held still
+// (settleSpeedCorpus): no autovacuum reaches them, each of their pages that holds a row is
+// all-visible and none of their rows is dead, so nothing changes them between the two counts. Before they were, two
+// counts of the body's unplaced fault on a loaded arm64 CI runner accessed 3,135 and then 3,069
+// buffers over the same rows (job 137443445998, 2026-11-23). A plan that reads a table no settle
+// holds still (speedCountedTables) could move the same way, so the test stops on one. A count of
+// no rows or no buffer accesses is a plan this read could not see into, so the test stops on
+// that too.
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
@@ -603,6 +578,10 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		top := plans[0].Plan
 		work := speedWork{name: name, answered: top.Rows, buffers: top.SharedHitBlocks + top.SharedReadBlocks}
 		for _, node := range top.everyNode() {
+			if node.RelationName != "" && !slices.Contains(speedCountedTables, node.RelationName) {
+				t.Fatalf("%s reads %s, which is not among the tables a settle holds still (speedCountedTables), so a count of it can move with what autovacuum does to that table",
+					name, node.RelationName)
+			}
 			work.nodes++
 			if node.NodeType == "Recursive Union" {
 				work.walks++
@@ -611,23 +590,20 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}
 		return work
 	}
-	warm := explain()
-	settled := warm
-	for range speedSettleReads {
-		read := explain()
-		if read.rows != settled.rows || read.answered != settled.answered || read.nodes != settled.nodes || read.walks != settled.walks {
-			t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
-				name, settled.rows, settled.answered, settled.nodes, settled.walks, read.rows, read.answered, read.nodes, read.walks)
-		}
-		if read.buffers < settled.buffers {
-			settled.buffers = read.buffers
-		}
+	explain()
+	first, second := explain(), explain()
+	if second.rows != first.rows || second.answered != first.answered || second.nodes != first.nodes || second.walks != first.walks {
+		t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
+			name, first.rows, first.answered, first.nodes, first.walks, second.rows, second.answered, second.nodes, second.walks)
 	}
-	if settled.rows == 0 || settled.buffers == 0 {
+	if second.buffers != first.buffers {
+		t.Fatalf("two counts of %s differ: %.0f buffer accesses and then %.0f", name, first.buffers, second.buffers)
+	}
+	if first.rows == 0 || first.buffers == 0 {
 		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses over %d plan nodes: the plan was not read, so nothing was measured",
-			name, settled.rows, settled.buffers, settled.nodes)
+			name, first.rows, first.buffers, first.nodes)
 	}
-	return settled
+	return first
 }
 
 // speedRequestWork is the work of one request: the statements the server sent to answer it, in

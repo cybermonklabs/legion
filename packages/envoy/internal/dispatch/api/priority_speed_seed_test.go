@@ -2,14 +2,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // How the corpus the two speed tests are measured over is built, and what is in it. It is a file
@@ -21,10 +27,13 @@ import (
 // package's migrated template (priority_fixture_test.go): 2,500 open issues over 18 projects,
 // two events on every one of them, 20 priorities and 400 `advances` relations, one chain as deep
 // as the parent-depth cap, and the cap of 20 relations on one issue. Written through the routes
-// it would be some 8,000 requests and the minutes they cost. One VACUUM (ANALYZE) follows the
-// five (settleSpeedCorpus), so every read is planned from the corpus's own statistics. Once every
-// other reading is taken, the Go side's growth is read over speedCorpusMoreRelations relations
-// more (growSpeedPriorities), which a sixth COPY writes.
+// it would be some 8,000 requests and the minutes they cost. Autovacuum is off for the tables the
+// counts read before the first of the five (holdSpeedCorpusStill), and a VACUUM (ANALYZE) follows
+// them, and the settle vacuums those tables again until every page of them that holds a row is
+// all-visible and none of their rows dead (settleSpeedCorpus), so every read is planned from the corpus's own
+// statistics over pages nothing changes while they are counted. Once every other reading is
+// taken, the Go side's growth is read over speedCorpusMoreRelations relations more
+// (growSpeedPriorities), which a sixth COPY writes.
 //
 // Twenty priorities rather than the sixteen the work is spread over: one issue carries the most
 // relations a write allows (contracts.MaxIssueAdvances, 20), and an issue cannot hold twenty
@@ -83,6 +92,7 @@ type speedCorpusShape struct {
 func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	t.Helper()
 	database := storetest.Open(t)
+	holdSpeedCorpusStill(t, database)
 	at := time.Now().UTC().Add(-time.Hour)
 
 	projectKeys := make([]string, speedCorpusProjects)
@@ -220,6 +230,34 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
+// speedCountedTables are the tables the counted statements (countSpeedStatement) read, as their
+// plans name them: the listing texts, today's and main's, over this corpus and over the listing's
+// (seedListCorpus), and the priorities read's statements (2026-12-02). A count whose plan reads
+// another table stops, since no settle holds that one still.
+var speedCountedTables = []string{
+	"artifacts", "asks", "components", "events", "issue_component_members", "issue_components",
+	"issue_links", "issues", "priority_nodes", "priority_tuples", "projects",
+}
+
+// holdSpeedCorpusStill turns autovacuum off for each of speedCountedTables and its toast table, as
+// storetest's template does for embeddings; a table's indexes are vacuumed only with it. A seed
+// whose corpus is counted calls it before its first write, and settleSpeedCorpus calls it for
+// every seed, so from then on the only vacuum or analyze of those tables is the test's own. Left
+// on, autovacuum reaches a table once the counts of its writes reach the statistics, which can be
+// after the settle: the 5,000 events a COPY wrote had not reached them when the settle's vacuum
+// ended (n_tup_ins 0, 2026-12-02), so autovacuum would later vacuum and analyze events while the
+// counts were read, and either can change what a read of events accesses: the vacuum the heap
+// pages an index-only scan fetches, the analyze the plan.
+func holdSpeedCorpusStill(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, table := range speedCountedTables {
+		if _, err := database.Pool.Exec(context.Background(),
+			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)"); err != nil {
+			t.Fatalf("turn autovacuum off for %s: %v", table, err)
+		}
+	}
+}
+
 // settleSpeedCorpus leaves the corpus as a deployment's database stands between writes: every
 // table vacuumed and analyzed, which autovacuum does for a deployment some time after its writes.
 // Left to autovacuum here, each read runs the plan Postgres makes from no statistics until
@@ -227,11 +265,158 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 // taken before it and one taken after are readings of two different plans. With the corpus's few
 // thousand rows, ANALYZE reads every row rather than a sample, so the statistics, and the plans
 // made from them, are the same on every run.
+//
+// It holds the tables the counts read still (holdSpeedCorpusStill) before that vacuum, and settles
+// them: every page of each, and of its toast table, that holds a row all-visible, and no row dead.
+// The vacuum reads every page (disable_page_skipping), so the rows it records for a table are
+// counted rather than estimated from the pages it read, and cleans every index (index_cleanup on),
+// where it would otherwise leave a few dead rows' line pointers, and their pages not all-visible,
+// to a later vacuum. A vacuum marks a page all-visible only once each row on it carries its
+// committed hint bit, which SetHintBits (PostgreSQL's heapam_visibility.c) refuses while the commit
+// of the row's transaction, or of any transaction in that one's group of 32 in the commit log, is
+// not yet flushed: on the test servers (synchronous_commit=off) up to three of the WAL writer's
+// rounds after each commit, this test's and any other's on the server. One vacuum right after the
+// seed marked none of the 113 pages of events all-visible (2026-12-02). And a write's dead rows
+// reach pg_stat_all_tables only when the backend that wrote it flushes its counts, as it goes idle
+// and at most once a second (PostgreSQL's monitoring docs, "Viewing Statistics"), so they can land
+// after the vacuum has recorded none. So it waits until an index-only scan of each table reads no
+// row from the heap (speedHeapFetches), pg_class records every page of each toast table
+// all-visible, and pg_stat_all_tables records no dead row in either, vacuuming again each one that
+// is not yet so: only a vacuum changes any of the three, and holdSpeedCorpusStill leaves no other
+// to run one.
+//
+// pg_class's relallvisible against relpages would not do for a table: a COPY extends a table by
+// several pages at once and leaves those it did not fill at the table's end, never written, and a
+// vacuum never marks such a page all-visible and truncates them only once they are a sixteenth of
+// the table or 1,000 pages (lazy_scan_new_or_empty and should_attempt_truncation, PostgreSQL's
+// vacuumlazy.c). The 5,000 rows of events lie on its pages 0 to 106 of 113, and after 32,511
+// vacuums 107 of its pages were all-visible (2026-12-02). No read reaches such a page through an
+// index, since it holds no row. A toast table is held to it all the same, since no index-only scan
+// of one can be read here (the test's role may not read the pg_toast schema), and its rows are
+// written one at a time (toast_save_datum), which extends it a page at a time while no other
+// writer waits to extend it, as none does while a seed writes.
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+	ctx := context.Background()
+	holdSpeedCorpusStill(t, database)
+	if _, err := database.Pool.Exec(ctx, "vacuum (analyze, index_cleanup on, disable_page_skipping on)"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus: %v", err)
 	}
+	vacuums := 1
+	testwait.Until(t, "an index-only scan of each table the counts read to read no row from the heap, and none of their rows dead", func() (string, bool) {
+		unsettled, reading := unsettledSpeedRelations(t, database)
+		if len(unsettled) == 0 {
+			return reading, true
+		}
+		if _, err := database.Pool.Exec(ctx, "vacuum (index_cleanup on, disable_page_skipping on) "+strings.Join(unsettled, ", ")); err != nil {
+			t.Fatalf("vacuum %s again: %v", strings.Join(unsettled, ", "), err)
+		}
+		vacuums++
+		return reading, false
+	})
+	t.Logf("the tables the counts read settled after %d vacuums", vacuums)
+}
+
+// speedCountedRelations reads each of the tables $1 names and its toast table: the table, the
+// relation's name as a statement writes it, whether it is the toast table, whether autovacuum is
+// off for it, its pages and those pg_class records all-visible, and the rows pg_stat_all_tables
+// records dead in it.
+const speedCountedRelations = `
+	select counted.tablename, c.oid::regclass::text, c.relkind = 't',
+		coalesce(c.reloptions @> array['autovacuum_enabled=false'], false),
+		c.relpages, c.relallvisible, coalesce(s.n_dead_tup, 0)
+	from unnest($1::text[]) counted(tablename)
+	join pg_class h on h.oid = counted.tablename::regclass
+	join pg_class c on c.oid in (h.oid, h.reltoastrelid)
+	left join pg_stat_all_tables s on s.relid = c.oid
+	order by counted.tablename, c.oid`
+
+// unsettledSpeedRelations answers each of the counted tables (speedCountedTables) that is not
+// settled, it or its toast table, for a vacuum to name (a vacuum of a table vacuums its toast
+// table too, which the test's role may not name), with what was read of each: the rows an
+// index-only scan of a table read from the heap (speedHeapFetches), the pages of a toast table
+// pg_class does not record all-visible, and the rows pg_stat_all_tables records dead. It stops the
+// test on a relation whose autovacuum is on, or a table no index-only scan reads, which no wait
+// mends.
+func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, string) {
+	t.Helper()
+	type relationState struct {
+		Table, Name    string
+		Toast, Off     bool
+		Pages, Visible int
+		Dead           int64
+	}
+	rows, err := database.Pool.Query(context.Background(), speedCountedRelations, speedCountedTables)
+	if err != nil {
+		t.Fatalf("read the state of the tables the counts read: %v", err)
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowToStructByPos[relationState])
+	if err != nil {
+		t.Fatalf("read the state of the tables the counts read: %v", err)
+	}
+	unsettled, readings := []string{}, []string{}
+	for _, relation := range states {
+		if !relation.Off {
+			t.Fatalf("autovacuum is on for %s, which holdSpeedCorpusStill turns off", relation.Name)
+		}
+		var reading string
+		if relation.Toast {
+			if relation.Visible != relation.Pages || relation.Dead != 0 {
+				reading = fmt.Sprintf("%s: %d of %d pages all-visible, %d rows dead", relation.Name, relation.Visible, relation.Pages, relation.Dead)
+			}
+		} else {
+			scan, fetches := speedHeapFetches(t, database, relation.Name)
+			if scan != "Index Only Scan" {
+				t.Fatalf("a count of every row of %s reads it by a %s, so no index-only scan says whether its pages are all-visible", relation.Name, scan)
+			}
+			if fetches != 0 || relation.Dead != 0 {
+				reading = fmt.Sprintf("%s: %.0f heap fetches, %d rows dead", relation.Name, fetches, relation.Dead)
+			}
+		}
+		if reading == "" {
+			continue
+		}
+		readings = append(readings, reading)
+		if !slices.Contains(unsettled, relation.Table) {
+			unsettled = append(unsettled, relation.Table)
+		}
+	}
+	return unsettled, strings.Join(readings, "; ")
+}
+
+// speedHeapFetches counts every row of relation through an index and answers the scan it read
+// them by and that scan's heap fetches: the rows it read from the heap because the visibility map
+// did not mark their page all-visible. With sequential and bitmap scans barred, the planner reads
+// the count by an index-only scan of any btree index of the relation, each of which holds every
+// row, so a count with no heap fetch is one whose every page that holds a row is all-visible.
+func speedHeapFetches(t *testing.T, database *store.Store, relation string) (string, float64) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count of %s: %v", relation, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range []string{"set local enable_seqscan = off", "set local enable_bitmapscan = off", "set local max_parallel_workers_per_gather = 0"} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s to count %s: %v", setting, relation, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, format json) select count(*) from "+relation).Scan(&raw); err != nil {
+		t.Fatalf("count the rows of %s: %v", relation, err)
+	}
+	var plans []struct {
+		Plan analyzedNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the plan of the count of %s: %d plans, %v", relation, len(plans), err)
+	}
+	scan := plans[0].Plan
+	for len(scan.Plans) > 0 {
+		scan = scan.Plans[0]
+	}
+	return scan.NodeType, scan.HeapFetches
 }
 
 // assertSpeedCorpus holds the corpus to its own counts before anything is measured: a measurement

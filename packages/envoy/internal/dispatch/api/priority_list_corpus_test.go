@@ -136,10 +136,12 @@ func listCorpusStatus(place int, open bool) string {
 	panic("the status shares do not reach their total")
 }
 
-// seedListCorpus writes the corpus, settles it (settleSpeedCorpus) and holds it to its own counts.
+// seedListCorpus turns autovacuum off for the tables the counts read (holdSpeedCorpusStill), writes
+// the corpus, settles it (settleSpeedCorpus) and holds it to its own counts.
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
 	database := storetest.Open(t)
+	holdSpeedCorpusStill(t, database)
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{database: database, gone: "priority-gone", start: start}
 	for index := range listCorpusPriorities {

@@ -22,7 +22,9 @@ import (
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term.
+// "CTE <term>", and a scan of one names its term. The rows an index-only scan read from the
+// heap, because the visibility map did not mark their page all-visible, are what the speed
+// corpus's settle reads (speedHeapFetches).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
@@ -40,6 +42,7 @@ type analyzedNode struct {
 	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
 	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
 	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
+	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
 	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 

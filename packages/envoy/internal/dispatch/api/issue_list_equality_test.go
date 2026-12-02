@@ -266,10 +266,11 @@ func mainListingText(t *testing.T, sent string) string {
 // main's text of the same statement (mainListingText) are each read with the arguments it sent,
 // under the plan made for them and under the generic plan (countSpeedStatement): today's may read
 // no more shared buffers than main's, so the byte-order component terms are counted against main's
-// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
-// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
-// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
-// open issues, and the three a priority's page sends.
+// collated terms over the attachments. Each count is two reads of one plan that must agree, over
+// tables nothing changes between them (settleSpeedCorpus), so it repeats exactly while the plan
+// does, and the bound is main's count itself with no allowance. The shapes are the dashboard's
+// pages (every issue, the open ones, one project's), the unpaged list of open issues, and the
+// three a priority's page sends.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
