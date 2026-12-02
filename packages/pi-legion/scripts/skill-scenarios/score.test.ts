@@ -9,6 +9,7 @@ import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, forwardWorldProblems, readForwardWorld } from "./forward-world";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
+import { subagentSessions } from "./transcript";
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
@@ -117,6 +118,19 @@ function run(name: string, files: Record<string, string | null>, transcript: obj
     );
   });
 }
+
+test("a subagent's string user message is read as one text part", () => {
+  const runDir = path.join(work, "string-content");
+  const parent = path.join(runDir, "sessions", "parent");
+  mkdirSync(parent, { recursive: true });
+  writeFileSync(`${parent}.jsonl`, `${JSON.stringify(header[0])}\n`);
+  const text = "First line.\nSecond line.";
+  const entry = { type: "message", message: { role: "user", content: text } };
+  writeFileSync(path.join(parent, "Child.jsonl"), `${JSON.stringify(entry)}\n`);
+  expect(subagentSessions(runDir)[0]?.entries[0]?.message?.content).toEqual([
+    { type: "text", text },
+  ]);
+});
 
 const head = "099b05dc19f7f7e5058e791d16ae05f0b123a2cc";
 const worldOf = (pr: string) =>

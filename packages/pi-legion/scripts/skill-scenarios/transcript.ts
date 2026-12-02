@@ -10,7 +10,8 @@ import { z } from "zod";
  * holds its `exitCode`). Its `tool_execution_start` entries keep only the first 200 characters of
  * the arguments, so nothing here reads them. The first line is the header, `{"type":"session",
  * "id":"<session id>"}`. A background task's report arrives as a line of its own
- * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. */
+ * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text.
+ * Oh My Pi writes some user messages with string content, which this schema reads as one text part. */
 export const SessionEntry = z.looseObject({
   type: z.string().optional(),
   id: z.unknown().optional(),
@@ -27,14 +28,17 @@ export const SessionEntry = z.looseObject({
       errorMessage: z.string().optional(),
       details: z.unknown().optional(),
       content: z
-        .array(
-          z.looseObject({
-            type: z.string(),
-            text: z.string().optional(),
-            id: z.string().optional(),
-            name: z.string().optional(),
-            arguments: z.unknown().optional(),
-          })
+        .preprocess(
+          (content) => (typeof content === "string" ? [{ type: "text", text: content }] : content),
+          z.array(
+            z.looseObject({
+              type: z.string(),
+              text: z.string().optional(),
+              id: z.string().optional(),
+              name: z.string().optional(),
+              arguments: z.unknown().optional(),
+            })
+          )
         )
         .optional(),
     })
