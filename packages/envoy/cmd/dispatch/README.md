@@ -3105,6 +3105,8 @@ Its census answers `0`: it writes only the two columns `20261125143901` adds in 
 
 Migration `20261202012639_priority_members` creates and backfills `priority_members`, one row per issue and priority, from `priority_members_expected()`.
 Row triggers on `issues` and `priority_tuples` keep the projection in the input write's transaction, including writes by the release before this one.
+Each function of the projection runs as its owner (`security definer`), pins `search_path` to `pg_catalog, public` and names tables by schema.
+The functions that run during a request's write as `dispatch_app` must read every issue in the subtree, including issues the writer cannot read.
 Installing the triggers blocks writes to both tables until the backfill commits, so the pre-deploy census holds both tables to its 1 GiB limit.
 The migration's own census counts issues that reach a 33rd parent, including cycles.
 A nonzero count refuses the deploy because the projection assumes the server's 32-link limit.
@@ -6532,6 +6534,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/priorities` and `/api/v2/priorities` (GET; cookie, trusted header, or bearer)
 
   Both versions use two database round trips: one lists the live priorities and the other reads their work and the two faults (`readPriorities` in `internal/dispatch/api/priority_queries.go`).
+  Neither statement names any of the owner-run functions that keep `priority_members`.
   The full read takes member counts and newest-event times from `priority_members` and starts the work-under-no-priority fault from `issues_open_in_flight`.
   It finds parked origins through `priority_members` and reads their most recent moves through `events_backlog_moves`.
   The read walks no parent link to decide membership, counts or fault inclusion.

@@ -54,6 +54,11 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	vacuumFlatCostFixture(t, small)
 	before := readFlatCostState(t, small)
 	growFlatCostFixture(t, large, 9*smallIssues)
+	for _, form := range readFlatCostState(t, large) {
+		t.Logf("c-flat-cost: before-vacuum: fixture=%s form=%s head=%.1f base=%.1f",
+			fixture, form.name, form.head.total, form.base.total)
+		logFlatCostHeapFetches(t, fixture, form, "before-vacuum")
+	}
 	vacuumFlatCostFixture(t, large)
 	largeIssues, largePairs := flatCostCensus(t, large)
 	t.Logf("c-flat-cost: census: fixture=%s small_issues=%d large_issues=%d small_pairs=%d large_pairs=%d", fixture, smallIssues, largeIssues, len(smallPairs), len(largePairs))
@@ -66,6 +71,7 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	after := readFlatCostState(t, large)
 	for i, form := range before {
 		grown := after[i]
+		logFlatCostHeapFetches(t, fixture, grown, "after-vacuum")
 		ratio, baseRatio := grown.head.total/form.head.total, grown.base.total/form.base.total
 		t.Logf("c-flat-cost: reading: fixture=%s form=%s small=%.1f large=%.1f ratio=%.4f base_small=%.1f base_large=%.1f base_ratio=%.4f",
 			fixture, form.name, form.head.total, grown.head.total, ratio, form.base.total, grown.base.total, baseRatio)
@@ -160,8 +166,8 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 // reads' cost alone.
 func vacuumFlatCostFixture(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, events, priority_members, priority_tuples`); err != nil {
-		t.Fatalf("vacuum the fixture's issues, events, projection and relations: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, events, asks, priority_tuples, priority_nodes, priority_members`); err != nil {
+		t.Fatalf("vacuum the tables the priorities read: %v", err)
 	}
 }
 
@@ -230,9 +236,11 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 
 // flatCostReading holds the median of each whole request and the medians of its parts. The
 // parts overlap: only statement totals, not the parts, contribute to the request total.
+// The first measured request records each index-only scan in the warmed generic plans.
 type flatCostReading struct {
 	total float64
 	parts map[string]float64
+	scans []prioritiesIndexOnlyScan
 }
 
 // measureFlatCostReads explains every captured statement with its actual arguments. The unit
@@ -241,10 +249,14 @@ func measureFlatCostReads(t *testing.T, served prioritiesReadServer, read func()
 	t.Helper()
 	const runs = 20
 	var totals [runs]float64
+	var scans []prioritiesIndexOnlyScan
 	parts := make(map[string][]float64)
 	for run := range totals {
 		for i, statement := range read() {
 			plan := served.explain(t, statement)
+			if run == 0 {
+				scans = append(scans, plan.indexOnlyScans...)
+			}
 			name := fmt.Sprintf("%d %s", i+1, statement.name)
 			add := func(part string, buffers float64) {
 				if parts[part] == nil {
@@ -263,7 +275,7 @@ func measureFlatCostReads(t *testing.T, served prioritiesReadServer, read func()
 	for part, buffers := range parts {
 		medians[part] = flatCostMedian(buffers)
 	}
-	return flatCostReading{total: flatCostMedian(totals[:]), parts: medians}
+	return flatCostReading{total: flatCostMedian(totals[:]), parts: medians, scans: scans}
 }
 
 // flatCostMedian sorts the even-sized sample and averages the two middle counts.
@@ -271,6 +283,15 @@ func flatCostMedian(buffers []float64) float64 {
 	slices.Sort(buffers)
 	mid := len(buffers) / 2
 	return (buffers[mid-1] + buffers[mid]) / 2
+}
+
+// logFlatCostHeapFetches prints each index-only scan separately, even when two use the same index.
+func logFlatCostHeapFetches(t *testing.T, fixture string, form flatCostForm, state string) {
+	t.Helper()
+	for _, scan := range form.head.scans {
+		t.Logf("c-flat-cost: heap-fetches: fixture=%s form=%s state=%s part=%q index=%s heap_fetches=%d",
+			fixture, form.name, state, scan.part, scan.index, scan.heapFetches)
+	}
 }
 
 // logFlatCostParts prints every statement and subplan, including one absent from either state.

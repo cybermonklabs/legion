@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,6 +94,88 @@ func TestThePriorityMembersTriggersKeepEveryColumnTheyCopy(t *testing.T) {
 	slices.Sort(wantStatuses)
 	if !slices.Equal(statuses, wantStatuses) {
 		t.Errorf("index issues_open_in_flight predicate = %s, want exactly the statuses %v", *predicate, wantStatuses)
+	}
+}
+
+// TestThePriorityMembersKeepingFunctionsRunAsTheirOwner checks that writes keep membership
+// across the writer's row security boundary, but neither form of the read names an owner-run function.
+func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	trace := &speedTrace{}
+	readStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = trace
+	})
+	server := directServer(Deps{Store: readStore})
+	readCtx := context.WithValue(ctx, countedRead{}, true)
+	statements := make(map[string][]speedStatement, 2)
+	for _, form := range []struct {
+		name    string
+		summary bool
+	}{{"full", false}, {"summary", true}} {
+		if _, _, err := server.readPriorities(readCtx, []string{}, form.summary); err != nil {
+			t.Fatalf("read %s priorities: %v", form.name, err)
+		}
+		sent, _ := trace.take()
+		if len(sent) == 0 {
+			t.Fatalf("the trace saw no statements for the %s priorities read", form.name)
+		}
+		statements[form.name] = sent
+	}
+
+	rows, err := database.Pool.Query(ctx, `
+		with keeping as (
+			select oid from pg_proc
+			where pronamespace = 'public'::regnamespace and starts_with(proname, 'priority_members_')
+			union
+			select tgfoid from pg_trigger
+			where tgrelid in ('public.issues'::regclass, 'public.priority_tuples'::regclass)
+				and starts_with(tgname, 'priority_members_')
+		)
+		select p.proname, p.oid::regprocedure::text, p.prosecdef, p.proconfig, k.oid is not null
+		from pg_proc p left join keeping k on k.oid = p.oid
+		where k.oid is not null or (p.pronamespace = 'public'::regnamespace and p.prosecdef)
+		order by 2
+	`)
+	if err != nil {
+		t.Fatalf("read the keeping functions and public owner-run functions: %v", err)
+	}
+	defer rows.Close()
+	keeping := 0
+	const searchPath = "search_path=pg_catalog, public"
+	for rows.Next() {
+		var name, signature string
+		var definer, keepsMembers bool
+		var settings []string
+		if err := rows.Scan(&name, &signature, &definer, &settings, &keepsMembers); err != nil {
+			t.Fatalf("read a function's security settings: %v", err)
+		}
+		if keepsMembers {
+			keeping++
+			if !definer {
+				t.Errorf("%s runs as its invoker, want security definer", signature)
+			}
+			if !slices.Equal(settings, []string{searchPath}) {
+				t.Errorf("%s sets %q, want exactly %q", signature, settings, searchPath)
+			}
+		}
+		if definer {
+			word := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(name) + `\b`)
+			for form, sent := range statements {
+				for i, statement := range sent {
+					if word.MatchString(statement.sql) {
+						t.Errorf("the %s priorities read's statement %d names owner-run function %s", form, i+1, signature)
+					}
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the keeping functions and public owner-run functions: %v", err)
+	}
+	if keeping == 0 {
+		t.Fatal("the migrated database holds no priority_members keeping functions")
 	}
 }
 

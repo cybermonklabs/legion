@@ -38,6 +38,11 @@
 --   - priority_members_issue_delete (priority_members_on_issue_delete) removes the deleted
 --     issue's rows. The projection needs no foreign key to issues.
 --
+-- Each function runs as its owner (security definer), pins search_path to pg_catalog, public
+-- and names its tables by schema. A request writes as dispatch_app under the caller's viewer
+-- with row security, but the projection must include every issue in the subtree, including
+-- issues the writer cannot read. The priorities read calls none of these functions.
+--
 -- Lock order. The deployment dependency lock serializes closure changes. The refresh reads
 -- the subtree after taking that lock, and takes issue row locks before touching projection
 -- rows. It reads facts in a later statement, which sees writes that committed during the
@@ -78,8 +83,11 @@ create table public.priority_members (
 
 -- The event of last_seq is the newest by sequence, not by timestamp. A legacy append may leave
 -- the cached pair stale. No event exists when last_seq is zero.
+-- The owner can read that event even when the writer cannot read its issue.
 create function public.priority_members_event_at(p_key text, p_seq bigint, p_at timestamptz, p_at_seq bigint)
-returns timestamptz language sql stable as $$
+returns timestamptz
+language sql stable security definer set search_path = pg_catalog, public
+as $$
   select case when p_seq = 0 then null
               when p_at_seq = p_seq then p_at
               else (select e.created_at from public.events e where e.issue_key = p_key and e.seq = p_seq)
@@ -89,8 +97,10 @@ $$;
 -- The backfill and rebuild read only base tables. Each asserted current tuple reaches its issue
 -- and descendants at most refs.IssueDepthCap links away. Grouping gives a pair both flags when
 -- an issue states the same priority it inherits.
+-- The owner reads every issue and tuple so neither operation omits rows hidden from the caller.
 create function public.priority_members_expected() returns setof public.priority_members
-language sql stable as $$
+language sql stable security definer set search_path = pg_catalog, public
+as $$
   with recursive newest as (
     select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.asserted
     from public.priority_tuples t
@@ -120,8 +130,10 @@ language sql stable as $$
 $$;
 
 -- A restore or copy that bypassed triggers calls this with no writers running.
+-- It replaces membership for every project as the owner.
 create function public.priority_members_rebuild() returns void
-language sql as $$
+language sql security definer set search_path = pg_catalog, public
+as $$
   delete from public.priority_members;
   insert into public.priority_members select * from public.priority_members_expected();
 $$;
@@ -129,6 +141,7 @@ $$;
 -- The deployment dependency lock serializes closure changes. Lock the whole subtree before
 -- reading facts or changing projection rows. A status write appends to the child then the
 -- parent, so acquire issue row locks deepest first to match that order.
+-- The owner reads the parent and the whole subtree regardless of what the writer can read.
 --
 -- Every create under a parent, reparent and advances write runs this function, so each of its
 -- statements reads issues, priority_members and priority_tuples by key, under the generic plan
@@ -144,7 +157,8 @@ $$;
 -- database of 28,049 issues, against 5 and 8 as written here
 -- (TestAPriorityMembersRefreshReadsItsSubtreeAndNotTheTables).
 create function public.priority_members_refresh(root text) returns void
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 declare
   subtree_keys text[];
 begin
@@ -242,8 +256,10 @@ $$;
 
 -- A standalone insert without membership inputs needs no dependency lock. A copy can insert
 -- tuples or children before the issue, so both orders can start the refresh.
+-- The owner checks for children and tuples without filtering them by the writer's viewer.
 create function public.priority_members_on_issue_insert() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 begin
   if new.parent_key is not null
      or exists (select 1 from public.issues i where i.parent_key = new.key)
@@ -256,8 +272,10 @@ end;
 $$;
 
 -- A reparent replaces the membership inherited by the issue and its descendants.
+-- The owner refreshes descendants even where the writer cannot read them.
 create function public.priority_members_on_issue_parent() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 begin
   perform public.priority_members_refresh(new.key);
   return null;
@@ -265,8 +283,10 @@ end;
 $$;
 
 -- An assertion or retraction can change the issue's own relation and its descendants' carried set.
+-- The owner can find the issue and refresh the subtree even where the writer cannot read it.
 create function public.priority_members_on_tuple() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 begin
   if exists (select 1 from public.issues i where i.key = new.from_id) then
     perform public.priority_members_refresh(new.from_id);
@@ -277,8 +297,10 @@ $$;
 
 -- A fact write already holds the issue's row lock. The AFTER trigger sees the event appended by
 -- the same statement, including when an older build leaves the cached pair stale.
+-- The owner updates every projection row of the issue, including rows the writer cannot read.
 create function public.priority_members_on_issue_facts() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 declare
   event_at timestamptz;
 begin
@@ -297,8 +319,10 @@ end;
 $$;
 
 -- The projection has no foreign key to issues; deleting an issue removes its own rows.
+-- The owner removes all those rows, including any hidden from the writer.
 create function public.priority_members_on_issue_delete() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
 begin
   delete from public.priority_members where issue_key = old.key;
   return null;

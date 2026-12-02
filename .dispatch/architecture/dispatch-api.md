@@ -85,6 +85,7 @@ A close from a credential without `p0` that names priority 0, clears the own pri
 
 `GET /api/v1/priorities` and `GET /api/v2/priorities` read the live priorities in one round trip (`prioritystore.List`) and the work and faults in another (`readPriorities`, `priority_queries.go`).
 The second statement reads `priority_members` and the partial index `issues_open_in_flight` to count work and find the faults without walking any parent link for membership.
+Neither statement names any of the owner-run functions that keep the projection.
 The full form still climbs the parents of the parked issues it lists, only to fill their own and inherited `advances` entries as an issue read does (`issueAdvancesTerms`).
 The summary (`summary=true` in v1, `limit=0` without `include=fault_issues` in v2) counts only the two faults and walks no parent link (`prioritySummaryQuery`).
 

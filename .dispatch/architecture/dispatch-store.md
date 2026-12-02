@@ -53,6 +53,8 @@ Run the rebuild with no writers active.
 It takes the deployment dependency lock, locks the subtree's issue rows deepest first and reads the facts in the next statement before changing the projection.
 `priority_members_issue_facts` updates an issue's copied facts under the row lock that the write already holds, and `priority_members_issue_delete` removes the deleted issue's rows.
 The triggers run in the input write's transaction, so SQL and `COPY` writers and the release before this one keep the projection without knowing about it.
+Each function of the projection runs as its owner (`security definer`) with `search_path` pinned to `pg_catalog, public` and tables named by schema.
+The trigger path must read the whole subtree even when a request writes as `dispatch_app` under a viewer who may not read every issue in it.
 
 During a roll, an `advances` write on the preceding build can take its owner lock before the trigger takes the deployment dependency lock.
 It can deadlock with a dependency write of either build that holds the deployment lock and waits for that owner.
