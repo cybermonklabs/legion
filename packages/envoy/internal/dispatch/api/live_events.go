@@ -45,8 +45,10 @@ import (
 // (model.Viewer.SeesEveryProject) is sent the relay's frames as they come, reading nothing more, as
 // every subscriber was before a project could be private; any other is sent those of each batch
 // that row security passes for the viewer its socket holds, in one read of the request store per
-// batch (sendReadable). A replay reads the log under that viewer too. The reads of the log's
-// shape - its newest id, the row at the relay's cursor, and the ids unbroken from 1 - are the
+// batch (sendReadable), and each comment, suggestion and message event among them is encoded
+// again as that viewer reads it, with the reads that mask makes (maskRelayedEvents). A replay reads
+// the log under that viewer too. The reads of the log's shape - its newest id, the row at the
+// relay's cursor, and the ids unbroken from 1 - are the
 // server's own, on the system store: they are positions in the whole log, and an event the caller
 // may not read, read under its viewer, would read as a reset of the log (events.EventLogWasReset)
 // and stall the feed. An event that can move what a caller sees (movesSight) makes the socket

@@ -1543,9 +1543,10 @@ func (c *Client) heldLimit(ctx context.Context, scope string) (*RateLimitError, 
 // held limit (noted, though nothing was sent), a 5xx and a 401. A context with no attempt changes
 // nothing.
 //
-// via is what the request goes through: the client's http, which follows a redirect as Go does,
-// for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
-// transport, and follows GitHub's redirect itself.
+// via is what the request goes through: the client's http, which follows a redirect as its
+// redirect policy allows (heldRedirects holds a held request to its repository), for every read
+// but ArtifactZip's, which sends through oneTrip, one round trip of http's transport, and follows
+// GitHub's redirect itself.
 //
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
