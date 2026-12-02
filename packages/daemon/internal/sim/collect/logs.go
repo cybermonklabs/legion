@@ -242,7 +242,7 @@ type launcherLine struct {
 
 // readLauncherLogs writes the launcher's lines of the project's issue pods in the inputs' reach,
 // in time order, each once.
-func (c *collection) readLauncherLogs(digests map[string]string) error {
+func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	if len(c.cfg.LauncherLogs) == 0 {
 		return nil
 	}
@@ -287,7 +287,7 @@ func (c *collection) readLauncherLogs(digests map[string]string) error {
 
 // readProvider writes the deployment's record of the model provider over the inputs' reach, in
 // time order. It refuses a minute the record holds twice, which no reading could tell apart.
-func (c *collection) readProvider(digests map[string]string) error {
+func (c *collection) readProvider(digests gatheredDigests) error {
 	if c.cfg.Provider == "" {
 		return nil
 	}
@@ -338,41 +338,80 @@ func signalInputFile(name string) bool {
 	return slices.ContainsFunc(signalInputSuffixes, func(suffix string) bool { return strings.HasSuffix(name, suffix) })
 }
 
-// readManifests is the sha256 of each file the manifests name, by the file's base name, as
-// sha256sum writes them: the digest, two spaces or a space and a star, and the name. It refuses a
-// manifest line of another shape, and two manifests that give one name two digests.
-func readManifests(manifests []string) (map[string]string, error) {
-	digests := map[string]string{}
+// gatheredDigests is what the manifests say of the files an operator gathered: the sha256 of
+// each file they name, by the file's cleaned absolute path, the directories those files lie in,
+// and the manifests' own paths.
+type gatheredDigests struct {
+	// digests is the sha256 a manifest gives a file, by the file's path.
+	digests map[string]string
+	// dirs is each directory a file some manifest names lies in. An export lists every file of
+	// such a directory, so a file read under one that no manifest names did not arrive with it.
+	dirs map[string]bool
+	// manifests is each manifest's own path: a manifest is no gathered file of its own, and an
+	// export that holds one beside its files does not name it.
+	manifests map[string]bool
+}
+
+// readManifests is what the manifests say of the files they name: a line is the digest, as
+// sha256sum writes it, then the name, which may carry sha256sum's star for a file read as bytes,
+// and then the fields an export writes beside it (`rows=<n>`), which are no part of the name.
+// The name is a path relative to the manifest's own directory. It refuses a manifest line of
+// another shape, and two manifests that give one file two digests.
+func readManifests(manifests []string) (gatheredDigests, error) {
+	gathered := gatheredDigests{digests: map[string]string{}, dirs: map[string]bool{}, manifests: map[string]bool{}}
 	for _, manifest := range manifests {
 		content, err := os.ReadFile(manifest)
 		if err != nil {
-			return nil, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
+			return gatheredDigests{}, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
 		}
+		dir, err := filepath.Abs(filepath.Dir(manifest))
+		if err != nil {
+			return gatheredDigests{}, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
+		}
+		gathered.manifests[filepath.Join(dir, filepath.Base(manifest))] = true
 		for number, line := range strings.Split(string(content), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
 				continue
 			}
-			digest, name, found := strings.Cut(line, " ")
-			name = strings.TrimPrefix(strings.TrimSpace(name), "*")
-			if _, err := hex.DecodeString(digest); !found || len(digest) != 64 || err != nil || name == "" {
-				return nil, fmt.Errorf("collect: the manifest %s line %d is %q, no sha256 and file name", manifest, number+1, line)
+			digest, name := fields[0], ""
+			if len(fields) > 1 {
+				name = strings.TrimPrefix(fields[1], "*")
 			}
-			base := filepath.Base(name)
-			if held, ok := digests[base]; ok && held != digest {
-				return nil, fmt.Errorf("collect: the manifests give %s the digests %s and %s", base, held, digest)
+			if _, err := hex.DecodeString(digest); len(digest) != 64 || err != nil || name == "" {
+				return gatheredDigests{}, fmt.Errorf("collect: the manifest %s line %d is %q, no sha256 and file name",
+					manifest, number+1, strings.TrimSpace(line))
 			}
-			digests[base] = digest
+			file := filepath.FromSlash(name)
+			if !filepath.IsAbs(file) {
+				file = filepath.Join(dir, file)
+			}
+			if held, ok := gathered.digests[file]; ok && held != digest {
+				return gatheredDigests{}, fmt.Errorf("collect: the manifests give %s the digests %s and %s", file, held, digest)
+			}
+			gathered.digests[file] = digest
+			gathered.dirs[filepath.Dir(file)] = true
 		}
 	}
-	return digests, nil
+	return gathered, nil
 }
 
-// checkDigest refuses a file whose sha256 is not the one a manifest gives for its name; a file no
-// manifest names is read as it is.
-func checkDigest(file string, digests map[string]string) error {
-	want, named := digests[filepath.Base(file)]
+// checkDigest refuses a file whose sha256 is not the one a manifest gives for its own path, and
+// one read under a directory the manifests cover that no manifest names: an export lists every
+// file of a directory it holds, so a file of such a directory that no manifest names did not
+// arrive with it. A file under no such directory that no manifest names is read as it is, and so
+// is a manifest of the collection itself.
+func checkDigest(file string, gathered gatheredDigests) error {
+	path, err := filepath.Abs(file)
+	if err != nil {
+		return fmt.Errorf("collect: read %s: %w", file, err)
+	}
+	want, named := gathered.digests[path]
 	if !named {
+		if gathered.dirs[filepath.Dir(path)] && !gathered.manifests[path] {
+			return fmt.Errorf("collect: no manifest names %s, and the manifests name the other files of its directory: "+
+				"the export did not arrive whole", file)
+		}
 		return nil
 	}
 	handle, err := os.Open(file)

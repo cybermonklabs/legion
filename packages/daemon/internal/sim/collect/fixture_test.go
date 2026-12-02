@@ -28,18 +28,29 @@ const (
 )
 
 // The credentials the fixture's servers take: a request that carries another is refused, so a
-// collect that reads with no token or the wrong one fails.
+// collect that reads with no token or the wrong one fails. GitHub's fake takes the token of the
+// owner of each request's repository, as GitHub takes the token of an installation of it.
 const (
 	fixtureDispatchToken = "dispatch-token-of-the-test"
 	fixtureGitHubToken   = "github-token-of-the-test"
 )
 
+// fixtureOtherPull is the one pull request each repository of another owner holds, and
+// fixtureOtherHead and fixtureOtherBase its head and the commit it stands on, which no clone
+// given holds.
+const fixtureOtherPull = 30
+
+var (
+	fixtureOtherHead = strings.Repeat("f", 40)
+	fixtureOtherBase = strings.Repeat("9", 40)
+)
+
 // The repository's ruleset, whose history GitHub refuses as it refuses the real one.
 const fixtureRuleset = 4242
 
-// request is one request a fixture's server served.
+// request is one request a fixture's server served, with the bearer it carried.
 type request struct {
-	method, path, query string
+	method, path, query, bearer string
 }
 
 // served is what a fixture's server served, which the server's own goroutine writes and a test
@@ -53,7 +64,8 @@ type served struct {
 func (s *served) record(r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.list = append(s.list, request{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery})
+	s.list = append(s.list, request{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
+		bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 }
 
 // all is every request served so far.
@@ -69,6 +81,10 @@ type fixture struct {
 	clone                               string
 	base1, base2, base3, head10, head20 string
 	dispatch, github                    *served
+	// others is each repository of the window beside acme/repo-1, each of another owner, and
+	// tokens the token the fake GitHub takes of a request for a repository of each owner.
+	others []string
+	tokens map[string]string
 	// gitArgv is every git command line the collector ran, which its seam records.
 	gitArgv [][]string
 	mu      sync.Mutex
@@ -79,7 +95,20 @@ type fixture struct {
 // and provider files, and answers the fixture with the Config that collects it into out.
 func newFixture(t *testing.T, out string) *fixture {
 	t.Helper()
-	f := &fixture{dispatch: &served{}, github: &served{}}
+	return newFixtureOf(t, out)
+}
+
+// newFixtureOf is newFixture whose window names, beside acme/repo-1, a pull request of each
+// repository of others: the daemon's lines hold a read of its merge state, the fake GitHub
+// answers its reads under the token of its own owner, and no clone of it is given.
+func newFixtureOf(t *testing.T, out string, others ...string) *fixture {
+	t.Helper()
+	f := &fixture{dispatch: &served{}, github: &served{}, others: others,
+		tokens: map[string]string{"acme": fixtureGitHubToken}}
+	for _, repo := range others {
+		owner, _, _ := strings.Cut(repo, "/")
+		f.tokens[owner] = "github-token-of-" + owner
+	}
 	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20 = buildRepository(t)
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.dispatch.record(r)
@@ -87,7 +116,6 @@ func newFixture(t *testing.T, out string) *fixture {
 	}))
 	t.Cleanup(dispatch.Close)
 	github := githubtest.Server(t, githubtest.Spec{
-		Token:  fixtureGitHubToken,
 		Record: f.github.record,
 		Handle: func(w http.ResponseWriter, r *http.Request) { f.serveGitHub(t, w, r) },
 	})
@@ -111,7 +139,7 @@ func newFixture(t *testing.T, out string) *fixture {
 		DispatchURL:     dispatch.URL,
 		DispatchToken:   fixtureDispatchToken,
 		GitHubAPI:       github,
-		GitHubToken:     fixtureGitHubToken,
+		GitHubTokens:    map[string]string{"": fixtureGitHubToken},
 		Logs:            []string{logs},
 		LauncherLogs:    []string{launcher},
 		Provider:        provider,
@@ -193,7 +221,8 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 // daemonLog is the daemon's lines the collector reads from a local file: a line before the reach,
 // which it leaves out; the boot the window's part stands on; a slot taken; the read of a merge
 // state, which names the repository and the pull request of ACME-1; a line of a kind the reader
-// keeps none of; a second pull request, which a queue line names; and a slot released.
+// keeps none of; a second pull request, which a queue line names; a read of the merge state of
+// the pull request each repository of another owner holds; and a slot released.
 func (f *fixture) daemonLog() string {
 	lines := []string{
 		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
@@ -205,8 +234,16 @@ func (f *fixture) daemonLog() string {
 		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
 			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
 		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
-		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
 	}
+	for i, repo := range f.others {
+		lines = append(lines, fmt.Sprintf(`{"time":"2001-03-05T12:36:00Z","level":"INFO",`+
+			`"msg":"workflow: GitHub's merge state of a pull request was read","issue":%q,"repo":%q,"pullRequest":%d,`+
+			`"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,"mergeable":"MERGEABLE","mergeState":"clean",`+
+			`"readAt":"2001-03-05T12:36:00Z"}`, otherIssue(i), repo, fixtureOtherPull, fixtureOtherHead, fixtureOtherHead,
+			fixtureOtherBase))
+	}
+	lines = append(lines,
+		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`)
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -259,7 +296,7 @@ func (f *fixture) serveDispatch(t *testing.T, w http.ResponseWriter, r *http.Req
 		fmt.Fprintf(w, `{"issues":[%s],"limit":250,"offset":0,"total":1}`, issueDetail("ACME-1"))
 	case strings.HasPrefix(path, "/api/v1/issues/") && strings.HasSuffix(path, "/events"):
 		key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"), "/events")
-		events, held := issueEvents[key]
+		events, held := f.eventsOf(key)
 		if !held {
 			http.Error(w, `{"error":"no such issue"}`, http.StatusNotFound)
 			return
@@ -267,11 +304,11 @@ func (f *fixture) serveDispatch(t *testing.T, w http.ResponseWriter, r *http.Req
 		fmt.Fprint(w, events)
 	case strings.HasPrefix(path, "/api/v1/issues/"):
 		key := strings.TrimPrefix(path, "/api/v1/issues/")
-		if _, held := issueEvents[key]; !held {
+		if _, held := f.eventsOf(key); !held {
 			http.Error(w, `{"error":"no such issue"}`, http.StatusNotFound)
 			return
 		}
-		fmt.Fprint(w, issueDetail(key))
+		fmt.Fprint(w, f.detailOf(key))
 	default:
 		t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.RequestURI())
 		http.Error(w, `{"error":"no such route"}`, http.StatusNotFound)
@@ -311,13 +348,61 @@ func issueDetail(key string) string {
 		`"closed_at":null,"last_seq":2}`
 }
 
+// otherIssue is the key of the issue the i-th repository of another owner holds the work of: an
+// issue of the window's own project, in a repository of its own.
+func otherIssue(i int) string { return fmt.Sprintf("ACME-%d", i+2) }
+
+// otherIssues is the repository of each issue of a repository of another owner, by its key.
+func (f *fixture) otherIssues() map[string]string {
+	issues := make(map[string]string, len(f.others))
+	for i, repo := range f.others {
+		issues[otherIssue(i)] = repo
+	}
+	return issues
+}
+
+// eventsOf is the events Dispatch has of the issue, and whether it has the issue at all: those
+// of issueEvents, and the creation of the issue of each repository of another owner, which names
+// that repository.
+func (f *fixture) eventsOf(key string) (string, bool) {
+	if repo, held := f.otherIssues()[key]; held {
+		return fmt.Sprintf(`[{"id":301,"seq":1,"issue_key":%q,"project":"ACME","type":"issue.created",`+
+			`"actor":{"kind":"person","id":"person-3"},"created_at":"2001-03-05T09:20:00Z",`+
+			`"payload":{"key":%q,"status":"in_progress","priority":2,"resolved_priority":2,"rank":"n","repo":%q,`+
+			`"labels":["legion"],"blocked_by":[],"changed":["status","repo"]}}]`, key, key, repo), true
+	}
+	events, held := issueEvents[key]
+	return events, held
+}
+
+// detailOf is the issue as Dispatch's detail serves it: issueDetail's, and the issue of each
+// repository of another owner.
+func (f *fixture) detailOf(key string) string {
+	if _, held := f.otherIssues()[key]; held {
+		return fmt.Sprintf(`{"key":%q,"project":"ACME","status":"in_progress","priority":2,"resolved_priority":2,`+
+			`"rank":"n","blocked_by":[],"labels":["legion"],"created_at":"2001-03-05T09:20:00Z",`+
+			`"updated_at":"2001-03-05T09:20:00Z","closed_at":null,"last_seq":1}`, key)
+	}
+	return issueDetail(key)
+}
+
 // serveGitHub answers the reads of GitHub's REST API a collect makes: each pull request and its
 // timeline, the base branch's commits and the pull requests of each, the Actions runs of the
-// window, and the merge queue's settings, whose history it refuses as GitHub refuses the real one.
+// window, and the merge queue's settings, whose history it refuses as GitHub refuses the real
+// one. Every request must carry the token of the owner of the repository it names, as a request
+// of GitHub carries the token of an installation of that owner's repositories.
 func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
-	const repo = "/repos/acme/repo-1"
 	path := r.URL.Path
+	owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
+	if token, taken := f.tokens[owner]; !taken || r.Header.Get("Authorization") != "Bearer "+token {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	if f.serveOther(w, path) {
+		return
+	}
+	const repo = "/repos/acme/repo-1"
 	switch {
 	case path == repo+"/pulls/10":
 		fmt.Fprint(w, f.pull10())
@@ -352,6 +437,35 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	default:
 		githubtest.Unexpected(t, w, r)
 	}
+}
+
+// serveOther answers the reads of a repository of another owner, which holds the one open pull
+// request fixtureOtherPull off main and nothing else: no Actions run, no commit of its base
+// branch and no rule of it. It says whether it answered.
+func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
+	for _, name := range f.others {
+		under, held := strings.CutPrefix(path, "/repos/"+name)
+		if !held {
+			continue
+		}
+		switch under {
+		case "/actions/runs":
+			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+		case fmt.Sprintf("/pulls/%d", fixtureOtherPull):
+			fmt.Fprintf(w, `{"number":%d,"state":"open","draft":false,"user":{"login":"person-3"},`+
+				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q},`+
+				`"created_at":"2001-03-05T12:20:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
+				fixtureOtherPull, fixtureOtherHead, fixtureOtherBase)
+		case fmt.Sprintf("/issues/%d/timeline", fixtureOtherPull):
+			fmt.Fprint(w, `[]`)
+		case "/commits", "/rules/branches/main":
+			fmt.Fprint(w, `[]`)
+		default:
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // queueParameters is the merge queue rule's parameters, every member of them.

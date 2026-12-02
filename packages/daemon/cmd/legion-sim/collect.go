@@ -27,7 +27,7 @@ type collectFlags struct {
 	tokenFile     string
 	concurrency   int
 	githubAPI     string
-	githubTokenIn string
+	githubTokenIn []string
 	reserve       int
 	rate          float64
 
@@ -63,7 +63,9 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
-	set.StringVar(&f.githubTokenIn, "github-token-env", "", "the name of the environment variable holding the GitHub token")
+	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
+		"the environment variable holding a GitHub token, as <owner>=<VARIABLE> for the repositories of that owner "+
+			"or <VARIABLE> for those of every owner no other names (repeatable)")
 	set.IntVar(&f.reserve, "github-reserve", collect.DefaultGitHubReserve,
 		"how many requests of GitHub's quota the collection leaves the daemon and the other roles (0 for no reserve)")
 	set.Float64Var(&f.rate, "github-rate", collect.DefaultGitHubRate,
@@ -72,7 +74,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringArrayVar(&f.launcher, "launcher-log", nil, "a file or directory of the launcher's lines (repeatable)")
 	set.StringVar(&f.provider, "provider", "", "the file of the deployment's record of the model provider")
 	set.StringArrayVar(&f.manifests, "log-manifest", nil,
-		"a file of sha256 digests of the gathered files, as sha256sum writes them (repeatable)")
+		"a file of sha256 digests of the gathered files, as sha256sum writes them, each name a path from the "+
+			"manifest's own directory (repeatable)")
 	set.StringArrayVar(&f.gitDirs, "git-dir", nil, "a local clone, as <owner>/<repo>=<path> (repeatable)")
 	set.Int64Var(&f.memoryCap, "git-memory-cap", 0, "the memory guard's cap on git's processes, in bytes (0 for the default)")
 	set.StringArrayVar(&f.skip, "skip-repository", nil,
@@ -87,8 +90,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
-// reads the Dispatch token from the file and the GitHub token from the environment variable the
-// flags name, neither of which it prints anywhere.
+// reads the Dispatch token from the file and a GitHub token from each environment variable the
+// flags name, none of which it prints anywhere.
 func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
@@ -109,8 +112,9 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	switch {
 	case f.tokenFile == "":
 		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in the environment")}
-	case f.githubTokenIn == "":
-		return collect.Config{}, usageError{errors.New("--github-token-env is required: the name of the variable holding the GitHub token")}
+	case len(f.githubTokenIn) == 0:
+		return collect.Config{}, usageError{errors.New(
+			"--github-token-env is required: the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>")}
 	case needsOut && f.out == "":
 		return collect.Config{}, usageError{errors.New("--out is required")}
 	case f.project == "":
@@ -129,9 +133,8 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
 		return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
 	}
-	if cfg.GitHubToken = os.Getenv(f.githubTokenIn); cfg.GitHubToken == "" {
-		return collect.Config{}, fmt.Errorf("the environment variable %s, which --github-token-env names, holds no GitHub token",
-			f.githubTokenIn)
+	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
+		return collect.Config{}, err
 	}
 	if cfg.GitDirs, err = readGitDirs(f.gitDirs); err != nil {
 		return collect.Config{}, err
@@ -171,6 +174,38 @@ func readGitDirs(values []string) (map[string]string, error) {
 		dirs[repo] = dir
 	}
 	return dirs, nil
+}
+
+// readGitHubTokens is the GitHub token of each owner the --github-token-env flags name, by
+// owner: <owner>=<VARIABLE> is the token of that owner's repositories, and a bare <VARIABLE>
+// the token of every owner no other flag names, which the empty owner holds. A deployment's
+// broker releases the token of one owner a run, so a window whose pull requests lie in the
+// repositories of several owners takes a flag an owner. It prints no variable's value.
+func readGitHubTokens(values []string) (map[string]string, error) {
+	tokens := make(map[string]string, len(values))
+	for _, value := range values {
+		owner, name, found := strings.Cut(value, "=")
+		if !found {
+			owner, name = "", value
+		}
+		if (found && owner == "") || name == "" {
+			return nil, usageError{fmt.Errorf("--github-token-env %q is no <owner>=<VARIABLE> and no <VARIABLE>", value)}
+		}
+		named := "every owner no other names"
+		if owner != "" {
+			named = owner
+		}
+		if _, taken := tokens[owner]; taken {
+			return nil, usageError{fmt.Errorf("--github-token-env names two variables for %s", named)}
+		}
+		token := os.Getenv(name)
+		if token == "" {
+			return nil, fmt.Errorf("the environment variable %s, which --github-token-env names for %s, holds no GitHub token",
+				name, named)
+		}
+		tokens[owner] = token
+	}
+	return tokens, nil
 }
 
 // readParts is the parts the --part flags name: each one's start, release, commit and rule.
@@ -275,6 +310,11 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 			named = "named by " + strings.Join(skipped.Issues, ", ")
 		}
 		fmt.Fprintf(stdout, "skipped: %s (%s)\n", skipped.Repo, named)
+	}
+	for _, unread := range collected.Unread {
+		if unread.Reason == collect.ReasonNoToken {
+			fmt.Fprintf(stdout, "not read: %s (%s)\n", unread.Subject, unread.Detail)
+		}
 	}
 	fmt.Fprintf(stdout, "inputs the window lacks: %d\n", len(collected.Unread))
 	fmt.Fprintf(stdout, "reads: %d of Dispatch, %d of GitHub; git held at most %d bytes\n",

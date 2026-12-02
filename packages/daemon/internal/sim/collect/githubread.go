@@ -67,14 +67,14 @@ const (
 // nextPage is the next page's URL in a Link header GitHub writes on a listing's page.
 var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// githubReader reads GitHub's REST API with a token, GET alone: the token goes in the
-// Authorization header of each request and nowhere else. The installation's quota is shared with
-// the daemon and the other roles, so where reserve is set the reader leaves them part of it and
-// where rate is set it spaces its own requests; a read the rate limit refuses waits out the time
-// GitHub names, which it tells on stderr.
+// githubReader reads GitHub's REST API with a token an owner, GET alone: the token of the owner
+// whose repositories a read names goes in the Authorization header of that request and nowhere
+// else. The installation's quota is shared with the daemon and the other roles, so where reserve
+// is set the reader leaves them part of it and where rate is set it spaces its own requests; a
+// read the rate limit refuses waits out the time GitHub names, which it tells on stderr.
 type githubReader struct {
 	api     *url.URL
-	token   string
+	tokens  map[string]string
 	client  *http.Client
 	wait    func(ctx context.Context, d time.Duration) error
 	stderr  io.Writer
@@ -114,9 +114,20 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 		stderr = os.Stderr
 	}
 	return &githubReader{
-		api: api, token: cfg.GitHubToken, client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait, stderr: stderr,
-		reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
+		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait,
+		stderr: stderr, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
 	}, nil
+}
+
+// tokenFor is the token the reads of the owner's repositories carry: the owner's own, else the
+// one given for every owner no entry names. held is false where the collection holds neither,
+// and reads nothing of that owner's repositories.
+func (r *githubReader) tokenFor(owner string) (token string, held bool) {
+	if token, held = r.tokens[owner]; held {
+		return token, true
+	}
+	token, held = r.tokens[""]
+	return token, held
 }
 
 // clock is the reader's time now.
@@ -209,9 +220,10 @@ func (r *githubReader) spent(header http.Header) {
 	}
 }
 
-// pages reads first and every page its Link headers lead to, in order. A next page on another
-// scheme or host than the API's is refused, so the token goes nowhere else.
-func (r *githubReader) pages(ctx context.Context, first *url.URL) ([]json.RawMessage, error) {
+// pages reads first and every page its Link headers lead to, in order, each carrying the token
+// of owner. A next page on another scheme or host than the API's is refused, so the token goes
+// nowhere else.
+func (r *githubReader) pages(ctx context.Context, owner string, first *url.URL) ([]json.RawMessage, error) {
 	var pages []json.RawMessage
 	for next := first; next != nil; {
 		if len(pages) == pageLimit {
@@ -221,7 +233,7 @@ func (r *githubReader) pages(ctx context.Context, first *url.URL) ([]json.RawMes
 			return nil, fmt.Errorf("collect: the next page is at %s://%s, not at the API's %s://%s",
 				next.Scheme, next.Host, r.api.Scheme, r.api.Host)
 		}
-		body, link, err := r.read(ctx, next)
+		body, link, err := r.read(ctx, owner, next)
 		if err != nil {
 			return nil, err
 		}
@@ -236,15 +248,15 @@ func (r *githubReader) pages(ctx context.Context, first *url.URL) ([]json.RawMes
 	return pages, nil
 }
 
-// read reads one page. A read GitHub refuses for now (a 5xx, no answer) is tried again with a
-// growing wait, and one GitHub's rate limit refuses is tried again after the wait GitHub names,
-// each wait told on stderr, at most rateLimitWaits times.
-func (r *githubReader) read(ctx context.Context, page *url.URL) (json.RawMessage, string, error) {
+// read reads one page, carrying the token of owner. A read GitHub refuses for now (a 5xx, no
+// answer) is tried again with a growing wait, and one GitHub's rate limit refuses is tried again
+// after the wait GitHub names, each wait told on stderr, at most rateLimitWaits times.
+func (r *githubReader) read(ctx context.Context, owner string, page *url.URL) (json.RawMessage, string, error) {
 	for waited := 0; ; waited++ {
 		var body []byte
 		var link string
 		err := retry(ctx, r.wait, retryableGitHub, func() (err error) {
-			body, link, err = r.get(ctx, page)
+			body, link, err = r.get(ctx, owner, page)
 			return err
 		})
 		var refusal *serverRefusal
@@ -271,9 +283,14 @@ func (r *githubReader) read(ctx context.Context, page *url.URL) (json.RawMessage
 	}
 }
 
-// get sends one GET to GitHub: its body and its Link header. It sends the request once the
-// reader's share of the quota lets it (hold), and reads the quota the answer leaves (spent).
-func (r *githubReader) get(ctx context.Context, page *url.URL) ([]byte, string, error) {
+// get sends one GET to GitHub, carrying the token of the owner whose repositories it reads: its
+// body and its Link header. It sends the request once the reader's share of the quota lets it
+// (hold), and reads the quota the answer leaves (spent).
+func (r *githubReader) get(ctx context.Context, owner string, page *url.URL) ([]byte, string, error) {
+	token, held := r.tokenFor(owner)
+	if !held {
+		return nil, "", fmt.Errorf("collect: GET %s: no GitHub token of %s is given", page.Path, owner)
+	}
 	if err := r.hold(ctx, page); err != nil {
 		return nil, "", err
 	}
@@ -283,7 +300,7 @@ func (r *githubReader) get(ctx context.Context, page *url.URL) ([]byte, string, 
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	request.Header.Set("Authorization", "Bearer "+r.token)
+	request.Header.Set("Authorization", "Bearer "+token)
 	r.mu.Lock()
 	*r.reads++
 	r.mu.Unlock()
@@ -363,11 +380,18 @@ func tooManyFiles(refusal *serverRefusal) bool {
 	return refusal.status == http.StatusUnprocessableEntity && strings.Contains(refusal.body, githubTooManyFiles)
 }
 
-// repoReads is what a collection read of one repository: its name, the pull requests it read with
-// their timelines, the base branches of those, the first-parent commits of each branch, the
-// window's Actions runs, and the reads of a merge state the window's log holds of it.
+// ReasonNoToken is why a collection read nothing of a repository: it holds no GitHub token of
+// the repository's owner, so it could send no request for it. A window lists each such
+// repository among the inputs it lacks.
+const ReasonNoToken = "no-token"
+
+// repoReads is what a collection read of one repository: its name and its owner, whose token
+// each read of it carries, the pull requests it read with their timelines, the base branches of
+// those, the first-parent commits of each branch, the window's Actions runs, and the reads of a
+// merge state the window's log holds of it.
 type repoReads struct {
 	name      string
+	owner     string
 	numbers   []int
 	pulls     map[int]raw.PullRequest
 	timelines map[int][]raw.TimelineEvent
@@ -375,6 +399,12 @@ type repoReads struct {
 	merges    []raw.RawMerge
 	runs      []raw.Run
 	reads     []mergeStateRead
+}
+
+// ownerOf is the owner of the repository owner/name, whose token its reads carry.
+func ownerOf(repo string) string {
+	owner, _, _ := strings.Cut(repo, "/")
+	return owner
 }
 
 // repository is the API URL of the repository.
@@ -386,7 +416,8 @@ func (c *collection) repository(name string) *url.URL {
 // chooseRepositories is each repository the window's inputs name: the repository of each issue
 // the collection read, the one each read of a merge state names, and the one each attribution
 // moves a pull request in. A repository the configuration skips is read of nothing, and the
-// manifest names it with the issues whose inputs name it.
+// manifest names it with the issues whose inputs name it; so is one whose owner the collection
+// holds no token of, which the window lists among the inputs it lacks.
 func (c *collection) chooseRepositories() {
 	naming := map[string]map[string]bool{}
 	name := func(repo, issue string) {
@@ -411,11 +442,17 @@ func (c *collection) chooseRepositories() {
 		name(read.repo, read.issue)
 	}
 	for _, repo := range sortedKeys(naming) {
+		owner := ownerOf(repo)
 		if c.skips(repo) {
 			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
 			continue
 		}
-		reads := &repoReads{name: repo, pulls: map[int]raw.PullRequest{}, timelines: map[int][]raw.TimelineEvent{}}
+		if _, held := c.github.tokenFor(owner); !held {
+			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", owner))
+			continue
+		}
+		reads := &repoReads{name: repo, owner: owner, pulls: map[int]raw.PullRequest{},
+			timelines: map[int][]raw.TimelineEvent{}}
 		for _, read := range c.lines.reads {
 			if read.repo == repo {
 				reads.reads = append(reads.reads, read)
@@ -477,7 +514,7 @@ func (c *collection) readRunRange(ctx context.Context, r *repoReads, event strin
 		"created":  {createdRange(from, to)},
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
-	body, link, err := c.github.read(ctx, first)
+	body, link, err := c.github.read(ctx, r.owner, first)
 	if err != nil {
 		return fmt.Errorf("collect: the %s runs of %s in [%s, %s): %w", event, r.name, stamp(from), stamp(to), err)
 	}
@@ -507,7 +544,7 @@ func (c *collection) readRunRange(ctx context.Context, r *repoReads, event strin
 			return fmt.Errorf("collect: the next page of the %s runs of %s is at %s://%s, not at the API's %s://%s",
 				event, r.name, page.Scheme, page.Host, c.github.api.Scheme, c.github.api.Host)
 		}
-		body, next, err = c.github.read(ctx, page)
+		body, next, err = c.github.read(ctx, r.owner, page)
 		if err != nil {
 			return fmt.Errorf("collect: the %s runs of %s: %w", event, r.name, err)
 		}
@@ -567,7 +604,7 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 		if err := c.put(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
 			return err
 		}
-		pages, err := c.github.pages(ctx, c.timelineURL(r.name, number))
+		pages, err := c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
 		if errors.Is(err, errNotFound) {
 			c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
 			continue
@@ -602,7 +639,7 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 	if _, held := r.pulls[number]; held {
 		return nil, nil
 	}
-	body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
+	body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
 	subject := fmt.Sprintf("%s#%d", r.name, number)
 	var refusal *serverRefusal
 	switch {
@@ -674,7 +711,7 @@ func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string
 		"since":    {c.reach.Add(-mergesMargin).UTC().Truncate(time.Second).Format(time.RFC3339)},
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
-	pages, err := c.github.pages(ctx, first)
+	pages, err := c.github.pages(ctx, r.owner, first)
 	if errors.Is(err, errNotFound) {
 		c.cannotRead("commits", r.name+":"+branch, "http-404", "GitHub has no such branch")
 		return nil, nil
@@ -727,7 +764,7 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 	}
 	listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
 	listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
-	pages, err := c.github.pages(ctx, listing)
+	pages, err := c.github.pages(ctx, r.owner, listing)
 	if errors.Is(err, errNotFound) {
 		c.cannotRead("commit-pulls", r.name+":"+commit.SHA, "http-404", "GitHub lists no pull request of the commit")
 		return estimate, nil
@@ -768,7 +805,7 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 // the window names the settings it took and why.
 func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 	for _, branch := range r.branches {
-		body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rules", "branches", branch))
+		body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rules", "branches", branch))
 		if errors.Is(err, errNotFound) {
 			c.cannotRead("branch-rules", r.name+":"+branch, "http-404", "GitHub has no rules of the branch")
 			continue
@@ -785,7 +822,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		}
 		set := raw.RawRuleset{ReadAt: c.github.clock().UTC(), BranchRules: body}
 		ruleset := strconv.FormatInt(queue.RulesetID, 10)
-		if body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rulesets", ruleset)); err == nil {
+		if body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rulesets", ruleset)); err == nil {
 			set.Ruleset = body
 		} else if !errors.Is(err, errNotFound) {
 			var refusal *serverRefusal
@@ -814,7 +851,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, ruleset string, set *raw.RawRuleset) error {
 	history := c.repository(r.name).JoinPath("rulesets", ruleset, "history")
 	history.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
-	pages, err := c.github.pages(ctx, history)
+	pages, err := c.github.pages(ctx, r.owner, history)
 	var refusal *serverRefusal
 	switch {
 	case errors.As(err, &refusal):
@@ -835,7 +872,7 @@ func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, rule
 			return fmt.Errorf("collect: the history of the ruleset %s of %s: %w", ruleset, r.name, err)
 		}
 		for _, version := range versions {
-			body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rulesets", ruleset, "history",
+			body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rulesets", ruleset, "history",
 				strconv.FormatInt(version.ID, 10)))
 			if err != nil {
 				return fmt.Errorf("collect: the version %d of the ruleset %s of %s: %w", version.ID, ruleset, r.name, err)

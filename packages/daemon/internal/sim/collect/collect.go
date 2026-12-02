@@ -51,10 +51,15 @@ type Config struct {
 	// Concurrency bounds how many issues are read from Dispatch at once; 0 is DefaultConcurrency.
 	Concurrency int
 
-	// GitHubAPI is GitHub's REST API (DefaultGitHubAPI), every page read from its scheme and host,
-	// and GitHubToken the token each read sends as its Authorization header, and which is written
-	// nowhere.
-	GitHubAPI, GitHubToken string
+	// GitHubAPI is GitHub's REST API (DefaultGitHubAPI), every page read from its scheme and host.
+	GitHubAPI string
+	// GitHubTokens is the token the reads of each owner's repositories send as their
+	// Authorization header, by owner, and which is written nowhere: a window's pull requests lie
+	// in the repositories of several owners, and a deployment's broker releases the token of one
+	// owner at a time. The entry of the empty owner is the token of every owner no entry names.
+	// A repository whose owner no entry holds is read of nothing, and the window lists it among
+	// the inputs it lacks.
+	GitHubTokens map[string]string
 	// Reserve and Rate are the collection's share of the GitHub quota the daemon and the other
 	// roles share: the requests it leaves them, and the most requests a second it sends; 0 turns
 	// either off.
@@ -69,8 +74,11 @@ type Config struct {
 	Logs, LauncherLogs []string
 	Provider           string
 	// Manifests is each file of sha256 digests of the gathered files, as sha256sum writes them
-	// (`<hex>  <name>`): a file whose name a manifest holds must hash to it, so a log object that
-	// did not arrive whole fails the collection rather than leaving a hole in the window.
+	// (`<hex>  <name>`, the name a path from the manifest's own directory, and any field an
+	// export writes after it, such as `rows=<n>`, ignored): a file a manifest names must hash to
+	// the digest it gives, and a file read under a directory the manifests cover that none of
+	// them names did not arrive either, so a log object that is missing or came in part fails the
+	// collection rather than leaving a hole in the window.
 	Manifests []string
 
 	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in
@@ -245,9 +253,9 @@ func (c *collection) read(ctx context.Context) error {
 }
 
 // check refuses a Config no collection can run: a project that is no Dispatch project key, an
-// empty span, a negative reach or run-out, no log, no Dispatch or GitHub to read, no collector,
-// no tick interval, a part that names no rule, a clone named for no repository, and an output
-// directory that holds files already.
+// empty span, a negative reach or run-out, no log, no Dispatch or GitHub to read, a GitHub token
+// that is empty, no collector, no tick interval, a part that names no rule, a clone named for no
+// repository, and an output directory that holds files already.
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -261,7 +269,7 @@ func (cfg Config) check() error {
 		return errors.New("collect: no file of the daemon's lines is named")
 	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
 		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
-	case cfg.GitHubToken == "":
+	case len(cfg.GitHubTokens) == 0:
 		return errors.New("collect: no GitHub token is given")
 	case cfg.Collector == "":
 		return errors.New("collect: the collector's commit is not known")
@@ -271,6 +279,11 @@ func (cfg Config) check() error {
 	for _, part := range cfg.Parts {
 		if part.Rule == "" || part.Start.IsZero() {
 			return fmt.Errorf("collect: the part %+v has no rule or no start", part)
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubTokens)) {
+		if cfg.GitHubTokens[owner] == "" {
+			return fmt.Errorf("collect: the GitHub token of %s is empty", cmpOr(owner, "every owner no entry names"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GitDirs)) {
