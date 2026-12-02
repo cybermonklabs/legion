@@ -11,9 +11,15 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
+import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
-import { type MarkdownEngine, renderWithEngine, type SoftBreaks } from "./markdown-engine";
+import {
+  type MarkdownEngine,
+  type RawHtml,
+  renderWithEngine,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { drawMermaidDiagrams } from "./mermaid-diagrams";
 import {
   collectReferenceAnchors,
@@ -248,8 +254,13 @@ export interface RenderedMarkdownOptions {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
-  /** The parse policy (`SoftBreaks`): `space`, the default, or `line`. */
+  /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
+  /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
+   *  as the characters its author wrote, or `text`, which every body renderer passes - an HTML
+   *  comment draws as nothing. Any other raw HTML reads as its literal characters either way,
+   *  and neither policy sends a body to the literal-text fallback. */
+  rawHtml?: RawHtml;
   /** `paint`, a piece at a time (`PaintMarkdownInSlices`), for a body of more nodes than one task
    *  puts into the page (`paintsAcrossTasks`); without one such a body is painted in one go, as
    *  every other body is. */
@@ -538,6 +549,7 @@ export function useRenderedMarkdown(
     decorate,
     onRendered,
     paintInSlices,
+    rawHtml = "refuse",
     references,
     softBreaks = "space",
   }: RenderedMarkdownOptions
@@ -599,6 +611,7 @@ export function useRenderedMarkdown(
       markdown,
       tree,
       softBreaks,
+      rawHtml,
       ({ engine, openMermaidFence, parsed, pending }) => {
         // Nothing of an answer reaches an element that has gone, or one a newer frame has
         // already painted: those are the two ways a kept answer stops being worth having.
@@ -672,7 +685,7 @@ export function useRenderedMarkdown(
               element,
               parsed,
               markdown,
-              (source) => engine.parse(source, softBreaks),
+              (source) => engine.parse(source, softBreaks, rawHtml),
               openMermaidFence
             );
           }
@@ -760,25 +773,52 @@ export function useRenderedMarkdown(
       { keepAPostedParse: true }
     );
     return cancelRender;
-  }, [Card, decorate, host, markdown, paint, paintInSlices, references, root, softBreaks, tree]);
+  }, [
+    Card,
+    decorate,
+    host,
+    markdown,
+    paint,
+    paintInSlices,
+    rawHtml,
+    references,
+    root,
+    softBreaks,
+    tree,
+  ]);
+
+  // Every reference the element draws, each with the element that is it, goes to the page's one
+  // copy handler while the element is on the page, which reads them with those of every other
+  // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
+  // on every surface of the renderer, a body and a preview alike. An element that drew none has
+  // nothing for a copy to write.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || referenceAnchors.length === 0) {
+      return;
+    }
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
 
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, host, key, marked, reads, route, text, wordsKept }) =>
-        createPortal(
-          <RefLink
-            anchor={anchor}
-            marked={marked}
-            reads={reads}
-            route={route}
-            text={text}
-            wordsKept={wordsKept}
-          />,
-          host,
-          key
-        )
+      ...referenceAnchors.map(
+        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+          createPortal(
+            <RefLink
+              address={address}
+              anchor={anchor}
+              marked={marked}
+              reads={reads}
+              route={route}
+              text={text}
+              wordsKept={wordsKept}
+            />,
+            host,
+            key
+          )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(

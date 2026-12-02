@@ -41,6 +41,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -226,12 +227,14 @@ function composerHeld(): boolean {
 
 /** Every source the picker reads when a door opens over the composer, and a read no handler
  *  answers fails its test: the issue's collaborators (its people and the roles nobody is
- *  running), the project's components and the search behind the kinds that need a query. The
- *  rows that are about a stopped role answer the collaborators themselves. The pills under a
- *  draft draw each reference as the stored record will (`RefLink`), so an issue a pill names is
- *  read for its title (`summaryOf`), and a session the registry does not list is asked about
- *  once: Dispatch holds no record of one here. */
+ *  running), everyone who has signed in, whom `@` offers beside the issue's people, the project's
+ *  components and the search behind the kinds that need a query. The rows that are about a
+ *  stopped role answer the collaborators themselves. The pills under a draft draw each reference
+ *  as the stored record will (`RefLink`), so an issue a pill names is read for its title
+ *  (`summaryOf`), and a session the registry does not list is asked about once: Dispatch holds
+ *  no record of one here. */
 let collaboratorsRead: Mock<typeof api.getIssueCollaborators>;
+let usersRead: Mock<typeof api.listUsers>;
 let architectureRead: Mock<typeof api.getArchitecture>;
 let searchRead: Mock<typeof api.search>;
 let knownRead: Mock<typeof api.getKnownSessions>;
@@ -246,6 +249,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   collaboratorsRead = spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators());
+  usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
   knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
@@ -255,6 +259,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   collaboratorsRead.mockRestore();
+  usersRead.mockRestore();
   architectureRead.mockRestore();
   searchRead.mockRestore();
   knownRead.mockRestore();
@@ -1639,6 +1644,56 @@ test("opening the picker refetches the live agents", async () => {
     await user.paste("@");
     await screen.findByTestId("ref-picker");
     await waitFor(() => expect(listAgents).toHaveBeenCalled());
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+// A session's last activity is a relative `<Timestamp>`, as every other surface shows a time,
+// with the exact time on its `title`.
+test("the mention picker shows a session's last activity as a relative timestamp", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const { view } = renderComposer({ agents: [planner] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@");
+    const option = await screen.findByRole("option", { name: /^Planner\b/ });
+    const seen = new Date(planner.last_seen);
+    const shown = option.querySelector("time");
+    expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
+    expect(shown?.getAttribute("title")).toBe(seen.toLocaleString());
+    expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
+    expect(option.textContent).toContain("/workspaces/planner");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+// The folder stays in the text the filter reads once the detail line splits the time out of it:
+// typing a session's directory still finds that session and nothing else.
+test("typing a session's folder finds it in the mention picker", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
+  const { view } = renderComposer({ agents: [planner, worker] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@/workspaces/worker");
+    await settleRefPickerSearch();
+    const picker = await screen.findByTestId("ref-picker");
+    await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(1));
+    const [row] = within(picker).getAllByRole("option");
+    expect(row?.textContent).toContain("Worker");
+    expect(row?.textContent).toContain("/workspaces/worker");
+    expect(row?.querySelector("time")?.getAttribute("datetime")).toBe(
+      new Date(worker.last_seen).toISOString()
+    );
   } finally {
     view.unmount();
     listAgents.mockRestore();
@@ -3057,6 +3112,9 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
+    // Escape is the box's again.
+    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     field.focus();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Discard" }));
@@ -3085,6 +3143,9 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
+    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
+    // Escape is the box's again.
+    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Discard" })).toBeDefined();

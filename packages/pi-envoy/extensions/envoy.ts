@@ -3677,12 +3677,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     log: logger,
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
       // The transcript is the one thing `omp --resume` guarantees, so it is the durable record
-      // of the claim: the listener reaps a dead session's interest row 15 minutes after the
-      // row's last write and releases the role claim separately, one session TTL after
-      // heartbeats stop (a role claim is not an interest: see `ReapRoleClaims` in
-      // packages/envoy/internal/store/kv.go), and this process's memory dies with it. A session
-      // that holds a role heartbeats from here on, whichever claim took it. The record names the
-      // session the claim was made for and this process, so a second process reading the same
+      // of the claim: the listener drops a role lane when it stops a dead session's interest
+      // row past the 15-minute allowance after the row's last write, keeping its subscriptions,
+      // and releases the role claim separately, one session TTL after heartbeats stop (a role
+      // claim is not an interest: see `ReapRoleClaims` in packages/envoy/internal/store/reaper.go),
+      // and this process's memory dies with it. A session that holds a role heartbeats from here
+      // on, whichever claim took it. The record names the session the claim was made for and this
+      // process, so a second process reading the same
       // transcript — a continuation that resumed a live session's id — tells its own records
       // from this one's. The launch's role is claimed again at every pass, so a claim of it that
       // the newest record on the branch already names — that role, for that session, by this
@@ -4199,9 +4200,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // reason: an edge listener judges the GitHub topics of the session's stored row at each
     // registration, so a restored one would refuse the role claim and every other topic while the
     // edge cannot read the project's repositories. Both kinds go in one removal.
-    // The topics the newest ledger state names come back too: the listener reaps a dead session's
-    // interests after its grace, and the transcript still says what the session followed. A topic
-    // it unfollowed is absent from that state.
+    // The topics the newest ledger state names come back too: the listener keeps a stopped
+    // session's subscriptions for its next registration, but a listener of an earlier build
+    // reaps a dead session's interests after its grace, and the transcript still says what the
+    // session followed. A topic it unfollowed is absent from that state.
     //
     // `fate` decides each registered or remembered topic once, the first that fits:
     //  - A lane: the session's agent subject or a role lane, which this function never follows.

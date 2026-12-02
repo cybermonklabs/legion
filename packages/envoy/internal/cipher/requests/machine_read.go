@@ -498,7 +498,7 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 	}
 	m.giveBack(ctx, heldBack(read))
 	if narrowing != nil {
-		logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
+		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
 }
