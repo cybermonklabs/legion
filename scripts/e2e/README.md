@@ -4837,7 +4837,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 
   step 2 exits 0, and the results route then reads the check's `subject` and `program`.
   Step 3 prints `A pass stands: not known, as Dispatch holds no deploy of live-proof in acme/verification-live`.
-  Step 4 prints `A pass stands: yes, from implementer, as the newest result is pass <id> at <first build>`.
+  Step 4 prints `A pass stands: yes, from tester, as the newest result is pass <id> at <first build>`.
   Step 5 prints `A pass stands: not known, as no result counts for live-proof at <second build>, deployed <time>`, with the time the deploy answered, and the results route marks the pass of step 4 `not_counted`, since it names a commit the current deploy does not run
 
 - `k-attribution-what-decides-a-pull-request-issue` — five pull requests of one parent and its child: one on `legion/<child>` whose title and body name the parent first and the child second, one whose branch names no issue and whose body names one, one on `legion/<child>` whose URL a person linked to a third issue, one whose branch names no issue, whose title names one issue and whose URL a person linked to another, and two rows the driver stores credited to the parent under attribution rule 1, one open and one merged, which only the reconcile can re-judge
