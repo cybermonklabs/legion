@@ -238,7 +238,7 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 
 	offered := func() map[int]bool {
 		t.Helper()
-		batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+		batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 		if err != nil {
 			t.Fatalf("list the stale heads: %v", err)
 		}

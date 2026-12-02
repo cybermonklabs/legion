@@ -4,7 +4,7 @@ Read it when a check of the issue's Verification document carries `ci_check`, be
 
 ## What it is
 
-`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser-pr / merge`).
+`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / merge`).
 Such a check has no `run`, its `when` is `before_merge`, and it names its `negative_control`.
 The architect writes it as `skill://legion-architect/references/design-gate.md` says.
 
@@ -28,6 +28,9 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - `no_head`: Dispatch holds no pull request head of the issue.
 
+- `not_derived_at`: `--at` names a commit that is no head Dispatch reads the run at; the line's sentence names those heads.
+  Read the results again with `--at` at one of them, or with no `--at`.
+
 - `neutral`, `skipped` or `cancelled`: the run concluded and proved nothing.
 
 - `github_unreadable`: Dispatch could not read GitHub; treat it as a run still going.
@@ -48,7 +51,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   The implementer adds that job's own `lane:<output>` label, never `full-ci`, then pushes, because the workflow starts on a push and not on a label.
   The label stays on while a `ci_check` of the issue names such a job, and comes off when none does: a pull request runs a held-back job only for a need its body names, a check that names the job is that need, and while the label is on each push runs the job again.
   On cybermonklabs/legion the label acts on the pull request's runs alone: the merge queue runs a slow suite when the queue's own generator selects it against the queue's base, whatever the labels, so a change can merge with no run of a held-back job its paths select and no check names, and ci-ok's `not run at this head:` line names that job on the pull request.
-  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`); the browser suite's pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`, and its full lane, dispatch-browser, is held back (`lane:dispatch_browser`).
+  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`). The browser suite's ordinary pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`. When the run selects the full lane (`lane:dispatch_browser` or `full-ci`), it replaces that subset: its `@pr` rows prove in `dispatch-browser / <job>`, and no `dispatch-browser-pr / <job>` run exists.
   On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which every pull request runs; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
 
 ## A name that no run answers
@@ -60,7 +63,11 @@ When the head's checks have settled and no run of the name answers:
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
    The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
-3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
+3. On cybermonklabs/legion, `dispatch-browser-pr / <job>` is absent only while the run selects the full browser lane, which runs the same `@pr` rows in `dispatch-browser / <job>`.
+   Under `full-ci` alone the check's words are right: `full-ci` comes off once the run it was added for passes, and the next push runs the subset again.
+   When another `ci_check` of the issue names a `dispatch-browser / <job>`, whose label stays on, the check's words are wrong as in 4: the architect names `dispatch-browser / <job>` for the issue's `@pr` rows too.
+
+4. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
    No role fails the round or requests changes for it.
 

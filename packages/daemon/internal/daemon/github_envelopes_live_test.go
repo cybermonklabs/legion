@@ -98,7 +98,7 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	p.t.Helper()
 	fields := map[string]string{
 		"action": event.action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(event.number),
-		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue),
+		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue), "head_repo": liveRepo,
 		"title":      event.title,
 		"url":        "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(event.number),
 		"updated_at": event.updated.Format(time.RFC3339),

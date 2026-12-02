@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -97,7 +98,7 @@ func forwardWindow(ctx context.Context) time.Duration {
 // pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
 // left for another attempt.
 func pauseBeforeRetry(ctx context.Context) bool {
-	return waitUnlessDone(ctx, publishRetryPause) == nil && ctx.Err() == nil
+	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
 // forwardAndWait forwards item to subject, under msgID as its Nats-Msg-Id when that is not empty,
@@ -149,7 +150,8 @@ func forwardRequest(item contracts.Envelope) string {
 // stream stored that forward for the holder's session consumer, or with the failure once
 // publishDeliveryWindow from arrived has passed, so its sender learns whether the message was kept
 // for its holder. No holder answers a receipt (startRoleForward), so the 200 is the stream's word
-// rather than the holder's. It publishes no delivery exception: the sender has the answer. Every
+// rather than the holder's. It publishes a delivery exception only behind its 404
+// (publishRefusalException). The sender has every other answer. Every
 // answer goes through record, the route's one line per request (request_record.go), and is then
 // settled: counted, and logged on the send's own delivery line.
 //
@@ -338,10 +340,16 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, outcome sendOutcome) {
 	s.delivered(outcome, shown)
 }
 
-// noSourceSessionNotKept ends the error of the 404 a role send that names no source session gets
-// from a role with no live holder (requestRecord.refuseRoleNoSourceSession).
-const noSourceSessionNotKept = "; nothing was kept, because the publish names no source_session: " +
-	"a kept copy that no session took within its hour would expire with no notice to its sender"
+// noSourceSessionNotKept ends the error of the 404 a role publish that names no source session
+// gets from a role with no live holder (requestRecord.refuseRoleNoSourceSession), and
+// noSourceSessionSendNotKept the error of the same 404 to a send Dispatch marks with its role
+// (requestRecord.refuseRoleSendNoSourceSession).
+const (
+	noSourceSessionNotKept     = "; nothing was kept, because the publish " + noSourceSessionTellsNobody
+	noSourceSessionSendNotKept = "; nothing was kept, because the send " + noSourceSessionTellsNobody
+	noSourceSessionTellsNobody = "names no source_session: " +
+		"a kept copy that no session took within its hour would expire with no notice to its sender"
+)
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
 // send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session and

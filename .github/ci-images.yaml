@@ -8,8 +8,9 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row below names Docker Hub, which is why
-#             the rest of this file says Docker Hub where it means the upstream registry.
+#             row that carries one but the playwright row and the sqruff row below names Docker
+#             Hub, which is why the rest of this file says Docker Hub where it means the upstream
+#             registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
@@ -37,9 +38,8 @@
 #
 # To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
 # does not hold yet, and then reads the package, which is the half of the gate that answers for
-# it. That job is the one copy path, and it runs on every event ci.yaml runs on: a pull request,
-# a merge group and a dispatch. The gate refuses a consumer that names anything but a digest this
-# file holds.
+# it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
+# a consumer that names anything but a digest this file holds.
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
@@ -71,7 +71,10 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # Postgres with pgvector: the `services:` Postgres of ten CI jobs, and testpg.Image.
+  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): the
+  # `services:` Postgres of CI's jobs, the server LEGION_TEST_PG_DSN names for the daemon's tests in
+  # CI and on a development box (docs/testing.md, "The server LEGION_TEST_PG_DSN names"), and
+  # Envoy's testpg.Image.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -89,7 +92,8 @@ images:
   # PostgreSQL 16.16, the server internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting
   # starts with docker, directly and behind the PgBouncer row above. 16.4 is the first 16 release
   # with restrict_nonsystem_relation_kind, which every transaction of the session client sets.
-  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone.
+  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
+  # through LEGION_TEST_PG_DSN; the daemon's tests read the pgvector row above through it.
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
@@ -170,13 +174,25 @@ images:
 
   # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
   # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
-  # .github/workflows/workflow-files.yaml. rhysd publishes it, and it is the one image of this
-  # file a step runs as a command rather than a service, a base or a builder. It carries the
-  # shellcheck actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck
-  # version CI runs moves only when this row does.
+  # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
+  # shellcheck it carries: the lint job's step "Check every shell file the change adds or edits
+  # with ShellCheck at error severity", in .github/workflows/ci-job-lint.yaml, and the quality
+  # report's ShellCheck runs it too, through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
+  # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
+  # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
+  # when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
+  # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
+  # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
+  # actionlint, one of the two images of this file a step runs as a command.
+  - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
+    tag: sqruff-v0.44.0-15cd95b8
+    digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
 
   # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
   # version CI's `services:` Postgres and Cloud SQL run. The `test` job gives the script a DSN
@@ -204,9 +220,10 @@ images:
   # A baseline is a rendering, so the fonts, the freetype and the browser build that made it
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
-  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. It is the
-  # one row whose upstream is not Docker Hub: Microsoft publishes this image on its own registry
-  # alone, and the copy below is what every build and every CI job reads.
+  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
+  # sqruff row, it is one of the two rows whose upstream is not Docker Hub: Microsoft publishes
+  # this image on its own registry alone, and the copy below is what every build and every CI job
+  # reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
@@ -216,5 +233,5 @@ images:
   # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-398fb2e8
-    digest: sha256:398fb2e8a6c44a549a3b0a9c9bf562948c83a16917b2d3ce09190b2f663c3df3
+    tag: browser-dfe68b20
+    digest: sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
