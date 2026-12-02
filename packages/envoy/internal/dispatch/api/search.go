@@ -104,6 +104,13 @@ const (
 	// AND of them matched the one ask asked for, and no leg being read deeper than
 	// contracts.SearchKindDepth, the right row never reached the page at all.
 	searchBroadenWords = 5
+	// searchBroadenCountCap caps each word's match count in searchRarestWordsIn: a `limit` inside
+	// each word's subquery over search_items stops the scan once it has found 100 readable matches.
+	// It bounds each word's count to at most that many index entries and visibility reads, and a
+	// word with that many readable matches is already too common to be one of the five the
+	// broadening keeps while rarer words remain. Below the cap the order is exact; at the cap,
+	// ties go to the word's place in the query; a word with no readable match goes last.
+	searchBroadenCountCap = 100
 	// searchAuthorMax bounds the author filter's value, in UTF-16 units as every other cap on
 	// this route counts: 320 is the longest address RFC 5321 allows, and an author is a person's
 	// login (an address) or a session's id, which is shorter.
@@ -1180,9 +1187,9 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     15 GiB. The bound sits between the two numbers it has to separate: a healthy meaning search,
 //     under a second on production's data, and the 30-second deadline the generator and
 //     Dispatch's own clients give a request. It holds each statement, not the whole search: a
-//     search whose first statement finds nothing reads its rarest words and runs a second,
-//     broadened statement under a bound of its own (runSearch). A search with a broadened run can
-//     therefore take up to two bounds after its query's embedding, and pass the web app's
+//     search whose first statement finds nothing counts its rarest words under a bound of its own
+//     (searchRarestWords) and runs a second, broadened statement under a bound of its own
+//     (runSearch). A search with a broadened run can therefore pass the web app's
 //     30-second deadline (REQUEST_DEADLINE_MS, packages/dispatch/web/src/api/client.ts): the page
 //     then meets its own deadline error, which isRetryableQueryError retries, not 503
 //     SEARCH_TIMEOUT. Either way the backend goes with the statement rather than an hour after its
@@ -2362,10 +2369,10 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // keywords if the embedding fails, or if PostgreSQL times out the meaning statement and a bounded
 // keyword read finds results; at a cut the two statements share the bound (searchBoundsAtACut).
 // An empty or failed timeout fallback answers 503 SEARCH_TIMEOUT.
-// Each normal keyword or meaning statement, including a broadened statement, has its own
-// server bound. Other errors keep their original classification (searchFailed).
-// The key lookup, the numnode check, searchRarestWords and stampSearchPostMarks read by key or
-// read no table, and run unbounded, as the handler's attachAskStates does after them.
+// Each normal keyword or meaning statement, including searchRarestWords and a broadened statement,
+// has its own server bound (searchStatementBound). Other errors keep their original classification
+// (searchFailed). The key lookup, the numnode check and stampSearchPostMarks read by key or read
+// no table, and run unbounded, as the handler's attachAskStates does after them.
 //
 // A request that asked for keywords only (?keywords_only=true) never reaches the embedder at
 // all: it runs the keyword statement whatever the deployment configured, and its answer is not
@@ -2389,9 +2396,9 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // other is.
 // The query's embedding is taken once and both runs share it, so a broadened search
 // still costs one model-service call. A search at a cut (parameters.versions) is never broadened:
-// the fallback picks its words by counts of the present text (search_term_stats), which keep no
-// history, so a query that matched nothing at the cut answers no results (D2). The page answered
-// is then stamped with the edit times and the delete marks of its comments and messages
+// the fallback picks its words by counts over search_items, which holds the present text only and
+// keeps no history, so a query that matched nothing at the cut answers no results (D2). The page
+// answered is then stamped with the edit times and the delete marks of its comments and messages
 // (stampSearchPostMarks), one read by id of the page's own posts.
 //
 // origin is where the search came from (searchorigin.FromRoute, searchorigin.ForAnswerRun), a
@@ -2512,7 +2519,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	// The statement's own count, never the request's: scanSearchRows always sets it.
 	if *response.Total == 0 && parameters.versions == nil {
 		step := trace.start(searchStepRarestWords)
-		words, err := s.searchRarestWords(ctx, parameters)
+		words, err := s.searchRarestWords(ctx, parameters, searchBroadenWords)
+		if err != nil {
+			err = searchFailed(ctx, err)
+		}
 		step.endWith(ctx, err)
 		if err != nil {
 			return model.SearchResponse{}, err
@@ -2523,8 +2533,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 				return model.SearchResponse{}, err
 			}
 			response.Query.Broadened = true
-			// What the caller waited for is all three reads: the query as typed, its words' df,
-			// and the fallback itself.
+			// What the caller waited for is all three reads: the query as typed, its words'
+			// counts, and the fallback itself.
 			response.TookMS = time.Since(started).Milliseconds()
 		}
 	}

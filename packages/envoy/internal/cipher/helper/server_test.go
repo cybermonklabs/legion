@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +35,8 @@ type rig struct {
 	sock   string
 	cancel context.CancelFunc
 	// clock is the fake the server's own timers run on, for a rig built by newRigOn, and nil
-	// for one whose server keeps the wall clock.
+	// for one whose server keeps the wall clock. The Broker runs on a fake of its own apart from
+	// this one (newLoggedRig), which rig.login moves to the login's first poll.
 	clock *clocktest.Fake
 	// served is closed once Serve has returned, so a test that stops the helper (cancel) can
 	// order what Serve does before it returns against what the test reads.
@@ -73,8 +73,10 @@ func newRig(t *testing.T, statePath string) *rig {
 // newRigOn is newRig with the server's own timers — a register's wait, the enroll retry's
 // ladder, the first confirming renew's bound, the renew cadence — on a fake of the row's own,
 // so a row fires them rather than waiting them out, and a wait the helper takes that the row
-// never fires is a wait that never ends. The Broker keeps the wall clock: its login and
-// refresh are the fake broker's real HTTP, and the records it signs are verified against it.
+// never fires is a wait that never ends. The Broker runs on a fake of its own apart from the
+// server's (newLoggedRig), which rig.login moves to the login's first poll, so a row's moves of
+// the server's fake never fire a wait of the Broker's; the records it signs keep the wall clock's
+// moments, since the fake broker verifies them against its own.
 func newRigOn(t *testing.T, statePath string) *rig {
 	t.Helper()
 	return newLoggedRigOn(t, statePath, slog.New(slog.NewTextHandler(os.Stderr, nil)))
@@ -90,14 +92,15 @@ func newLoggedRigOn(t *testing.T, statePath string, log *slog.Logger) *rig {
 }
 
 // newLoggedRig is newRig with log as both the Server's and the Broker's logger, as
-// cmd/cipher-helper wires them, so a test can read every line the helper writes. Each tune runs
-// on the Server before it recovers or serves (serveBroker), so a field it sets is set before any
-// goroutine of the server reads it.
+// cmd/cipher-helper wires them, so a test can read every line the helper writes. The Broker runs
+// on a fake of its own (Broker.Clock), which rig.login moves to the login's first poll. Each tune
+// runs on the Server before it recovers or serves (serveBroker), so a field it sets is set before
+// any goroutine of the server reads it.
 func newLoggedRig(t *testing.T, statePath string, log *slog.Logger, tune ...func(*Server)) *rig {
 	t.Helper()
 	f := newFakeBroker(t)
 	of := operatorFile(t, "ada@example.com")
-	r := serveBroker(t, &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log}, statePath, log, tune...)
+	r := serveBroker(t, &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())}, statePath, log, tune...)
 	r.fake = f
 	return r
 }
@@ -186,7 +189,8 @@ func startRig(t *testing.T, statePath string) *rig {
 	return r
 }
 
-// login logs r's Broker in against its own fake and waits for the login to read "issued".
+// login logs r's Broker in against its own fake, moves the Broker's fake clock to the login's
+// first poll once the login has armed it (fireFirstPoll), and waits for the login to read "issued".
 // Broker.installCredential publishes the credential, issued state and new wake channel together.
 // Once LoginStatus reads "issued", CredentialInstalled returns a channel the same install does
 // not close.
@@ -195,6 +199,7 @@ func (r *rig) login(t *testing.T) {
 	if _, err := r.srv.Broker.Login(context.Background(), r.srv.Hostname); err != nil {
 		t.Fatalf("rig login: %v", err)
 	}
+	fireFirstPoll(t, r.srv.Broker)
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 }
 
@@ -215,9 +220,11 @@ type callAnswer struct {
 }
 
 // sendCall sends req to the helper at sock on a goroutine of its own and returns the channel its
-// one answer comes on. The call's own deadline is the moment the shared wait gives up
-// (testwait.GiveUpAt, read here on the test's goroutine), and under -timeout 0, where no wait has
-// an end, it has none, so no span of the test's ends it; its caller waits for the answer with
+// one answer comes on. The channel holds that answer until it is received (a buffer of one), so a
+// row that waits for something else reads whether the answer has come from the channel's length
+// and leaves the answer for replyOf. The call's own deadline is the moment the shared wait gives
+// up (testwait.GiveUpAt, read here on the test's goroutine), and under -timeout 0, where no wait
+// has an end, it has none, so no span of the test's ends it; its caller waits for the answer with
 // testwait.Receive, which gives up at that same moment, naming what it waited for. A call the
 // helper never answers ends there on that goroutine.
 func sendCall(t *testing.T, sock string, req Request) <-chan callAnswer {
@@ -243,6 +250,16 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 		t.Fatalf("%s: %v", what, reply.err)
 	}
 	return reply.resp
+}
+
+// registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
+// register with a wait of wait sent when that clock stood at start: the connection's first
+// deadline, 5 s on (server.go:183), the register's wait (waitForRegister, server.go:873), and the
+// connection's deadline for a register with a wait, the wait and 5 s on (server.go:213-215). A row
+// fires none of them: the register answers once its session enrolls.
+func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
+	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
+	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
 }
 
 // goroutineState is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
@@ -702,11 +719,12 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	r.srv.Registry.Close()
 	// A second helper on the same state and the same fake broker.
 	of := operatorFile(t, "ada@example.com")
-	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client()},
+	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client(), Clock: clocktest.New(time.Now())},
 		Hostname: "testhost", PeerOf: PeerOf, Log: slog.Default(), MinRenew: time.Second}
 	if _, err := srv2.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("srv2 login: %v", err)
 	}
+	fireFirstPoll(t, srv2.Broker)
 	waitFor(t, func() bool { return srv2.Broker.LoginStatus().State == "issued" })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -780,11 +798,12 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	r.fake.revokeFirstGate = gate
 	r.fake.mu.Unlock()
 	of := operatorFile(t, "ada@example.com")
-	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client()},
+	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client(), Clock: clocktest.New(time.Now())},
 		Hostname: "testhost", PeerOf: PeerOf, Log: slog.Default(), MinRenew: time.Second}
 	if _, err := srv2.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("srv2 login: %v", err)
 	}
+	fireFirstPoll(t, srv2.Broker)
 	waitFor(t, func() bool { return srv2.Broker.LoginStatus().State == "issued" })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -887,11 +906,12 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	r.fake.mu.Unlock()
 	of := operatorFile(t, "ada@example.com")
 	fake2 := clocktest.New(time.Now())
-	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client()},
+	srv2 := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New(r.fake.srv.URL), OperatorFile: of, MachineFile: machineFilePath(t), HTTP: r.fake.srv.Client(), Clock: clocktest.New(time.Now())},
 		Hostname: "testhost", PeerOf: PeerOf, Log: slog.Default(), MinRenew: time.Second, Clock: fake2}
 	if _, err := srv2.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("srv2 login: %v", err)
 	}
+	fireFirstPoll(t, srv2.Broker)
 	waitFor(t, func() bool { return srv2.Broker.LoginStatus().State == "issued" })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -930,11 +950,22 @@ func TestRecoverDropsDeadRecords(t *testing.T) {
 	if err := reg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	r := startRig(t, state)
-	waitFor(t, func() bool {
+	r := newRigOn(t, state)
+	// Recover sends the dead record's revoke on a goroutine of its own (goRevoke) before the
+	// rig logs in, so its first try fails for want of a credential, and the bounded revoke
+	// (Server.revoke) arms its retry 2 s later on the server's fake, which nothing has moved from
+	// its start. The row waits for that retry before it logs in, since a first try that ran after
+	// the install would succeed and arm none, and fires it once the login is in. A second try
+	// that fails arms the third 2 s on (Server.revoke), which nothing in the row fires, and
+	// fails the row at once.
+	retry := r.clock.Now().Add(2 * time.Second)
+	r.clock.AwaitArmedAt(t, "the dead record's revoke retry, 2 s after its first try failed with no credential", retry)
+	r.login(t)
+	before := moveTo(r.clock, retry)
+	awaitOnFake(t, r.clock, "the dead record's retried revoke to reach the broker", before, nil, func() (string, bool) {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
-		return len(r.fake.deletes) == 1
+		return fmt.Sprintf("the broker's deletes: %v", r.fake.deletes), len(r.fake.deletes) == 1
 	})
 	_, deletes, _ := r.fake.snapshot()
 	if len(deletes) != 1 || deletes[0] != "enr-dead" || len(r.srv.Registry.List()) != 0 {
@@ -1087,26 +1118,6 @@ func TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T
 	}
 }
 
-// gatedTransport holds a request whose path contains match until gate closes, letting a test
-// keep the fake's token endpoint poll open while it observes a machine login sit "pending"
-// across a second socket round trip, and let it through when the test says.
-type gatedTransport struct {
-	http.RoundTripper
-	gate  <-chan struct{}
-	match string
-}
-
-func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.Contains(req.URL.Path, g.match) {
-		select {
-		case <-g.gate:
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		}
-	}
-	return g.RoundTripper.RoundTrip(req)
-}
-
 // TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue drives the socket
 // protocol end to end for the pass-through ops: enroll-session-key before any machine login names
 // the login command (the same fail-closed error Broker.EnrollSessionKey's launcherProof call
@@ -1118,12 +1129,6 @@ func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
-	gate, open := testGate(t)
-	r.srv.Broker.HTTP = &http.Client{Transport: &gatedTransport{
-		RoundTripper: r.fake.srv.Client().Transport,
-		gate:         gate,
-		match:        "/v1/oauth/token",
-	}}
 	before := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	if before.OK || before.Code != CodeEnrollFailed || !strings.Contains(before.Error, "agent-secrets machine login") {
 		t.Fatalf("enroll-session-key before any login must name the login command: %+v", before)
@@ -1136,7 +1141,9 @@ func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *t
 	if !login2.OK || login2.Code != login1.Code || login2.LoginState != "pending" {
 		t.Fatalf("a repeat login while pending must return the same code: %+v vs %+v", login1, login2)
 	}
-	open() // the token poll the gate held answers now, and the login is issued
+	// The login's first token poll waits on the Broker's fake, so both pending reads above came
+	// before any poll. Moving the fake to that poll lets it run, and the fake issues the login.
+	fireFirstPoll(t, r.srv.Broker)
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 	status := r.call(t, Request{Op: "login-status"})
 	if !status.OK || status.LoginState != "issued" {
@@ -1182,6 +1189,7 @@ func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
 	if !login.OK {
 		t.Fatalf("login: %+v", login)
 	}
+	fireFirstPoll(t, r.srv.Broker)
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 	enroll := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-2", Thumbprint: "tp-2"})
 	if !enroll.OK || enroll.EnrollmentID == "" {

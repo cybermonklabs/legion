@@ -14,17 +14,17 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
-// later release builds its bm25 indexes on the filled table and moves search onto it. This
-// build's writers keep it, and the term statistics beside it (20261202123349), through one path:
-// the worker, which takes the event log above its cursor, the `keyword` marks of the writes that
-// append no event and the queue 20261201082432's triggers fill (SearchItemsIndex, in
-// search_items_index.go), the fill, which walks every item once (FillSearchItems), and the
-// rebuilds and the refill of the statistics and the table (RebuildSearchItemsTerms,
-// RefillSearchItems). The release before's worker drains the queue alone (DrainSearchItemsQueue)
-// and writes no statistics. All of them write from the same per-kind read (searchItemSources),
-// compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same
-// upsert.
+// arms search (api/search.go, buildSearchKeywordLegs). Search's broadening word counts
+// (api/search_request.go, searchRarestWords) read it through search_items_search, and the keyword
+// arms move onto it later. This build's writers keep it, and the term statistics beside it
+// (20261202123349), through one path: the worker, which takes the event log above its cursor, the
+// `keyword` marks of the writes that append no event and the queue 20261201082432's triggers fill
+// (SearchItemsIndex, in search_items_index.go), the fill, which walks every item once
+// (FillSearchItems), and the rebuilds and the refill of the statistics and the table
+// (RebuildSearchItemsTerms, RefillSearchItems). The release before's worker drains the queue alone
+// (DrainSearchItemsQueue) and writes no statistics. All of them write from the same per-kind read
+// (searchItemSources), compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write
+// through the same upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no

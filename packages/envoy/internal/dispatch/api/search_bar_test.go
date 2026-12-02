@@ -354,10 +354,10 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 // fallback's own, so a -word still leaves its rows out.
 func TestSearchBroadensAQuestionThatAnswersNothing(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
 	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
-
+	drainSearchItems(t, database)
 	// Six words, one of them ("zebraquill") in nothing: the issue holds three of them and the
 	// comment two, and the AND of all six holds nowhere.
 	body := searchResponse(t, handler,
@@ -400,23 +400,20 @@ func TestSearchBroadensAQuestionThatAnswersNothing(t *testing.T) {
 	}
 }
 
-// The fallback searches for the query's rarest words, not its own first ones: rarity is the
-// document frequency the project's term statistics already hold (search_term_stats, the counts
-// relatedCoordinationRank weighs its terms by), and the fallback keeps searchBroadenWords of
-// them. Here the two commonest words of the question lead it, and the five rare ones that name
-// what the question is about are what the fallback searches for, so the dozen comments holding a
-// common word are no part of the answer.
+// The fallback searches for the query's rarest words, not its own first ones: rarity is each
+// word's count of readable matches in search_items (searchRarestWords), and the fallback keeps
+// searchBroadenWords of them. Here the two commonest words of the question lead it, and the five
+// rare ones that name what the question is about are what the fallback searches for, so the dozen
+// comments holding a common word are no part of the answer.
 func TestSearchBroadensToTheRarestWordsNotTheFirstOnes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument notes", "")
 	for i := range 12 {
 		searchComment(t, handler, issue.Key, "alice", "The mooring at the harbour is clear, "+strconv.Itoa(i)+".")
 	}
 	ask := createSearchAsk(t, handler, issue.Key, "Chronometer alidade quadrant astrolabe sextant?")
-	RefreshEverySearchTermStats(ctx, database.Pool)
-
+	drainSearchItems(t, database)
 	// Eight words: the two the corpus holds a dozen times, the five one ask holds once each, and
 	// one no item holds at all, which is what leaves the AND with nothing.
 	body := searchResponse(t, handler, url.Values{

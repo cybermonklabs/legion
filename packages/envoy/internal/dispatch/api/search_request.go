@@ -506,38 +506,40 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 	return append(arguments, refs.VisibilityArg(parameters.who))
 }
 
-// searchRarestWordsSQL is the fallback's choice of words: the words of $1 ordered rarest first,
-// the $3 rarest of them answered. Each word is stemmed to its lexeme by the
-// configuration every search column is built with ('english'), so the word a person wrote and
-// the lexeme the statistics count are the same thing; the lexemes of one query are matched once
-// each (distinct on), and the df is summed over the projects in scope - one when the search names
-// a project ($2), every project when it names none, and the several of
-// searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2).
+// searchRarestWordsSQL is the fallback's choice of words: the distinct lexemes of $1 ordered
+// rarest first, the $3 rarest of them answered. Each word is stemmed to its lexeme by the
+// configuration every search column is built with ('english'); stop words are dropped, and each
+// distinct lexeme keeps its first word in query order (distinct on).
 //
-// The statistics are search_term_stats, the per-project document frequencies the related-terms
-// refresh keeps up to date through search_term_queue and the snapshot beside its totals
-// (api/related_terms.go, migrations 0139, 20261101182508, 20261101182515). df is the one rarity
-// measure this database already has, and the one relatedCoordinationRank's idf is computed from
-// (pickRelatedTerms): idf falls as df rises, so ordering by df ascending is ordering by idf
-// descending, and no logarithm is taken here that would not change the order. Ties go to the
-// word's place in the query, which makes the pick total and the fallback repeatable.
+// Each word is counted at search time over the rows of search_items (migration 20261201082431)
+// that this search may give the reader, reading no table of precomputed counts:
+//   - project scope: $2 in its one-project (empty for every project) or several-projects form
+//     (searchRarestWordsSeveralSQL), matching the keyword list's searchProjectScope;
+//   - visibility: refs.VisibleEnd over (si.node_kind, si.node_id) bound to the acting credential
+//     ($4, refs.VisibilityArg), matching the keyword arms' visibility predicate for every kind;
+//   - lexeme match: si.search @@ <quoted lexeme>::tsquery, served by the GIN index
+//     search_items_search (migration 20261202203343).
 //
-// A word the statistics hold no row for is ordered behind every word they do know: it is a word
-// written since the last pass counted the project, or a word no item holds at all, and the
-// fallback has few enough words that it should spend none of them on a leg matching nothing
-// while a word known to match something is left over. Such a word is still kept once the known
-// ones run out, which is what broadens a query on a database whose statistics have never been
-// built: every word unknown, the order is the query's own and the bound is all that is left of
-// the pick.
+// Counts run only when the query holds more distinct lexemes than $3: with $3 or fewer distinct
+// lexemes every word is kept in query order and no row of search_items is read. Each word's count
+// stops at searchBroadenCountCap (a limit inside its subquery), so below the cap the order is
+// exact and at the cap ties go to the word's place in the query, which makes the pick total and
+// repeatable. A word with no readable match (count 0) is ordered behind every word that matches at
+// least one readable row, so the fallback spends none of its slots on a word matching nothing
+// while words matching readable items remain, and still keeps zero-match words once matched ones
+// run out.
+//
+// The statement is parametric on $3 so the same choice can take searchBroadenWords (5) for
+// broadening or a larger limit (such as 64) when another caller needs one.
 var (
 	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject)
 	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects)
 )
 
-// searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects.
+// searchRarestWordsIn is searchRarestWordsSQL narrowed by projects.
 func searchRarestWordsIn(projects searchProjectScope) string {
 	return `
-with words as (
+with words as materialized (
   select distinct on (w.lexeme) w.word, w.at, w.lexeme
     from (select t.word, t.at,
                  (select l.lexeme from unnest(to_tsvector('english', t.word)) l limit 1) as lexeme
@@ -545,37 +547,66 @@ with words as (
    where w.lexeme is not null
    order by w.lexeme, w.at
 ),
-df as (
-  select s.lexeme, sum(s.ndoc) as ndoc
-    from search_term_stats s
-   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + `
-   group by s.lexeme
+needs_count as (
+  select (select count(*) from words) > $3 as yes
 )
-select w.word from words w left join df on df.lexeme = w.lexeme
- order by df.ndoc nulls last, w.at
+select w.word
+  from words w
+ cross join needs_count n
+ order by nullif(
+   case when n.yes then (
+     select count(*) from (
+       select 1
+         from search_items si
+        where si.search @@ ('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || '''')::tsquery
+          and ` + projects.of("si.project_key") + `
+          and ` + refs.VisibleEnd("si.node_kind", "si.node_id", true, "$4") + `
+        limit ` + strconv.Itoa(searchBroadenCountCap) + `
+     ) hits
+   ) end, 0) nulls last,
+   w.at
  limit $3`
 }
 
-// searchRarestWords is the fallback's own words: the searchBroadenWords rarest words of the
-// query (searchRarestWordsSQL). It is the one extra statement the fallback costs, and it runs for
-// no search whose query as typed matched anything (runSearch).
+// searchRarestWords is the fallback's own words: the limit rarest words of the query
+// (searchRarestWordsSQL), counted over the rows of search_items this search may give the reader
+// inside a transaction bounded by searchStatementBound (beginKeywordScan). It is the one extra
+// statement the fallback costs, and it runs for no search whose query as typed matched anything
+// (runSearch).
 //
 // A query of one word is its own rarest word, and the OR of one word is the AND of it, so such a
 // query is not broadened at all and pays for no statement here.
-func (s *server) searchRarestWords(ctx context.Context, parameters searchParameters) ([]string, error) {
+func (s *server) searchRarestWords(ctx context.Context, parameters searchParameters, limit int) ([]string, error) {
 	words := parameters.queryReading().words
 	if len(words) < 2 {
 		return nil, nil
+	}
+	bound := searchStatementBound
+	tx, err := s.beginKeywordScan(ctx, bound)
+	if err != nil {
+		return nil, searchEndedAt(err, bound)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if s.rarestWordsQuery != nil {
+		selected, err := s.rarestWordsQuery(ctx, tx, parameters, limit)
+		if err != nil {
+			return nil, searchEndedAt(err, bound)
+		}
+		return selected, nil
 	}
 	statement := searchRarestWordsSQL
 	if parameters.projectScope() == searchSeveralProjects {
 		statement = searchRarestWordsSeveralSQL
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, words, parameters.projectArgument(), searchBroadenWords)
+	rows, err := tx.Query(ctx, statement, words, parameters.projectArgument(), limit, refs.VisibilityArg(parameters.who))
 	if err != nil {
-		return nil, err
+		return nil, searchEndedAt(err, bound)
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	selected, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, searchEndedAt(err, bound)
+	}
+	return selected, nil
 }
 
 // searchAppliedFilters is the filters this search narrowed every leg by, which a bar shows as its

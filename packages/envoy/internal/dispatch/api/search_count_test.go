@@ -296,7 +296,7 @@ func TestAKeystrokeSearchThatAsksForNoCountStillBroadens(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "BRCN", "Harbour pilot roster", "")
 	walrus := searchComment(t, handler, issue.Key, "alice", "A walrus hauled out on the slipway.")
 	narwhal := searchComment(t, handler, issue.Key, "alice", "A narwhal surfaced past the breakwater.")
-	RefreshEverySearchTermStats(t.Context(), database.Pool)
+	drainSearchItems(t, database)
 
 	query := url.Values{"q": {"walrus narwhal"}, "keywords_only": {"true"}, "count": {"none"}}.Encode()
 	for _, path := range []string{"/api/v1/search/results", "/api/v2/search-results"} {

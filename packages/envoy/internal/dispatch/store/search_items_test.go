@@ -371,7 +371,9 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			store := openMigratedTestStore(t, before)
 			seedSearchItemsProject(t, store)
 			row.seed(t, store)
-			migrateAbove(t, store, before, latestVersion)
+			// Through the table's release and no further: 20261202203342 stops a database whose
+			// fill is not done (TestTheSearchIndexesWaitForTheFill).
+			migrateAbove(t, store, before, searchItemsQueueVersion)
 			if _, _, done, completed := searchItemsFillRecord(t, store); done || completed {
 				t.Fatalf("the fill's record reads done %v, completed_at set %v, with %s to fill; want neither", done, completed, row.name)
 			}

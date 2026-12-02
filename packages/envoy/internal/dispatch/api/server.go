@@ -690,6 +690,12 @@ type server struct {
 	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
 	// than swapping a statement every server reads.
 	claimWalkStatement string
+	// rarestWordsQuery overrides the word-choice query searchRarestWords runs inside its bounded
+	// transaction; nil, which every server the deployment builds leaves it, runs
+	// searchRarestWordsSQL / searchRarestWordsSeveralSQL. Only a test sets it
+	// (testServerOptions.rarestWordsQuery), so a negative control can run the old
+	// search_term_stats statement on a server of its own.
+	rarestWordsQuery func(ctx context.Context, tx pgx.Tx, parameters searchParameters, limit int) ([]string, error)
 	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
 	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
 	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads
@@ -1322,6 +1328,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// body the decoder read within its bound, as the authority gate always judged it
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
+		handler = s.gateCredentialCreationStates(route, handler)
 		// After the project, session and login checks and before the state check, the authority
 		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
@@ -2149,6 +2156,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
+		if route.CreatesCredential && signInApproveRequest(r) {
+			writeCredentialNeedsBrowser(w, r)
+			return
+		}
 		credential := readOnlyCredential(r.Context())
 		if credential == nil {
 			next(w, r)
@@ -2164,6 +2175,18 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		next(w, r)
 	}
+}
+
+// signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
+func signInApproveRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.SignInApprove
+}
+
+// writeCredentialNeedsBrowser is the refusal shared by the whole-route and state gates.
+func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.BrowserSignInRequired,
+		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route")
 }
 
 // resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results

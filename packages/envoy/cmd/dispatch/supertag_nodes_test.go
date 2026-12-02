@@ -235,13 +235,14 @@ const (
 // that holds none of them. The census over the store of the release before, at the one-byte limit
 // (censusLimit), must judge this migration alone among the type migrations numbered through it and
 // admit it for bounded writes of graph_nodes and graph_tuples. The runner then applies it and every
-// later migration in version order, and the store must build the file's schema and keep what the
-// backfill wrote, as in that test. A later type migration runs after this one, as it does on a
-// deployment, so the store ends at the file's version whatever the later one moves the types to.
-// The control is a plan_role migration that puts plan_role at version 6 and moves no other block
-// type: run over the store of the release before, it leaves plan_role at 6 and the seven other
-// types at 12, below the file's 13, and this test fails while no later type migration moves the
-// types again.
+// later migration in version order, the search table's fill taken after searchItemsFilledBefore as
+// a deployment takes it (fillTheSearchTable), and the store must build the file's schema and keep
+// what the backfill wrote, as in that test. A later type migration runs after this one, as it
+// does on a deployment, so the store ends at the file's version whatever the later one moves the
+// types to. The control is a plan_role migration that puts plan_role at version 6 and moves no
+// other block type: run over the store of the release before, it leaves plan_role at 6 and the
+// seven other types at 12, below the file's 13, and this test fails while no later type migration
+// moves the types again.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -262,6 +263,7 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, planRoleTypeMigration); judged != 1 {
 		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want %d alone, the one type migration the release before does not hold", judged, planRoleTypeMigration, over, planRoleTypeMigration)
 	}
+	fillTheSearchTable(t, ctx, database)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over %s: %v", planRoleTypeMigration, over, err)
 	}
@@ -434,8 +436,9 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 // through its end judges each type migration among them
 // (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit); then the forgotten rows of the step are
 // put back (putVersionsBack), since those migrations applied before the backfill
-// (openAtTheBackfill), and the runner applies the rest of the step. It fails unless some step
-// judged a type migration, since a run that judged none proved nothing.
+// (openAtTheBackfill), and the runner applies the rest of the step. After the step that ends at
+// searchItemsFilledBefore, the store fills the search table, as that release's server does. It
+// fails unless some step judged a type migration, since a run that judged none proved nothing.
 func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
@@ -451,9 +454,33 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 		if err := database.MigrateThrough(ctx, through); err != nil {
 			t.Fatalf("apply the migrations through %d over the backfilled store: %v", through, err)
 		}
+		if through == searchItemsFilledBefore {
+			fillTheSearchTable(t, ctx, database)
+		}
 	}
 	if judged == 0 {
 		t.Fatalf("no pending migration writes graph_nodes, so the census judged no type migration over the backfilled store")
+	}
+}
+
+// searchItemsFilledBefore is 20261201082432_search_items_queue, the newest migration of the
+// release whose server fills the search table (store.FillSearchItems).
+// 20261202203342_search_items_fill_guard stops the boot while that fill is not done, and a store
+// that held an issue or a comment when 20261201082431 applied records it not done, as the
+// backfilled store does. So a deployment over such a store applies the migrations through this
+// one, lets the fill finish, and only then meets the guard: a deploy step ends here (deploySteps),
+// and the store is filled after it (fillTheSearchTable).
+const searchItemsFilledBefore = 20261201082432
+
+// fillTheSearchTable brings the store through searchItemsFilledBefore and fills the search table
+// there, as the server of that release does.
+func fillTheSearchTable(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if err := database.MigrateThrough(ctx, searchItemsFilledBefore); err != nil {
+		t.Fatalf("apply the migrations through %d: %v", searchItemsFilledBefore, err)
+	}
+	if _, err := database.FillSearchItems(ctx); err != nil {
+		t.Fatalf("fill the search table: %v", err)
 	}
 }
 
@@ -474,8 +501,10 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
-// statement that takes the census's size exemption from every pending migration after it
+// pending migration of appliedBeforeLaterMigrations (see its comment), and at
+// searchItemsFilledBefore, whose release fills the search table before the next one's guard runs
+// (see its comment). Each of appliedBeforeLaterMigrations holds a statement that takes the
+// census's size exemption from every pending migration after it
 // (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
 // renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
 // statement … takes the exemption from every later migration"), and the admission for bounded
@@ -498,6 +527,9 @@ func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations
 		if !slices.Contains(recorded, int64(version)) {
 			steps = append(steps, version)
 		}
+	}
+	if !slices.Contains(recorded, int64(searchItemsFilledBefore)) {
+		steps = append(steps, searchItemsFilledBefore)
 	}
 	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1] != newest {
 		steps = append(steps, newest)

@@ -93,6 +93,7 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply the issue-spec search migrations: %v", err)
 	}

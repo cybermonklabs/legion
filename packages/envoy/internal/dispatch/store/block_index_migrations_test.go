@@ -269,6 +269,7 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

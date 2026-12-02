@@ -343,6 +343,14 @@ with Docker, Bun, and Go installed:
    PostgreSQL major is refused, with the commands that dump its databases and restore them into a
    new container on the right one.
 
+   A `dispatch-pg` that holds issues and was last migrated by a checkout from before the search
+   table (migration `20261201082431`) stops the next boot of a newer checkout at migration
+   `20261202203342`, with a line that says `dispatch: search_items_fill reads not done`: the search
+   table's index is built only once its fill is done, and that fill runs in the server of a
+   checkout that holds the table and not the index. Start the server from such a commit, one that
+   holds migration `20261201082432` and not `20261202203342` (`6a3c30c255ce` is one), wait until its
+   log says `dispatch: the search items fill finished`, then stop it and start this checkout again.
+
 2. Build the web app:
 
    ```sh
