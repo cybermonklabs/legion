@@ -88,6 +88,8 @@ unhomed:
     row: "test-value-md 4.1 psql-session.test.ts and the harness-stacks psql row (devbox-tests-md section 4): keep, dispatch-browser; INFRA-5796"
   - finding: "variable: packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts: LEGION_TEST_PG_DSN"
     row: "test-value-md 4.2 replace-blocks-guard.test.ts (devbox-tests-md section 4): delete; INFRA-5796"
+  - finding: "variable: packages/dispatch/e2e/reference-picker-speed.e2e.ts: DISPATCH_SEARCH_ISSUE"
+    row: "test-value-md 9.49 reference-picker-speed.e2e.ts: tool; INFRA-5796"
   - finding: "variable: packages/envoy/cmd/dispatch/coverage_fill_scale_test.go: DISPATCH_COVERAGE_FILL_URL"
     row: "test-value-md 9.26 TestTheServerFillsTheCoverageCountsAtScale: tool; INFRA-5796"
   - finding: "variable: packages/envoy/cmd/dispatch/memory_profile_test.go: DISPATCH_EDIT_PROFILE_OUT"
