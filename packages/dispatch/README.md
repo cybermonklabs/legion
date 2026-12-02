@@ -66,6 +66,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+
+To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
+Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
+Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
+The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads

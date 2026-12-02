@@ -242,11 +242,14 @@ var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnE
 // writes it for an ask of another alias.
 var askNodeAnswerColumn = askNodeAnswerOf("a")
 
-// askNodeAnswerOf is askNodeAnswerColumn for the ask aliased ask.
+// askNodeAnswerOf is askNodeAnswerColumn for the ask aliased ask. It keys graph_tuples on the
+// row's plain text node_address rather than id::text: every row with node_kind set carries
+// node_address = id::text, and uuid::text is not leakproof, so under row security comparing
+// t.from_id with id::text leaves from_id out of graph_tuples' index conditions (plan D6, form F1).
 func askNodeAnswerOf(ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		from (` + asks.NodeAnswerTuples(ask+`.id::text`) + `) f
+		from (` + asks.NodeAnswerTuples(ask+`.node_address`) + `) f
 		where f.asserted) end`
 }
 
@@ -254,12 +257,13 @@ func askNodeAnswerOf(ask string) string {
 // none stands: the newest tuple of kind (graphstore.CurrentTupleRead) with its far end bound to a
 // value, so the read walks graph_tuples_values in that index's own order and sorts nothing - the
 // Inbox's reply rows hold their plans to no sort (TestMyRepliesQueriesReadTheirStatesIndex). It is
-// a probe of the ask's own node that the expressions below read under a case or an or, so it ends
-// in an offset 0, which keeps the planner from pulling it up into a read of the log for every ask
-// at once.
+// keyed on node_address (a plain text column) rather than id::text so from_id stays in
+// graph_tuples_values' index condition under row security (askNodeAnswerOf). It is a probe of the
+// ask's own node that the expressions below read under a case or an or, so it ends in an offset 0,
+// which keeps the planner from pulling it up into a read of the log for every ask at once.
 func askNodeValueOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.node_address and t.kind = '`+kind+
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
@@ -267,11 +271,12 @@ func askNodeValueOf(ask, kind string) string {
 // aliased ask, null where none stands: the newest tuple of each far end
 // (graphstore.CurrentTupleRead), read through graph_tuples_current in its own order. The one
 // writer of an answer state keeps one far end of each relation it writes standing and retracts
-// the others (asks.Settle), so the probe answers the first that stands. It ends in an offset 0, as
-// askNodeValueOf does.
+// the others (asks.Settle), so the probe answers the first that stands. It is keyed on
+// node_address rather than id::text (askNodeAnswerOf) and ends in an offset 0, as askNodeValueOf
+// does.
 func askNodeRelationOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.node_address and t.kind = '`+kind+
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 
