@@ -351,10 +351,11 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 // version 2, "Text two" (acceptingWaitsAfterItsMerge). The owner's role topic refuses every publish
 // of A's owner-step from then on. A's child merges and A goes back to accepting: the return queues
 // its owner-step, and the publish the topic refuses holds "Text two". Then the owner gives version
-// 3, "Text three", and the topic takes publishes again: the owner-step the outbox publishes on its
-// retry holds "Text three", then the sentence that names the child that merged, and neither earlier
-// text. A notice that took its text when the return queued it, rather than at its publish, goes
-// out with "Text two".
+// 3, "Text three", and a later publish the topic still refuses holds "Text three": the row is
+// leased to one attempt at a time, so every attempt after that one reads version 3. Then the topic
+// takes publishes again: the owner-step the outbox publishes on its retry holds "Text three", then
+// the sentence that names the child that merged, and neither earlier text. A notice that took its
+// text when the return queued it, rather than at its publish, goes out with "Text two".
 func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -379,6 +380,17 @@ func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) 
 	holdsTextThen(t, "refused owner-step", reason, two, merged, one)
 
 	r.textVersion(plan, two, three, 3)
+	var retold string
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused publish of "+r.key+"'s owner-step that holds "+three, func() bool {
+		for _, publish := range r.notices.refusedOn(topic)[refused+1:] {
+			if _, reason := decodeNotice(t, publish.Payload); strings.Contains(reason, "\n"+three+"\n") {
+				retold = reason
+				return true
+			}
+		}
+		return false
+	})
+	holdsTextThen(t, "refused owner-step after version 3", retold, three, merged, one)
 	r.notices.refuseFirstOf(topic, summary, 0)
 	after := r.ownerStepsAfter(told, two)
 	holdsTextThen(t, "returned owner-step published after version 3", after[0].Payload, three, merged, one)
