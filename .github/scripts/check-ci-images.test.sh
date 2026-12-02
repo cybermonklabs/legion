@@ -216,8 +216,7 @@ YAML
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };
-YAML
-  cat > "$root/scripts/e2e/lib/nats-stream.test.ts" <<YAML
+// The scanner also reads an image literal passed directly to a call.
 docker("run", "--rm", "$REGISTRY@$NATS", "-js");
 YAML
   cat > "$root/packages/dispatch/e2e/visual-run.sh" <<YAML

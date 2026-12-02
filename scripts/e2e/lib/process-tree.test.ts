@@ -401,7 +401,7 @@ unset -f kill
 echo "stopped: $g" $kids
 if [ -s "$scratch/kills" ]; then echo "the record: holds the right parent's stop"; else echo "the record: empty after the right parent's stop"; fi
 [ "$(proc_parent $$) $(proc_group $$)" = "$PPID $leader" ] && echo "proc_parent and proc_group: this shell's" || echo "proc_parent and proc_group: $(proc_parent $$) $(proc_group $$)"
-echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)$(proc_describe 999999999)]"
+echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)]"
 calls=$(cat "$scratch/calls" 2>/dev/null || :)
 echo "calls: [\${calls//$'\\n'/;}]"
 `);
@@ -447,7 +447,6 @@ strace -f -qq -z -y -e trace=openat,getdents64 -e signal=none -o "$scratch/trace
   proc_parent "$g" >/dev/null
   proc_group "$g" >/dev/null
   proc_children "$g" >/dev/null
-  proc_describe "$g" "$@" 999999999 >/dev/null
   signalable "$g"
   stop_tree "$g" "$asker"' traced "$root" "$g" $$ $kids || st=$?
 { wait "$g"; } 2>/dev/null || :

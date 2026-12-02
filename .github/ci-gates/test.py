@@ -32,9 +32,8 @@ GATE = gate("test", "test", runs=[
                     f"which {at('test', 'Test the Dispatch census script')} loads"),
     (TEST_FIXTURES_SRC, f"{at('test', E2E_LIB_TESTS)} and the other bun test steps import @legion/test-fixtures"),
     # The envoy-client sources, and cipher-client's with them, are the shared read below:
-    # `scripts/e2e/lib/nats-stream.ts#natsAuthOptions`, `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`,
-    # and `scripts/dispatch/ask-census.ts#DispatchClient` import
-    # @legion/envoy-client/*.
+    # `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings` and
+    # `scripts/dispatch/ask-census.ts#DispatchClient` import @legion/envoy-client/*.
     ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path"),
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                     "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
@@ -64,6 +63,6 @@ GATE = gate("test", "test", runs=[
                               "or of changie-aarch64 on an arm64 runner"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
-) + envoy_client_dep("`scripts/e2e/lib/nats-stream.ts#natsAuthOptions`, `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
+) + envoy_client_dep("`scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/dispatch/ask-census.ts#DispatchClient`")
   + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))

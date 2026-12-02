@@ -65,7 +65,6 @@ walk() {
 walk procs_naming procs_naming "$work" LEGION_E2E_RUN XDG_CONFIG_HOME
 walk marked_processes marked_processes "$work"
 walk stop_marked_processes stop_marked_processes "$work"
-walk run_processes run_processes
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
@@ -111,7 +110,6 @@ perl.test(
       "procs_naming",
       "marked_processes",
       "stop_marked_processes",
-      "run_processes",
       "listening_holders",
       "held_only_by",
       "run_env_pids",
@@ -120,7 +118,7 @@ perl.test(
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
-    for (const name of ["procs_naming", "marked_processes", "run_processes", "run_env_pids"]) {
+    for (const name of ["procs_naming", "marked_processes", "run_env_pids"]) {
       expect(got.find((walk) => walk.name === name)?.said).toMatch(/lists no process's environ/);
     }
     expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toMatch(/lists no process/);

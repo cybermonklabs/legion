@@ -29,22 +29,19 @@ function program(path: string, body: string): void {
 }
 
 /**
- * A stand-in of a Go test binary, or of go itself, at PATH: as its first act it writes its own
- * pid to PATH.pid, then its arguments, one a line, to PATH.args; it prints LINES and exits with
- * STATUS.
+ * A stand-in of a Go test binary, or of go itself, at PATH: as its first act it writes its
+ * arguments, one a line, to PATH.args; it prints LINES and exits with STATUS.
  */
 function standIn(path: string, lines: readonly string[], status: number) {
   writeFileSync(`${path}.out`, text(lines));
   program(
     path,
-    `echo "$$" >${JSON.stringify(`${path}.pid`)}
-printf '%s\\n' "$@" >${JSON.stringify(`${path}.args`)}
+    `printf '%s\\n' "$@" >${JSON.stringify(`${path}.args`)}
 cat ${JSON.stringify(`${path}.out`)}
 exit ${status}`
   );
   return {
     path,
-    pid: () => readFileSync(`${path}.pid`, "utf8").trim(),
     args: () => readFileSync(`${path}.args`, "utf8").split("\n").slice(0, -1),
   };
 }

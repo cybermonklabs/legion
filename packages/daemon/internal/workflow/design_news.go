@@ -216,8 +216,7 @@ const (
 // take no new work, so the work goes to an issue of the tree whose pull request is still open, or
 // to a person.
 //
-// It names no notice kind: a phase worker's session holds no notice, and the end-to-end proof
-// fails a run where one reads as if it did (scripts/e2e/lib/workflow.sh, worker_notices).
+// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {

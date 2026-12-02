@@ -146,9 +146,8 @@
 #     A command naming neither is refused, because an image this check cannot read is an image no
 #     row has to hold;
 #   * a string of a Go or a TypeScript source, or a shell assignment, whose value reads as a
-#     reference. Every string, not only a `const`: nats-stream.test.ts writes its image as one
-#     argument of a `docker("run", …)` call. reads_as_reference says which values are read as
-#     one and which written-alike things (a Go import path, a TypeScript module specifier, a
+#     reference. Every string, not only a `const`: reads_as_reference says which values are read
+#     as one and which written-alike things (a Go import path, a TypeScript module specifier, a
 #     host and port) are not.
 # A line this check cannot read is a refusal that names it, never a silent pass.
 #
@@ -339,7 +338,6 @@ REACH = (
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",
     "packages/envoy-client/test/nats-server.ts",
-    "scripts/e2e/lib/nats-stream.test.ts",
     ".github/scripts/dispatch-browser-visual-suite.sh",
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
@@ -1177,8 +1175,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
 
 def scan_source(path: Path, lines: list[str]) -> None:
     """Rules 4, 5 and 6 over a Go or TypeScript source: every string literal whose value reads
-    as a reference. Every spelling, not only a `const`: scripts/e2e/lib/nats-stream.test.ts
-    writes its image as one argument of a `docker("run", …)` call."""
+    as a reference. Every spelling, not only a `const`."""
     for number, text in enumerate(lines, start=1):
         for found in STRING.finditer(text):
             value = next(group for group in found.groups() if group is not None)

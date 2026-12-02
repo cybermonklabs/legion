@@ -16,8 +16,8 @@ import {
   untilTrue,
 } from "./row-waits";
 
-// run_processes (lib/rig.sh) names the processes of a run still alive, and stop_marked_processes
-// (lib/process-tree.sh) ends them: each that carries the run's mark, LEGION_E2E_RUN=$work, which the
+// marked_processes (lib/process-tree.sh) names the processes of a run still alive, and
+// stop_marked_processes ends them: each that carries the run's mark, LEGION_E2E_RUN=$work, which the
 // run exports, or a daemon pane's XDG_CONFIG_HOME under $work (run_marks), and no process that only
 // works under $work or names it on its command line, as a person's shell or `tail -f` watching the
 // run does. Both read every process of `${proc_root:-/proc}`, since a process that left every tree
@@ -146,7 +146,7 @@ ${body}`,
 function rowRoot(): string {
   return procRootOf(dir, [...started.held.map(({ pid }) => pid), process.pid]);
 }
-const pids = (out: string) => out.split("\n").filter(Boolean);
+const markedPids = (out: string) => out.split("\n").filter(Boolean).map((line) => line.split(" ")[0]);
 
 host.test(
   "names each process that carries the run's mark and none that only works under the run's directory or names it, running no command for each /proc entry",
@@ -177,12 +177,10 @@ host.test(
     const outside = spawn(["sleep", "60"], { cwd: dir, env: { LEGION_E2E_RUN: work } });
     await untilExecDone(outside, "sleep", waits.end());
     writeFileSync(calls, "");
-    // The drivers call it under `set -E` with an ERR trap that prints, and in the bare word split a
-    // stage's checks use, where a status of its own would reach that trap.
-    const r = harness(work, `for p in $(run_processes); do echo "$p"; done`, bin, root);
+    const r = harness(work, `marked_processes "$work"`, bin, root);
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
-    const named = pids(r.out);
+    const named = markedPids(r.out);
     expect(named).toContain(String(marked));
     expect(named).toContain(String(pane));
     expect({
@@ -208,8 +206,8 @@ host.test(
 host.test(
   "names a marked process of the run that left every tree the run started, double-forked to pid 1 or a subreaper",
   async () => {
-    // run_processes is the run's search for its leftovers: a daemon that forked twice and whose
-    // parent ended belongs to no tree the run recorded, and only a walk of every process finds it.
+    // A daemon that forked twice and whose parent ended belongs to no tree the run recorded,
+    // and only a walk of every process finds it.
     // The walk starts once the escaped subshell's exec of sleep is done (untilExecDone): inside the
     // exec its /proc/<pid>/environ reads empty, so the walk names nothing, while its exe link already
     // reads sleep. On a loaded devbox the row read [] where it wants the pid in 1 to 2 of 10 runs.
@@ -239,10 +237,10 @@ host.test(
       .replace(/^[\s\S]*\) /, "")
       .split(" ")[1];
     expect(parent).not.toBe(String(process.pid));
-    const r = harness(work, "run_processes");
+    const r = harness(work, `marked_processes "$work"`);
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
-    expect(pids(r.out)).toEqual([String(pid)]);
+    expect(markedPids(r.out)).toEqual([String(pid)]);
   }
 );
 
@@ -270,11 +268,11 @@ argMax.test(
     const r = harness(
       work,
       `arg_max_force environ 6144 "$work" ${JSON.stringify(String.raw`find "$proc_root"/[0-9]*/cwd -maxdepth 0 -printf '%h %l\0'`)}
-run_processes`
+marked_processes "$work"`
     );
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
-    expect(pids(r.out)).toContain(String(inside));
+    expect(markedPids(r.out)).toContain(String(inside));
   }
 );
 
@@ -296,7 +294,7 @@ listening_holders ${listener.port}`
       );
       expect(r.err).toBe("");
       expect(r.code).toBe(0);
-      expect(pids(r.out)).toContain(String(process.pid));
+      expect(r.out.split("\n")).toContain(String(process.pid));
     } finally {
       listener.stop(true);
     }
@@ -472,14 +470,14 @@ function killedReaderWalks(name: string, inExitTrap: boolean) {
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   try {
     const walks = `st=0; listening_holders ${listener.port} >/dev/null 2>"$work/lh.err" || st=$?; echo "listening_holders $st"
-st=0; run_processes >/dev/null 2>"$work/rp.err" || st=$?; echo "run_processes $st"`;
+st=0; marked_processes "$work" >/dev/null 2>"$work/marked.err" || st=$?; echo "marked_processes $st"`;
     const r = harness(work, inExitTrap ? `trap '${walks}' EXIT\nexit 0` : walks, killed);
     expect(r.err).toBe("");
-    expect(r.out).toBe("listening_holders 2\nrun_processes 2\n");
+    expect(r.out).toBe("listening_holders 2\nmarked_processes 2\n");
     expect(readFileSync(join(work, "lh.err"), "utf8")).toMatch(
       /^listening_holders: find exited 137 reading \/\S+: /m
     );
-    expect(readFileSync(join(work, "rp.err"), "utf8")).toMatch(
+    expect(readFileSync(join(work, "marked.err"), "utf8")).toMatch(
       /^procs_naming: xargs exited 125 reading /m
     );
   } finally {
@@ -488,14 +486,14 @@ st=0; run_processes >/dev/null 2>"$work/rp.err" || st=$?; echo "run_processes $s
 }
 
 host.test(
-  "a walk whose reader a signal ended after part of its output is no answer: listening_holders and run_processes exit 2",
+  "a walk whose reader a signal ended after part of its output is no answer: listening_holders and marked_processes exit 2",
   () => {
     killedReaderWalks("killed", false);
   }
 );
 
 host.test(
-  "a walk whose reader a signal ended is no answer in an EXIT trap after a passing run either: listening_holders and run_processes exit 2",
+  "a walk whose reader a signal ended is no answer in an EXIT trap after a passing run either: listening_holders and marked_processes exit 2",
   () => {
     // Inside an EXIT trap a bare `exit` exits with the status from before the trap, not the last
     // command's. Each walk's substitution exited through one when its reader failed, so after
@@ -505,19 +503,19 @@ host.test(
 );
 
 host.test(
-  "a run that has not marked itself has no processes to read: run_processes and stop_marked_processes exit 2",
+  "a run that has not marked itself has no processes to read: marked_processes and stop_marked_processes exit 2",
   () => {
     const work = join(dir, "unmarked");
     mkdirSync(work);
     const r = harness(
       work,
       `export LEGION_E2E_RUN=/elsewhere
-st=0; run_processes >/dev/null 2>"$work/rp.err" || st=$?; echo "run_processes $st"
+st=0; marked_processes "$work" >/dev/null 2>"$work/marked.err" || st=$?; echo "marked_processes $st"
 st=0; stop_marked_processes "$work" 2>"$work/stop.err" || st=$?; echo "stop_marked_processes $st"`
     );
     expect(r.err).toBe("");
-    expect(r.out).toBe("run_processes 2\nstop_marked_processes 2\n");
-    expect(readFileSync(join(work, "rp.err"), "utf8")).toMatch(/has not marked its processes/);
+    expect(r.out).toBe("marked_processes 2\nstop_marked_processes 2\n");
+    expect(readFileSync(join(work, "marked.err"), "utf8")).toMatch(/has not marked its processes/);
   }
 );
 
@@ -882,10 +880,10 @@ host.test(
     const pid = renamed.pid;
     const named = harness(
       work,
-      `run_processes; printf 'parent %s start %s\\n' "$(proc_parent ${pid})" "$(proc_start ${pid})"`
+      `marked_processes "$work"; printf 'parent %s start %s\\n' "$(proc_parent ${pid})" "$(proc_start ${pid})"`
     );
     expect(named.err).toBe("");
-    expect(named.out).toBe(`${pid}\nparent ${process.pid} start ${startOf(pid)}\n`);
+    expect(named.out).toBe(`${pid} ${startOf(pid)}\nparent ${process.pid} start ${startOf(pid)}\n`);
     const r = harness(work, `stop_marked_processes "$work"; echo "status $?"`);
     expect(r.err).toBe("");
     expect(r.out).toBe("status 0\n");

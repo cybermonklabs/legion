@@ -40,7 +40,7 @@
         "scripts/e2e/verification-results.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
-        // scripts/e2e/lib/operator-dispatch.sh.
+        // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
         // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
         // dispatch-thread-pages.test.ts and h2-settings.test.ts.

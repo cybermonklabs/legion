@@ -3,7 +3,6 @@ package textcheck
 // The pages that state the production check's rule outside a prompt. They
 // are read here, so an edit of one of them alone starts the text checks and not the daemon's lane
 // (dispatch://INFRA-1413).
-//ci:reads scripts/e2e/README.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/concepts.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/walkthrough.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/using-legion.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
@@ -18,9 +17,8 @@ import (
 // The production check fails a requirement that only the deploy can show when a look observes it
 // as not met. It also fails one that is still unobserved at the last look, whether or not
 // production carries the merge, and the last look's pending is only for an issue with no such
-// requirement. Four pages state that rule, or the part of it they are
-// about, outside a prompt: the concepts page, the walkthrough, the using-Legion page, and the
-// e2e guide's account of the production check (scripts/e2e/README.md).
+// requirement. Three pages state that rule, or the part of it they are
+// about, outside a prompt: the concepts page, the walkthrough and the using-Legion page.
 // A test that reads a page puts the page in its job's filter, so this check stays in
 // this package, as every test of it does: an edit of a page alone would otherwise start the whole
 // daemon Go lane.
@@ -45,7 +43,6 @@ func TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerg
 		{path: "docs/site/src/content/docs/legion/concepts.md", listsVerdicts: true},
 		{path: "docs/site/src/content/docs/legion/walkthrough.md"},
 		{path: "docs/site/src/content/docs/legion/using-legion.md"},
-		{path: "scripts/e2e/README.md"},
 	} {
 		t.Run(text.path, func(t *testing.T) {
 			body := shippedText(t, text.path)

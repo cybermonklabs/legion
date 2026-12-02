@@ -217,7 +217,7 @@ const (
 )
 
 // fixtureConfigMap is the ConfigMap the operator fixture's pod.yml names; each run creates its own
-// copy, named for its project (LEGION_E2E_OPERATOR_CONFIGMAP), since Stage 4b's driver shares the
+// copy, named for its project (LEGION_E2E_OPERATOR_CONFIGMAP), since another run may share the
 // namespace and a common name would let one run delete another's route.
 const fixtureConfigMap = "legion-operator-route"
 

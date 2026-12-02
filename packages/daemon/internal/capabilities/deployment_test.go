@@ -3,12 +3,8 @@ package capabilities
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"flag"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -619,37 +615,5 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-var updateGolden = flag.Bool("update", false, "rewrite the golden this package writes for scripts/e2e")
-
-// The web-search row as `legion state --json` carries it when a planner, in its issue pod,
-// reports web_search off.
-func TestWebSearchOpenRowGolden(t *testing.T) {
-	d := satisfied
-	d.Sessions = []Session{podSession("LEGSMOKE-3", claim.RolePlanner, measured, map[Name]string{WebSearch: "web_search is not a registered tool"})}
-	row := states(d.Report())[WebSearch]
-	encoded, err := json.MarshalIndent(map[string]string{"name": string(row.Name), "status": row.Status, "detail": row.Detail}, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded = append(encoded, '\n')
-	path := filepath.Join("testdata", "web-search-open-planner.json")
-	if *updateGolden {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read golden (run `go test ./internal/capabilities/ -update`): %v", err)
-	}
-	if !bytes.Equal(encoded, want) {
-		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, encoded, want)
 	}
 }

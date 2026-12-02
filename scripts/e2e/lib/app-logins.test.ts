@@ -84,7 +84,7 @@ const app = (id: string, command = `cat ${join(dir, `release-${id}.json`)}`) =>
   `    app_id: "${id}"\n    token_command: ${JSON.stringify(command)}`;
 /** The `github_apps` entry of an App proved from its key: its id and a private_key_command that
  * reads that App's PEM out of a file of this test's own, the `cat --` shape
- * lib/github-apps.sh writes under --token-dir. */
+ * lib/github-apps.sh writes under --key-dir. */
 const keyApp = (id: string, command = `cat -- ${join(dir, `key-${id}.pem`)}`) =>
   `    app_id: "${id}"\n    private_key_command: ${JSON.stringify(command)}`;
 
@@ -861,7 +861,7 @@ describe("app-logins.ts", () => {
 });
 
 describe("read_app_logins", () => {
-  test("gives each role its App's login as GitHub answered it, and GraphQL the bare slug", async () => {
+  test("gives each role its App's login as GitHub answered it", async () => {
     const roles = [
       "implementer",
       "merger",
@@ -873,19 +873,19 @@ describe("read_app_logins", () => {
     ];
     const { code, stdout, stderr } = await readAppLogins(
       config(app("101"), app("202")),
-      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role") $(role_app_slug "$role")"; done`
+      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role")"; done`
     );
     expect(stderr).toBe("");
     expect(code).toBe(0);
     const answers = stdout.split("\n").filter((line) => roles.includes(line.split(" ")[0]));
     expect(answers).toEqual([
-      "implementer example-implement[bot] example-implement",
-      "merger example-implement[bot] example-implement",
-      "planner example-review[bot] example-review",
-      "tester example-review[bot] example-review",
-      "reviewer example-review[bot] example-review",
-      "architect example-review[bot] example-review",
-      "controller example-review[bot] example-review",
+      "implementer example-implement[bot]",
+      "merger example-implement[bot]",
+      "planner example-review[bot]",
+      "tester example-review[bot]",
+      "reviewer example-review[bot]",
+      "architect example-review[bot]",
+      "controller example-review[bot]",
     ]);
   });
 

@@ -270,7 +270,7 @@ itself, whose tests import its sources by relative path.
 
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the
-  container (`startNats` in `scripts/e2e/lib/nats-stream.test.ts`). Remove it with `docker rm -f
+  container. Remove it with `docker rm -f
   -v`, and give it the CPU and memory limits "Containers a test starts" below requires.
 
 - A server a suite or a rig script starts never binds a port the caller found free and let go of:
@@ -491,8 +491,8 @@ itself, whose tests import its sources by relative path.
 A test, and each script library that a test runs, reads one process by its pid: its command line
 from `/proc/<pid>/cmdline`, its parent, process group and session from `/proc/<pid>/stat`, and its
 children from `/proc/<pid>/task/*/children`. `scripts/e2e/lib/process-tree.sh`, which
-`scripts/e2e/lib/rig.sh` sources, has `proc_parent`, `proc_group`, `proc_children` and
-`proc_describe`. Each of them asks `ps` or `pgrep` only on a host with no `/proc`, but for
+`scripts/e2e/lib/rig.sh` sources, has `proc_parent`, `proc_group` and
+`proc_children`. Each of them asks `ps` or `pgrep` only on a host with no `/proc`, but for
 `proc_children`, which also asks `pgrep -P` where a process's `task/<tid>/children` file is
 missing (a kernel built without `CONFIG_PROC_CHILDREN`).
 
