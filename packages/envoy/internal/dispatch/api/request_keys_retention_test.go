@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
@@ -96,7 +97,10 @@ func TestTheRouteOfAKeyIsItsRegisteredPattern(t *testing.T) {
 // The keyed routes of write class scopeNoWrite are the four markdown round trips, by name, and
 // noWriteKeyedRoutes, which a sweep line counts the round trips' kept bytes by, names exactly them.
 // A route of that class keeps its answer's status and headers and no body under its key; a route
-// of another class keeps its answer, as a route whose answer holds a secret keeps none.
+// of another class keeps its answer, as a route whose answer holds a secret keeps none. Each holds
+// its answer until its key has stored it, whatever the class: its handler writes the answer in two
+// parts, and between them no byte has reached the client, which an answer written through at its
+// first byte would have, and once the handler has returned the client has the whole answer.
 func TestEveryRouteThatWritesNothingKeepsItsStatusAlone(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -113,6 +117,10 @@ func TestEveryRouteThatWritesNothingKeepsItsStatusAlone(t *testing.T) {
 			noWrite, noWriteKeyedRoutes, want)
 	}
 
+	// client is the recorder the request in flight is answered on, and reached the bytes of the
+	// answer that had reached it between the handler's two writes, -1 until that handler runs.
+	var client *httptest.ResponseRecorder
+	var reached int
 	mux := http.NewServeMux()
 	for _, declaration := range []routeDecl{
 		{Method: http.MethodPost, Pattern: "/test/writes-nothing", WriteClass: scopeNoWrite},
@@ -120,13 +128,26 @@ func TestEveryRouteThatWritesNothingKeepsItsStatusAlone(t *testing.T) {
 	} {
 		mux.HandleFunc(declaration.Method+" "+declaration.Pattern, routeContext(served.keyedWrites(v1Route(served, declaration, nil),
 			func(w http.ResponseWriter, _ *http.Request) {
-				WriteJSON(w, http.StatusOK, map[string]string{"answer": "kept or not"})
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"answer":`))
+				reached = client.Body.Len()
+				_, _ = w.Write([]byte(`"kept or not"}`))
 			})))
 	}
+	answering := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client = w.(*httptest.ResponseRecorder)
+		mux.ServeHTTP(w, r)
+	})
 	for pattern, wantBody := range map[string]bool{"/test/writes-nothing": false, "/test/writes": true} {
 		key := "class" + strings.ReplaceAll(pattern, "/", "-")
-		if response := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{}, "alice", key); response.Code != http.StatusOK {
+		reached = -1
+		response := keyedRequest(t, answering, http.MethodPost, pattern, map[string]any{}, "alice", key)
+		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", pattern, response.Code, response.Body.String())
+		}
+		if reached != 0 || response.Body.String() != `{"answer":"kept or not"}` {
+			t.Fatalf("%s: %d bytes of the answer had reached the client after the handler's first write, and the client was answered %q; want none (the answer held), then the whole answer",
+				pattern, reached, response.Body.String())
 		}
 		status, headers, bytes := keptAnswer(t, database, key)
 		if status != http.StatusOK || !headers || (bytes > 0) != wantBody {

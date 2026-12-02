@@ -263,7 +263,7 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 		if err != nil {
 			return err
 		}
-		answers = s.readRetentionPairs(ctx, pool, toRead)
+		answers = s.readRetentionPairs(ctx, pool, toRead, logger)
 		for _, pair := range pairs {
 			// A pair whose repository resolves to no name was read by resolving it again, and so,
 			// on a server with no GitHub App, was every pair: nothing more can answer for it.
@@ -497,8 +497,8 @@ type retentionAnswers struct {
 // name and tip before the repository's first pull-request read and after its last
 // (delivery.DefaultBranchBracket), each pair's pull requests between them, stored as the results
 // read stores them (delivery.Attributor.ReadCommitPulls, StoreCommitPulls), and each pair's
-// compare read.
-func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair) retentionAnswers {
+// compare read. Each read that fails is logged to logger, the pass's own.
+func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair, logger *slog.Logger) retentionAnswers {
 	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
 	off, read := answers.off, answers.read
 	byRepo := map[string][]retentionPair{}
@@ -524,7 +524,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 				err = storeErr
 			}
 			if err != nil {
-				slog.Info("dispatch: the check result retention read no whole answer for a commit",
+				logger.Info("dispatch: the check result retention read no whole answer for a commit",
 					"repo", repo, "commit", pair.commit, "error", err)
 				continue
 			}
@@ -535,7 +535,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 			complete[pair] = pulls.Complete && pulls.Pages == 1
 		}
 		if !opened {
-			slog.Info("dispatch: the check result retention could not read a repository's default branch",
+			logger.Info("dispatch: the check result retention could not read a repository's default branch",
 				"repo", repo, "error", bracket.Err())
 			continue
 		}
@@ -546,7 +546,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 			}
 			answer, err := bracket.Commit(ctx, pair.commit)
 			if err != nil {
-				slog.Info("dispatch: the check result retention could not place a commit against the default branch",
+				logger.Info("dispatch: the check result retention could not place a commit against the default branch",
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
 			off[pair] = answer == delivery.OffDefaultBranch

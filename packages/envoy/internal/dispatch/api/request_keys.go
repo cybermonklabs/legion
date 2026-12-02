@@ -121,7 +121,9 @@ import (
 
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
-	// stored as its status alone, and its replay says so (IdempotencyAnswerNotKept).
+	// stored as its status alone, and its replay says so (IdempotencyAnswerNotKept). It is also the
+	// most of any keyed answer held before a byte of it reaches the client (keyedAnswer), whatever
+	// the route's cap.
 	keyedAnswerKept = 1 << 20
 	// keyedNoWriteAnswerKept is the largest answer the key of a route that writes nothing keeps
 	// (scopeNoWrite: the four markdown round trips): none, so the key keeps the status and the
@@ -129,7 +131,8 @@ const (
 	// client asks once more under a new key, the request having written nothing
 	// (packages/envoy-client's #writingNothing). The round trips' answers held 85% of the bytes
 	// kept answers held on 2026-12-01 (dispatch://INFRA-7337), and a repeat of one gains nothing a
-	// second run does not give.
+	// second run does not give. It bounds only what the key keeps: the answer is still held up to
+	// keyedAnswerKept before any byte of it reaches the client, as every keyed answer is.
 	keyedNoWriteAnswerKept = 0
 	// keyedBodyInMemory is how much of a keyed request's body is held in memory while its digest is
 	// judged; the rest of an upload's body waits in a temporary file, as the multipart parser's own
@@ -1554,6 +1557,9 @@ func storedStatus(status int) bool {
 // a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
 // committed a write, and runs it again when it did not. The answer is kept with the values the
 // handler recorded on r for a /api/v1 answer's Link (withSuccessorValues), which its replay links.
+// The row keeps the held answer's body where it is no longer than the route's cap
+// (keyedAnswer.kept), and the answer's status and headers alone where it is longer or was written
+// through.
 func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
 	status := answer.finalStatus()
 	if !storedStatus(status) || !keepsAnswer {
@@ -1561,7 +1567,7 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 		return
 	}
 	var response []byte
-	if !answer.passed {
+	if !answer.passed && answer.body.Len() <= answer.kept {
 		// Non-nil, so an empty answer is stored as empty rather than as one not kept.
 		response = append([]byte{}, answer.body.Bytes()...)
 	}
@@ -1778,7 +1784,8 @@ func replayRecovered[T recoveryPoint](
 // keyedAnswerKept is written through as it comes, and kept as its status alone. Its headers are
 // its own, the ones the handler set, and the key keeps them with the answer, so a replay carries
 // every header the first answer did (a Location as much as a Content-Type); they reach the client
-// with the answer.
+// with the answer. The hold is the same for every route: the route's cap (kept) bounds only the
+// body the key keeps (settleRequestKey), so a route that writes nothing holds its answer too.
 //
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
@@ -1790,7 +1797,8 @@ type keyedAnswer struct {
 	body   bytes.Buffer
 	passed bool
 	// kept is the largest answer the key keeps: keyedAnswerKept, or keyedNoWriteAnswerKept for a
-	// route that writes nothing.
+	// route that writes nothing. It bounds only what settleRequestKey stores; the hold is
+	// keyedAnswerKept whatever the route.
 	kept int
 }
 
@@ -1814,7 +1822,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	if a.passed {
 		return a.w.Write(p)
 	}
-	if a.body.Len()+len(p) <= a.kept {
+	if a.body.Len()+len(p) <= keyedAnswerKept {
 		return a.body.Write(p)
 	}
 	a.passed = true
