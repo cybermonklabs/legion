@@ -2355,9 +2355,9 @@ func (db *persistCountingDB) SendBatch(ctx context.Context, batch *pgx.Batch) pg
 // A persist write the database refuses is tried again only once horizonPersistEvery has passed,
 // not by every observation that finds H above what was last written: each try runs for up to
 // horizonPersistTimeout on a connection beside the horizon's observations, so a refusing database
-// would otherwise cost a write and a connection at every observation. An observation decides its
-// try before its callers have their answer and makes it after, on its own goroutine (run), so the
-// test waits for each try to end before it observes again, counts or moves the clock.
+// would otherwise cost a write and a connection at every observation. The caller that starts an
+// observation returns only once the try it decided has ended (finished), and the test's calls run
+// one at a time, so no try is in flight when the test observes again, counts or moves the clock.
 func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2388,11 +2388,6 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 				if _, err := horizon.Safe(ctx); err != nil {
 					t.Fatalf("observe: %v", err)
 				}
-				testwait.Until(t, "the persist write the observation decided to end", func() (bool, bool) {
-					horizon.mu.Lock()
-					defer horizon.mu.Unlock()
-					return horizon.persisting, !horizon.persisting
-				})
 			}
 		}
 	}
@@ -2405,6 +2400,55 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	observeAdvancing(3)
 	if got := db.persists.Load(); got != 2 {
 		t.Fatalf("after one more persist interval, %d persist writes tried, want 2", got)
+	}
+}
+
+// heldPersistDB holds each persist write (persistHorizonSQL) sent through it until release closes;
+// every other batch and read goes to the wrapped database.
+type heldPersistDB struct {
+	HorizonDB
+	release chan struct{}
+}
+
+func (db *heldPersistDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if len(batch.QueuedQueries) == 1 && batch.QueuedQueries[0].SQL == persistHorizonSQL {
+		<-db.release
+	}
+	return db.HorizonDB.SendBatch(ctx, batch)
+}
+
+// The caller that starts an observation of a Horizon that persists returns only once that
+// observation's run has ended, its persist write included, so event_horizon holds the H that Safe
+// answers as soon as Safe returns: the write a call causes ends within that call (observe). The
+// test holds the write until the caller has seen its observation end (afterObservationEnded) and
+// releases it there, so a caller that returned at the observation's end, as each caller that joins
+// an observation does, would read the row while the write was still held and find none.
+func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	db := &heldPersistDB{HorizonDB: database.Pool, release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(db.release) })
+	t.Cleanup(release)
+	horizon := NewHorizon(db)
+	horizon.PersistProven()
+	logged := &storetest.LockedLog{}
+	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	horizon.afterObservationEnded = release
+
+	newest := commitHorizonEvent(ctx, t, database)
+	safe, err := horizon.Safe(ctx)
+	if err != nil || safe < newest {
+		t.Fatalf("Safe after committing id %d with no event write open = %d, %v; want at least %d, which its observation then persists",
+			newest, safe, err, newest)
+	}
+	persisted, err := horizon.Persisted(ctx)
+	if err != nil {
+		t.Fatalf("read the persisted horizon: %v", err)
+	}
+	if persisted != safe {
+		t.Fatalf("event_horizon holds %d once Safe answered %d, want %d: the caller that started the observation returned before its persist write had committed, or that write failed (horizon log: %q)",
+			persisted, safe, safe, logged.String())
 	}
 }
 

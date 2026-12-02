@@ -260,6 +260,12 @@ type Horizon struct {
 	// in production sets it; the package's tests hold a caller in it to have it look only after
 	// another caller has run an observation to its end.
 	afterObservationBoundary func()
+	// afterObservationEnded runs, outside the lock, each time a caller that started an
+	// observation has seen it end (done), before it waits for the rest of its run (finished).
+	// Nothing in production sets it; the package's tests release a persist write they hold in
+	// it, so that a caller that returned once its observation had ended would find that write
+	// still held.
+	afterObservationEnded func()
 
 	mu sync.Mutex
 	// generation counts Resets. An observation records only into the generation it started in,
@@ -835,11 +841,13 @@ func (h *Horizon) Reset() {
 // it every 250 ms for up to horizonAwaitFailFor, and its long-lived callers retry after that, so
 // without the warning readers would wait with nothing in the log to say why.
 //
-// Once its callers have their answer, run starts a stall warning it finds due on a goroutine of
-// its own (warnStall), so the diagnosis query, which can take up to horizonDiagnosisTimeout, holds
-// up no persist write run then makes (writePersisted). stalled has already marked the warning
-// logged and the diagnosis started, so the rate limit and the one-diagnosis-at-a-time rule both
-// hold however long the diagnosis takes.
+// Once the callers that joined it have their answer (done), run starts a stall warning it finds
+// due on a goroutine of its own (warnStall), so the diagnosis query, which can take up to
+// horizonDiagnosisTimeout, holds up neither the persist write run then makes (writePersisted)
+// nor the caller that started the observation, which waits for that write: run closes finished
+// as its last act, once the write has ended. stalled has already marked the warning logged and
+// the diagnosis started, so the rate limit and the one-diagnosis-at-a-time rule both hold however
+// long the diagnosis takes.
 func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	observation, oldest, err := h.take(ctx)
 	h.mu.Lock()
@@ -880,15 +888,17 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
 	}
+	close(flight.finished)
 }
 
 // writePersisted writes safe to event_horizon (persistHorizonSQL) with safeAt, the created_at of
-// its event as observed, on the observer's goroutine after the observation's waiters have their
-// answer. It writes nothing once a Reset has moved the generation past the one safe was proven in,
-// checked under h.mu just before the write, and the statement itself writes nothing once the event
-// at safe is another log's, which covers a reset of the log after that check. A try, successful or
-// not, is the last one for horizonPersistEvery. A failed write is logged at most once every
-// warnEvery and leaves the row as it was: a later process then reads the log above an older value.
+// its event as observed, on the observer's goroutine (run) after the callers that joined the
+// observation have their answer and before the caller that started it has its own (finished). It
+// writes nothing once a Reset has moved the generation past the one safe was proven in, checked
+// under h.mu just before the write, and the statement itself writes nothing once the event at safe
+// is another log's, which covers a reset of the log after that check. A try, successful or not, is
+// the last one for horizonPersistEvery. A failed write is logged at most once every warnEvery and
+// leaves the row as it was: a later process then reads the log above an older value.
 func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64) {
 	h.mu.Lock()
 	if generation != h.generation {

@@ -7,10 +7,16 @@ import "context"
 // takes its place or a Reset clears it, unless a Reset came between its start and its end. Its
 // fields are written by run, under h.mu, before done closes, and read by the callers that wait on
 // it after done closes or, through h.ended, under h.mu.
+//
+// done closes once the observation has ended, recorded or failed: each caller that joined it, or
+// takes it from h.ended, has its answer then. finished closes once run has ended altogether, as
+// its last act: after done, once the stall warning it found due has started and the persist write
+// it decided on has ended (writePersisted). The caller that started it waits for finished.
 type horizonFlight struct {
 	number     uint64
 	generation uint64
 	done       chan struct{}
+	finished   chan struct{}
 	err        error
 }
 
@@ -35,9 +41,12 @@ func (h *Horizon) observationBoundary() uint64 {
 // needed it, so the caller waits it out and looks again.
 //
 // An observation runs (run) on a goroutine of its own, on ctx's values without its cancellation
-// or deadline (context.WithoutCancel), and the caller that starts it waits for it as each caller
-// that joins it does: a caller whose ctx ends returns ctx's error at once, and the observation
-// runs on to its own end, which the callers still waiting and the later ones share. A caller
+// or deadline (context.WithoutCancel). Each caller that joins it waits for its end (done). The
+// caller that starts it waits for that too, and then for the rest of its run (finished): the
+// stall warning it starts and the persist write it makes, so the write a call causes has ended
+// when that call returns, rather than landing after it, outside the call. A caller whose ctx ends
+// returns ctx's error at once, whichever it waits for, and the run goes on to its own end: the
+// observation, which the callers still waiting and the later ones share, and the rest. A caller
 // whose ctx has already ended starts none. So no caller's cancellation reaches an observation's
 // statements. pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
 // and a backend aborting a cancelled observation's markSQL crashed CI's PostgreSQL 18.6 server
@@ -63,7 +72,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 				return 0, 0, err
 			}
 			h.started++
-			flight = &horizonFlight{number: h.started, generation: h.generation, done: make(chan struct{})}
+			flight = &horizonFlight{number: h.started, generation: h.generation, done: make(chan struct{}), finished: make(chan struct{})}
 			h.inFlight = flight
 		}
 		h.mu.Unlock()
@@ -76,6 +85,16 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 		case <-flight.done:
 		case <-ctx.Done():
 			return 0, 0, ctx.Err()
+		}
+		if !joined {
+			if h.afterObservationEnded != nil {
+				h.afterObservationEnded()
+			}
+			select {
+			case <-flight.finished:
+			case <-ctx.Done():
+				return 0, 0, ctx.Err()
+			}
 		}
 		if flight.number <= after {
 			continue
