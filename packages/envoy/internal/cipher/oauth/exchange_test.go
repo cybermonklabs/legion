@@ -1108,17 +1108,37 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 // writes under a Legion role's session name and its token lapses; a pod of another account, listed
 // for another project and another person, then names the same session and is refused, because the
 // lapse of a token hands no name over. The first pod's next renewal is answered under its own
-// person and project.
+// person and project. The holder's token lives the fixture's access lifetime from its trade, ten
+// minutes, which is neither the fixture's default nor the library's, so its life is the one the
+// setting gives it; and the holder's claim on the name runs SessionRetention past that token's
+// expiry, which is why the name outlives the token. The token then lapses in the store, with no
+// clock to wait on.
 func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) {
 	t.Parallel()
-	// The token lapses in the store (expire), which is what fosite reads its life from, so the row
-	// waits for no clock to pass its expiry.
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	const lifetime = 10 * time.Minute
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = lifetime })
 	key := newKey(t)
 	const role = "019a-role-session"
 	f.registers(t, account, "pod-uid-1", role)
 	f.registers(t, otherAccount, "pod-uid-other", role)
+	before := time.Now().UTC()
 	first := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
+	after := time.Now().UTC()
+	// The library sets the token's expiry during the trade, the lifetime past a moment between
+	// before and after; a second either way is slack.
+	minted := f.storedExpiry(t, first)
+	if earliest, latest := before.Add(lifetime-time.Second), after.Add(lifetime+time.Second); minted.Before(earliest) || minted.After(latest) {
+		t.Errorf("the holder's token is stored to expire at %s, want the fixture's access lifetime, %v, past its trade, between %s and %s", minted, lifetime, earliest, latest)
+	}
+	var claimed time.Time
+	if err := f.pool.QueryRow(context.Background(), `select expires_at from oauth_session_bindings where session = $1`, role).Scan(&claimed); err != nil {
+		t.Fatalf("read the claim: %v", err)
+	}
+	if want := minted.Add(oauthstore.SessionRetention); claimed.Before(want.Add(-time.Second)) || claimed.After(want.Add(time.Second)) {
+		t.Errorf("the holder's claim on %s runs out at %s, want SessionRetention past its token's stored expiry, %s", role, claimed, want)
+	}
+	// The token lapses in the store (expire), which is what fosite reads its life from, so no
+	// clock has to pass its expiry.
 	f.expire(t, first)
 	if answer, err := f.provider.Introspect(context.Background(), first); err != nil || answer.Active {
 		t.Fatalf("Introspect of the holder's token past its lifetime = %+v, %v, want it lapsed", answer, err)
@@ -1251,11 +1271,15 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 
 // TestIntrospectingATokenTheBrokerCannotStandBehind: a token it never minted, one it has revoked
 // and one whose life has passed are each answered as simply not live, with no error and nothing
-// else disclosed. The expired one's life is ended in the store (expire), as its lifetime running
-// out ends it, since that is what fosite reads it from.
+// else disclosed. The expired case is why the access lifetime is a setting: the fixture's is ten
+// minutes, which is neither its default nor the library's, and the expired token was minted to
+// live that long from its trade, so the life that passes is the one the setting gave it. Its life
+// is then ended in the store (expire), as its lifetime running out ends it, since that is what
+// fosite reads it from, so no clock has to pass its expiry.
 func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	const lifetime = 10 * time.Minute
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = lifetime })
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -1263,11 +1287,14 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `update oauth_access_tokens set active = false`); err != nil {
 		t.Fatalf("revoke the token: %v", err)
 	}
+	before := time.Now().UTC()
 	expired := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+	after := time.Now().UTC()
 	live, err := f.provider.Introspect(ctx, expired)
 	if err != nil || !live.Active {
 		t.Fatalf("Introspect of a fresh token = %+v, %v, want it live", live, err)
 	}
+	minted := f.storedExpiry(t, expired)
 	f.expire(t, expired)
 	for name, token := range map[string]string{
 		"one the broker never minted": "a-token-nobody-issued",
@@ -1275,6 +1302,13 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 		"an expired one":              expired,
 	} {
 		t.Run(name, func(t *testing.T) {
+			if token == expired {
+				// The library set its expiry during its trade, the lifetime past a moment between
+				// before and after; a second either way is slack.
+				if earliest, latest := before.Add(lifetime-time.Second), after.Add(lifetime+time.Second); minted.Before(earliest) || minted.After(latest) {
+					t.Errorf("the token was minted to expire at %s, want the fixture's access lifetime, %v, past its trade, between %s and %s", minted, lifetime, earliest, latest)
+				}
+			}
 			answer, err := f.provider.Introspect(ctx, token)
 			if err != nil {
 				t.Fatalf("Introspect = %v, want no error", err)
