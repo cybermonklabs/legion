@@ -473,11 +473,11 @@ type recordedStatement struct {
 	args []any
 }
 
-// recordedQueryer is the Queryer a read is given so the plan can be explained from the statement
+// recordedQueryer records a read's statement so the plan can be explained from the statement
 // the package itself sent. A test that kept its own copy of each statement would explain a copy,
 // and an edit to a read would be explained as the copy rather than refused.
 type recordedQueryer struct {
-	Queryer
+	store.Queryer
 	sent []recordedStatement
 }
 

@@ -103,7 +103,7 @@ func linkedPullRequestsQuery(renames refs.Renames) string {
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
 // it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
 // refuseUnknownCommit), so the route and the results read take one list.
-func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, issueKey string) ([]LinkedPullRequest, error) {
+func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
 	rows, err := q.Query(ctx, a.linkedQuery, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull requests %s links: %w", issueKey, err)

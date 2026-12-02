@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -483,7 +482,7 @@ func windowReviewer(login string) string {
 // queued row is then a subject, and no chain is walked. Each pull request's facts are those of its
 // current head (readWindowPullRequests). It closes each cursor before asking for the next, so it
 // works on a transaction too.
-func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
+func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
 	var repository WindowRepository
 	err := q.QueryRow(ctx, `
@@ -579,7 +578,7 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 // which counts for nothing until one does. The head rows and the reviews are two statements, each
 // with a snapshot of its own, so a review of a pull request that opened between them is left out
 // with that pull request, never filed under another: the next read finds both.
-func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
+func readWindowPullRequests(ctx context.Context, q store.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, f.head_sha, f.draft, coalesce(f.queued, false),

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -133,7 +134,7 @@ type Beginner interface {
 // where a migration that commits would give a read outside one snapshot a mixed value.
 var afterAttributeNodesRead func()
 
-func read(ctx context.Context, q graphstore.Queryer) (pmdoc.BlockSchema, error) {
+func read(ctx context.Context, q store.Queryer) (pmdoc.BlockSchema, error) {
 	attributes, err := readAttributeNodes(ctx, q)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
@@ -197,7 +198,7 @@ func read(ctx context.Context, q graphstore.Queryer) (pmdoc.BlockSchema, error) 
 
 // readAttributeNodes answers every live attribute node by its address, so the tuples out of one
 // supertag are resolved without a read per attribute.
-func readAttributeNodes(ctx context.Context, q graphstore.Queryer) (map[string]attributeAttributes, error) {
+func readAttributeNodes(ctx context.Context, q store.Queryer) (map[string]attributeAttributes, error) {
 	nodes, err := graphstore.NodesOfKind(ctx, q, KindAttribute)
 	if err != nil {
 		return nil, err
@@ -219,7 +220,7 @@ func readAttributeNodes(ctx context.Context, q graphstore.Queryer) (map[string]a
 // typeAttributes is one type's attributes, in the order the nodes record, read through the
 // `attribute_of` tuples pointing at its supertag. An attribute node the tuple names and the
 // store no longer holds live is left out, as the current set of a retracted tuple would be.
-func typeAttributes(ctx context.Context, q graphstore.Queryer, name string, held map[string]attributeAttributes) (pmdoc.BlockAttributes, error) {
+func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]attributeAttributes) (pmdoc.BlockAttributes, error) {
 	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OutermostContainers is, for each of blocks that another block of its document holds, its
@@ -53,7 +54,7 @@ import (
 // for the whole request, past which a block takes its range from its document's parse (api's
 // placementWorkMax). The walk of a block ends at a block at the document's top level, and at a
 // block met twice (the statement's cycle clause), so it ends even where the rows go round.
-func OutermostContainers(ctx context.Context, q Queryer, blocks []DocumentBlock) (Outermost, error) {
+func OutermostContainers(ctx context.Context, q store.Queryer, blocks []DocumentBlock) (Outermost, error) {
 	if len(blocks) == 0 {
 		return Outermost{}, nil
 	}
@@ -151,7 +152,7 @@ func (o Outermost) Of(block DocumentBlock) (text string, held bool) {
 // top level at the version, and where the outermost container cannot be read: the walk reaches no
 // document, since the newest part_of at that time retracts, names a block of another document or
 // comes back to a block it met, or the outermost container has no text at the version.
-func OutermostContainerAt(ctx context.Context, q Queryer, block DocumentBlock, version int) (text string, held, stated bool, err error) {
+func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBlock, version int) (text string, held, stated bool, err error) {
 	var outermost *string
 	if err := q.QueryRow(ctx, `
 		with recursive pinned as (

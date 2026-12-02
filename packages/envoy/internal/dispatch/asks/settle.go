@@ -130,11 +130,6 @@ func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.
 	return settled.Ask, nil
 }
 
-// RowQueryer is the pgx surface PlanSettle reads through: a pgx.Tx, or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Settled is one change of an ask's answer state as PlanSettle planned it, decided before anything
 // is written, which Queue writes.
 type Settled struct {
@@ -168,7 +163,7 @@ type Settled struct {
 // for a later event (Change.Held), the planned write is put there (assigned, never added to
 // another: each planned node write carries a mark of its own), and the caller hands it to
 // graphstore.QueueCaused after that event.
-func PlanSettle(ctx context.Context, q RowQueryer, askID string, change Change) (Settled, error) {
+func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
 		return Settled{}, err
@@ -322,7 +317,7 @@ type heldAnswer struct {
 // state would lock it, where lock says so (Settle, which runs at once) - and what its node holds
 // of the answer: the newest value of each value kind while it asserts, and every current far end
 // of the two relations.
-func readHeldAnswer(ctx context.Context, q RowQueryer, askID string, lock bool) (heldAnswer, error) {
+func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock bool) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
 	var values, relations, storedAnswer, storedResolution []byte
 	locking := ""

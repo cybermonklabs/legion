@@ -146,11 +146,6 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-// Querier is what Live reads through: the shared pool, or a transaction its caller already holds.
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first.
 const selectLive = `
@@ -192,7 +187,7 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
-func Live(ctx context.Context, db Querier) ([]Process, error) {
+func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	rows, err := db.Query(ctx, selectLive, LiveWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
@@ -216,7 +211,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 // Bucketless returns the live processes (Live) with no bucket: each one started without
 // DISPATCH_FILE_STORE_BUCKET, or of a build that predates the fleet columns (PredatesFleetColumns),
 // which registers no file_store and so reads as having none. The oldest comes first.
-func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
+func Bucketless(ctx context.Context, db store.Queryer) ([]Process, error) {
 	live, err := Live(ctx, db)
 	if err != nil {
 		return nil, err

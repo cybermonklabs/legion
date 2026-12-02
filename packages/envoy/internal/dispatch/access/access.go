@@ -28,8 +28,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,12 +38,6 @@ import (
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
 var ErrUnresolvedActor = errors.New("access: the actor carries no credential to resolve; resolve the request's caller (optionalActor)")
-
-// Querier is what this package reads through: a pool or a transaction.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Marker opens every SQL fragment this package writes; the fragment's own name and ` */` follow.
 const Marker = "/* project access: "
@@ -522,7 +514,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
-func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	if actor.Credential == nil {
 		return model.Viewer{}, ErrUnresolvedActor
 	}
@@ -569,7 +561,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 // agent of a person on it, nor keep, at a rebuild, an edge resolved while the project was public.
 // A reader still sees a reference only through its own visibility. An author that records no
 // person sees what a credential naming nobody sees: the public projects.
-func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model.Viewer, error) {
+func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) (model.Viewer, error) {
 	login := ""
 	switch {
 	case recorded.Kind == "user":

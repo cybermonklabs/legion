@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // roomState is what the service keeps for one document while ygo holds a room for it or something
@@ -697,7 +698,7 @@ type issueRead struct {
 
 // readIssue reads whether room's issue is open (issueOpen) on q, stamped with when the read began:
 // the stamp is taken before the query, so the read is never taken for fresher than it is.
-func (s *Service) readIssue(ctx context.Context, q Queryer, room string) (issueRead, error) {
+func (s *Service) readIssue(ctx context.Context, q store.Queryer, room string) (issueRead, error) {
 	read := issueRead{at: time.Now()}
 	var err error
 	read.open, err = s.issueOpen(ctx, q, room)

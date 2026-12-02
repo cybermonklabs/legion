@@ -486,7 +486,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 // readWhole is every column of the project's stored rows, by issue key, as ReadClosedIn reads a
 // row (readRows, wide): what a check of every value a pass wrote reads, where the board's Read
 // reads the columns the board shows alone.
-func readWhole(ctx context.Context, q Querier, project string) (map[string]Row, error) {
+func readWhole(ctx context.Context, q store.Queryer, project string) (map[string]Row, error) {
 	read, err := readRows(ctx, q, project, true, `where project_key = $1`, project)
 	if err != nil {
 		return nil, err

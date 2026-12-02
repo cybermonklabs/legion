@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
@@ -56,7 +58,7 @@ func AdvancesTupleRead(columns, narrow string) string {
 // kind alone implies neither partial predicate, so the planner can take neither index and reads
 // the whole log. The column is `not null`, so the two legs are every row the one arm answered
 // and no row twice.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
@@ -78,7 +80,7 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 // Read answers one priority's node row, the projection of its tuples, and whether the store holds
 // it. It answers a node whose state is StateGone too: a caller that serves the page of a priority
 // somebody deleted reads the row and says so.
-func Read(ctx context.Context, q Queryer, id string) (Node, bool, error) {
+func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -121,7 +123,7 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 // binds, so it costs the priorities the store holds and nothing else. The id breaks a tie,
 // because nothing makes a rank unique. The order is the key's own byte order, which is what
 // rankKey (rank.go) names and why.
-func List(ctx context.Context, q Queryer) ([]Node, error) {
+func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -157,7 +159,7 @@ func List(ctx context.Context, q Queryer) ([]Node, error) {
 // the other excludes it and takes priority_tuples_current. The column is `not null`, so the two
 // are every row out of the node and no row twice. The third leg binds to_kind to KindPriority,
 // which implies the inbound index's own predicate.
-func Timeline(ctx context.Context, q Queryer, id string) ([]Tuple, error) {
+func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`

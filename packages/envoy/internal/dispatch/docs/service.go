@@ -2521,7 +2521,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 // head an append no room's cursor gates goes after (appendUpdateTxClass). Each reads it inside its
 // own transaction, under the document's advisory lock, so no append can land between it and what
 // they write.
-func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int64, error) {
+func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var cursor int64
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
@@ -3713,18 +3713,11 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
 // the shared pool is what deadlocks it (store.ErrNestedAcquire).
-func (s *Service) queryFrom(ctx context.Context) Queryer {
+func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx
 	}
 	return s.store.Pool
-}
-
-// Queryer is the read surface shared by the pool and a transaction, so a read can be pointed
-// at whichever the caller is inside.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // issueOpen reads the document's issue state from q. Which q is the whole question: an API
@@ -3732,7 +3725,7 @@ type Queryer interface {
 // connection is the only one it may use, while a room load must read from the pool that owns
 // the load - a writer holding a connection waits for that load, so a load that waits for the
 // shared pool closes the same cycle the transaction rule closes.
-func (s *Service) issueOpen(ctx context.Context, q Queryer, artifactID string) (bool, error) {
+func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	var open bool
 	if err := q.QueryRow(ctx, `
 		select coalesce(i.closed_at is null, true)

@@ -30,7 +30,7 @@ import (
 // readAll runs reads, the reads of one answer in q: on the pool side by side, each on a connection
 // of its own (store.ReadSideBySide), and in a transaction one after the other, since its one
 // connection runs one statement at a time and every read then reads its one snapshot.
-func readAll(ctx context.Context, q Querier, reads ...func(ctx context.Context) error) error {
+func readAll(ctx context.Context, q store.Queryer, reads ...func(ctx context.Context) error) error {
 	if _, pooled := q.(*store.Pool); pooled {
 		return store.ReadSideBySide(ctx, reads...)
 	}
@@ -61,13 +61,13 @@ type MergedRows struct {
 
 // ReadMergedRows reads MergedRows for [from, to) in q: the pull requests, and every apply run
 // followed by their production jobs, side by side on the pool (readAll).
-func ReadMergedRows(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time) (MergedRows, error) {
+func ReadMergedRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time) (MergedRows, error) {
 	return readMergedRows(ctx, q, settings, from, to, "", nil)
 }
 
 // readMergedRows is ReadMergedRows, narrowed to repo's pull requests when repo is non-empty and,
 // with createdBefore set, to only the apply runs GitHub created before it.
-func readMergedRows(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time, repo string, createdBefore *time.Time) (MergedRows, error) {
+func readMergedRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, repo string, createdBefore *time.Time) (MergedRows, error) {
 	var rows MergedRows
 	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
@@ -106,12 +106,12 @@ type ApplyRows struct {
 // ReadApplyRows reads the apply runs and their production jobs (the jobs a deploy is judged by)
 // of every window starting at or after from: MergedRows.ApplyRuns and ApplyJobs as ReadMergedRows
 // reads them for a window from from.
-func ReadApplyRows(ctx context.Context, q Querier, settings DeliverySettings, from time.Time) (ApplyRows, error) {
+func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from time.Time) (ApplyRows, error) {
 	return readApplyRows(ctx, q, settings, from, nil)
 }
 
 // readApplyRows is ReadApplyRows, with createdBefore as readMergedRows takes it.
-func readApplyRows(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, createdBefore *time.Time) (ApplyRows, error) {
+func readApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from time.Time, createdBefore *time.Time) (ApplyRows, error) {
 	runs, err := listRuns(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", from, createdBefore)
 	if err != nil {
 		return ApplyRows{}, err
@@ -407,7 +407,7 @@ type Deploys struct {
 // it had shipped by then and so ships with none of Applies; or the creation of one of Applies,
 // where one was created earlier still, so that run is among the apply runs. Nothing earlier is
 // read where the window holds no deploy, or since is not before from.
-func ReadDeploys(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time) (Deploys, error) {
+func ReadDeploys(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time) (Deploys, error) {
 	started, err := listRunsWithJobsStartedIn(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", "", from, to, settings.Production().JudgedJobNames())
 	if err != nil {
 		return Deploys{}, err
@@ -417,7 +417,7 @@ func ReadDeploys(ctx context.Context, q Querier, settings DeliverySettings, from
 
 // deploysOf is the Deploys of a window from from whose deploy runs, with the jobs each is judged by,
 // are started: the deploys among them, and the earlier rows ReadDeploys reads, in q.
-func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, started RunsWithJobs) (Deploys, error) {
+func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, from time.Time, started RunsWithJobs) (Deploys, error) {
 	production := settings.Production()
 	deploys := Deploys{Started: started, Applies: ProductionApplies(started.Runs, started.Jobs, production).Applies}
 	if len(deploys.Applies) == 0 {
@@ -480,7 +480,7 @@ type CIRows struct {
 
 // ReadCIRows reads CIRows for [from, to) of the deploy repository in q, the two reads side by side
 // on the pool (readAll); deployJobNames is every job name the deploy cards follow.
-func ReadCIRows(ctx context.Context, q Querier, deployRepo string, from, to time.Time, deployJobNames []string) (CIRows, error) {
+func ReadCIRows(ctx context.Context, q store.Queryer, deployRepo string, from, to time.Time, deployJobNames []string) (CIRows, error) {
 	var rows CIRows
 	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
@@ -598,7 +598,7 @@ func readEachDay(ctx context.Context, days int, read func(ctx context.Context, d
 // window, in one statement, and answers, index-aligned with days too, the refusal of each day whose
 // window holds more than maxPullRequestsPerWindow pull requests, whose list is empty, and nil for
 // every other day (listPullRequestsInWindows).
-func ListPullRequestsOnDays(ctx context.Context, q Querier, days []time.Time) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
+func ListPullRequestsOnDays(ctx context.Context, q store.Queryer, days []time.Time) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
 	from, to, err := dayWindows(days)
 	if err != nil {
 		return nil, nil, err
@@ -622,7 +622,7 @@ func ListPullRequestsOnDays(ctx context.Context, q Querier, days []time.Time) ([
 // (maxPullRequestsPerWindow times their number) let a window take the share another left unused,
 // and past it kept the oldest of every window's together without a word, leaving out a window's
 // newest, which its deploys ship (dispatch://INFRA-2916).
-func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.Time, repo string) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
+func listPullRequestsInWindows(ctx context.Context, q store.Queryer, from, to []time.Time, repo string) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
 	listed, refused := make([][]DeliveryPullRequest, len(from)), make([]*RefusedWindow, len(from))
 	for i := range listed {
 		listed[i] = []DeliveryPullRequest{}
@@ -667,7 +667,7 @@ func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.T
 // listRunsStartedOnDays lists what listRunsStartedIn lists for each day window, in its order,
 // in one statement. Each window reads at most maxRunsPerWindow+1 runs on its own; a window past
 // the bound has an empty list and an aligned refusal, and every other window is answered whole.
-func listRunsStartedOnDays(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to []time.Time) ([][]DeliveryRun, []*RefusedWindow, error) {
+func listRunsStartedOnDays(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to []time.Time) ([][]DeliveryRun, []*RefusedWindow, error) {
 	listed, refused := make([][]DeliveryRun, len(from)), make([]*RefusedWindow, len(from))
 	for i := range listed {
 		listed[i] = []DeliveryRun{}
@@ -718,7 +718,7 @@ func listRunsStartedOnDays(ctx context.Context, q Querier, repo string, kind Del
 // listDeployRunsCreatedInWindows lists the earlier apply runs (Deploys.Earlier) in one statement.
 // Each window takes its oldest maxRunsPerWindow deploy runs on main by creation time and run ID,
 // as listRuns does for one window. No window is refused, and a run of two windows is in each.
-func listDeployRunsCreatedInWindows(ctx context.Context, q Querier, repo string, from, to []time.Time) ([][]DeliveryRun, error) {
+func listDeployRunsCreatedInWindows(ctx context.Context, q store.Queryer, repo string, from, to []time.Time) ([][]DeliveryRun, error) {
 	listed := make([][]DeliveryRun, len(from))
 	for i := range listed {
 		listed[i] = []DeliveryRun{}

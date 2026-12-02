@@ -117,7 +117,7 @@ func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event 
 // (IndexedVersion), read through q: the document's ref_key, the first actor the version's row
 // records as its writer, and the project the document belongs to or the session whose
 // conversation holds it.
-func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, version int) (IndexedVersion, error) {
+func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
 	var project, session *string
 	var authors []byte
@@ -167,7 +167,7 @@ type nodelessBlock struct {
 // row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	stale bool,
 	nodes []model.ArtifactBlock,
 	texts blockTexts,
@@ -290,7 +290,7 @@ type blockFarEnd struct{ kind, id string }
 // thousands of blocks holds no address for the thousands it states nothing about.
 func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	index BlockIndex,
 	nodes []model.ArtifactBlock,
 	fits []bool,
@@ -406,7 +406,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 // statement names only rows that name no node, so a surviving pair whose row names its node still
 // earns no tuple. Any other pass leaves such a row its nulls, which the old block_refs arm
 // answers, until the backfill names it and marks the document.
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
@@ -500,7 +500,7 @@ type citedRef struct {
 
 // documentRefs reads the document's own refs rows, by target, as the insert of a first
 // indexing's pairs joins them.
-func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
+func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text
@@ -680,7 +680,7 @@ type blockParentDifference struct {
 // having clause is that rule, and the two array_aggs carry the far ends the pass retracts.
 func heldBlockParentDifferences(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	refKey string,
 	blockIDs []string,
 	parentIDs []*string,
@@ -765,7 +765,7 @@ type heldLink struct{ kind, toKind, toID string }
 // block node again for each member, its id left to a join filter: on a document of 1,000 blocks
 // that removed 499,500 rows, and a document of 150,000 blocks is the read this pass makes
 // (TestTheHeldDocumentReadProbesEachMembersNodeOnce).
-func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[string][]heldLink, error) {
+func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (map[string][]heldLink, error) {
 	rows, err := q.Query(ctx, `
 		select member.id, held.kind, held.to_kind, held.to_id
 		from (

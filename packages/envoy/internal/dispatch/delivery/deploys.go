@@ -30,7 +30,7 @@ func scanDeploy(row pgx.Row) (model.Deploy, error) {
 	return deploy, nil
 }
 
-func CurrentDeploys(ctx context.Context, q Querier, repo string) ([]model.Deploy, error) {
+func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
 	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
 		where repo = $1 order by program, deployed_at desc, id desc`, repo)
 	if err != nil {
@@ -48,7 +48,7 @@ func CurrentDeploys(ctx context.Context, q Querier, repo string) ([]model.Deploy
 	return deploys, rows.Err()
 }
 
-func currentDeploy(ctx context.Context, q Querier, repo, program string) (model.Deploy, error) {
+func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	deploy, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
 		where repo = $1 and program = $2 order by deployed_at desc, id desc limit 1`, repo, program))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -70,7 +70,7 @@ func lockDeployRepository(ctx context.Context, tx pgx.Tx, repo string) error {
 
 // liveCheckIssues reads stored result attributes, never a document. Both an open recording
 // issue and an open check owner are candidates, only in this deploy's resolved repository.
-func liveCheckIssues(ctx context.Context, q Querier, repo, program string) ([]string, error) {
+func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program string) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct candidate.issue_key
 		from check_results r
 		cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)

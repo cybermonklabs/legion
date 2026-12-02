@@ -58,7 +58,7 @@ type ProjectWrite struct {
 // inside the transaction that moves the cursors (consumer.go's writePass), and a caller that
 // holds one project's rows makes it alone. It writes no filing (WriteFilings), so a caller that
 // holds rows alone cannot take a filing away.
-func WriteProject(ctx context.Context, q Querier, write ProjectWrite) ([]string, error) {
+func WriteProject(ctx context.Context, q store.Queryer, write ProjectWrite) ([]string, error) {
 	written, err := upsert(ctx, q, write.Project, write.Build, write.Rows)
 	if err != nil {
 		return nil, err
@@ -103,7 +103,7 @@ type FilingsWrite struct {
 // session of the project any more, as its newest title reads, and its row moves when its class,
 // its filer's phase or the filed issue's tree does. The consumer's pass makes it in the
 // transaction that writes the same pass's rows.
-func WriteFilings(ctx context.Context, q Querier, write FilingsWrite) error {
+func WriteFilings(ctx context.Context, q store.Queryer, write FilingsWrite) error {
 	if err := upsertFilings(ctx, q, write.Project, write.Build, write.Filings); err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func computedKeys(rows []Row) []string {
 // stored as null, the column's "waits on nothing": the rule never answers an empty reason, so the
 // two cannot be confused. A repository of "" is stored as null the same way, the column's "none
 // resolves".
-func upsert(ctx context.Context, q Querier, project, build string, rows []Row) ([]string, error) {
+func upsert(ctx context.Context, q store.Queryer, project, build string, rows []Row) ([]string, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -372,7 +372,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 // write's Stated is the set the pass considered, computed is the keys its computation answered
 // rows for, and no row outside Stated is read at all. A Yielded write stamps those rows with its
 // build instead, and answers the keys it stamped (ProjectWrite.Yielded).
-func deleteStaleRows(ctx context.Context, q Querier, write ProjectWrite, computed []string) ([]string, error) {
+func deleteStaleRows(ctx context.Context, q store.Queryer, write ProjectWrite, computed []string) ([]string, error) {
 	if len(write.Stated) == 0 {
 		return nil, nil
 	}
@@ -400,7 +400,7 @@ func staleRowsStatement(yielded bool) string {
 // issue of the project was therefore computed by nothing, and this deletion leaves it where it
 // stands. A Yielded write stamps those rows with its build instead, and answers the keys it
 // stamped (ProjectWrite.Yielded).
-func deleteStaleProjectRows(ctx context.Context, q Querier, write ProjectWrite, computed []string) ([]string, error) {
+func deleteStaleProjectRows(ctx context.Context, q store.Queryer, write ProjectWrite, computed []string) ([]string, error) {
 	args := []any{write.Project, computed}
 	if write.Yielded {
 		args = append(args, write.Build)
@@ -441,7 +441,7 @@ func staleFactsStatement(gone string, yielded bool, build string) string {
 // table's own trigger writes on a delete as it does on a write (migration 20261117100002), so
 // every reader of the facts is told the row went, and the build a stamp hands the row to is woken
 // to compute it again.
-func deleteRows(ctx context.Context, q Querier, project, statement string, args ...any) ([]string, error) {
+func deleteRows(ctx context.Context, q store.Queryer, project, statement string, args ...any) ([]string, error) {
 	result, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("delete or stamp the stale Legion facts of %s: %w", project, err)
@@ -627,7 +627,7 @@ const (
 // (Row.At): the issues a Legion measure counts in that window, every one with Legion phase work
 // since every stored row is one, each with every column. Its plan test proves the index the
 // migration builds for it.
-func ReadClosedIn(ctx context.Context, q Querier, project string, from, to, at time.Time) ([]Row, error) {
+func ReadClosedIn(ctx context.Context, q store.Queryer, project string, from, to, at time.Time) ([]Row, error) {
 	rows, err := readRows(ctx, q, project, true, closedInWhere, project, from, to)
 	if err != nil {
 		return nil, err
@@ -665,7 +665,7 @@ const (
 
 // readRows is the stored rows of project that where (a where clause, with its order) selects,
 // whose arguments args are: the board's columns of each, and every column where wide.
-func readRows(ctx context.Context, q Querier, project string, wide bool, where string, args ...any) ([]Row, error) {
+func readRows(ctx context.Context, q store.Queryer, project string, wide bool, where string, args ...any) ([]Row, error) {
 	selected := boardSelect
 	if wide {
 		selected = wideSelect
@@ -757,7 +757,7 @@ func (row Row) narrow() Row {
 // The build is compared with the rest, as upsert compares a row's: a filing another build wrote
 // is rewritten by the build that computes it, so its stamp says which rule it was last computed
 // by (otherBuildsFilings).
-func upsertFilings(ctx context.Context, q Querier, project, build string, filings []Filing) error {
+func upsertFilings(ctx context.Context, q store.Queryer, project, build string, filings []Filing) error {
 	if len(filings) == 0 {
 		return nil
 	}
@@ -810,10 +810,8 @@ func upsertFilings(ctx context.Context, q Querier, project, build string, filing
 	return nil
 }
 
-// exec runs a statement that answers no row. A Querier offers Query alone, and the rows it opens
-// hold the connection, or the transaction a pass writes in, until they close, so exec closes them
-// before it returns and the next statement finds the connection free.
-func exec(ctx context.Context, q Querier, statement string, args ...any) error {
+// exec closes the rows Query opens so the next statement can use the connection or transaction.
+func exec(ctx context.Context, q store.Queryer, statement string, args ...any) error {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return err
@@ -828,7 +826,7 @@ func exec(ctx context.Context, q Querier, statement string, args ...any) error {
 // stated all of them; any other stated the filed issues it was given (filingsToCompute). A
 // filing another project's session made is that project's row, which this never reads. A
 // Yielded write stamps those filings with its build instead (FilingsWrite.Yielded).
-func deleteStaleFilings(ctx context.Context, q Querier, write FilingsWrite) error {
+func deleteStaleFilings(ctx context.Context, q store.Queryer, write FilingsWrite) error {
 	if !write.Whole && len(write.Stated) == 0 {
 		return nil
 	}
@@ -876,7 +874,7 @@ func staleFilingsStatement(stated, yielded bool) string {
 // ReadFilingsIn answers the stored filings a Legion session of the project made from from up to
 // to, oldest first, through issue_filings_day (migration 20261117100007): the filings the
 // splitting measure counts in that window.
-func ReadFilingsIn(ctx context.Context, q Querier, project string, from, to time.Time) ([]Filing, error) {
+func ReadFilingsIn(ctx context.Context, q store.Queryer, project string, from, to time.Time) ([]Filing, error) {
 	return readFilings(ctx, q, project, `
 		where project_key = $1 and filed_at >= $2 and filed_at < $3
 		order by filed_at, issue_key`, project, from, to)
@@ -884,7 +882,7 @@ func ReadFilingsIn(ctx context.Context, q Querier, project string, from, to time
 
 // readFilings is the stored filings of project that where (a where clause, with its order)
 // selects, whose arguments args are.
-func readFilings(ctx context.Context, q Querier, project, where string, args ...any) ([]Filing, error) {
+func readFilings(ctx context.Context, q store.Queryer, project, where string, args ...any) ([]Filing, error) {
 	result, err := q.Query(ctx, `
 		select issue_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key
 		from issue_filings `+where, args...)

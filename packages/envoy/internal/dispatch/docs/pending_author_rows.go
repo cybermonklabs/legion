@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // pendingAuthor is one author's R row: the author, and the version of the update whose write
@@ -146,7 +147,7 @@ func transactionPendingAuthors(ctx context.Context, tx pgx.Tx, room string) (map
 // transaction under the document's advisory lock, so no append or write changes it until that
 // version ends. An author R holds rows of from several updates is one author, Proven only when
 // every row is (mergeAuthor).
-func readPendingAuthors(ctx context.Context, q Queryer, room string) (map[string]model.Actor, error) {
+func readPendingAuthors(ctx context.Context, q store.Queryer, room string) (map[string]model.Actor, error) {
 	rows, err := q.Query(ctx, `
 		select actor from doc_pending_authors where artifact_id = $1
 	`, room)

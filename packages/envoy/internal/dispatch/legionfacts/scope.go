@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // scope.go holds the scope of one page: the projects this loop computes and which of them are
@@ -178,7 +179,7 @@ type projectStanding struct {
 // no narrow pass can name rows that are not there. It costs one whole read, because that read
 // writes the count it answered: a project that truly holds no row any more is marked with none
 // and is left alone from then on.
-func legionProjects(ctx context.Context, q Querier, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, error) {
+func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -283,7 +284,7 @@ func registryLag() time.Duration {
 // project's rows: those whose writer sorts before build and those that sort after it. A settled
 // deployment holds neither, so the read is two index probes a project; the rows of a roll are
 // the rows the ranges hold.
-func otherBuildsRows(ctx context.Context, q Querier, build string) (map[string][]string, error) {
+func otherBuildsRows(ctx context.Context, q store.Queryer, build string) (map[string][]string, error) {
 	return readOtherBuilds(ctx, q, "stored rows", otherBuildsRowsQuery, build)
 }
 
@@ -306,7 +307,7 @@ const otherBuildsRowsQuery = `
 // wrote or stamped (FilingsWrite.Yielded) is one the newer build decides again, and once the
 // older process has stopped no filing is left that it wrote. It reads issue_filings_written_build
 // (migration 20261117100007) as otherBuildsRows reads the rows' index.
-func otherBuildsFilings(ctx context.Context, q Querier, build string) (map[string][]string, error) {
+func otherBuildsFilings(ctx context.Context, q store.Queryer, build string) (map[string][]string, error) {
 	return readOtherBuilds(ctx, q, "stored filings", otherBuildsFilingsQuery, build)
 }
 
@@ -321,7 +322,7 @@ const otherBuildsFilingsQuery = `
 
 // readOtherBuilds runs one of the two reads of what another build wrote, query under build, and
 // answers its keys by project, in the order the read gave them. what names the read in an error.
-func readOtherBuilds(ctx context.Context, q Querier, what, query, build string) (map[string][]string, error) {
+func readOtherBuilds(ctx context.Context, q store.Queryer, what, query, build string) (map[string][]string, error) {
 	rows, err := q.Query(ctx, query, build)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s another build wrote: %w", what, err)
@@ -360,7 +361,7 @@ func readOtherBuilds(ctx context.Context, q Querier, what, query, build string) 
 // moves a row's waiting reason and no other fact (rowsOf), and each row's reason is computed
 // from the block, its own observations and the tree above it, which the population of its key
 // reads whole (metrics.ReadIssues).
-func rowsToCompute(ctx context.Context, q Querier, project string, keys []string, moved, repos map[string]bool, admission bool, above map[string]string) ([]string, error) {
+func rowsToCompute(ctx context.Context, q store.Queryer, project string, keys []string, moved, repos map[string]bool, admission bool, above map[string]string) ([]string, error) {
 	stored, err := leftTrees(ctx, q, project, keys, moved, above)
 	if err != nil {
 		return nil, err
@@ -394,7 +395,7 @@ func rowsToCompute(ctx context.Context, q Querier, project string, keys []string
 // read (readByIndex), so where the open rows are a large share of the table the planner may scan
 // the table instead: ReadOpen records that scan at 6.3 to 10.0 ms and the range at 4.5 to 5.9 ms
 // at INFRA's size, and the pass then computes every one of those rows.
-func openRows(ctx context.Context, q Querier, project string) ([]string, error) {
+func openRows(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, openRowsQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the open rows of %s: %w", project, err)
@@ -438,7 +439,7 @@ func withRows(touched, left []string) []string {
 // that writes under a new title moves its filings itself, which the page reads of that session
 // (sessionFilings). The stored filing is read back from the table because the event that made it
 // is long past the cursor, as leftTrees reads a moved issue's old tree from the stored rows.
-func filingsToCompute(ctx context.Context, q Querier, project string, keys []string, filed map[string]bool) ([]string, error) {
+func filingsToCompute(ctx context.Context, q store.Queryer, project string, keys []string, filed map[string]bool) ([]string, error) {
 	set := make(map[string]bool, len(filed))
 	maps.Copy(set, filed)
 	if len(keys) > 0 {
@@ -500,7 +501,7 @@ const storedFilingsOfQuery = `
 // comparison of the two would state, which the scope rule allows: the set is stated before
 // anything is written, and a row inside it is written or deleted only because the computation
 // of that issue said so.
-func leftTrees(ctx context.Context, q Querier, project string, keys []string, moved map[string]bool, above map[string]string) ([]string, error) {
+func leftTrees(ctx context.Context, q store.Queryer, project string, keys []string, moved map[string]bool, above map[string]string) ([]string, error) {
 	wasMoved := make([]string, 0, len(moved))
 	for _, key := range keys {
 		if moved[key] {
@@ -650,7 +651,7 @@ func issuesBelow(keys []string, above map[string]string) map[string]bool {
 // It is one recursive read of issues through issues_parent_key (migration 0032), and only where
 // an event named `repo`. The walk stops at refs.IssueDepthCap links, the bound of every recursive
 // issue walk, so a parent chain that loops ends.
-func repoDescendants(ctx context.Context, q Querier, project string, keys []string, repos map[string]bool) ([]string, error) {
+func repoDescendants(ctx context.Context, q store.Queryer, project string, keys []string, repos map[string]bool) ([]string, error) {
 	moved := make([]string, 0, len(repos))
 	for _, key := range keys {
 		if repos[key] {

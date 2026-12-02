@@ -33,7 +33,7 @@ var sweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // wrote the node leaves the node standing behind no row, which is all this read can find. No
 // writer of this build commits a node before its row: each writes it in the transaction that
 // writes its row.
-func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int) ([]string, error) {
+func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id from graph_nodes n
 		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`

@@ -10,12 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // loadCommentBlockNodes resolves the block nodes of comments, stored under kind comment_block and
 // addressed 'comment/<comment uuid>#<block id>', as loadItemBlockNodes resolves the blocks of any
 // item whose revisions are recorded.
-func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
 }
 
@@ -27,7 +28,7 @@ func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // names does (CurrentItemBlockText), as a document block's. Beside its node, a part of an ask
 // carries its type, and a block of an item a project document owns that document's name
 // (itemBlockNode).
-func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadItemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
 	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false)
 	if err != nil {
 		return err
@@ -68,7 +69,7 @@ type itemBlockNode struct {
 // Only a kind that records its revisions is read here: a message records none, since it keeps no
 // per-revision block text and has no document of its own, and its blocks are resolved by
 // loadMessageBlockNodes.
-func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
+func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
@@ -157,7 +158,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 // blocks resolve to no node: no reference names one, and an edge at one is omitted as at any
 // node that does not exist;
 // GET /api/v1/messages/{id}/blocks reads them under the conversation's read rule.
-func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`
@@ -213,7 +214,7 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // the block at its position, which its identity hash confirms; were the parser to read the body
 // otherwise since, the block is the first of equal hash, else its stored excerpt stands in. A
 // block the item does not hold has "".
-func CurrentItemBlockText(ctx context.Context, q Queryer, kind ItemKind, nodeID string) (string, error) {
+func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return "", err
@@ -287,7 +288,7 @@ type ItemBlockRevision struct {
 // comment records no text at any revision, since the delete clears every text its rows hold
 // (api/comment_delete.go), so each revision reads as one that does not hold the block and no
 // pinned read serves the withdrawn body.
-func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
+func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemBlockRevision{}, err
@@ -314,7 +315,7 @@ func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID 
 // that removal (by the block's maker, at the block's removed_at), and part of the item at the
 // revision before it, the last one to hold it. found is false when the item has no such block.
 // The caller adds its pin.
-func RemovedItemBlockNode(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
 	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err

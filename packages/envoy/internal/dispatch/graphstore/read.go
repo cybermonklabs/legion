@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
@@ -57,7 +59,7 @@ func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 // kind. graph_tuples_current leaves delivered_to out, and neither every kind nor a list a caller
 // hands in proves that kind absent, so the statement reads through graph_tuples_as_of_out, the
 // index that keys every tuple out of a node by kind, and sorts the node's tuples it reaches.
-func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
+func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, tupleColumns,
@@ -77,7 +79,7 @@ func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds [
 // that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
 // a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
 // end with the near end after it. A value is no node, so nothing points into one.
-func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
+func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, tupleColumns,
@@ -98,7 +100,7 @@ func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []stri
 // read index that keys no column a value can reach. The second result is false where the node
 // never carried the attribute and where its newest tuple retracts it, which are one thing to a
 // reader: the node has no such attribute now.
-func CurrentValue(ctx context.Context, q Queryer, fromKind, fromID, attribute string) (string, bool, error) {
+func CurrentValue(ctx context.Context, q store.Queryer, fromKind, fromID, attribute string) (string, bool, error) {
 	var value string
 	var asserted bool
 	err := q.QueryRow(ctx, `
@@ -124,7 +126,7 @@ func CurrentValue(ctx context.Context, q Queryer, fromKind, fromID, attribute st
 // or before at, asserted ones alone. It reads through graph_tuples_as_of_out, which carries
 // every tuple out of a node in time order, attributes among them, so this answers an attribute's
 // value at that moment beside the relations.
-func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
+func AsOfOut(ctx context.Context, q store.Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select distinct on (kind, to_kind, to_id) `+tupleColumns+`
@@ -144,7 +146,7 @@ func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Ti
 
 // AsOfIn answers the state into one node at a moment, as AsOfOut answers it out of one, through
 // graph_tuples_as_of_in.
-func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
+func AsOfIn(ctx context.Context, q store.Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select distinct on (kind, from_kind, from_id) `+tupleColumns+`
@@ -172,7 +174,7 @@ func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, k
 //
 // Naming no kind leaves the statement with no kind to scan by and falls to that scan, so a
 // caller names the kinds it wants.
-func TuplesIntoNode(ctx context.Context, q Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
+func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("read tuples into %s/%s: limit %d is below one row", toKind, toID, limit)
 	}
@@ -219,7 +221,7 @@ func inboxBranch(kind string) string {
 // read for an attribute and a relation alike: an attribute's history is three values under one
 // name, a relation's is the asserting and retracting of far ends, and the rows have one shape, so
 // a caller cannot tell from the answer which of the two it asked for.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+`
 		from graph_tuples
@@ -233,7 +235,7 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 }
 
 // ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
-func ReadNode(ctx context.Context, q Queryer, kind, id string) (Node, bool, error) {
+func ReadNode(ctx context.Context, q store.Queryer, kind, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
@@ -258,7 +260,7 @@ const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at,
 // read this way (pmdoc/schemanodes), which is why the read takes a kind and no node id: a kind
 // the build knows nothing of is a row this answers and the caller skips, never a read that has
 // to name every node in advance.
-func NodesOfKind(ctx context.Context, q Queryer, kind string) ([]Node, error) {
+func NodesOfKind(ctx context.Context, q store.Queryer, kind string) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes

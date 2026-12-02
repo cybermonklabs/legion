@@ -25,11 +25,8 @@
 package prioritystore
 
 import (
-	"context"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -127,12 +124,4 @@ type Tuple struct {
 	Who              model.Actor
 	SourceEvent      int64
 	Asserted         bool
-}
-
-// Queryer is the query surface shared by a pool and a transaction, as internal/dispatch/refs has
-// it. A write takes a pgx.Tx instead, because it moves the node row and appends its tuples
-// together.
-type Queryer interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Query(context.Context, string, ...any) (pgx.Rows, error)
 }

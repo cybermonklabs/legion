@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -64,13 +65,13 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // ends at a document who may not see: a document's id is answered only to who may see it. A
 // document's own id is answered as it is given, read or not, as an id no row holds is, and
 // QuestionMap answers it nothing where who may not see it.
-func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (string, error) {
+func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (string, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
 
 // scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
 // resolver's read (Reader.Questions), which answers no reader.
-func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
+func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (string, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
 		return "", nil
@@ -105,7 +106,7 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 // (commentOwnScope), or to the thread's root, whose issue's spec it then is. A comment who may
 // not see ends the walk as a comment no row holds does, and a document who may not see is
 // answered as none.
-func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
+func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
 		if _, loops := seen[id]; loops {
@@ -128,7 +129,7 @@ func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (
 // each of the three nil where the row holds none. A comment that does not exist, or that who may
 // not see, reads as a row naming none, which has no scope; a document of the row's that who may
 // not see reads as the empty document, which scopeStep answers as none.
-func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
+func commentScopeRow(ctx context.Context, q store.Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
 	var ownVisible, specVisible bool
 	var args queryArgs
 	key := args.param(id)
@@ -245,7 +246,7 @@ const pendingMessageScopeQuery = `
 // It is read through PendingDocument, which reads it only for a text that needs it: every
 // writer of a queued source goes through that, so a body naming no question block costs this
 // read nothing.
-func pendingScope(ctx context.Context, q Queryer, kind string, source PendingSource) (string, error) {
+func pendingScope(ctx context.Context, q store.Queryer, kind string, source PendingSource) (string, error) {
 	switch kind {
 	case "ask":
 		return scopeRow(q.QueryRow(ctx, pendingAskScopeQuery,
@@ -312,7 +313,7 @@ func PendingAskDocument(ask model.Ask) *PendingDocument {
 // failure included: a reader that swallowed one (Reader.failed) has already left the text
 // indexed as it was written, and a second reader of the same source must not pay the read again
 // to be told the same thing.
-func (d *PendingDocument) Scope(ctx context.Context, q Queryer) (string, error) {
+func (d *PendingDocument) Scope(ctx context.Context, q store.Queryer) (string, error) {
 	if !d.read {
 		d.read = true
 		d.document, d.err = pendingScope(ctx, q, d.kind, d.source)
@@ -414,7 +415,7 @@ const scopeSourcesQuery = `
 // belongs to the document doc, in kind then id order. A document that does not exist, or an id
 // that is not a uuid, has none; one written in another of uuid.Parse's spellings is read as the
 // canonical one (canonicalUUID).
-func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) {
+func ScopeSources(ctx context.Context, q store.Queryer, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
 		return []Target{}, nil
@@ -453,7 +454,7 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
 // a copied ask whose own document who may not see. The asks this transaction has queued are the
 // writer's own, read by the index for no person.
-func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
+func QuestionMap(ctx context.Context, q store.Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
 	return questionMap(ctx, q, &who, doc)
 }
 
@@ -476,7 +477,7 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 //  4. The asks of the copied blocks with no ask of their own, read in a second statement, each
 //     copy's source taken from its block node's standing copied_from tuple first and from its
 //     opening line only where the node holds none.
-func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
+func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
@@ -631,7 +632,7 @@ func copiedFromTupleJoin(alias string) string {
 // Settlement reads it once, to retract the copied_from of each block that is no longer an ask
 // block copying an ask (docs' claimCopies): one a person retyped, or one the settlement's version
 // drops.
-func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]string, error) {
+func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select d.block_id, c.to_id
 		from document_blocks d

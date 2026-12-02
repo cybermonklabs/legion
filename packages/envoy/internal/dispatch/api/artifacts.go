@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -694,7 +693,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,

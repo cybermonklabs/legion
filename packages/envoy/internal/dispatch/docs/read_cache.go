@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentStamp names one stored state of a document: Version is the head Load folds the stored
@@ -50,7 +51,7 @@ const documentStampSQL = `
 		left join doc_updates u on u.artifact_id = $1 and u.version = h.version`
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
-func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentStamp, error) {
+func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
 	var stamp DocumentStamp
 	if err := q.QueryRow(ctx, documentStampSQL, room).Scan(&stamp.Version, &stamp.Row); err != nil {
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)

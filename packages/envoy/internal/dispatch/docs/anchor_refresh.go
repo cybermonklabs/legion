@@ -48,7 +48,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 // and registered (RegisterPendingAnchor) merged in as they will stand. A stored row so registered
 // is read as registered, in its place, or left out once closed; a registered row the table does
 // not list follows the stored rows of its table, in the order it was registered.
-func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifactID string) ([]anchoredMark, error) {
+func (s *Service) openAnchoredMarks(ctx context.Context, source store.Queryer, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	var marks []anchoredMark
 	for _, target := range anchorTargets {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BlockVersion is what the block index recorded of one block at one version of its document
@@ -27,7 +29,7 @@ type BlockVersion struct {
 // block-aware build indexed is not Indexed, and its Text is nil. Version numbers are stored as
 // Postgres integer, so a version past math.MaxInt32 is one no document has: BlockTextAt answers
 // it with a zero BlockVersion (Exists false) without querying.
-func BlockTextAt(ctx context.Context, q Queryer, artifactID, blockID string, version int) (BlockVersion, error) {
+func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID string, version int) (BlockVersion, error) {
 	if version > math.MaxInt32 {
 		return BlockVersion{}, nil
 	}
@@ -57,7 +59,7 @@ func BlockTextAt(ctx context.Context, q Queryer, artifactID, blockID string, ver
 
 // CurrentBlockText is the whole text of block blockID of document artifactID as its latest
 // recorded version holds it, or "" when that version deleted it or none recorded it.
-func CurrentBlockText(ctx context.Context, q Queryer, artifactID, blockID string) (string, error) {
+func CurrentBlockText(ctx context.Context, q store.Queryer, artifactID, blockID string) (string, error) {
 	var current *string
 	if err := q.QueryRow(ctx, `
 		select (select text from document_block_texts where artifact_id = $1 and block_id = $2

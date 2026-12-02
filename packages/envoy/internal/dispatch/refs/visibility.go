@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every read of the graph answers only the nodes the acting person may see. A node carries that
@@ -35,7 +36,7 @@ import (
 // SQL, so a node reserved for another author is one the read never answers. Artifact ids are
 // uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
 // are.
-type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeRegistry is every node kind this build knows, each with the loader that reads its nodes,
 // nil for a kind the store holds rows of that no read of the graph resolves into a node. These

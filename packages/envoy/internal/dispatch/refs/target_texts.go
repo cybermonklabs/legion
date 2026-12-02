@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentBlock is where a document's block stands, as document_blocks records it: the id of its
@@ -28,7 +29,7 @@ type DocumentBlock struct {
 // which stops at the block's stored excerpt: each kind is read in one statement whatever the
 // number of targets, so a batch costs a statement per kind of block it names and none for a
 // kind it does not.
-func BlockTexts(ctx context.Context, q Queryer, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {
+func BlockTexts(ctx context.Context, q store.Queryer, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {
 	ids := map[string][]string{}
 	for _, target := range targets {
 		ids[target.Kind] = append(ids[target.Kind], target.ID)
@@ -123,7 +124,7 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 // the body and a delete clears it - as CurrentItemBlockText reads one (messageBlockText), the
 // body split once however many of its blocks are named. A direct message has no address and its blocks resolve to no node
 // (loadMessageBlockNodes), so none is read here.
-func messageBlockTexts(ctx context.Context, q Queryer, kind string, nodes []string, texts map[Target]string) error {
+func messageBlockTexts(ctx context.Context, q store.Queryer, kind string, nodes []string, texts map[Target]string) error {
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.position, b.text_sha256, b.excerpt, m.id::text, m.body
 		from message_blocks b join messages m on m.id = b.message_id

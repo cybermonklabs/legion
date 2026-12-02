@@ -620,7 +620,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 }
 
 // storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the Queryer it reads on, or
+// package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
 // the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
 // or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
 // viewer, and without is the rest. A method is named by its receiver's type and its own name.
@@ -649,7 +649,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "Queryer", "*pgx.Batch":
+				case "store.Queryer", "*pgx.Batch":
 					queries = true
 				}
 			}
@@ -675,9 +675,9 @@ func storeReads(t *testing.T) (viewing, without []string) {
 	return viewing, without
 }
 
-// recordingQueryer is the Queryer a read runs on while this test reads the statements it issues.
+// recordingQueryer lets this test inspect the statements a read issues.
 type recordingQueryer struct {
-	inner      Queryer
+	inner      store.Queryer
 	statements []string
 }
 

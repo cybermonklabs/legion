@@ -148,18 +148,10 @@ func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
 	return listed, nil
 }
 
-// RowQueryer is the one call two readers of this package make of their connection. GetSettings
-// reads through the pool, or through a transaction a reader holds open so the setting answers the
-// moment its other reads of what the intake writes answer (api/legion_issue.go's readLegionIssue,
-// whose `configured` and state are one moment's). readPosition reads a project's setting and its
-// cursor through the pool outside any transaction (Intake.position), or through the transaction
-// that locks them (lockPosition).
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // GetSettings is one project's setting, or ErrNoSettings when it has none.
-func GetSettings(ctx context.Context, db RowQueryer, project string) (Settings, error) {
+// A caller reading the setting alongside the intake's state passes its existing transaction
+// so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
+func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
 	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

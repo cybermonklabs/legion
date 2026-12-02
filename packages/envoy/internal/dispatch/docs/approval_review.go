@@ -189,7 +189,7 @@ type ReviewHashFill struct{ Filled, Unhashable int }
 
 // FillReviewContentHashes pins old reviews in bounded batches. The update trigger
 // derives the true hash and marks its provenance backfill; an existing pin never moves.
-func FillReviewContentHashes(ctx context.Context, q Queryer) (ReviewHashFill, error) {
+func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
 	var result ReviewHashFill
 	for {
 		rows, err := q.Query(ctx, `
@@ -252,7 +252,7 @@ const newestReviewQuery = `
 
 // LatestApprovedReview is the newest approval of artifactID, whoever gave it, or nil when nobody
 // has approved the document at any version.
-func LatestApprovedReview(ctx context.Context, q Queryer, artifactID string) (*model.ArtifactReview, error) {
+func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
 
@@ -262,7 +262,7 @@ func LatestApprovedReview(ctx context.Context, q Queryer, artifactID string) (*m
 // and its id is random, so a review that committed later can carry the earlier pair - an approval
 // a version write carries forward (carryApproval) against an approval committed while that write
 // was open, among others.
-func NewestReview(ctx context.Context, q Queryer, artifactID string) (*model.ArtifactReview, error) {
+func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
 
@@ -278,14 +278,14 @@ func NewestReview(ctx context.Context, q Queryer, artifactID string) (*model.Art
 // the version the request names. The newest approval alone cannot see a later request for
 // changes, so a request a person answered "Request changes" on would otherwise read as settled
 // and the person never be asked again about the document they rejected.
-func NamedDocumentsApproved(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
+func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
 
 // namedDocumentsApproved is NamedDocumentsApproved with the reviews ledger has queued and not yet
 // written (Ledger.PendingReview) read in place of the stored newest review of the documents they
 // review: a queued review is newer than every stored one. A nil ledger queues none.
-func namedDocumentsApproved(ctx context.Context, q Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
+func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
 	for _, document := range documents {
 		if document.ArtifactID == known {
 			if !knownApproved {
@@ -312,7 +312,7 @@ func namedDocumentsApproved(ctx context.Context, q Queryer, documents []model.As
 
 // latestReviewBy is the newest review of artifactID a person gave, in any state, by his canonical
 // login (model.CanonicalLogin), or nil when he has reviewed the document at no version.
-func latestReviewBy(ctx context.Context, q Queryer, artifactID, login string) (*model.ArtifactReview, error) {
+func latestReviewBy(ctx context.Context, q store.Queryer, artifactID, login string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, fmt.Sprintf("latest review by %q", login), latestReviewByQuery, artifactID, login)
 }
 
@@ -320,7 +320,7 @@ func latestReviewBy(ctx context.Context, q Queryer, artifactID, login string) (*
 // review was given, in the order the two events committed: by their sequences when both carry one,
 // else a sequenced request after one that carries none, and by time and id when neither does
 // (ReviewOrder's rule, read one row at a time).
-func changesRequestedSince(ctx context.Context, q Queryer, review model.ArtifactReview) (bool, error) {
+func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
 	var requested bool
 	if err := q.QueryRow(ctx, `
 		select exists(
@@ -339,7 +339,7 @@ func changesRequestedSince(ctx context.Context, q Queryer, review model.Artifact
 	return requested, nil
 }
 
-func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, error) {
+func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {
 	artifact := model.Artifact{ID: artifactID}
 	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {
 		return model.Artifact{}, fmt.Errorf("read the document for its review: %w", err)
@@ -349,7 +349,7 @@ func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.
 
 // newestReview runs a query selecting ReviewColumns of at most one row and returns that review,
 // nil when the query selects none; what names the read in the error any other failure wraps.
-func newestReview(ctx context.Context, q Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
+func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {
 		return &review, nil

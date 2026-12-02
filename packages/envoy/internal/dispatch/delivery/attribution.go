@@ -775,7 +775,7 @@ type ResolvedCandidate struct {
 // caller's for the candidates of every other source. One statement, whatever the
 // number of pull requests: one walk resolves every candidate's issue together, as the batch's
 // does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
+func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {
 		return resolved, nil

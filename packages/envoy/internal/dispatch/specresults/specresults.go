@@ -19,7 +19,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Dir is the directory of a repository that holds its spec files.
@@ -592,11 +592,6 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// RowQueryer is what Insert writes a row through: a transaction (pgx.Tx) or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Row is one row of spec_check_results before it is written: what the request and the spec
 // files gave, and its token's run read whole (oauthwire.Run), from which the row's repository,
 // commit, check run, run and attempt columns and the attestation's subject, run and recorder are
@@ -612,7 +607,7 @@ type Row struct {
 // it, whose recorded_at is the row's own (the transaction's now(), written in UTC with a Z so
 // every reader decodes one instant the same way), and answers the row as the read answers it.
 // Nothing updates or deletes a row.
-func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, error) {
+func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{
 		Type: inTotoStatementType,

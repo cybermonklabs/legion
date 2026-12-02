@@ -336,7 +336,7 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 }
 
 // mergeBaseListPriorities is prioritystore.List at the merge base.
-func mergeBaseListPriorities(ctx context.Context, q prioritystore.Queryer) ([]prioritystore.Node, error) {
+func mergeBaseListPriorities(ctx context.Context, q store.Queryer) ([]prioritystore.Node, error) {
 	rows, err := q.Query(ctx, mergeBasePriorityListQuery, "live")
 	if err != nil {
 		return nil, fmt.Errorf("read the live priorities: %w", err)

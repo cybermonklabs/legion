@@ -1123,7 +1123,7 @@ func (s *server) boundedClosure(ctx context.Context, who model.Actor, issueKey s
 	return refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started}, who, issueKey, s.deps.Origins)
 }
 
-// closureBudget is boundedClosure's transaction tx as refs.Closure reads it (refs.Queryer). Before
+// closureBudget is boundedClosure's transaction tx as refs.Closure reads it. Before
 // each statement it passes on, it gives that statement what is left of referencesClosureBound
 // since started, the start of the read on clock (setStatementBudget), so a statement that waits,
 // on a lock or for the CPU, takes its wait out of the time of every statement after it. It

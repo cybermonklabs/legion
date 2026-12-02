@@ -455,7 +455,7 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 // viewBacklinkTargets is every node of toKind the view points at, read from the view itself so
 // that each test covers whatever arms the fixture filled without naming an id, plus one address
 // nothing points at, which must be absent from every answer.
-func viewBacklinkTargets(t *testing.T, q Queryer, toKind string) []string {
+func viewBacklinkTargets(t *testing.T, q store.Queryer, toKind string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select distinct to_id from graph_edges where to_kind = $1 order by to_id`, toKind)
 	if err != nil {

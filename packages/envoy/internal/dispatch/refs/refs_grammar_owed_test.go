@@ -16,7 +16,7 @@ import (
 )
 
 // owedRows is every row of the re-index queue as "kind id", in kind then id order.
-func owedRows(t *testing.T, q Queryer) []string {
+func owedRows(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select kind || ' ' || id::text from refs_grammar_owed order by kind, id

@@ -2043,7 +2043,7 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 
 // --- small readers ------------------------------------------------------------------------
 
-func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

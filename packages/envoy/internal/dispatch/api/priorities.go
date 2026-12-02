@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -665,7 +666,7 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
 // as both versions' history of one priority answers it.
-func priorityActsOf(ctx context.Context, q prioritystore.Queryer, id string) ([]model.PriorityAct, error) {
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err

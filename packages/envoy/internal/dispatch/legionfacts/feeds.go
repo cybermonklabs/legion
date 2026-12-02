@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // feeds.go holds the three feeds one page of a pass reads and the cursors it reads them from: a
@@ -83,7 +84,7 @@ type pages struct {
 // checked would take the loss away as well where its reader stalled, since the page after it
 // would find it read a moment ago. The issues that page's own changes named are kept and
 // computed, which is work the next page makes again from the held cursor.
-func readPages(ctx context.Context, q Querier, cursors feedCursors, committed bool, safe int64, now, checked time.Time, limit int, unfed bool) (pages, error) {
+func readPages(ctx context.Context, q store.Queryer, cursors feedCursors, committed bool, safe int64, now, checked time.Time, limit int, unfed bool) (pages, error) {
 	if !committed {
 		return readFeedHeads(ctx, q, safe, checked)
 	}
@@ -123,7 +124,7 @@ func readPages(ctx context.Context, q Querier, cursors feedCursors, committed bo
 // events feed's head is the safe horizon rather than the newest id, because an event above the
 // horizon may still be committing and a later pass reads it (readEventPage). The observations
 // feed holds no row there, so it has read through its head and read nothing ahead of it.
-func readFeedHeads(ctx context.Context, q Querier, safe int64, checked time.Time) (pages, error) {
+func readFeedHeads(ctx context.Context, q store.Queryer, safe int64, checked time.Time) (pages, error) {
 	var observations int64
 	if err := q.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&observations); err != nil {
 		return pages{}, fmt.Errorf("read the head of the Legion observations: %w", err)
@@ -249,7 +250,7 @@ type touch struct {
 // move, api's putProjectDefaultRepository), moves no stored row: a row's repo is the repository its
 // issue's own chain names, or ':default' where none does (ReadRepos), which a reader takes as the
 // project's default repository at read time (DefaultRepo), so a default move rewrites no row.
-func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int) (feed, error) {
+func readEventPage(ctx context.Context, q store.Queryer, after, safe int64, limit int) (feed, error) {
 	rows, err := q.Query(ctx, `
 		select event.id, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
 		       coalesce(event.payload -> 'changed' @> '["parent"]', false),
@@ -330,7 +331,7 @@ func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int)
 // another, is read as a change, and so is an event whose title stood but committed out of
 // created_at order: each costs the session's stored issues once more, and none leaves one
 // uncomputed.
-func retitledSessions(ctx context.Context, q Querier, after int64, carried map[string]map[string]bool) ([]string, error) {
+func retitledSessions(ctx context.Context, q store.Queryer, after int64, carried map[string]map[string]bool) ([]string, error) {
 	titled := make([]string, 0, len(carried))
 	for session, titles := range carried {
 		if len(titles) > 0 {
@@ -399,7 +400,7 @@ type sessionFiling struct {
 // sessions' events it makes for the issues they worked. A broad session, a controller's, has
 // filed many issues, and the read answers them all on every page it writes on, while the pass
 // computes only the ones its newest title moved.
-func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]filing, error) {
+func sessionFilings(ctx context.Context, q store.Queryer, filed []sessionFiling) ([]filing, error) {
 	if len(filed) == 0 {
 		return nil, nil
 	}
@@ -481,7 +482,7 @@ func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]fi
 // which is the trap delivery/agents.go documents of the same index. legion.PhaseWorkKeys would
 // answer the same pairs and reads the session half of the whole log to do it, which is why a page
 // does not call it.
-func sessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
+func sessionIssues(ctx context.Context, q store.Queryer, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
 	named := make([]string, 0, len(titles))
 	for _, title := range titles {
 		if worked, worker := legion.WorkerTitle(title); worker {
@@ -607,7 +608,7 @@ func sessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []
 // id below one this cursor has passed, and the row of that issue misses the observation. What
 // covers it is the whole read of each project the running build makes once no live process
 // serves another stamped build (legionProjects).
-func readObservationPage(ctx context.Context, q Querier, cursor observationCursor, now time.Time, limit int) (feed, error) {
+func readObservationPage(ctx context.Context, q store.Queryer, cursor observationCursor, now time.Time, limit int) (feed, error) {
 	ahead := max(cursor.ahead, cursor.through)
 	rows, err := q.Query(ctx, `
 		select observation.id, observation.observed_at, observation.project, observation.issue_key, observation.field = $4,
@@ -708,7 +709,7 @@ func blockMoved(before, after []byte) bool {
 // The page it answers stands at the last change it read, stamped checked where the page read the
 // log to its end (it was shorter than limit) and carrying the cursor's ReadAt where it was full
 // (delivery.ChangeCursor.Through, feed).
-func readChangePage(ctx context.Context, q Querier, after delivery.ChangeCursor, checked time.Time, limit int) (feed, bool, error) {
+func readChangePage(ctx context.Context, q store.Queryer, after delivery.ChangeCursor, checked time.Time, limit int) (feed, bool, error) {
 	changes, err := delivery.ChangesSince(ctx, q, after.Seq, limit)
 	if err != nil {
 		return feed{}, false, fmt.Errorf("read the delivery changes after %d: %w", after.Seq, err)
@@ -790,7 +791,7 @@ const changedPullRequestsQuery = `
 // whose issue still holds a pull request merged then keeps its merge and is left out, and a row
 // the change did not move is one the computation answers the same row for and upsert writes
 // nothing of.
-func lostMerges(ctx context.Context, q Querier, merges []time.Time) ([]touch, error) {
+func lostMerges(ctx context.Context, q store.Queryer, merges []time.Time) ([]touch, error) {
 	if len(merges) == 0 {
 		return nil, nil
 	}
@@ -859,7 +860,7 @@ type observationCursor struct {
 // reads (delivery.CursorLost); and the moment the roll row holds. A cursor with no row stands at
 // 0, which is a feed this database has read nothing of. It answers false where no row exists at
 // all, a database no pass has committed on, which is what readPages reads its feeds' heads for.
-func readCursors(ctx context.Context, q Querier) (feedCursors, bool, error) {
+func readCursors(ctx context.Context, q store.Queryer) (feedCursors, bool, error) {
 	rows, err := q.Query(ctx, `select name, position, at, updated_at from issue_facts_cursor where name = any($1::text[])`, cursorRows)
 	if err != nil {
 		return feedCursors{}, false, fmt.Errorf("read the Legion facts' cursors: %w", err)
@@ -1024,7 +1025,7 @@ func sameCursors(a, b feedCursors) bool {
 // are closed at the reader's clock (Row.At), and nothing a pass reads has moved. A caller whose
 // clock stands behind the writing process's reads a negative age, as it would of any moment
 // another process stamped.
-func CursorAge(ctx context.Context, q Querier, now time.Time) (time.Duration, bool, error) {
+func CursorAge(ctx context.Context, q store.Queryer, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from issue_facts_cursor`).Scan(&oldest); err != nil {
 		return 0, false, fmt.Errorf("read the age of the Legion facts' cursors: %w", err)

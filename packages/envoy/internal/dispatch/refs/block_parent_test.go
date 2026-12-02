@@ -171,7 +171,7 @@ func (d parentDocument) tupleCount(t *testing.T) int64 {
 
 // tuplesAfter is every tuple appended after seq, in log order, as q sees the log: what one
 // transaction stated.
-func (d parentDocument) tuplesAfter(t *testing.T, q Queryer, seq int64) []graphstore.Tuple {
+func (d parentDocument) tuplesAfter(t *testing.T, q store.Queryer, seq int64) []graphstore.Tuple {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted
