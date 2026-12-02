@@ -27,7 +27,9 @@ import { specSummary } from "../spec-summary";
  * with the words filter's `?q=`. An entry chosen sends the outline to its node through the
  * outline's own request (`useAskOutline`), then closes the Outline sheet the list is drawn in
  * (`useContentsChosen`), which does nothing in the pane. Focus branch is the outline's own
- * (`useFocusBranch`), so the pane and the sheet share it.
+ * (`useFocusBranch`), so the pane and the sheet share it; it asks the outline for the row the
+ * reader is in and closes the sheet as an entry does, so the row that takes the focus is not
+ * left under the sheet.
  */
 export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
@@ -74,6 +76,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
         onFocusBranch={(current) => {
           setFocusBranch(!focusBranch);
           ask(current, !focusBranch);
+          chosen();
         }}
         onGo={(id) => {
           ask(id, focusBranch);
