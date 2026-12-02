@@ -2633,4 +2633,301 @@ sed -i "s#-run '^TestTheChainLive\$'#-run '^(TestTheChainLive|TestDriverLive)\$'
 run_check "$root"
 passes "script-named-by-unrun-test: once the step runs the test, the script its file names is reached"
 
+# A read assigned to one field of a struct is held by that field alone: an `if` that checks the
+# error of a call on another field (its init statement assigning that field and `err`, which the
+# condition does not read) gates on nothing. A field that holds the read and is then tested gates.
+echo "case: 3 - a helper that sets one field from a variable, then checks the error of a call on another field"
+root=$(fixture go-field-path)
+cat > "$root/packages/envoy/unit/stack_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+type config struct {
+	url string
+}
+
+type store struct{}
+
+func (s *store) ping(name string) error { return nil }
+
+type stack struct {
+	logs string
+	cfg  config
+	db   *store
+}
+
+func open(url string) (*store, error) { return &store{}, nil }
+
+func startStack(t *testing.T) *stack {
+	t.Helper()
+	s := &stack{cfg: config{url: "postgres://stack"}}
+	if logs := os.Getenv("FIXTURE_LOGS"); logs != "" {
+		s.logs = filepath.Dir(logs)
+	}
+	var err error
+	if s.db, err = open(s.cfg.url); err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	if err := s.db.ping(t.Name()); err != nil {
+		t.Fatalf("ping the store: %v", err)
+	}
+	return s
+}
+
+func TestUsesTheStack(t *testing.T) {
+	_ = startStack(t)
+}
+GO
+run_check "$root"
+passes "go-field-path: a field set from a read, then the error of a call on another field, is no gate"
+
+echo "case: 3 - a field that holds a read and is then tested with a skip"
+root=$(fixture go-field-tested)
+cat > "$root/packages/envoy/unit/evidence_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+type proof struct {
+	evidence string
+	st       string
+}
+
+func TestKeepsItsEvidence(t *testing.T) {
+	p := &proof{st: "store"}
+	p.evidence = os.Getenv("FIXTURE_EVIDENCE")
+	if p.evidence == "" {
+		t.Skip("FIXTURE_EVIDENCE names no file")
+	}
+}
+GO
+run_check "$root"
+check "go-field-tested: fails" "$(is "$status" 1)"
+check "go-field-tested: names the skip on the field by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/evidence_test.go:16: FIXTURE_EVIDENCE: TestKeepsItsEvidence gates on it')"
+
+# A test its package's tests start again as a child process, which skips first unless its own
+# helper variable is set, assigns a package variable only in that child: in the test process the
+# variable keeps the value it starts with, so another test that asserts on it gates on nothing,
+# and neither does one that a function only that helper calls assigns.
+echo "case: 3 - a package variable only a child helper test assigns from a read, itself or through a function only it calls"
+root=$(fixture go-child-helper-variable)
+cat > "$root/packages/envoy/unit/drain.go" <<'GO'
+package unit
+
+import "time"
+
+var drainBound = 10 * time.Second
+
+var readWindow time.Duration
+GO
+cat > "$root/packages/envoy/unit/drain_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+func TestDrainsInTime(t *testing.T) {
+	started := time.Now()
+	command := exec.Command("sh", "-c", "FIXTURE_HELPER=1 FIXTURE_BOUND=100ms "+os.Args[0]+" -test.run=^TestDrainHelper$")
+	out, err := command.CombinedOutput()
+	if waited := time.Since(started); err != nil || waited > drainBound+readWindow {
+		t.Fatalf("the helper waited %s: %v: %s", waited, err, out)
+	}
+}
+
+func TestDrainHelper(t *testing.T) {
+	if os.Getenv("FIXTURE_HELPER") == "" {
+		t.Skip("subprocess helper")
+	}
+	if bound := os.Getenv("FIXTURE_BOUND"); bound != "" {
+		d, err := time.ParseDuration(bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drainBound = d
+	}
+	setWindow()
+}
+
+func setWindow() {
+	if window := os.Getenv("FIXTURE_WINDOW"); window != "" {
+		readWindow, _ = time.ParseDuration(window)
+	}
+}
+GO
+run_check "$root"
+passes "go-child-helper-variable: a package variable only a child helper test assigns from a read is no gate in another test"
+
+echo "case: 3 - a package variable TestMain or an ordinary test assigns from a read, then tested with a skip"
+root=$(fixture go-snapshot-variable)
+cat > "$root/packages/envoy/unit/snapshot_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+var snapshotDSN, ordinaryDSN string
+
+func TestMain(m *testing.M) {
+	snapshotDSN = os.Getenv("FIXTURE_SNAPSHOT")
+	os.Exit(m.Run())
+}
+
+func TestTakesTheOrdinaryServer(t *testing.T) {
+	ordinaryDSN = os.Getenv("FIXTURE_ORDINARY")
+}
+
+func TestNeedsBothServers(t *testing.T) {
+	if snapshotDSN == "" {
+		t.Skip("FIXTURE_SNAPSHOT names no server")
+	}
+	if ordinaryDSN == "" {
+		t.Skip("FIXTURE_ORDINARY names no server")
+	}
+}
+GO
+run_check "$root"
+check "go-snapshot-variable: fails" "$(is "$status" 1)"
+check "go-snapshot-variable: names the skip on what TestMain assigns" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/snapshot_test.go:20: FIXTURE_SNAPSHOT: TestNeedsBothServers gates on it')"
+check "go-snapshot-variable: and the skip on what an ordinary test assigns" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/snapshot_test.go:23: FIXTURE_ORDINARY: TestNeedsBothServers gates on it')"
+
+# A read that only gives the value an assertion's own comparison expects asserts on what the test
+# holds, joined to other terms that hold no read; one on the side the condition tests, with a
+# branch that skips, gates.
+echo "case: 3 - a variable that only feeds the value an assertion's comparison expects"
+root=$(fixture go-expected-value)
+cat > "$root/packages/envoy/unit/expected_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestReadsTheExpectedName(t *testing.T) {
+	want := strings.TrimSpace(os.Getenv("FIXTURE_EXPECTED"))
+	got := []string{"name"}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %v, want [%s]", got, want)
+	}
+}
+GO
+run_check "$root"
+passes "go-expected-value: a read that only feeds the expected value of an assertion's comparison is no gate"
+
+echo "case: 3 - a read on the tested side of a comparison whose branch skips"
+root=$(fixture go-tested-side)
+cat > "$root/packages/envoy/unit/mode_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+func TestRunsOnlyInItsMode(t *testing.T) {
+	want := "fast"
+	if got := os.Getenv("FIXTURE_MODE"); got != want {
+		t.Skipf("FIXTURE_MODE is %q, not %q", got, want)
+	}
+}
+GO
+run_check "$root"
+check "go-tested-side: fails" "$(is "$status" 1)"
+check "go-tested-side: names the comparison whose branch skips by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/mode_test.go:10: FIXTURE_MODE: TestRunsOnlyInItsMode gates on it')"
+
+# A script a required step runs that sources a set_by_script script by its path from the checkout's
+# root (`. "$root/lib/x.sh"`, root its own `$(dirname "$0")` and depth) runs that script in its
+# shell, and so its job sets what that script sets.
+echo "case: 3 - a set_by_script script that a required step's script sources from the checkout's root"
+root=$(fixture set-by-sourced-script)
+cat > "$root/packages/web/sourced.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+
+test.skipIf(process.env.FIXTURE_SOURCED === undefined)("the sourced row", () => {
+  expect(1).toBe(1);
+});
+TS
+mkdir -p "$root/lib"
+cat > "$root/lib/x.sh" <<'SH'
+#!/usr/bin/env bash
+# The setup the sourced check reads: the seed of its row.
+export FIXTURE_SOURCED=/tmp/sourced
+SH
+cat > "$root/scripts/sourced-check.sh" <<'SH'
+#!/usr/bin/env bash
+# Prints the seed the setup it sources gives.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/lib/x.sh"
+echo "seed: $FIXTURE_SOURCED"
+SH
+required_job "$root" sourced '    runs-on: ubuntu-24.04
+    steps:
+      - name: Sourced run
+        run: scripts/sourced-check.sh'
+row "$root" FIXTURE_SOURCED 'class: set' 'jobs: [sourced]' 'set_by_script: lib/x.sh' 'why: The seed lib/x.sh exports into the script that sources it.'
+run_check "$root"
+passes "set-by-sourced-script: a script that the script a named job runs sources from the root sets what it sets"
+check "set-by-sourced-script: and the sourced script is reached" "$(is "$(contains "$out" 'script: lib/x.sh')" false)"
+
+echo "case: 3 - a set_by_script script sourced through a variable the search cannot tie to the checkout's root"
+root=$(fixture set-by-unresolved-source)
+cat > "$root/packages/web/unresolved.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+
+test.skipIf(process.env.FIXTURE_UNRESOLVED === undefined)("the unresolved row", () => {
+  expect(1).toBe(1);
+});
+TS
+mkdir -p "$root/lib"
+cat > "$root/lib/y.sh" <<'SH'
+#!/usr/bin/env bash
+# The setup the unresolved check reads: the seed of its row.
+export FIXTURE_UNRESOLVED=/tmp/unresolved
+SH
+cat > "$root/scripts/unresolved-check.sh" <<'SH'
+#!/usr/bin/env bash
+# Prints the seed the setup it sources gives.
+set -euo pipefail
+somewhere=${FIXTURE_SETUP_DIR:-/opt/setup}
+. "$somewhere/lib/y.sh"
+echo "seed: $FIXTURE_UNRESOLVED"
+SH
+required_job "$root" unresolved '    runs-on: ubuntu-24.04
+    steps:
+      - name: Unresolved run
+        run: scripts/unresolved-check.sh'
+row "$root" FIXTURE_UNRESOLVED 'class: set' 'jobs: [unresolved]' 'set_by_script: lib/y.sh' 'why: The seed lib/y.sh exports into the script that sources it.'
+run_check "$root"
+check "set-by-unresolved-source: a source through a variable not tied to the root fails" "$(is "$status" 1)"
+check "set-by-unresolved-source: naming the script no named job runs" \
+  "$(contains "$out" 'FIXTURE_UNRESOLVED: no step of a job its row names runs lib/y.sh, which sets it')"
+sed -i 's|^somewhere=.*$|somewhere=$(cd "$(dirname "$0")" \&\& pwd)|' "$root/scripts/unresolved-check.sh"
+run_check "$root"
+check "set-by-unresolved-source: and so does one through the script's directory, which is not the root" \
+  "$(contains "$out" 'FIXTURE_UNRESOLVED: no step of a job its row names runs lib/y.sh, which sets it')"
+sed -i 's|^somewhere=.*$|somewhere=$(cd "$(dirname "$0")/.." \&\& pwd)|' "$root/scripts/unresolved-check.sh"
+run_check "$root"
+passes "set-by-unresolved-source: once the variable is the script's checkout root, the source runs the script"
+
 summary "check-test-reach.sh"

@@ -850,7 +850,10 @@ func (k Known) Validate() error {
 // role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
 // it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
 // head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved).
+// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
+// model the harness runs, the `model` the settings give a role of the deployment
+// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
+// no model named to Claude Code.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -873,6 +876,31 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	Model             string
+}
+
+// OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
+// Oh My Pi launch names where its spec names none (SpawnSpec.OhMyPiModel).
+const OhMyPiDefaultModel = "@default"
+
+// OhMyPiModel is the model an Oh My Pi launch of s names with `--model`: Model where the spec names
+// one, else OhMyPiDefaultModel, the `default` model role, which the settings the launch runs under
+// set (a pane's profile, which the launch prefix picks: `omp_launch_prefix`,
+// `env OMP_PROFILE=… --`; a pod's operator overlay). Both runtimes name it on every launch, not the
+// resuming one alone: the operator's current role is resolved per launch, and a resumed session
+// without the flag runs the session file's recorded model. From Oh My Pi 18.18.6 of the fork
+// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
+// `model_change` for its resolved model, which later launches without the flag read; that
+// replacement is the role as it stood at the launch that wrote it, so it stands in for no later
+// launch's flag. A settings set with no `default` role is not refused here: Oh My Pi launches
+// silently on a built-in model instead, which is the deployment's to notice
+// (deploy/kubernetes/operator-route/README.md, "Changing a role's model"). Every other place that
+// names the model refers here for why.
+func (s SpawnSpec) OhMyPiModel() string {
+	if s.Model != "" {
+		return s.Model
+	}
+	return OhMyPiDefaultModel
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the
@@ -1287,12 +1315,12 @@ func RoleIdentities(identities map[claim.Role]GitIdentity) string {
 // ReadRoleIdentities reads the table, value, as RoleIdentities writes it. It answers the table and
 // "", or why value cannot be used: empty, not one JSON object of identities (trailing data after
 // the object included), a key that is no role (claim.IsRole), or a name or an email that is empty
-// or holds a line break. A key of a role outside Legion's six is a key the reader takes: a daemon
-// of a later release may write one, though this daemon's launch writes Legion's six alone
-// (internal/daemon's specs.go). An identity may hold fields it does not know, which it passes
-// over: a role's image may run a `legion` of another release than the daemon's, and a field a
-// later daemon adds must not turn its step off. The reason names no value, so the line it goes
-// into stays one line.
+// or holds a line break. A key of a role outside Legion's six is a key the reader takes: this
+// daemon's launch writes one for each role of `roles` beside Legion's six (internal/daemon's
+// specs.roleIdentities), each with the identity of its App. An identity may hold fields it does
+// not know, which it passes over: a role's image may run a `legion` of another release than the
+// daemon's, and a field a later daemon adds must not turn its step off. The reason names no
+// value, so the line it goes into stays one line.
 func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	if value == "" {
 		return nil, "empty"
