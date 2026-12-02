@@ -490,7 +490,8 @@ session of the service that owns the secrets, as the Legion daemon enrols a work
   `PROFILE_REFUSED` naming `github-app-by-name` and the five words, `github.demo.push` among
   them, and runs nothing; and asks for `github.demo.push --target other-org`, which is refused
   `TARGET_REFUSED` with no token request to the stand-in.
-- `p6` runs a child under `github.demo.app`: its `GET /app` through the proxy reaches the
+- `p6` runs a child under `github.demo.app`, as `github.demo.app=DEMO_APP_TOKEN` since a dotted
+  name is no shell name and gets no variable of its own: its `GET /app` through the proxy reaches the
   stand-in, which verifies the token as the App's own and answers 200, and its
   `POST /app/installations/<id>/access_tokens` is refused by the proxy, `403 APP_TOKEN_REFUSED`,
   so the stand-in is sent no such call.

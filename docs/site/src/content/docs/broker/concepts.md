@@ -1456,11 +1456,14 @@ The broker evaluates every name
   GitHub: it is the stored one, which every other release of the secret hands over too. Where a
   person must approve a request for such a profile, the broker makes the same checks on the
   stored token before it asks anybody.
-  The exec form puts a profile's release in the command's environment under the profile's name
-  as the broker hands it over: the JSON object of installations, or that one account's bare token
-  for a profile whose `github.value` is `token`, which is what a command sends to GitHub. A dotted
-  name is no shell variable's name, so a command reads it from its environment by the exact name
-  (`printenv github.legion.push`), and a shell expands none.
+  The exec form puts a profile's release in the command's environment as the broker hands it
+  over: the JSON object of installations, or that one account's bare token for a profile whose
+  `github.value` is `token`, which is what a command sends to GitHub. An uppercase name's release
+  goes in the variable of its name. A dotted name is no shell name, so its release goes in the
+  variable the run names for it (`agent-secrets github.legion.push=GH_TOKEN -- command`), or,
+  behind the proxy, its placeholder in each variable its kind declares. A dotted name handed over
+  as a value with no variable named is refused; one behind a kind that declares no variable, with
+  none named, gives the command nothing.
   `agent-secrets NAME --target ACCOUNT -- command`, or one `--target ACCOUNT/REPOSITORY` for each
   repository of one account, signs the target into the request and narrows a run of that one
   name; the client refuses a target of two accounts, or a run of two names with a target, with

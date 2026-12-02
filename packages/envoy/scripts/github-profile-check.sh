@@ -388,11 +388,14 @@ run_agent_secrets() {
 	OUTPUT="$(cat "$WORK_DIR/stdout" "$WORK_DIR/stderr")"
 }
 
-# child_of runs the child under one profile, with the steps named.
-child_of() { # <profile> <step>...
-	local profile="$1"
+# child_of runs the child under one profile, with the steps named. The child reads the value from
+# the variable of the profile's name, which agent-secrets fills only where that name is a shell
+# name: a dotted profile is given as <profile>=<variable>, which puts its value or placeholder in
+# that variable alone, and the child reads that one.
+child_of() { # <profile>[=<variable>] <step>...
+	local profile="$1" variable="${1#*=}"
 	shift
-	run_agent_secrets "$profile" -- bash "$CHILD" "$profile" "$DEV_BROKER_GITHUB_URL" \
+	run_agent_secrets "$profile" -- bash "$CHILD" "$variable" "$DEV_BROKER_GITHUB_URL" \
 		"$DEV_BROKER_GITHUB_PROXIED_URL" "$OWNER" "$DEV_BROKER_GITHUB_COMMIT" \
 		"$DEV_BROKER_GITHUB_INSTALLATION" "$@"
 }
@@ -656,7 +659,7 @@ judge "p5 the refused target sends GitHub no token request (it sent $p5_mints)" 
 p6_mint_path="/app/installations/$DEV_BROKER_GITHUB_INSTALLATION/access_tokens"
 p6_get_before="$(tls_calls GET /app)"
 p6_post_before="$(tls_calls POST "$p6_mint_path")"
-child_of github.demo.app app-get app-post
+child_of github.demo.app=DEMO_APP_TOKEN app-get app-post
 p6_get="$(answered app-get "$CHILD_OUT")"
 p6_post="$(answered app-post "$CHILD_OUT")"
 p6_code="$(answered app-post-code "$CHILD_OUT")"
