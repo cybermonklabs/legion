@@ -736,3 +736,128 @@ func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T
 		t.Errorf("error %q does not name the Locking's index build timeout as %q", err, want)
 	}
 }
+
+// concurrentIndex (called by Load) and concurrentIndexOf (called by Census on already-parsed
+// statements) must preserve every refusal's exact error text and precedence: syntax errors wrap the
+// parser diagnostic; empty or multi-statement files fail the single-statement check; non-IndexStmt
+// statements fail the statement-kind check; UNIQUE is refused before the CONCURRENTLY / IF NOT
+// EXISTS checks, keeping the parsed indexStatement fields on post-read refusals; and a parser panic
+// maps through concurrentIndexParseError to the panic refusal.
+func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
+	t.Parallel()
+
+	const marker = "-- pgmigrate:non-transactional\n"
+	makeIndex := func(name string, concurrent, ifNotExists, unique bool, schema, rel string) indexStatement {
+		idx := indexStatement{
+			Idxname:     name,
+			Concurrent:  concurrent,
+			IfNotExists: ifNotExists,
+			Unique:      unique,
+		}
+		idx.Relation.Schemaname = schema
+		idx.Relation.Relname = rel
+		return idx
+	}
+
+	for _, tc := range []struct {
+		name      string
+		sql       string
+		syntaxErr bool
+		wantIndex indexStatement
+		wantErr   string
+	}{
+		{
+			name:      "syntax error near on",
+			sql:       marker + "create index concurrently if not exists on",
+			syntaxErr: true,
+			wantErr:   `parse non-transactional migration: syntax error at or near "on"`,
+		},
+		{
+			name:      "syntax error at end of input",
+			sql:       marker + "create index concurrently if not exists i on t (",
+			syntaxErr: true,
+			wantErr:   "parse non-transactional migration: syntax error at end of input",
+		},
+		{
+			name:    "no statement",
+			sql:     marker + "-- only a comment\n",
+			wantErr: "non-transactional migration must contain exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS statement",
+		},
+		{
+			name:    "two statements",
+			sql:     marker + "create index concurrently if not exists i on t (a); select 1;",
+			wantErr: "non-transactional migration must contain exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS statement",
+		},
+		{
+			name:    "not an IndexStmt",
+			sql:     marker + "create table t (a int)",
+			wantErr: "non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS",
+		},
+		{
+			name:      "unique index refused before concurrently",
+			sql:       marker + "create unique index if not exists i on t (a)",
+			wantIndex: makeIndex("i", false, true, true, "", "t"),
+			wantErr:   "non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit",
+		},
+		{
+			name:      "without concurrently",
+			sql:       marker + "create index if not exists i on t (a)",
+			wantIndex: makeIndex("i", false, true, false, "", "t"),
+			wantErr:   "non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS",
+		},
+		{
+			name:      "without if not exists",
+			sql:       marker + "create index concurrently i on t (a)",
+			wantIndex: makeIndex("i", true, false, false, "", "t"),
+			wantErr:   "non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS",
+		},
+		{
+			name:      "admitted build",
+			sql:       marker + "create index concurrently if not exists idx_t_a on s.t (a)",
+			wantIndex: makeIndex("idx_t_a", true, true, false, "s", "t"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotIdx, err := concurrentIndex(tc.sql)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("concurrentIndex = %+v, %v; want nil error", gotIdx, err)
+				}
+			} else if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("concurrentIndex err = %v, want %q", err, tc.wantErr)
+			}
+			if gotIdx != tc.wantIndex {
+				t.Errorf("concurrentIndex index = %+v, want %+v", gotIdx, tc.wantIndex)
+			}
+
+			stmts, ok := parseStatements(tc.sql)
+			if tc.syntaxErr {
+				if stmts != nil || ok {
+					t.Fatalf("parseStatements(%q) = %v, %v; want nil, false", tc.sql, stmts, ok)
+				}
+				if _, ofErr := concurrentIndexOf(nil); ofErr == nil {
+					t.Errorf("concurrentIndexOf(nil) err = nil, want refusal")
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("parseStatements(%q) ok=false, want true", tc.sql)
+			}
+			ofIdx, ofErr := concurrentIndexOf(stmts)
+			if ofIdx != gotIdx {
+				t.Errorf("concurrentIndexOf index = %+v, concurrentIndex = %+v", ofIdx, gotIdx)
+			}
+			if (ofErr == nil) != (err == nil) || (ofErr != nil && ofErr.Error() != err.Error()) {
+				t.Errorf("concurrentIndexOf err = %v, concurrentIndex err = %v", ofErr, err)
+			}
+		})
+	}
+
+	t.Run("parser panicked", func(t *testing.T) {
+		err := concurrentIndexParseError(errParserPanicked)
+		const want = "cannot parse non-transactional migration"
+		if err == nil || err.Error() != want {
+			t.Errorf("concurrentIndexParseError(errParserPanicked) = %v, want %q", err, want)
+		}
+	})
+}
