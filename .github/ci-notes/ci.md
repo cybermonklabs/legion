@@ -4612,7 +4612,8 @@ action (no rule of .github/scripts/check-ci-filters.sh reads a go command inside
 action), the go builds the rig starts from packages/envoy, and the leg's other reads; and
 .github/ci-gates/kind-image.py, which reads the worker image's inputs out of
 .github/ci-gates/worker-image.py. Not fail-open: its tests were in no job that `changes` failing
-runs. ci-ok needs both jobs, and CI_OK_SELECTED_BY maps both to kind. Their shared steps are
+runs. ci-ok needs both jobs, and ci-ok-classes.sh reads both as selected by kind off their `if:`s,
+which test the kind output alone. Their shared steps are
 composite actions, since ci.yaml calls as many reusable workflows as
 .github/scripts/check-workflow-files.sh allows it.
 

@@ -9,7 +9,7 @@
 # naming the part; a sum file that is missing fails naming it, and so does a joined archive that
 # does not match it, which is deleted.
 #
-# Run from the directory that holds the parts: .github/scripts/kind-image-join.sh
+# Run from the directory that holds the parts: <checkout>/.github/scripts/kind-image-join.sh
 # CI runs it in ci.yaml's kind job, and its test in ci.yaml's test job.
 set -euo pipefail
 

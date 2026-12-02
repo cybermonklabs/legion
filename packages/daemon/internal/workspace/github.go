@@ -115,8 +115,8 @@ func GitHubURLOrDefault(getenv func(string) string) GitHubBase {
 	return base
 }
 
-// IsZero reports whether b is GitHub's own base, which a deployment's pods and panes are told
-// nothing for: no --github-url and no GitHubURLVar.
+// IsZero reports whether b is GitHub's own base, which a deployment's pods are told nothing for:
+// no --github-url and no GitHubURLVar.
 func (b GitHubBase) IsZero() bool { return b.url == "" }
 
 // URL is the base as a URL: DefaultGitHubURL for the zero base.

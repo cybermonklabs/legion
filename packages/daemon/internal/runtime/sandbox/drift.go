@@ -25,22 +25,22 @@ var (
 	_ runtime.ActReader        = (*Runtime)(nil)
 )
 
-// A running issue pod whose configuration has drifted is not replaced where it is found: every
-// role of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
+// A running issue pod whose configuration has drifted is not replaced where it is found: every role
+// of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
 // deletes the disk they work on, with everything unpushed on it. Each reason PodDrift gives has a
 // kind (runtime.DriftKind), declared as one the pod's roles keep working under, which drains, or
 // one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
-// operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
-// an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
-// working on what it was made with, however long, until a release of it builds the next pod from
-// the configuration then. For a kind that breaks the daemon opens an update round over the pod.
-// The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
-// answer (api's claims/ready-for-update), and replaces the pod once every asked role has
-// answered, no turn runs and no claim's activity report holds it (internal/daemon's
-// roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
-// on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
-// pod to name it through; the round itself, its ask and its sweep are the daemon's
+// operator's volumes and mounts, its disk, its sandbox, the GitHub base it was made under, a role's
+// overlays, its leak check digest, an owner the daemon newly serves, an exchange identity its roles
+// still trade with — keeps working on what it was made with, however long, until a release of it
+// builds the next pod from the configuration then. For a kind that breaks the daemon opens an
+// update round over the pod. The round asks each role in it to do the steps of its update message
+// (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the pod once
+// every asked role has answered, no turn runs and no claim's activity report holds it
+// (internal/daemon's roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever
+// the roles answered and whatever runs, a holding suspension excepted. PodDrift is what the round
+// is opened on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is
+// left in the pod to name it through; the round itself, its ask and its sweep are the daemon's
 // (internal/daemon).
 //
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,

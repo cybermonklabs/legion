@@ -20,32 +20,31 @@ import (
 )
 
 // reconcilePodUpdates carries every update round of this project one step, over the claims the
-// orphan sweep already read this tick. A running issue pod whose configuration has drifted is
-// never replaced where it is found: that ends every role process in it mid-turn and deletes the
-// pod's disk with everything unpushed on it. A pod whose drift is only of kinds its roles keep
-// working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
-// mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served)
-// keeps working, however old, until a release of it (dispatch://INFRA-4754). For a kind that breaks
-// it — the account, the enrollment, the exchange identity, the session store, a gh layout from
-// before contract 152, an unreadable shape record, a contract below the floor — the daemon opens a
-// round over the pod instead — each
-// role the round asks (roundAsks) is asked, on its own Envoy topic, to do the steps of the update
-// message and answer (supervise.UpdateTask holds those steps; openPodUpdate, record.UpdateAsk,
-// api's claims/ready-for-update) — and replaces the pod once each of them has answered
-// (waitingClaims), no turn runs and no claim with a process in the pod reports background work
-// that runs or has sent no report since its last turn started (roundEnd.holding), or at the
-// round's bound (pod_update_grace_minutes after the round opened, roundBound) whatever the roles
-// said and whatever runs (replacementDue). Before the bound the replacement also waits for a claim
-// that a project's pause still keeps and that the round does not ask (unansweredClaims). A role's
-// own push is what keeps its work. Before every replacement the daemon reads the pod's workspace
-// through a process in the pod, or through the pod's launcher where none runs there
-// (readPodWorkspace, R7 of #5285): over a drift the pod's roles can keep working under, a read
-// that finds work that no branch or tag on origin holds, or that cannot be made, keeps the pod,
-// and the round ends with no replacement (roundKeeps, keepPodForRound). What a role has not pushed
-// when a replacement still takes the pod — a round over a drift that breaks the pod
-// (runtime.Breaks) — is lost with the pod, unless the pod's disk is a kept volume that the issue's
-// next pod mounts (roundKeptVolume), and the issue's architect is told what the replacement took.
-// An answer from every role the round asks ends the round early once nothing else holds it
+// orphan sweep already read this tick. A running issue pod whose configuration has drifted is never
+// replaced where it is found: that ends every role process in it mid-turn and deletes the pod's
+// disk with everything unpushed on it. A pod whose drift is only of kinds its roles keep working
+// under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and mounts,
+// the disk, the sandbox, the GitHub base, a role's overlays, the leak check digest, an owner newly
+// served) keeps working, however old, until a release of it (dispatch://INFRA-4754). For a kind
+// that breaks it — the account, the enrollment, the exchange identity, the session store, a gh
+// layout from before contract 152, an unreadable shape record, a contract below the floor — the
+// daemon opens a round over the pod instead — each role the round asks (roundAsks) is asked, on its
+// own Envoy topic, to do the steps of the update message and answer (supervise.UpdateTask holds
+// those steps; openPodUpdate, record.UpdateAsk, api's claims/ready-for-update) — and replaces the
+// pod once each of them has answered (waitingClaims), no turn runs and no claim with a process in
+// the pod reports background work that runs or has sent no report since its last turn started
+// (roundEnd.holding), or at the round's bound (pod_update_grace_minutes after the round opened,
+// roundBound) whatever the roles said and whatever runs (replacementDue). Before the bound the
+// replacement also waits for a claim that a project's pause still keeps and that the round does not
+// ask (unansweredClaims). A role's own push is what keeps its work. Before every replacement the
+// daemon reads the pod's workspace through a process in the pod, or through the pod's launcher
+// where none runs there (readPodWorkspace, R7 of #5285): over a drift the pod's roles can keep
+// working under, a read that finds work that no branch or tag on origin holds, or that cannot be
+// made, keeps the pod, and the round ends with no replacement (roundKeeps, keepPodForRound). What a
+// role has not pushed when a replacement still takes the pod — a round over a drift that breaks the
+// pod (runtime.Breaks) — is lost with the pod, unless the pod's disk is a kept volume that the
+// issue's next pod mounts (roundKeptVolume), and the issue's architect is told what the replacement
+// took. An answer from every role the round asks ends the round early once nothing else holds it
 // (roundEnd.holding); no answer holds it past the bound. A suspension that holds — the operator's
 // or the controller's (supervise.SuspendSource.Holds) — is the one wait that outlasts the bound,
 // and only over a pod that is there: a gone pod ends its round whatever the hold (readReplacement).

@@ -174,13 +174,13 @@ var ghForcedGitConfig = [][2]string{
 // ghChildGitConfig is the GIT_CONFIG_COUNT block the git gh runs reads, as it reads `-c`: of the
 // caller's GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs, only those that are one of the pairs the
 // runtime itself sets for the GitHub base the caller is told (sandbox.GitConfigPairs), key and
-// value alike, in the caller's order, then ghForcedGitConfig. Any other pair the caller names (an http.proxy, an
-// http.sslCAInfo, an http.sslVerify, another url.<base>.insteadOf, an include.path, another
-// credential helper, a core.sshCommand or core.gitProxy) is dropped, whatever its case or URL
-// scope. A count that is no count, and a pair with a half missing, are dropped too, and so is
-// every pair scoped to a base where the caller's workspace.GitHubURLVar is no base, which is read
-// as GitHub's own (workspace.GitHubURLOrDefault); withGitHubUseHTTPPath adds its own entry after
-// these.
+// value alike, in the caller's order, then ghForcedGitConfig. Any other pair the caller names (an
+// http.proxy, an http.sslCAInfo, an http.sslVerify, a url.<base>.insteadOf other than
+// GitConfigPairs' own, an include.path, another credential helper, a core.sshCommand or
+// core.gitProxy) is dropped, whatever its case or URL scope. A count that is no count, and a pair
+// with a half missing, are dropped too, and so is every pair scoped to a base where the caller's
+// workspace.GitHubURLVar is no base, which is read as GitHub's own (workspace.GitHubURLOrDefault);
+// withGitHubUseHTTPPath adds its own entry after these.
 func ghChildGitConfig(environ []string) []string {
 	env := map[string]string{}
 	for _, pair := range environ {

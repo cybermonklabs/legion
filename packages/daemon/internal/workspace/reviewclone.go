@@ -123,8 +123,9 @@ func ReviewRootOf(dir string) (string, error) {
 type ReviewRequest struct {
 	Clone, Dir string
 	Repo       ghrepo.Repository
-	// GitHubURL is the GitHub base Repo is reached at: the base of the review clone's GitHub remote
-	// (addGitHubRemote), and the one whose protocol alone a fetch from Origin may take, with
+	// GitHubURL is the GitHub base Repo is reached at: the base of the review clone's GitHub remote,
+	// which a new clone is made with (addGitHubRemote) and a refresh sets again
+	// (restoreGitHubRemote), and the one whose protocol alone a fetch from Origin may take, with
 	// Origin's credential for it.
 	GitHubURL            GitHubBase
 	Issue, DefaultBranch string
