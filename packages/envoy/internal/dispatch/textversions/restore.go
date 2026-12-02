@@ -1,0 +1,286 @@
+package textversions
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// The restore is the rollback of the pass (RestoreSpecVectors, which envoy-dispatch
+// keyword-versions-restore runs): it writes each issue version the pass narrowed whole again and
+// deletes every mark, so a build before processes.KeywordSpecVectors, which reads each row's stored
+// search as its whole vector and knows no mark, reads every version as it reads it today. It works
+// in batches bounded as the pass's are (sweepRows, sweepBytes, sweepBoundsQuery, statementTimeout),
+// each one READ COMMITTED transaction of its own, over the rows search_text_versions_spec marks
+// 'version' in its primary key's order from a keyset cursor, and rests after each as long as it
+// ran, as the pass does. Each batch writes a row whole again and deletes its mark in one statement
+// (restoreQuery), so no snapshot sees a narrowed row without its mark. A row whose spec vector is
+// gone keeps its narrowed vector and its mark, and is counted; once the batches have read the last
+// mark, the restore deletes every 'row' mark.
+const (
+	// restoreFromQuery reads a batch's keys: the rows search_text_versions_spec marks 'version'
+	// after the key ($1, $2) in its primary key's order, at most $3 of them, each with the bytes of
+	// its vectors (sweepBytes), its own stored search and its spec version's artifact_versions.search,
+	// as pg_column_size gives them of the stored values, which reads no TOAST value; 0 for a mark
+	// whose row is gone.
+	restoreFromQuery = `
+	select s.id, s.event_seq,
+	       coalesce(pg_column_size(v.search), 0)
+	       + coalesce((select pg_column_size(a.search) from public.artifact_versions a
+	                    where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 0)
+	  from public.search_text_versions_spec s
+	  left join public.search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+	 where s.spec_vector = 'version' and (s.id, s.event_seq) > ($1::text, $2::integer)
+	 order by s.id, s.event_seq
+	 limit $3`
+
+	// restoreQuery writes the rows ($1, $2: their ids and event_seqs) that search_text_versions_spec
+	// marks 'version' whole again, ts_filter(search, '{a}') || setweight(av.search, 'C')
+	// (specVectorWholeSQL), which is the search the relation answers for each (store.TextVersions),
+	// and in the one statement deletes their marks. It deletes the mark of a row that is gone too,
+	// which a build that knows no mark leaves where its fill empties the table for a reset log. It
+	// leaves a row and its mark as they stand where the row's spec vector is gone (av.search null),
+	// and where the parts of its whole vector pass the size guard (specVectorBoundSQL), which only a
+	// write of artifact_versions.search past its trigger makes. It answers how many rows it wrote
+	// and the keys of the rows it left, in the key's order.
+	restoreQuery = `
+	with taken as materialized (
+	  select r.id, r.event_seq, v.id is not null as held,
+	         case when av.search is not null and not (` + specVectorBoundSQL + `) then ` + specVectorWholeSQL + ` end as whole
+	    from unnest($1::text[], $2::integer[]) as r (id, event_seq)
+	    join public.search_text_versions_spec s on s.id = r.id and s.event_seq = r.event_seq and s.spec_vector = 'version'
+	    left join public.search_text_versions v on v.kind = 'issue' and v.id = r.id and v.event_seq = r.event_seq` +
+		specVectorSourceSQL + `
+	),
+	restored as (
+	  update public.search_text_versions v
+	     set search = t.whole
+	    from taken t
+	   where t.whole is not null and v.kind = 'issue' and v.id = t.id and v.event_seq = t.event_seq
+	  returning v.id, v.event_seq
+	),
+	unmarked as (
+	  delete from public.search_text_versions_spec s
+	   using (select id, event_seq from restored union all select id, event_seq from taken where not held) d
+	   where s.id = d.id and s.event_seq = d.event_seq
+	)
+	select (select count(*) from restored),
+	       coalesce((select array_agg(t.id order by t.id, t.event_seq) from taken t where t.held and t.whole is null), '{}'),
+	       coalesce((select array_agg(t.event_seq order by t.id, t.event_seq) from taken t where t.held and t.whole is null), '{}')`
+
+	// restoreRowMarksQuery deletes every 'row' mark, the last statement of a restore.
+	restoreRowMarksQuery = `delete from public.search_text_versions_spec where spec_vector = 'row'`
+
+	// narrowingProcessesQuery reads the live server processes (a heartbeat within $2 seconds of
+	// the database's now(), processes.LiveWindow) of a build that reads a narrowed issue version
+	// whole and so runs the pass (keyword_spec_vectors at $1, processes.KeywordSpecVectors, or
+	// above), the oldest first.
+	narrowingProcessesQuery = `
+	select instance::text, commit, started_at
+	  from public.server_processes
+	 where keyword_spec_vectors >= $1 and heartbeat_at > now() - make_interval(secs => $2)
+	 order by started_at, instance`
+)
+
+// RestoreRefusedError is a batch of the restore that wrote nothing because a live server process
+// of a build that narrows the keyword table's issue versions serves (Processes, the oldest first)
+// while no process of a build before processes.KeywordSpecVectors is in the fleet: that process's
+// pass would narrow again each version the restore writes whole, since a row whole and unmarked
+// is one the pass examines. A process of the earlier build in the fleet holds every pass
+// (processes.EarlierKeywordSpecVectors), and so does a fleet of no process.
+type RestoreRefusedError struct {
+	Processes []processes.Process
+}
+
+// Error names each process by its instance id, its build and when it started.
+func (e *RestoreRefusedError) Error() string {
+	named := make([]string, len(e.Processes))
+	for index, process := range e.Processes {
+		named[index] = fmt.Sprintf("%s (%s, started %s)", process.ID, process.Build(), process.StartedAt.UTC().Format(time.RFC3339))
+	}
+	return "these live server processes narrow the keyword table's issue versions, and no process of a build that reads " +
+		"no narrowed version is in the fleet to hold their pass: " + strings.Join(named, "; ")
+}
+
+// SpecVectorRestore is what a restore did: the rows marked 'version' it wrote whole again, whose
+// marks it deleted, and the rows it could not write, whose spec vector is gone (restoreQuery),
+// which keep their narrowed vector and their mark, with the first changedShown of them as
+// "<key>/<event_seq>".
+type SpecVectorRestore struct {
+	Written, Failed int
+	FailedRows      []string
+}
+
+// RestoreSpecVectors writes each issue version of the keyword table that the pass narrowed whole
+// again and deletes its mark, in batches from the first mark to the last, and then deletes every
+// 'row' mark, and answers what it did: the rollback before a build that reads no narrowed version.
+// Each batch, and the last statement, reads the fleet first and writes nothing while a process of
+// this build would narrow again (*RestoreRefusedError, with what it did before). A run stopped
+// anywhere leaves each row whole and unmarked or narrowed and marked, so it can be run again at
+// any time, and a run over a table with no mark writes nothing.
+func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
+	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	var restore SpecVectorRestore
+	var after sweepKey
+	for {
+		result, err := f.restoreBatch(ctx, after)
+		if err != nil {
+			return restore, err
+		}
+		restore.Written += result.written
+		restore.Failed += len(result.failed)
+		for _, key := range result.failed[:min(len(result.failed), changedShown-len(restore.FailedRows))] {
+			restore.FailedRows = append(restore.FailedRows, fmt.Sprintf("%s/%d", key.ID, key.Seq))
+		}
+		if result.done {
+			break
+		}
+		after = result.next
+		if err := f.rest(ctx, result.took); err != nil {
+			return restore, err
+		}
+	}
+	return restore, f.restoreTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, restoreRowMarksQuery); err != nil {
+			return fmt.Errorf("keyword spec vector restore: delete the marks of the rows kept whole: %w", err)
+		}
+		return nil
+	})
+}
+
+// restoreResult is what one batch of the restore did: the rows it wrote whole again, the keys of
+// those it left, in order, the key its next batch reads after, whether it read the last mark, and
+// how long it took.
+type restoreResult struct {
+	written int
+	failed  []sweepKey
+	next    sweepKey
+	done    bool
+	took    time.Duration
+}
+
+// restoreBatch writes one batch of the restore: it reads at most maxSweepRows marks 'version'
+// after the key after, in the primary key's order (restoreFromQuery), and takes of them the rows
+// within sweepBytes, the first whatever its bytes, so a row whose vectors pass the bound alone is
+// a batch alone; bounds its statement by their bytes (statementTimeout); and writes them whole
+// again and deletes their marks (restoreQuery). Its next is the last key it took; it is done where
+// it read fewer marks than maxSweepRows and took every one.
+func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResult, error) {
+	started := f.clock.Now()
+	var result restoreResult
+	err := f.restoreTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, restoreFromQuery, after.ID, after.Seq, f.maxSweepRows)
+		if err != nil {
+			return fmt.Errorf("keyword spec vector restore: read the marks after %s/%d: %w", after.ID, after.Seq, err)
+		}
+		var ids []string
+		var seqs []int32
+		var read int
+		var bytesRead int64
+		cut := false
+		for rows.Next() {
+			var row sweepRow
+			if err := rows.Scan(&row.key.ID, &row.key.Seq, &row.bytes); err != nil {
+				rows.Close()
+				return fmt.Errorf("keyword spec vector restore: read the marks after %s/%d: %w", after.ID, after.Seq, err)
+			}
+			read++
+			if cut || (len(ids) > 0 && bytesRead+row.bytes > sweepBytes) {
+				cut = true
+				continue
+			}
+			ids, seqs = append(ids, row.key.ID), append(seqs, row.key.Seq)
+			bytesRead += row.bytes
+			result.next = row.key
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("keyword spec vector restore: read the marks after %s/%d: %w", after.ID, after.Seq, err)
+		}
+		result.done = !cut && read < f.maxSweepRows
+		if len(ids) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(bytesRead)); err != nil {
+			return fmt.Errorf("keyword spec vector restore: bound the batch's statements: %w", err)
+		}
+		var failedIDs []string
+		var failedSeqs []int32
+		if err := tx.QueryRow(ctx, restoreQuery, ids, seqs).Scan(&result.written, &failedIDs, &failedSeqs); err != nil {
+			return fmt.Errorf("keyword spec vector restore: write %d issue rows whole from %s/%d: %w", len(ids), ids[0], seqs[0], err)
+		}
+		for index, id := range failedIDs {
+			result.failed = append(result.failed, sweepKey{ID: id, Seq: failedSeqs[index]})
+		}
+		return nil
+	})
+	if err != nil {
+		return restoreResult{}, err
+	}
+	result.took = f.clock.Now().Sub(started)
+	return result, nil
+}
+
+// restoreTx runs write in one READ COMMITTED transaction bounded as a batch of the pass is
+// (sweepBoundsQuery), after a read of the fleet that answers *RestoreRefusedError, having written
+// nothing, while a live process of a build that narrows issue versions serves and no process of
+// an earlier build is in the fleet; and commits.
+func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error {
+	ctx = store.WithTransactionTracking(ctx)
+	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("keyword spec vector restore: begin a batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
+		return fmt.Errorf("keyword spec vector restore: bound the batch: %w", err)
+	}
+	narrowing, err := narrowingProcesses(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if len(narrowing) > 0 {
+		return &RestoreRefusedError{Processes: narrowing}
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("keyword spec vector restore: commit the batch: %w", err)
+	}
+	return nil
+}
+
+// narrowingProcesses answers the live server processes whose pass would narrow again a version
+// the restore writes whole (narrowingProcessesQuery): none while a process of a build before
+// processes.KeywordSpecVectors is in the fleet (processes.EarlierKeywordSpecVectors), since every
+// batch of the pass then writes nothing.
+func narrowingProcesses(ctx context.Context, tx pgx.Tx) ([]processes.Process, error) {
+	earlier, err := processes.EarlierKeywordSpecVectors(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("keyword spec vector restore: %w", err)
+	}
+	if earlier {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, narrowingProcessesQuery, processes.KeywordSpecVectors, processes.LiveWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("keyword spec vector restore: read the live server processes that narrow issue versions: %w", err)
+	}
+	narrowing, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (processes.Process, error) {
+		var process processes.Process
+		err := row.Scan(&process.ID, &process.Commit, &process.StartedAt)
+		return process, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("keyword spec vector restore: read the live server processes that narrow issue versions: %w", err)
+	}
+	return narrowing, nil
+}

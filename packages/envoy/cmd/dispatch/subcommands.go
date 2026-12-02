@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
@@ -76,6 +78,9 @@ var subcommands = []subcommand{
 	}},
 	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), stdout)
+	}},
+	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -275,9 +280,10 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 }
 
 // openMigratedWithoutBlockSchema opens the database a DB subcommand works on and brings it to the
-// current schema, and installs no block schema. backfill-files opens its database here: it moves
-// file bytes and parses no document, so the store's types are nothing it reads, and a store whose
-// types this build cannot install is no reason for it to refuse. It reports each failure on out
+// current schema, and installs no block schema. backfill-files and keyword-versions-restore open
+// their database here: the one moves file bytes and the other writes keyword versions' vectors,
+// and neither parses a document, so the store's types are nothing they read, and a store whose
+// types this build cannot install is no reason for them to refuse. It reports each failure on out
 // under the subcommand's label. The caller closes the returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
@@ -496,6 +502,68 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 		named = append(named, fmt.Sprintf("%s (%s, started %s)", process.ID, build, process.StartedAt.UTC().Format(time.RFC3339)))
 	}
 	return named, nil
+}
+
+// keywordVersionsRestoreUsage is what `envoy-dispatch keyword-versions-restore -h` prints.
+const keywordVersionsRestoreUsage = `usage: envoy-dispatch keyword-versions-restore
+The rollback of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
+that the keyword fill's pass stored with its spec's vector once (marked 'version' in
+search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
+and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
+transaction; then it deletes every 'row' mark.
+Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
+It prints one line, keyword-versions-restore: written=<n> failed=<n>, with failed_rows= naming the first ten
+versions it could not write, whose spec version's vector is gone: each keeps its narrowed vector and its
+mark, and the run exits 1.
+It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
+build is in the fleet, since that process's pass would narrow each version again: start a process of the
+build you roll back to first, whose row holds that pass, or stop every process, then run it again.
+It opens and migrates the database DATABASE_URL names, and can be run again at any time.
+`
+
+// keywordVersionsRestore runs `envoy-dispatch keyword-versions-restore`, the rollback of the keyword
+// table's spec vectors (textversions.RestoreSpecVectors): it writes each issue version the pass
+// narrowed whole again and deletes every mark, so a build that reads no narrowed version reads each
+// one whole. It prints one line, the rows it wrote and the rows it could not write with the first
+// of them named, and exits 1 when any is left, when the run stopped, or when it refused because a
+// live process of this build would narrow again (textversions.RestoreRefusedError), which it names.
+// It writes keyword versions alone, never a document, so it installs no block schema
+// (openMigratedWithoutBlockSchema).
+func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+	flags := flag.NewFlagSet("keyword-versions-restore", flag.ContinueOnError)
+	flags.SetOutput(out)
+	flags.Usage = func() { fmt.Fprint(out, keywordVersionsRestoreUsage) }
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(out, "keyword-versions-restore: unexpected argument %q; it takes none\n", flags.Arg(0))
+		return 2
+	}
+	database, ok := openMigratedWithoutBlockSchema(ctx, "keyword-versions-restore", databaseURL, out)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	restore, err := textversions.RestoreSpecVectors(ctx, database)
+	line := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d", restore.Written, restore.Failed)
+	if len(restore.FailedRows) > 0 {
+		line += " failed_rows=" + strings.Join(restore.FailedRows, ",")
+	}
+	fmt.Fprintln(out, line)
+	var refused *textversions.RestoreRefusedError
+	switch {
+	case errors.As(err, &refused):
+		fmt.Fprintf(out, "keyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
+			"their pass, or stop each of them, then run keyword-versions-restore again\n", err)
+		return 1
+	case err != nil:
+		fmt.Fprintf(out, "keyword-versions-restore: stopped: %v\n", err)
+		return 1
+	case restore.Failed > 0:
+		return 1
+	}
+	return 0
 }
 
 // loadServerURL resolves the dashboard origin exactly as the server does, for a subcommand

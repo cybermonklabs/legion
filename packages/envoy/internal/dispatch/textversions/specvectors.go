@@ -100,27 +100,32 @@ const specVectorNarrowedSQL = `w.head || strip(av.search)`
 // specVectorDecisionSQL decides an issue row v, which must be whole, joined as specVectorSourceSQL
 // joins it: 'version' where its vector equals its whole vector made again from its parts
 // (specVectorWholeSQL), byte for byte; 'row' where it does not, where the spec version's vector
-// holds no lexeme, where the parts pass the size guard, and where the row names no spec version or
-// one with no markdown; and null, for a later sweep, where the spec version has markdown and no
-// vector, which only a write of artifact_versions.search past its trigger leaves.
+// holds no lexeme, where the parts pass the size guard (specVectorBoundSQL), and where the row names
+// no spec version or one with no markdown; and null, for a later sweep, where the spec version has
+// markdown and no vector, which only a write of artifact_versions.search past its trigger leaves.
 //
-// It never raises. The join of the parts raises (SQLSTATE 54000) where their lexemes and
+// It never raises: the case tests the guard before the comparison, and PostgreSQL evaluates a
+// case's arms in order.
+const specVectorDecisionSQL = `case
+	         when av.markdown is null then 'row'
+	         when av.search is null then null
+	         when length(av.search) = 0 or ` + specVectorBoundSQL + ` then 'row'
+	         when v.search = (` + specVectorWholeSQL + `) then 'version'
+	         else 'row'
+	       end`
+
+// specVectorBoundSQL is the size guard of the join of an issue row's parts (specVectorWholeSQL),
+// true where the join may raise. The join raises (SQLSTATE 54000) where the parts' lexemes and
 // positions pass the 1,048,575 bytes PostgreSQL allows one tsvector (migration 0087), which a
 // spec version whose vector issue_search_vector halved reaches: its words and the issue's key and
 // title together pass that bound. pg_column_size of each part, as made in memory and so
 // uncompressed, bounds what the join holds of it (its lexemes, their positions and their
-// alignment, and four bytes of entry for each lexeme besides), so the guard, a sum under
-// 1,000,000 bytes, keeps the join under the bound; the case tests the guard before the
-// comparison, and PostgreSQL evaluates a case's arms in order. pg_column_size(av.search) as stored
-// would not do: PostgreSQL compresses a large vector, and a spec vector of 1,397,922 bytes is
-// stored in 719,581.
-const specVectorDecisionSQL = `case
-	         when av.markdown is null then 'row'
-	         when av.search is null then null
-	         when length(av.search) = 0 or pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000 then 'row'
-	         when v.search = (` + specVectorWholeSQL + `) then 'version'
-	         else 'row'
-	       end`
+// alignment, and four bytes of entry for each lexeme besides), so the guard, a sum of 1,000,000
+// bytes or more, is true wherever the join would pass the bound. pg_column_size(av.search) as
+// stored would not do: PostgreSQL compresses a large vector, and a spec vector of 1,397,922 bytes
+// is stored in 719,581. The pass keeps whole each row the guard holds (specVectorDecisionSQL), and
+// the restore leaves such a row as it stands (restoreQuery).
+const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000`
 
 // sweepCandidatesSQL is what a batch reads of each issue row it may take: whether it is replaced
 // (a later row of the same issue) and unmarked, and the bytes of its vectors, its own stored
