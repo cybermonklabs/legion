@@ -817,10 +817,9 @@ func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 	}
 }
 
-// settingsSubject is the subject Dispatch publishes its project settings event
-// settings.repo_project.updated on, for project: Dispatch's own event of its repo-projects table,
-// which no consumer of the daemon filters on. It is named only to prove that, and
-// dispatch://INFRA-3532's own change deletes it and its test, with the rename pass.
+// settingsSubject is the subject Dispatch publishes its stored settings.repo_project.updated
+// events on for the project. The test uses this subject only to show that no consumer of the
+// daemon filters on it.
 func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }

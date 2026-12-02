@@ -671,6 +671,9 @@ In this table `P` is the project key.
 The GitHub consumer reads all repositories' events.
 The decoder acknowledges events from repositories outside its set without applying them.
 Private events use the same handlers as public events.
+The listener reports three kinds of wake on the wake consumers' filters: `role_message` for a role with no live holder, `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a topic a gone session follows, naming the session and the subject.
+A shared listener reports a followed-topic wake at most once for a session and a subject in each five minutes, and an edge listener or a listener of an earlier release reports none.
+The listener also publishes `listener_ready` to say that it is reporting.
 The daemon sends role and controller notices over the listener's HTTP API, not over NATS.
 
 A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps the table's names as logical names only.
@@ -1077,6 +1080,11 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
+`GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
+either name form, stopped sessions included, each matching session once with all its topics. It
+answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
+the whole list.
+
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.
 
@@ -1095,11 +1103,12 @@ checkout of this repository; the images are public. The two services listen on `
 move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
-The file pins NATS 2.15.1 by digest, the image the hub runs, because the consumer cap the
-listener sets replaces a limit only that version applies: from 2.15 a stream that sets no cap is
-capped by the server at its own default of 1000, where an older server leaves such a stream with
-no limit at all and the listener leaves it as it is. What an older server does refuse is a change
-of a cap the stream already holds: before v2.12.5 that update is answered
+The file pins nats-server 2.15.1 by digest: the release Envoy's own tests run their embedded server
+on, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
+stream that sets no cap is capped by the server at its own default of 1000, where an older server
+leaves such a stream with no limit at all and the listener leaves it as it is. What an older server
+does refuse is a change of a cap the stream already holds: before v2.12.5 that update is answered
 `nats: stream configuration update can not change MaxConsumers`, which stops the listener's
 start; a server that creates the stream takes the cap at any version. A machine that ran an
 earlier version of this file has an older server and a stream in its `envoy-single-node_nats-data`
@@ -1187,9 +1196,10 @@ volume. A restart keeps the last 72 hours of events, and the subscriptions and r
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its
-registration every 90 seconds; once it stops, Envoy drops its subscriptions and role claims within
-minutes. An Oh My Pi or Claude Code session remembers the topics it follows, so when it is resumed
-it follows them again and recovers what the stream kept for them.
+registration every 90 seconds; once it stops, Envoy drops its role claims within minutes, and
+keeps the topics it subscribed to itself for 30 days after its last registration. An Oh My Pi or
+Claude Code session remembers the topics it follows, so when it is resumed it follows them again
+and recovers what the stream kept for them.
 
 | Task | Command, from `packages/envoy/deploy/compose` |
 | --- | --- |

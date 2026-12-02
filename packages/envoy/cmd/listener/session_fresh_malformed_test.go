@@ -116,7 +116,7 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)})
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
 		unlock()
 		return refusal, outcome
 	}

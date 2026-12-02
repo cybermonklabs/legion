@@ -454,6 +454,20 @@ export function deployBody() {
   };
 }
 
+/** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: the repository a spec source of its
+ *  project, on the branch the call named. */
+export function specSourceBody(project: string, repo: string, branch: string) {
+  return {
+    project,
+    repo,
+    branch,
+    enabled: true,
+    created_by: actor,
+    created_at: AT,
+    updated_at: AT,
+  };
+}
+
 /** `GET /api/v1/priorities`: one live priority with work under it, and one issue in each of the
  *  two faults, so the record holds every line `dispatch priorities` can print. Neither faulted
  *  issue is claimed, so the run reads no agent list and no printed line carries a liveness. */

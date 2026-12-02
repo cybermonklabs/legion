@@ -272,7 +272,7 @@ func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {
 // A controller launch mints the review App's GitHub credential as a workflow role's does
 // (writeLauncherSecrets), from the controller's own function (Options.ControllerCredential): a
 // credential source that refuses every mint fails the launch naming the controller role, exactly
-// as a refusing GitHubCredential would an issue pod's role.
+// as a refusing bundle source (Options.GitHubBundles) would an issue pod's role.
 func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 	t.Parallel()
 	credential := func(context.Context, string) (ghconfig.Bundle, error) {

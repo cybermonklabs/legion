@@ -2,7 +2,7 @@ import {
   type DispatchWriting,
   type DispatchWritingBox,
   dispatchWritingBox,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -37,40 +37,42 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
-  borderDefault,
-  borderStrong,
   calloutInfoBg,
   calloutInfoBorder,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
   checkboxAccent,
   dangerHoverBorder,
-  dangerText,
-  dismissButtonText,
   focusBorder,
   focusRing,
   hoverToDangerText,
-  linkHoverText,
-  linkText,
   pageComposer,
   pageComposerControl,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
-  primaryButtonBg,
   quoteAccentBorder,
   quoteBodyText,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  dangerText,
+  dismissButtonText,
+  linkHoverText,
+  linkText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  primaryButtonBg,
   secondaryButtonText,
   surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   appendToDraft,
   type DraftUpload,
@@ -80,11 +82,11 @@ import {
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
+import { partyOfAddress } from "../refs/party-mention";
 import { mentionOptions } from "../refs/party-options";
 import { draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
-import { partyOfAddress } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import {
   retriesUnderItsKey,
@@ -95,7 +97,13 @@ import {
 import { StopTrying } from "../writes/StopTrying";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS } from "../writes/write-words";
-import { type FollowedBlocks, followEdit, spansFromBlocks, textareaValue } from "./block-spans";
+import {
+  carriedIdsOf,
+  type FollowedBlocks,
+  followEdit,
+  spansFromBlocks,
+  textareaValue,
+} from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import {
   type AskOptionDraft,
@@ -120,12 +128,8 @@ import {
   type ReplyParent,
   type ReplyTarget,
 } from "./composer-model";
-import {
-  COMPOSER_WORDS,
-  type ComposerWords,
-  DELIVERY_COMMANDS,
-  DISCARD_DRAFT_LABEL,
-} from "./composer-words";
+import { composerNameOf } from "./composer-names";
+import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
 import {
   deliveryModesOf,
   MODE_LABELS,
@@ -142,7 +146,6 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   type Address,
   addressWords,
-  carriedIdsOf,
   type DeliveryPlan,
   deliveryPlan,
   heldSeeds,
@@ -156,11 +159,12 @@ import {
   saveCommentEdit,
   unedited,
 } from "./send-request";
+import { DELIVERY_COMMANDS } from "./send-words";
 import { type AwayAddress, type AwayDraft, useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
 import { useComposerSend } from "./useComposerSend";
 import { useDraftHomes } from "./useDraftHomes";
-import { composerNameOf, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
+import { mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 
 /** Where a composer says a reply to a deleted post goes instead, after
  *  `COMPOSER_WORDS.deletedReply`; the issue page's box says both in one sentence of its host's

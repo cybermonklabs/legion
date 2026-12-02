@@ -614,8 +614,8 @@ type edgeTopicHold struct {
 
 // newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request that is not
 // held. logger names the cause of a read that gave no whole answer, which the client's 503 does
-// not (answerRepositoryOutage). The budget end is passed explicitly because a fake clock's context
-// reports the parent's deadline, not the registration budget's end.
+// not (answerRepositoryOutage). The budget end is passed explicitly because a fake clock's
+// context reports the parent's deadline, not the registration budget's end.
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	projects, held := heldProjects(r)
 	if !held {

@@ -212,7 +212,7 @@ func requireLiveAdmittedAtOnce(t *testing.T, url string, live *session, behind s
 // refused, and PUB's and the person's member kind fail.
 func TestARefusedRefreshLogsNoKeptAnswer(t *testing.T) {
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	dispatch := &dispatchAnswers{projects: map[string]bool{"OPS": true, "PUB": true}}
 	tokens := map[string]platformToken{"token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	var logged bytes.Buffer

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // Canonical policy for the listener's durable consumer. DeliverSubject is
@@ -459,12 +460,19 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // index) whose session's consumer does not hold it (session.SessionEntry.ConsumerHoldsStored; a
 // message stored below a consumer's start is in no consumer, and fanoutDelivery in
 // cmd/listener/delivery.go decides it); with none, the fan-out would deliver it to nobody and report
-// nothing. An interest that matches subject only through a topic its session's consumer filter
-// leaves out is no recipient at all, an earlier build's row, and is skipped with its WARN line
-// (skipLeftOutInterest): were it read as a consumer that holds the message, the message would be
-// acknowledged here, before the fan-out could see it, with no word. Nor, for a message in P's
-// form, is the interest of a session whose stored record does not see P, or of one with no record
-// to say it does (entrySees), which the fan-out skips and counts as nothing.
+// nothing. On a listener that is not an edge, a subject also needs it when a stopped row
+// (store.Registry.AnyStopped), or an interest of this machine whose session is gone, follows it
+// and is owed a wake (followedWakeOwed). The fan-out reports that wake (reportFollowedWakes),
+// keyed as here on S for a message in P's form. A subject that reaches a private subject for that
+// follower or whose wake is already stored for the interval needs no decode for that wake, nor
+// does a message in P's form for a follower whose stored record does not see P, or one with no
+// record to say it does (entrySees). An interest that matches subject only through a topic
+// its session's consumer filter leaves out is no recipient at all, an earlier build's row, and is
+// skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds the
+// message, the message would be acknowledged here, before the fan-out could see it, with no word.
+// Nor, for a message in P's form, is the interest of a session whose stored record does not see P,
+// or of one with no record to say it does (entrySees), which the fan-out skips and counts as
+// nothing.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
 	project, wrapped, private := contracts.SplitPrivate(subject)
 	if private {
@@ -476,7 +484,25 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
 	}
+	var interval time.Time
+	var overlapsPrivate bool
+	wakeOwed := func(sessionID string) bool {
+		if interval.IsZero() {
+			interval = cfg.now().Truncate(followedWakeInterval)
+			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
+		}
+		key := followedWakeKey{session: sessionID, subject: subject}
+		return followedWakeOwed(cfg, interval, key, overlapsPrivate, project)
+	}
+	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
+		return true, 0
+	}
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
+		if cfg.edge == nil {
+			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
+				return true, 0
+			}
+		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
 			continue
 		}

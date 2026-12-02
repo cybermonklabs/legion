@@ -43,7 +43,7 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+			services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 			var second atomic.Bool
 			access := func(_ context.Context, project, _ string) (projectaccess.Answer, error) {
 				switch {
@@ -124,7 +124,7 @@ func TestRunNeverOverlapsTwoRefreshes(t *testing.T) {
 		ask(ctx, &kind)
 		return projectaccess.MemberFull, time.Time{}, nil
 	}
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	h := newHeldAccess(Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}}), Access: access, MemberKind: memberKind}, services)
 	require.NotNil(t, h)
 	ctx, cancel := context.WithCancel(t.Context())

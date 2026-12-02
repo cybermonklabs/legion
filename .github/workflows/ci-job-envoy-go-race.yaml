@@ -53,20 +53,23 @@ jobs:
         leg: [1, 2, 3, 4, 5, 6]
     # The step's -timeout 30m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the leg's race
-    # binaries, then the step's own 30 minutes, which is 36. In the last leg each forced-order step
-    # then compiles a hooked nats-server and the packages above it under the detector again, up to
-    # 5 minutes. The first of them also compiles the race test binaries of the bus, the listener and
-    # consumernames against that hooked server, 10 minutes more (cmd/listener, the heaviest package
-    # of the race step, took 58 s of a 70 s step over it and the hooks' own tests on a dev box), and
-    # runs under its -timeout of 25 minutes, since every row of internal/bus runs on one copy, an R1
-    # cluster and R3 (45 subtests, 440 s on a loaded dev box), so 40, and 76. The second, over the
-    # hooks' own tests and consumernames alone, runs under forced-order.sh's -timeout of 10 minutes,
-    # 15, so 91. The script's own test compiles two more hooked builds, up to 5 minutes each. One
-    # fixture has one test that skips. The other has one passing, one failing and one skipping
-    # test. The tests in each fixture finish at once, so 101. The connections report's own minute
-    # makes 102 in all, under 105. "Test forced-order.sh's refusals" took 6 s at head d3598391 in
-    # run 46117989670 (job 140896159680), against 3 s at main c1ab2b6f in run 46117567959.
-    timeout-minutes: 105
+    # binaries, then the step's own 30 minutes, which is 36. In the last leg each of the three
+    # forced-order steps then compiles a hooked nats-server and the packages above it under the
+    # detector again, up to 5 minutes. The first two, on the linked server and on 2.15.3, also
+    # compile the race test binaries of the bus, the listener and consumernames against their
+    # hooked server, 10 minutes more each (cmd/listener, the heaviest package of the race step,
+    # took 58 s of a 70 s step over it and the hooks' own tests on a dev box), and run under their
+    # -timeout of 25 minutes, since every row of internal/bus runs on one copy, an R1 cluster and
+    # R3 (45 subtests, 440 s on a loaded dev box), so 40 each, and 116. The third, on 2.10.29 over
+    # the hooks' own tests and consumernames alone, runs under forced-order.sh's -timeout of 10
+    # minutes, 15, so 131. The script's own test compiles two more hooked builds, up to 5 minutes
+    # each. One fixture has one test that skips. The other has one passing, one failing and one
+    # skipping test. The tests in each fixture finish at once, so 141. The connections report's own
+    # minute makes 142 in all, under 145. At a35f091f70f3 (job 143169218501) the linked step took
+    # 7 minutes 6 s and the 2.10.29 step 2 minutes 33 s. "Test forced-order.sh's refusals" took 6 s
+    # at head d3598391 in run 46117989670 (job 140896159680), against 3 s at main c1ab2b6f in run
+    # 46117567959.
+    timeout-minutes: 145
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -88,7 +91,7 @@ jobs:
     # (internal/cipher/natscallout), which read the broker's hold row from Postgres and skip
     # without it; a unit leg of envoy-go runs the package again to count those skips.
     env:
-      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 145 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -173,19 +176,21 @@ jobs:
       # temporary module against hooked nats-server v2.15.1 and checks that the log has no
       # gotestsum summary. The three interleaved cases use a stand-in go for test -list and
       # test -json, so none compiles tests. The first forced-order step names no version, so it
-      # hooks the nats-server the workspace links, which the hub runs. When go.mod moves to a
-      # version internal/testnats/testdata/hooked has no hooks for, the script refuses it and the
-      # step fails until the hooks are ported. It gives -timeout 25m, since every session row runs
-      # on one copy, an R1 cluster and R3. The second step hooks v2.10.29, over the hooks' own
+      # hooks the nats-server the workspace links, 2.15.1, which the VM hub runs. When go.mod
+      # moves to a version internal/testnats/testdata/hooked has no hooks for, the script refuses
+      # it and the step fails until the hooks are ported. The second step hooks v2.15.3, which the
+      # clustered hub runs, and the third v2.10.29. The first two give -timeout 25m, since every
+      # session row runs on one copy, an R1 cluster and R3. The third runs over the hooks' own
       # tests and the protocol's rows (consumernames) alone. The script also fails a package that
       # declares no such test. The session consumers' rows (internal/bus) and the listener's
-      # (cmd/listener) are the first step's alone: the session consumers and the listener refuse
-      # 2.10.29, and cmd/listener's row also holds the linked server where a stream update has
-      # re-armed its purge of remembered duplicate ids and not stored the new window yet, a point
-      # v2.10.29 has not (internal/testnats/hooks.go's missing), so their rows would all skip there
-      # and leave the second step with a package whose every forced-order test skipped. No step
-      # sets an environment variable: check-ci-filters.sh reduces no go command of a job one of
-      # whose steps sets a GO* name.
+      # (cmd/listener) run in the first two steps: the session consumers and the listener refuse
+      # 2.10.29, and cmd/listener's row also holds the hooked server where a stream update has
+      # re-armed its purge of remembered duplicate ids and not stored the new window yet
+      # (dedupe.reset), a point v2.15.1 and v2.15.3 hook and v2.10.29 has not
+      # (internal/testnats/hooks.go's missing), so their rows would all skip there and leave the
+      # third step with a package whose every forced-order test skipped. No step sets an
+      # environment variable: check-ci-filters.sh reduces no go command of a job one of whose
+      # steps sets a GO* name.
       - name: Test forced-order.sh's refusals
         if: matrix.leg == 6
         run: scripts/forced-order.test.sh
@@ -193,6 +198,10 @@ jobs:
       - name: Forced-order tests on the hooked nats-server the module links
         if: matrix.leg == 6
         run: scripts/forced-order.sh -timeout 25m ./internal/testnats/hooktest/ ./internal/bus/ ./consumernames/ ./cmd/listener/
+        working-directory: packages/envoy
+      - name: Forced-order tests on the hooked nats-server v2.15.3
+        if: matrix.leg == 6
+        run: scripts/forced-order.sh -server 2.15.3 -timeout 25m ./internal/testnats/hooktest/ ./internal/bus/ ./consumernames/ ./cmd/listener/
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server v2.10.29
         if: matrix.leg == 6

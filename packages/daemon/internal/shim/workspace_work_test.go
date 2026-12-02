@@ -255,10 +255,9 @@ func newWorkFixture(t *testing.T) *workFixture {
 	return f
 }
 
-// read is the real shim's answer to one workspace-work frame, asked over the daemon's end of the
-// worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
-// My Pi read nothing of the read.
-func (f *workFixture) read() shimwire.WorkspaceWorkResult {
+// ask starts the real shim with its environment naming the fixture's workspace, runs send on the
+// daemon's end of the worker stream, and holds that Oh My Pi read nothing of what send asked.
+func (f *workFixture) ask(frame string, send func(p *peer)) {
 	f.t.Helper()
 	path := socketPath(f.t)
 	daemon := listen(f.t, path)
@@ -269,16 +268,28 @@ func (f *workFixture) read() shimwire.WorkspaceWorkResult {
 	run(f.t, cfg, newClock())
 	p := daemon.accept(f.t)
 	p.open(f.t)
-	p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000})
-	got, ok := p.next(f.t).(shimwire.WorkspaceWorkResult)
-	if !ok || got.ID != "read-1" {
-		f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
-	}
+	send(p)
 	p.send(f.t, shimwire.GetState{ID: "after"})
 	p.next(f.t)
 	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; workspace-work is the shim's own", types)
+		f.t.Fatalf("OMP read %v; %s is the shim's own", types, frame)
 	}
+}
+
+// read is the real shim's answer to one workspace-work frame, asked over the daemon's end of the
+// worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
+// My Pi read nothing of the read.
+func (f *workFixture) read() shimwire.WorkspaceWorkResult {
+	f.t.Helper()
+	var got shimwire.WorkspaceWorkResult
+	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
+		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000})
+		var ok bool
+		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != "read-1" {
+			f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
+		}
+	})
 	return got
 }
 

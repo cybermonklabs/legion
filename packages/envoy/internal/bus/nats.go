@@ -767,6 +767,10 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// privateFormsWarn throttles, on keepClock, the line that says the server refused the update
+	// that adds this build's private forms (warnPrivateFormsRefused) to one per
+	// privateFormsWarnEvery. It is built with the client and never replaced.
+	privateFormsWarn *refusalThrottle
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
@@ -781,10 +785,6 @@ type Client struct {
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
 	// (versionRead). It is set before the client connects and never changed.
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
-	// privateFormsWarn throttles, on keepClock, the line that says the server refused the update
-	// that adds this build's private forms (warnPrivateFormsRefused) to one per
-	// privateFormsWarnEvery. It is built with the client and never replaced.
-	privateFormsWarn *refusalThrottle
 	// finishedTakeovers holds each finished takeover record this client read, with the count of
 	// messages its subject held then, so TakeoverRecords reads none of them again while that count
 	// stands (takeover.go).
@@ -1029,11 +1029,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		keepClock:                   opts.keepClock,
+		privateFormsWarn:            &refusalThrottle{now: opts.keepClock.Now, last: map[string]time.Time{}},
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
-		privateFormsWarn:            &refusalThrottle{now: opts.keepClock.Now, last: map[string]time.Time{}},
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,

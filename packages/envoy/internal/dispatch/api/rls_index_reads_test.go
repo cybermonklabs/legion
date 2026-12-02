@@ -494,7 +494,7 @@ var indexDisposition = map[string]indexUse{
 			candidates: "dispatch_text_version_matches", candidateArguments: []any{groupAQuery, groupACut}}}}},
 	"asks_open_approval_documents": {group: "A", readers: []indexReader{
 		// The docs package's own read (docs/approval_ask.go) is on the system store.
-		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates,
+		{at: "api/reviews.go var openApprovalAsksStatement", form: indexFormOwnerCandidates,
 			explain: &indexExplain{fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows, groupAPendingListMoved("asks_open_approval_documents"))...),
 				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
 				candidates: "dispatch_open_approval_asks", candidateArguments: []any{[]string{groupADocument}}}},
@@ -995,7 +995,7 @@ var (
 	// groupAWord over every project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
-	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, ""), groupACut)
+	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, 0), groupACut)
 	// groupAProbeArguments bind relatedProbeSQL as probeRelatedCandidates binds it for GINX and
 	// groupAWord, excluding nothing.
 	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
@@ -1194,7 +1194,7 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 // groupISearchAtACutStatement is search's meaning statement at groupACut as the store sends it,
 // for a search that ranks each post kind first (ranksFirst) or for one that reads them whole.
 func groupISearchAtACutStatement(ranksFirst bool) string {
-	return boundAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, ""), groupACut)
+	return boundAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, 0), groupACut)
 }
 
 // groupISearchAtACutFixture is REFX with groupCRows issues, documents, asks, comments and
@@ -1267,10 +1267,10 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // `e.payload->>'id'` with the ask's id, reads events_ask_payload_id through an owner lookup (F2,
 // group D).
 var plainIndexConditions = map[string]plainIndexCondition{
-	"api/write_advice.go const yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
-		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
-	"api/write_advice.go const yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
+	"api/write_advice.go var yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},

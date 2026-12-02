@@ -73,19 +73,19 @@ func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions
 	case entry.Kind != config.NATSDaemon, deps.Exchange == nil, deps.Access == nil, deps.MemberKind == nil:
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "held to exchange projects, which this broker cannot read: service "+entry.Name())
 	}
-	person, projects, listed := deps.Exchange(entry.Account)
+	person, projects, listed := deps.Exchange(entry.Account.Address)
 	switch {
 	case !listed:
-		return natsgrant.Permissions{}, refuse(labelNoExchangeEntry, "account has no exchange entry: "+entry.Account)
+		return natsgrant.Permissions{}, refuse(labelNoExchangeEntry, "account has no exchange entry: "+entry.Account.Address)
 	case len(projects) == 0:
-		return natsgrant.Permissions{}, refuse(labelNoProjects, "account's exchange entry names no project to hold it to: "+entry.Account)
+		return natsgrant.Permissions{}, refuse(labelNoProjects, "account's exchange entry names no project to hold it to: "+entry.Account.Address)
 	case person == "":
-		return natsgrant.Permissions{}, refuse(labelNoPerson, "account's exchange entry names no person whose access could hold it: "+entry.Account)
+		return natsgrant.Permissions{}, refuse(labelNoPerson, "account's exchange entry names no person whose access could hold it: "+entry.Account.Address)
 	}
 	if err := deps.held.refusal(entry, person, projects); err != nil {
 		return natsgrant.Permissions{}, err
 	}
-	held, err := natsgrant.WithinProjects(grant, projects, entry.Account, connection)
+	held, err := natsgrant.WithinProjects(grant, projects, entry.Account.Address, connection)
 	if err != nil {
 		return natsgrant.Permissions{}, refuse(labelGrantNotHoldable, "grant cannot be held to its projects: service "+entry.Name()+": "+err.Error())
 	}
@@ -199,7 +199,7 @@ func newHeldAccess(deps Deps, services []config.NATSService) *heldAccess {
 		if entry.Kind != config.NATSDaemon || entry.AllProjects {
 			continue
 		}
-		person, projects, _ := deps.Exchange(entry.Account)
+		person, projects, _ := deps.Exchange(entry.Account.Address)
 		if person == "" || len(projects) == 0 {
 			continue
 		}

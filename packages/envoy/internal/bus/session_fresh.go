@@ -339,10 +339,11 @@ type loweredStart struct {
 
 // freshFirst is the session family's first-create rule, create's own: the caller's start
 // lowered to the resume record's floor plus one; with no caller's start that floor plus one; with
-// no record the first sequence the stream holds on the session's own agent subject, else the
-// sequence after the stream's last. Names starts a key with no record no later than the cutover
-// boundary.
-func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
+// no record the stream's first sequence when the session's stored interest row was stopped
+// (wasStopped, EnsureAfterStop), else the first sequence the stream holds on the session's own
+// agent subject, else the sequence after the stream's last. Names starts a key with no record no
+// later than the cutover boundary.
+func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -361,6 +362,8 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, lowered
 			return consumernames.Start{Seq: startSeq}, nil
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
+		case wasStopped:
+			return consumernames.Start{Seq: state.firstStart()}, nil
 		}
 		first, err := s.firstOwnMessage(ctx, sessionID, state.lastSeq+1)
 		return consumernames.Start{Seq: first}, err
@@ -389,11 +392,13 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	return start, err
 }
 
-// freshEnsure is Ensure in the fresh mode: the session's current consumer, its filters and
-// settings updated in place, or a fresh one at the record's start, the caller's lower start, or
-// for a session with no record the first-create rule (freshFirst). A current the server no
-// longer holds is created again at the start its record proves safe, or refused.
-func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
+// freshEnsure is Ensure in the fresh mode, and EnsureAfterStop when wasStopped: the session's
+// current consumer, its filters and settings updated in place, or a fresh one at the record's
+// start, the caller's lower start, or for a session with no record the first-create rule
+// (freshFirst), which starts a session whose stored interest row was stopped at the stream's first
+// sequence. A current the server no longer holds is created again at the start its record proves
+// safe, or refused.
+func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -402,7 +407,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	var lowered loweredStart
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
 		Create: s.freshCreate(sessionID, filters, &result, &lowered),
-		First:  s.freshFirst(sessionID, startSeq, &lowered),
+		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
 	if err := s.freshAnswer(sessionID, err); err != nil {

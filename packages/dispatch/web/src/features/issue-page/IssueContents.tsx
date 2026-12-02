@@ -3,23 +3,25 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useStat
 
 import { whoAmIQuery } from "../../api/queries";
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageKindTag,
   pageMarkBg,
-  pageMutedText,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
-  pageQuietText,
   pageWaitingBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";

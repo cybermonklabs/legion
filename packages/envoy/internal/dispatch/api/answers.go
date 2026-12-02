@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -39,7 +40,10 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 // listMyAnswers returns the caller's real answer transitions (answerEventsQuery) and their replies
 // on asks, newest first. A reply the caller edited carries the time of the edit (edited_at), and
 // one the caller deleted carries its mark (deleted_at, deleted_by) and the empty body the delete
-// left, so the page says that the post is edited or deleted.
+// left, so the page says that the post is edited or deleted. Each row's ask state, and whether its
+// answer is the one the ask holds now (current), are the ask's node's (askAnswerRead), as every
+// read of an answer reads them (R3): an answer is current while the ask is answered and its answer
+// was given at that answer's time.
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -73,7 +77,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	response := model.MyAnswersResponse{Rows: []model.MyAnswerRow{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var row model.MyAnswerRow
-		var answer []byte
+		var answer, askAnswer, nodeAnswer []byte
+		var askState string
 		var replyID *string
 		var body *string
 		var eventID *int64
@@ -96,9 +101,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&row.Ref,
 			&row.Question,
 			&row.AskKind,
-			&row.AskState,
+			&askState,
+			&askAnswer,
+			&nodeAnswer,
 			&editedAt,
-			&row.Current,
 			&issueKey,
 			&issueTitle,
 			&project,
@@ -129,6 +135,12 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
+		ask, err := askAnswerRead(row.AskID, askState, askAnswer, nodeAnswer)
+		if err != nil {
+			return model.MyAnswersResponse{}, err
+		}
+		row.AskState = ask.State
+		row.Current = row.Answer != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(row.Answer.At)
 		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
 	}
@@ -179,8 +191,7 @@ var myAnswersStatement = `
 			where c.id in (select found.id from public.dispatch_person_ask_replies($1) found)
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, ` + askItemRefExpression + ` as ref,
-		       a.question, a.kind, a.state, a.edited_at,
-		       coalesce(a.state = 'answered' and m.kind = 'answer' and a.answer->>'at' = m.answer->>'at', false) as current,
+		       a.question, a.kind, a.state, a.answer, ` + askNodeAnswerColumn + `, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
 		from mine m
 		join asks a on a.id = m.ask_id::uuid
