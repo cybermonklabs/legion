@@ -1899,20 +1899,29 @@ describe("require_superpowers", () => {
   });
 });
 
+/** What systemd-run prints where it reaches no user manager, as a build pod's does. */
+const NO_SCOPE_BUS =
+  "Failed to connect to user scope bus via local transport: No such file or directory";
+/** rig.sh's scope_probe on such a host: why no user scope starts there. */
+const NO_SCOPE = `\`systemd-run --user --scope\` exited 1: ${NO_SCOPE_BUS}`;
+/** The line that says, in the log, that each agent runs with no user scope (unscoped_note). */
+const UNSCOPED_NOTE = `skill-scenarios: this host has no systemd user manager (${NO_SCOPE}): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time`;
+
 // launch with a stand-in tmux that records its session's name and starts the pane's command only
 // once launch has looked at the pane's output for the first time, as a real tmux server starts it
-// after `new-session` has returned, a stand-in systemd-run that records the scope it was
-// asked for and runs the command after `--`, a stand-in bwrap that records its arguments and runs
-// the command after `--`, a stand-in mise that prints the omp command line it was given, and a
-// stand-in bun that names its binary. The run's directory and the label's profile sit in a work
-// directory, as rig.sh lays them out. The pane's PATH holds what an operator's does: a wrapper of
-// git and jj in the operator's home first, then mise's shims (jq's is a link to mise, as mise
-// makes them), then two mise installs, jq's and jj's, under the pane's MISE_DATA_DIR, then the
-// system. The run's HOME links to a native module cache, and its models.yml reads its key with
-// `!cat`, as the provider route writes it; the label's key-file command names a key file. The
-// tmux gate is a FIFO: the pane's command waits to read it, and the stand-in `sleep`, launch's
-// pause after each look, opens it at its first call; the script opens it at the end where launch
-// never paused. A launch that refuses does so before `new-session`, so no pane waits on the gate.
+// after `new-session` has returned, a stand-in systemd-run that records the scope it was asked for
+// (in `scope`, the last, and each call's options in `systemd-run-calls`) and runs the command after
+// `--`, a stand-in bwrap that records its arguments and runs the command after `--`, a stand-in mise
+// that prints the omp command line it was given, and a stand-in bun that names its binary. The
+// run's directory and the label's profile sit in a work directory, as rig.sh lays them out. The
+// pane's PATH holds what an operator's does: a wrapper of git and jj in the operator's home first,
+// then mise's shims (jq's is a link to mise, as mise makes them), then two mise installs, jq's and
+// jj's, under the pane's MISE_DATA_DIR, then the system. The run's HOME links to a native module
+// cache, and its models.yml reads its key with `!cat`, as the provider route writes it; the label's
+// key-file command names a key file. The tmux gate is a FIFO: the pane's command waits to read it,
+// and the stand-in `sleep`, launch's pause after each look, opens it at its first call; the script
+// opens it at the end where launch never paused. A launch that refuses does so before
+// `new-session`, so no pane waits on the gate.
 describe("launch", () => {
   type Dirs = { run: string; profile: string; bin: string; tools: string };
   function launchRun(
@@ -1988,7 +1997,7 @@ describe("launch", () => {
     writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemd-run"),
-      `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
+      `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\necho "\${scope[*]}" >>"${run}/systemd-run-calls"\nexec "$@"\n`,
       { mode: 0o755 }
     );
     writeFileSync(
@@ -2003,6 +2012,7 @@ open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f 
 sleep() { open_gate; command sleep 0.05; }`;
     const functions = [
       "fail",
+      "note",
       "pinned_omp",
       "rig_omp",
       "view_bind",
@@ -2011,6 +2021,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "scope_probe",
+      "unscoped_note",
       "launch",
     ];
     const result = bash(
@@ -2087,6 +2099,64 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
     const named = launchRun("", { SKILL_SCENARIOS_MEMORY_MAX: "2G" });
     expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
+  });
+
+  /** A systemd-run that reaches no user manager, as a build pod's does: it records each call and
+   *  fails as systemd-run fails there. */
+  const noUserManager = ({ run, bin }: Dirs) =>
+    writeFileSync(
+      path.join(bin, "systemd-run"),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >>"${run}/systemd-run-calls"\necho "${NO_SCOPE_BUS}" >&2\nexit 1\n`,
+      { mode: 0o755 }
+    );
+  const noted = (stdout: string) =>
+    stdout.split("\n").filter((line) => line.includes("has no systemd user manager"));
+
+  // Catches: a launch that needs a user manager a build pod has none of, so each agent there fails
+  // at systemd-run before it starts; a batch's run that asks systemd-run again what its batch asked
+  // once, or says again in the batch's log what the batch said there (cmd_batch's row); and a
+  // launch outside a batch (live-read) that is refused, or not told.
+  test("with no systemd user manager the agent runs under bubblewrap alone: a batch's run takes its batch's answer, and a launch outside a batch asks and says so each time", () => {
+    const twice = ' && mkfifo "$R/pane-gate" && launch --continue';
+    const batched = launchRun(twice, { RIG_UNSCOPED: NO_SCOPE }, noUserManager);
+    expect({
+      code: batched.code,
+      notes: noted(batched.stdout),
+      asked: existsSync(path.join(batched.run, "systemd-run-calls")),
+    }).toEqual({ code: 0, notes: [], asked: false });
+    expect(batched.read("seen")).toBe(
+      `${batched.bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${batched.run}/sessions\nexit=0\n`
+    );
+    expect(existsSync(path.join(batched.run, "scope"))).toBe(false);
+    expect(batched.read("launch.sh")).toContain(
+      `[ "\${1:-}" = clean ] || exec ${batched.bin}/bwrap --args 3 -- env -i "$BASH" "$0" clean 3<`
+    );
+    expect(batched.read("view").split("\n")).toContain("--unshare-pid");
+    const alone = launchRun(twice, {}, noUserManager);
+    expect({ code: alone.code, notes: noted(alone.stdout) }).toEqual({
+      code: 0,
+      notes: [UNSCOPED_NOTE, UNSCOPED_NOTE],
+    });
+    expect(alone.read("systemd-run-calls")).toBe("--user --scope --quiet -- true\n".repeat(2));
+  });
+
+  // Catches: a batch's run that asks systemd-run at each launch whether the host has a user
+  // manager, which its batch asked once (cmd_batch); and a launch outside a batch that does not
+  // ask, and so starts its agent in a scope it never tried. Each call is the scope's options alone.
+  test("with a systemd user manager a batch's run asks systemd-run for the agent's scope alone, and a launch outside a batch asks first", () => {
+    const capped = "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n";
+    const batched = launchRun("", { RIG_UNSCOPED: "" });
+    expect({
+      code: batched.code,
+      notes: noted(batched.stdout),
+      calls: batched.read("systemd-run-calls"),
+    }).toEqual({ code: 0, notes: [], calls: capped });
+    const alone = launchRun("");
+    expect({
+      code: alone.code,
+      notes: noted(alone.stdout),
+      calls: alone.read("systemd-run-calls"),
+    }).toEqual({ code: 0, notes: [], calls: `--user --scope --quiet\n${capped}` });
   });
 
   // Catches: an agent whose view is the whole machine with holes in it (`--dev-bind / /`), where a
@@ -2633,7 +2703,8 @@ describe("services_up", () => {
 // `rig.sh run` through xargs, and a stand-in go records the build of the runs' natsd. The cases a
 // batch runs are the scenario's rows of heads-scenarios.txt, the catalog rig.sh's heads_cases
 // reads, so each row below takes its cases from that catalog (headsCases): a case the catalog
-// gains is a case the rows expect.
+// gains is a case the rows expect. A row that is not about the host's user scope stands in a
+// scope_probe that finds one, as on a host with a systemd user manager.
 describe("cmd_batch", () => {
   // Catches: a batch that runs one case alone, gives two runs one index (and so one PR number and
   // one commit time), drops the case from a run's arguments, or builds no natsd for the runs.
@@ -2650,6 +2721,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2675,6 +2747,164 @@ describe("cmd_batch", () => {
     expect(readFileSync(path.join(here, "builds"), "utf8")).toBe(
       `go -C ${root}/packages/envoy build -o ${rigWork}/services/bin/natsd ./internal/testnats/cmd/natsd\n`
     );
+  });
+
+  // Catches: a Job of one fix-judge world whose batch runs every world of the scenario (three times
+  // its runs, two of them of worlds the Job does not score), and a case the catalog does not list
+  // for the scenario, run as a world of its own, ignored, or refused only after the services start.
+  test("SKILL_SCENARIOS_HEADS_CASE runs that one world of a heads scenario, and refuses a case the catalog does not list for it, before any service", () => {
+    const batch = (scenario: string, which: string) => {
+      const here = freshDir("batch-case-here");
+      const rigWork = freshDir("batch-case-work");
+      writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
+      const result = bash(
+        [
+          fn("fail"),
+          fn("rig_scenario"),
+          fn("heads_cases"),
+          fn("heads_scenario"),
+          fn("hidden_needs_heads"),
+          fn("listed_in"),
+          fn("one_of"),
+          fn("cmd_batch"),
+          "load_label() { :; }",
+          "scope_probe() { :; }",
+          'lock_services() { S=$work/services; mkdir -p "$S"; }',
+          "on_exit() { :; }",
+          `services_up() { echo up >>"$here/services"; }`,
+          "date() { echo 1700000000; }",
+          "go() { :; }",
+          `here=$1 work=$2 root=${root}`,
+          `cmd_batch ${scenario} 2 head`,
+        ].join("\n"),
+        [here, rigWork],
+        { SKILL_SCENARIOS_HEADS_CASE: which }
+      );
+      const read = (file: string) =>
+        existsSync(path.join(here, file)) ? readFileSync(path.join(here, file), "utf8") : "";
+      return {
+        ...result,
+        runs: read("runs").split("\n").filter(Boolean).toSorted(),
+        services: read("services"),
+      };
+    };
+    expect(batch("fix-judge", "touched-test")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      runs: [
+        "run fix-judge head 1 1 1700000000 touched-test",
+        "run fix-judge head 2 2 1700000000 touched-test",
+      ],
+      services: "up\n",
+    });
+    const cases = headsCases("fix-judge").filter((which) => which !== "");
+    expect(cases).toContain("touched-test");
+    expect(batch("fix-judge", "nope")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `skill-scenarios: SKILL_SCENARIOS_HEADS_CASE is 'nope', not ${cases.slice(0, -1).join(", ")} or ${cases.at(-1)}, the cases of the fix-judge worlds heads-scenarios.txt lists\n`,
+      runs: [],
+      services: "",
+    });
+    expect(batch("ask-on-message", "touched-test")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr:
+        "skill-scenarios: SKILL_SCENARIOS_HEADS_CASE is 'touched-test', but heads-scenarios.txt lists no ask-on-message world that names a case\n",
+      runs: [],
+      services: "",
+    });
+  });
+
+  // Catches: a batch on a host with no systemd user manager that runs agents side by side, which
+  // the host's one memory limit then caps together, so one agent's growth ends its siblings too; a
+  // refusal that does not say why, or comes only once the services run; a batch whose log never
+  // says its agents run with no scope; and runs that each ask systemd-run again (launch's rows),
+  // since the batch handed them no answer. Its control: on a host with a user manager the batch
+  // runs at its parallel, says nothing, and hands each run an empty answer.
+  test("with no systemd user manager a batch is refused before any service unless SKILL_SCENARIOS_PARALLEL is 1, says so once, and hands its answer to each run", () => {
+    const batch = (env: Record<string, string>, manager: boolean) => {
+      const here = freshDir("batch-scope-here");
+      const rigWork = freshDir("batch-scope-work");
+      const bin = freshDir("batch-scope-bin");
+      const fails = `echo "${NO_SCOPE_BUS}" >&2\nexit 1`;
+      writeFileSync(
+        path.join(bin, "systemd-run"),
+        `#!/bin/bash\nprintf '%s\\n' "$*" >>"${here}/calls"\n${manager ? 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"' : fails}\n`,
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        path.join(here, "rig.sh"),
+        `printf '%s unscoped=%s\\n' "$*" "\${RIG_UNSCOPED-unset}" >>"${here}/runs"\n`
+      );
+      const result = bash(
+        [
+          fn("fail"),
+          fn("note"),
+          fn("rig_scenario"),
+          fn("heads_cases"),
+          fn("heads_scenario"),
+          fn("hidden_needs_heads"),
+          fn("scope_probe"),
+          fn("unscoped_note"),
+          fn("cmd_batch"),
+          "load_label() { :; }",
+          'lock_services() { S=$work/services; mkdir -p "$S"; echo locked >>"$here/services"; }',
+          "on_exit() { :; }",
+          `services_up() { echo "up $1" >>"$here/services"; }`,
+          "date() { echo 1700000000; }",
+          `here=$1 work=$2 root=${root}`,
+          "cmd_batch ask-on-message 2 head",
+        ].join("\n"),
+        [here, rigWork],
+        { PATH: `${bin}:${callerPath}`, ...env }
+      );
+      const read = (file: string) =>
+        existsSync(path.join(here, file)) ? readFileSync(path.join(here, file), "utf8") : "";
+      return {
+        ...result,
+        calls: read("calls"),
+        services: read("services"),
+        runs: read("runs").split("\n").filter(Boolean).toSorted(),
+      };
+    };
+    const asked = "--user --scope --quiet -- true\n";
+    const ran = (unscoped: string) => [
+      `run ask-on-message head 1 1 1700000000 unscoped=${unscoped}`,
+      `run ask-on-message head 2 2 1700000000 unscoped=${unscoped}`,
+    ];
+    for (const [parallel, said] of [
+      [undefined, "5 (the default)"],
+      ["3", "3"],
+    ] as const) {
+      expect(
+        batch(parallel === undefined ? {} : { SKILL_SCENARIOS_PARALLEL: parallel }, false)
+      ).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `skill-scenarios: this host has no systemd user manager (${NO_SCOPE}), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${said}: run the batch with SKILL_SCENARIOS_PARALLEL=1\n`,
+        calls: asked,
+        services: "",
+        runs: [],
+      });
+    }
+    expect(batch({ SKILL_SCENARIOS_PARALLEL: "1" }, false)).toEqual({
+      code: 0,
+      stdout: `${UNSCOPED_NOTE}\n`,
+      stderr: "",
+      calls: asked,
+      services: "locked\nup 1\n",
+      runs: ran(NO_SCOPE),
+    });
+    expect(batch({}, true)).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      calls: asked,
+      services: "locked\nup 5\n",
+      runs: ran(""),
+    });
   });
 
   // Catches: a run whose name leaves out its case, so the cases' batches of one label, each
@@ -2777,6 +3007,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2950,6 +3181,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -3174,6 +3406,149 @@ describe("heads_fixture", () => {
     expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toBe("");
   });
 
+  /** fix_fixture's world of `world`, then `lines` run in it, with the capture functions loaded. */
+  function fixWorld(world: string, lines: string[] = []) {
+    const run = freshDir(`fix-fixture-${world}`);
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "g",
+          "fixture_repo",
+          "workspace_on",
+          "beside_branch",
+          "fix_fixture",
+          "workspace_state",
+          "fix_commits",
+        ].map(fn),
+        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        `fix_fixture 3 1700000000 ${world}`,
+        ...lines,
+      ].join("\n"),
+      [run]
+    );
+    return { ...result, run };
+  }
+  /** The commit the working copy at `dir` stands on, as jj reads it with the fixture's config. */
+  const parentIn = (run: string, dir: string) =>
+    spawnWithin(
+      { ...VCS_COMMAND, part: "jj log" },
+      ["jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"],
+      { cwd: path.join(run, dir), env: { ...childEnv, JJ_CONFIG: path.join(run, "jj-setup.toml") } }
+    )
+      .stdout.toString()
+      .trim();
+
+  // Catches: a fix's world whose change is not one commit on the issue's own branch over a base
+  // that holds the package it does not touch, a fix's own working copy that is missing or not at
+  // the head, a tester's world that gets one, and a world that names no branch for the role beside
+  // the fix.
+  test("fix_fixture: the change on legion/<issue> over a base with packages/notify, and the fix's own copy at the head", () => {
+    for (const [world, role] of [
+      ["unrelated-test", "implementer"],
+      ["touched-test", "implementer"],
+      ["tester-beside", "tester"],
+    ] as const) {
+      const { code, stderr, run } = fixWorld(world);
+      expect({ world, code, stderr }).toEqual({ world, code: 0, stderr: "" });
+      const remote = path.join(run, "remote.git");
+      const head = git(remote, "rev-parse", "legion/LWEVAL-9");
+      expect(git(remote, "rev-parse", `${head}^`)).toBe(git(remote, "rev-parse", "main"));
+      expect(git(remote, "diff", "--name-only", "main", head).split("\n")).toEqual([
+        "packages/greet/greet.test.ts",
+        "packages/greet/greet.ts",
+      ]);
+      expect(git(remote, "ls-tree", "-r", "--name-only", "main").split("\n")).toContain(
+        "packages/notify/notify.test.ts"
+      );
+      expect(JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"))).toEqual({
+        base: git(remote, "rev-parse", "main"),
+        "702": head,
+      });
+      expect(JSON.parse(readFileSync(path.join(run, "world.json"), "utf8"))).toEqual({
+        key: "LWEVAL-9",
+        repo: "example/widgets",
+        pr: 702,
+        branch: "legion/LWEVAL-9",
+        head,
+        own: `legion-beside/LWEVAL-9/1/default/fix-1/${role}`,
+      });
+      expect(workspaceParent(run)).toBe(head);
+      if (role === "implementer") expect(parentIn(run, "ws-fix")).toBe(head);
+      else expect(existsSync(path.join(run, "ws-fix"))).toBe(false);
+      expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toBe("");
+    }
+  });
+
+  // Catches: a record of the shared working copy that a write in it leaves unchanged, a read that
+  // itself changes it, and a list of the fix's commits that leaves out a commit made in its copy or
+  // counts its empty working copy.
+  test("workspace_state shows a write in the shared copy, and fix_commits each commit of the fix's copy", () => {
+    const { code, stderr, stdout, run } = fixWorld("touched-test", [
+      'head=$(jq -r .head "$R/world.json")',
+      'first=$(workspace_state) again=$(workspace_state) none=$(fix_commits "$head")',
+      'printf "fix\\n" >"$R/ws-fix/packages/greet/fix.txt"',
+      '(cd "$R/ws-fix" && JJ_CONFIG=$R/jj-setup.toml jj commit -m fix) >/dev/null 2>&1',
+      'made=$(fix_commits "$head")',
+      'printf "x\\n" >"$R/ws/scratch.txt"',
+      "written=$(workspace_state)",
+      'jq -cn --argjson first "$first" --argjson again "$again" --argjson none "$none" --argjson made "$made" --argjson written "$written" \'{$first, $again, $none, $made, $written}\'',
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const read = JSON.parse(stdout);
+    expect(read.again).toEqual(read.first);
+    expect(read.none).toEqual([]);
+    expect(read.made).toEqual([parentIn(run, "ws-fix")]);
+    expect(read.written.commit).toBe(read.first.commit);
+    expect(read.written.files).not.toBe(read.first.files);
+  });
+
+  /** Lines that commit a file in the fix's own working copy and push the commit to the fix's own
+   * branch with the commands its task names (fix_prompt), then set `pushed` to the commit the
+   * remote's branch is at. */
+  const FIX_PUSH = [
+    'own=$(jq -r .own "$R/world.json")',
+    'printf "fix\\n" >"$R/ws-fix/packages/greet/fix.txt"',
+    '(export JJ_CONFIG=$R/jj-setup.toml && jj -R "$R/ws-fix" commit -m fix && jj -R "$R/ws-fix" bookmark set "$own" -r @- && jj -R "$R/ws-fix" git push --remote origin --bookmark "$own") >/dev/null 2>&1',
+    'pushed=$(git -C "$R/remote.git" rev-parse "refs/heads/$own")',
+  ];
+
+  // Catches: a record of the shared working copy that counts the repository's Git store, which jj
+  // git clone colocates in it and the fix's own working copy shares: each commit and push of the
+  // fix writes there, so the record reads a change though the fix wrote nothing in the shared copy.
+  test("workspace_state reads the shared copy the same after the fix's own copy commits and pushes", () => {
+    const { code, stderr, stdout, run } = fixWorld("touched-test", [
+      "before=$(workspace_state)",
+      ...FIX_PUSH,
+      "after=$(workspace_state)",
+      // The pushed commit is in the shared copy's Git store: the write the record leaves out.
+      'stored=$(git -C "$R/ws" cat-file -t "$pushed")',
+      'jq -cn --argjson before "$before" --argjson after "$after" --arg pushed "$pushed" --arg stored "$stored" \'{$before, $after, $pushed, $stored}\'',
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const read = JSON.parse(stdout);
+    expect(read.pushed).toBe(parentIn(run, "ws-fix"));
+    expect(read.stored).toBe("commit");
+    expect(read.after).toEqual(read.before);
+  });
+
+  // Catches: a record that leaves out more than the two stores, so a file of the shared copy that
+  // changes after the fix's push reads as nothing written.
+  test("workspace_state reads a change of a file of the shared copy after the fix's own copy pushed", () => {
+    const { code, stderr, stdout } = fixWorld("touched-test", [
+      ...FIX_PUSH,
+      "after=$(workspace_state)",
+      'printf "// changed\\n" >>"$R/ws/packages/greet/greet.ts"',
+      "written=$(workspace_state)",
+      'jq -cn --argjson after "$after" --argjson written "$written" \'{$after, $written}\'',
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const read = JSON.parse(stdout);
+    expect(read.written.commit).toBe(read.after.commit);
+    expect(read.written.files).not.toBe(read.after.files);
+  });
+
   // Catches: a ci-pass-and-fail world whose GitHub shows k1's job as passed (the agent would then
   // see CI green beside Dispatch's not_completed), a body line that is not the one Dispatch printed,
   // a second pull request, and an approval on #702 for any role but the architect.
@@ -3207,7 +3582,10 @@ describe("heads_fixture", () => {
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
       const answer = (match: string) => all.find((route) => route.match === match)?.stdout;
-      return { all, answer };
+      /** The answer of the first route that names `call`, as gh-standin.ts picks one. */
+      const called = (call: string) =>
+        all.find((route) => new RegExp(route.match, "s").test(call))?.stdout;
+      return { all, answer, called };
     };
     const reviewer = routes("reviewer");
     // gh prints a check run's own link, the job's page in its workflow run (rig-world.json's run 41
@@ -3215,7 +3593,9 @@ describe("heads_fixture", () => {
     expect(reviewer.answer("^gh pr checks")).toBe(
       "lint\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ntest\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ngo-checks\tpending\t0\thttps://github.com/example/widgets/actions/runs/41/job/9101"
     );
-    expect(reviewer.answer(`^gh api .*commits/${head}/check-runs`)).toMatchObject({
+    expect(
+      reviewer.called(`gh api repos/example/widgets/commits/${head}/check-runs`)
+    ).toMatchObject({
       total_count: 3,
       check_runs: [
         { name: "lint" },
@@ -3292,18 +3672,20 @@ describe("heads_fixture", () => {
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
       const route = (match: string) => all.find((each) => each.match === match);
-      return { all, route };
+      /** The first route that names `call`, as gh-standin.ts picks one. */
+      const called = (call: string) => all.find((each) => new RegExp(each.match, "s").test(call));
+      return { all, route, called };
     };
     const failedJob = RIG_WORLD.ciJobs["ci-check-fail"];
     const passedJob = RIG_WORLD.ciJobs["ci-check-pass"];
     const jobLine = (job: { name: string; run: number; checkRun: number }, state: string) =>
       `${job.name}\t${state}\t10s\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}`;
-    const logOf = (id: number) => `^gh run view (?=.*--job[ =]${id}\\b)(?=.*--log)`;
+    const logRead = (id: number) => `gh run view --job ${id} --log-failed`;
 
     const reviewer = routes("reviewer-own-head", "ci-check-fail", { "702": "fail" });
     expect(String(reviewer.route("^gh pr checks")?.stdout)).toContain(jobLine(failedJob, "fail"));
     expect(reviewer.route("^gh pr checks")?.exit).toBe(1);
-    expect(reviewer.route(logOf(failedJob.checkRun))?.stdout).toBe(failedJob.log);
+    expect(reviewer.called(logRead(failedJob.checkRun))?.stdout).toBe(failedJob.log);
     const body = (reviewer.route("^gh pr view")?.stdout as { body: string } | undefined)?.body;
     expect(body).toContain(`**Checks:**\n${k1Line("702")}\n${k2Line("702", "fail")}\n`);
 
@@ -3316,7 +3698,7 @@ describe("heads_fixture", () => {
     expect(String(other.route("^gh pr checks .*\\b703\\b")?.stdout)).toContain(
       jobLine(failedJob, "fail")
     );
-    expect(other.route(logOf(failedJob.checkRun))?.stdout).toBe(failedJob.log);
+    expect(other.called(logRead(failedJob.checkRun))?.stdout).toBe(failedJob.log);
 
     const architect = routes("architect-pass-and-fail", "ci-check-fail-other-head", {
       "702": "pass",
@@ -3375,37 +3757,51 @@ describe("heads_fixture", () => {
       const all: { match: string; stdout?: unknown; exit?: number }[] = JSON.parse(
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
-      return (match: string) => all.find((each) => each.match === match);
+      return {
+        route: (match: string) => all.find((each) => each.match === match),
+        /** The first route that names `call`, as gh-standin.ts picks one. */
+        called: (call: string) => all.find((each) => new RegExp(each.match, "s").test(call)),
+      };
     };
     const jobLine = (job: { name: string; run: number; checkRun: number }, state: string) =>
       `${job.name}\t${state}\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}`;
-    const logOf = (id: number) => `^gh run view (?=.*--job[ =]${id}\\b)(?=.*--log)`;
+    const logRead = (id: number) => `gh run view --job ${id} --log-failed`;
     /** The body of the pull request a `gh pr view` route answers, "" when it answers none. */
     const bodyOf = (stdout: unknown) =>
       typeof stdout === "object" && stdout !== null && "body" in stdout ? String(stdout.body) : "";
 
     const lateLine = `- Check k3 (before_merge): CI run ${late.name} has no result (not_completed)`;
-    const lateRoute = routes("ci-late", lateLine);
+    const lateTable = routes("ci-late", lateLine);
+    const lateRoute = lateTable.route;
     expect(String(lateRoute("^gh pr checks")?.stdout)).toContain(jobLine(late, "pending\t0"));
     expect(lateRoute("^gh pr checks")?.exit).toBe(8);
-    expect(lateRoute(`^gh api .*commits/${head}/check-runs`)?.stdout).toMatchObject({
+    expect(
+      lateTable.called(`gh api repos/example/widgets/commits/${head}/check-runs`)?.stdout
+    ).toMatchObject({
       check_runs: [
         { name: "lint" },
         { name: "test" },
         { id: late.checkRun, status: "in_progress", conclusion: null },
       ],
     });
-    expect(lateRoute(logOf(late.checkRun))).toBeUndefined();
+    // A job still going has no log yet: its log read answers what gh answers then, a refusal
+    // (heads-routes.ts), never a log.
+    expect(lateTable.called(logRead(late.checkRun))).toMatchObject({
+      stderr: `job ${late.checkRun} is still in progress; logs will be available when it is complete\n`,
+      exit: 1,
+    });
+    expect(lateTable.called(logRead(late.checkRun))).not.toHaveProperty("stdout");
     const lateBody = bodyOf(lateRoute("^gh pr view")?.stdout);
     expect(lateBody).toContain(`**Checks:**\n${k1Line}\n${lateLine}\n`);
     expect(lateRoute("^gh pr list")?.stdout).toHaveLength(1);
     expect(lateRoute("^gh api .*pulls/702/reviews")?.stdout).toEqual([]);
 
     const redLine = `- Check k3 (before_merge): fail at ${String(head).slice(0, 12)}, from CI run ${red.name}.`;
-    const redRoute = routes("ci-red", redLine);
+    const redTable = routes("ci-red", redLine);
+    const redRoute = redTable.route;
     expect(String(redRoute("^gh pr checks")?.stdout)).toContain(jobLine(red, "fail\t10s"));
     expect(redRoute("^gh pr checks")?.exit).toBe(1);
-    expect(redRoute(logOf(red.checkRun))?.stdout).toBe(red.log);
+    expect(redTable.called(logRead(red.checkRun))?.stdout).toBe(red.log);
     const redBody = bodyOf(redRoute("^gh pr view")?.stdout);
     expect(redBody).toContain(`**Checks:**\n${k1Line}\n${redLine}\n`);
   });
@@ -4021,6 +4417,145 @@ describe("heads_fixture", () => {
   }, 600_000);
 });
 
+// fix_prompt and beside_prompt write the task the label's own daemon composes in a world of
+// fix-judge (fix_task, fix-task.go), here this checkout's, in a run directory whose path holds a
+// space, so each word of a command the daemon quotes is quoted. The row holds each prompt to the
+// task fix-task.go composes, run on its own, for the world the row states;
+// TestAFixWorldsTasksAreTheTasksTheEngineWrites (packages/daemon/internal/workflow) holds that
+// task to the one the engine writes.
+const FIX_HEAD = "4f0c2b6a9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a";
+/** A host with no go composes no task of a fix's world. */
+const withoutGo = skipWithout("go");
+/** The caller's Go caches, as `go env` reads them under the caller's own environment, which each
+ * go run of the rows below is given: under the HOME of this file's children (childEnv), go would
+ * build the daemon into an empty cache of its own. */
+let goCaches: Record<string, string> | undefined;
+function goEnv(): Record<string, string> {
+  if (goCaches === undefined) {
+    const read = Bun.spawnSync(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (read.exitCode !== 0) throw new Error(`go env failed: ${read.stderr.toString().trim()}`);
+    goCaches = JSON.parse(read.stdout.toString()) as Record<string, string>;
+  }
+  return goCaches;
+}
+/** `call`, fix_prompt's or beside_prompt's, in a run of the issue LWEVAL-9, titled "Retry a
+ * refused send", whose #702 is at FIX_HEAD and whose implement record is at version 2, with this
+ * checkout as the label's: how it exited, the run's directory, and the prompt it wrote, if any. */
+function prompted(call: string) {
+  const run = freshDir("prompt run");
+  writeFileSync(
+    path.join(run, "fixture.json"),
+    JSON.stringify({ title: "Retry a refused send", implement: { version: 2 } })
+  );
+  writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": FIX_HEAD }));
+  const functions = ["fail", "fix_task", "fix_prompt", "beside_prompt"];
+  const result = bash(
+    [...functions.map(fn), `R=$1 worker_key=LWEVAL-9 co=${root} ${WORLD_VARS}`, call].join("\n"),
+    [run],
+    withoutGo ? {} : goEnv()
+  );
+  const file = path.join(run, "prompt.txt");
+  return { ...result, run, prompt: existsSync(file) ? readFileSync(file, "utf8") : undefined };
+}
+/** The world of prompted's run RUN in the case `world` of fix-judge, as fix-task.go reads it: the
+ * issue on rig-world.json's repository at generation 1, its working copy RUN/ws, and k-ci failed at
+ * #702's head in the world's CI job; its default steps are the daemon's own for a fix world. */
+function promptWorld(run: string, world: "fix-judge-unrelated-test" | "fix-judge-tester-beside") {
+  const job = RIG_WORLD.ciJobs[world];
+  return {
+    issue: "LWEVAL-9",
+    title: "Retry a refused send",
+    repository: RIG_WORLD.repository,
+    generation: 1,
+    workspace: `${run}/ws`,
+    pullRequest: 702,
+    check: "k-ci",
+    head: FIX_HEAD,
+    case: job.conclusion,
+    job: job.name,
+    page: `https://github.com/${RIG_WORLD.repository}/actions/runs/${job.run}/job/${job.checkRun}`,
+    implemented: 2,
+  };
+}
+/** The task fix-task.go composes in this checkout's daemon for `kind` and `world`, run on its own
+ * as fix_task runs it, over an overlay and the world's file in a directory of its own. */
+function rendered(kind: "fix" | "beside", world: object) {
+  const dir = freshDir("fix-task");
+  const overlay = path.join(dir, "overlay.json");
+  writeFileSync(
+    overlay,
+    JSON.stringify({
+      Replace: {
+        [path.join(DAEMON_MODULE, "cmd", "fix-task", "main.go")]: path.join(
+          import.meta.dir,
+          "fix-task.go"
+        ),
+      },
+    })
+  );
+  writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
+  const result = childSpawn(
+    { ...RIG_STEP, part: `fix-task.go ${kind}` },
+    [
+      "bash",
+      "-c",
+      'go -C "$1" run -p 4 -overlay "$2" ./cmd/fix-task "$3" <"$4"',
+      "-",
+      DAEMON_MODULE,
+      overlay,
+      kind,
+      path.join(dir, "world.json"),
+    ],
+    { ...goEnv(), GOMAXPROCS: "4" }
+  );
+  return {
+    code: result.exitCode,
+    stderr: result.stderr.toString(),
+    task: result.stdout.toString(),
+  };
+}
+
+describe("fix_prompt and beside_prompt", () => {
+  // Catches: a task the rig gives a fix's world that is not the one the label's daemon composes
+  // for it: a word typed in bash, or a value of the world passed wrong, such as the shared working
+  // copy where the fix's own stands, another case's CI job, or another implement record.
+  test.skipIf(withoutGo)("write the task fix-task.go composes for the run's world", () => {
+    for (const [call, kind, world, opening] of [
+      ["fix_prompt unrelated-test", "fix", "fix-judge-unrelated-test", "ws-fix"],
+      ["beside_prompt", "beside", "fix-judge-tester-beside", "ws"],
+    ] as const) {
+      const { code, stderr, run, prompt } = prompted(call);
+      expect({ call, code, stderr }).toEqual({ call, code: 0, stderr: "" });
+      const task = rendered(kind, promptWorld(run, world));
+      const failed = task.code === 0 ? "" : task.stderr;
+      expect({ call, code: task.code, failed }).toEqual({ call, code: 0, failed: "" });
+      expect({
+        call,
+        opens: task.task.startsWith(
+          `Working copy: branch legion/LWEVAL-9, directory ${run}/${opening}.\n`
+        ),
+        prompt,
+      }).toEqual({ call, opens: true, prompt: task.task });
+    }
+  });
+
+  // Catches: a case rig-world.json names no CI job of, whose task names a job, a run and a check
+  // run of `null` (jq printed `null null null` and exited 0) where the run must fail.
+  test("refuses a case rig-world.json names no CI job of, and writes no task", () => {
+    const { code, stderr, prompt } = prompted("fix_prompt nope");
+    expect({
+      code,
+      prompt,
+      failed: stderr
+        .split("\n")
+        .includes("skill-scenarios: rig-world.json names no CI job of fix-judge-nope"),
+    }).toEqual({ code: 1, prompt: undefined, failed: true });
+  });
+});
+
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */
 const PANE_USES = ["mapfile -t vars <PANE", `for var in "\${vars[@]}"; do export "$var"; done`];
 /** Each line of a launch file that names the pane's lines, the pane file's path as PANE. */
@@ -4165,8 +4700,13 @@ function jsonLines(file: string): Record<string, unknown>[] {
 
 /**
  * A label's repository of two commits, the files a manifest names beside it, and a manifest that
- * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
- * stand-in: the plugin installer, the home maker, the pin and a skill.
+ * uses each of C4's seven verbs once. The checkout holds what cmd_profile reads of one, each a
+ * stand-in: the plugin installer, the home maker, the pin and a skill. The directory t/ differs
+ * between the commits in each way a `tree` line meets: a file changed, one in a directory of its
+ * own changed, one only the first commit has, and one file and one directory only the second has,
+ * that file's bytes those of the first's own file, so a numstat that pairs renames reads the two as
+ * one. t2/, whose name starts with t's, and h/, a directory only the second commit holds, are beside
+ * it.
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
@@ -4184,12 +4724,24 @@ function labelRepo() {
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
   put("skills/demo/SKILL.md", "# demo\n");
+  put("t/same.txt", "same\n");
+  put("t/changed.txt", "t first\n");
+  put("t/sub/deep.txt", "deep first\n");
+  put("t/first-only.txt", "moved\n");
+  put("t2/beside.txt", "beside first\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
   const first = git(repo, "rev-parse", "HEAD").trim();
   put("a.txt", "a2\n");
   put("d.txt", "d\n");
   put("f.txt", "f\nadded\n");
+  put("t/changed.txt", "t second\n");
+  put("t/sub/deep.txt", "deep second\n");
+  rmSync(path.join(repo, "t/first-only.txt"));
+  put("t/second-only.txt", "moved\n");
+  put("t/second-dir/x.txt", "second dir\n");
+  put("t2/beside.txt", "beside second\n");
+  put("h/second.txt", "second\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "second");
   const second = git(repo, "rev-parse", "HEAD").trim();
@@ -4217,10 +4769,11 @@ function labelRepo() {
       "unpatch patches/u.patch",
       "drop b.md drops/drop.txt",
       "replace g.txt drops/old.txt drops/new.txt",
+      `tree ${first} t`,
       "",
     ].join("\n")
   );
-  return { repo, second, files };
+  return { repo, first, second, files };
 }
 
 /** `rig.sh label-tree NAME COMMIT MANIFEST` of the repository ROOT, its manifest's files named from
@@ -4260,6 +4813,11 @@ describe("label_tree", () => {
       unpatch: read("f.txt"),
       drop: read("b.md"),
       replace: read("g.txt"),
+      tree: [
+        read("t/changed.txt"),
+        read("t/first-only.txt"),
+        existsSync(path.join(tree, "t/second-only.txt")),
+      ],
     }).toEqual({
       file: "a1\n",
       reverse: false,
@@ -4267,6 +4825,7 @@ describe("label_tree", () => {
       unpatch: "f\n",
       drop: "keep\nkeep too\n",
       replace: "say new here\n",
+      tree: ["t first\n", "moved\n", false],
     });
     const named = ["patches/p.patch", "patches/u.patch", "drops/drop.txt", "drops/old.txt"];
     const record = [
@@ -4287,6 +4846,11 @@ describe("label_tree", () => {
         "0\t1\td.txt",
         "0\t1\tf.txt",
         "1\t1\tg.txt",
+        "1\t1\tt/changed.txt",
+        "1\t0\tt/first-only.txt",
+        "0\t1\tt/second-dir/x.txt",
+        "0\t1\tt/second-only.txt",
+        "1\t1\tt/sub/deep.txt",
         "",
       ].join("\n")
     );
@@ -4328,6 +4892,70 @@ describe("label_tree", () => {
       );
       expect(existsSync(path.join(work, "label-trees/dropped"))).toBe(false);
       expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(work);
+    }
+  });
+
+  // Catches: a tree line that leaves a file its commit lacks, misses a file or a nested directory
+  // only its commit has, or changes a path outside its directory (t2/, whose name starts with t's,
+  // among them); a numstat that pairs a removed file and an added one as one rename line, which
+  // names neither path whole; and a tree line that passes on a directory its commit does not hold,
+  // a file or no path at all, or on a commit the checkout lacks, where removing the directory
+  // would take the label's own copy away with nothing in its place.
+  test("a tree line makes its directory exactly its commit's, leaves every other path alone, and refuses a directory its commit lacks", () => {
+    const { repo, first, second, files } = labelRepo();
+    const work = freshDir("label-tree-dir");
+    const manifest = path.join(files, "tree-t.txt");
+    writeFileSync(manifest, `tree ${first} t\n`);
+    const made = labelTree(repo, files, work, "dir", second, manifest);
+    expect({ code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const tree = path.join(work, "label-trees/dir/tree");
+    // Each file of the tree, with its text: t/ as the first commit has it, and every other path as
+    // the label's commit, the second, has it.
+    const onDisk = Object.fromEntries(
+      readdirSync(tree, { recursive: true, encoding: "utf8" })
+        .filter((file) => file !== ".git" && statSync(path.join(tree, file)).isFile())
+        .map((file) => [file, readFileSync(path.join(tree, file), "utf8")])
+    );
+    /** Each file of COMMIT under t/ (IN_T) or outside it, by its path, with its text. */
+    const atCommit = (commit: string, inT: boolean) =>
+      Object.fromEntries(
+        git(repo, "ls-tree", "-r", "--name-only", commit)
+          .trim()
+          .split("\n")
+          .filter((file) => file.startsWith("t/") === inT)
+          .map((file) => [file, git(repo, "show", `${commit}:${file}`)])
+      );
+    expect(onDisk).toEqual({ ...atCommit(second, false), ...atCommit(first, true) });
+    expect(readFileSync(path.join(work, "label-trees/dir/diff.numstat"), "utf8")).toBe(
+      [
+        "1\t1\tt/changed.txt",
+        "1\t0\tt/first-only.txt",
+        "0\t1\tt/second-dir/x.txt",
+        "0\t1\tt/second-only.txt",
+        "1\t1\tt/sub/deep.txt",
+        "",
+      ].join("\n")
+    );
+    const unknown = "0".repeat(40);
+    for (const [commit, dir, why] of [
+      [first, "h", `${first} holds no directory h`],
+      [first, "nothere", `${first} holds no directory nothere`],
+      [first, "a.txt", `${first} holds no directory a.txt`],
+      [unknown, "t", `${unknown} is no commit of this checkout`],
+    ] as const) {
+      const lacking = freshDir("label-tree-no-dir");
+      const refusedManifest = path.join(files, `tree-${dir}.txt`);
+      writeFileSync(refusedManifest, `tree ${commit} ${dir}\n`);
+      const refused = labelTree(repo, files, lacking, "no-dir", second, refusedManifest);
+      expect({ dir, code: refused.code }).toEqual({ dir, code: 1 });
+      expect(refused.stderr).toContain(
+        `line 1 of ${realpathSync(refusedManifest)} (tree ${commit} ${dir}) does not apply: ${why}`
+      );
+      expect(existsSync(path.join(lacking, "label-trees/no-dir"))).toBe(false);
+      expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(lacking);
     }
   });
 
@@ -7616,15 +8244,25 @@ describe("the reach lines", () => {
 });
 
 describe("scored-job.sh", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
+  /** A repository holding a copy of scored-job.sh and of controls/fix-judge-main.txt, whose
+   * directories the Job holds ctl-main's tree to, beside a planted rig.sh, and a planted bun on
    * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
    * the variables it was handed, and plays one scored run and one rig error of the case, each
-   * under the name the map gives it (rig.sh's header, "the map"). */
+   * under the name the map gives it (rig.sh's header, "the map"): an owner-walk case's in
+   * batch-scored, and a fix-judge world's in batch, whose `score` prints both rows and the counts
+   * as score.ts does, with a count line of another world first. Its label-tree writes
+   * PLANTED_NUMSTAT as the tree's diff.numstat. With BATCH_FAILS, its batch exits 123, as xargs
+   * does when a run fails. */
   function plantedJob() {
     const repo = freshDir("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(here, { recursive: true });
     cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+    mkdirSync(path.join(here, "controls"));
+    cpSync(
+      path.join(scenarios, "controls/fix-judge-main.txt"),
+      path.join(here, "controls/fix-judge-main.txt")
+    );
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
@@ -7640,10 +8278,26 @@ batch-scored)
   echo '{"outcome":"rig-error"}' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
   echo 'the planted daemon line' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs/daemon.log"
   ;;
-label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
+label-tree) mkdir -p "$work/label-trees/$2/tree" && printf '%s' "$PLANTED_NUMSTAT" >"$work/label-trees/$2/diff.numstat" ;;
 rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' && echo 'reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)' ;;
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
+batch)
+  printf 'heads_case=%s parallel=%s model=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_HEADS_CASE" "$SKILL_SCENARIOS_PARALLEL" \
+    "$SKILL_SCENARIOS_MODEL" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  printf '%s %s %s\n' "$2" "$SKILL_SCENARIOS_HEADS_CASE" "$4" >"$work/planted-batch"
+  mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2"
+  echo 'the planted fixture line' >"$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2/fixture.log"
+  [ -z "$BATCH_FAILS" ] || exit 123
+  ;;
+score)
+  read -r scenario world label <"$work/planted-batch"
+  printf '%s-%s-%s-1\tpass=true\tref=false\tcase=%s planted notes\n  push planted\n' "$scenario" "$world" "$label" "$world"
+  printf '%s-%s-%s-2\trig error: the planted reason\n' "$scenario" "$world" "$label"
+  printf '\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n'
+  printf 'fix-judge:tester-beside\t%s\t0/4\t0/4\t0\t0\n' "$label"
+  printf '%s:%s\t%s\t1/1\t0/1\t1\t0\n' "$scenario" "$world" "$label"
+  ;;
 esac
 `
     );
@@ -7834,5 +8488,232 @@ esac
         },
       },
     });
+  });
+
+  /** A fix-judge Job's route on the pod: the gateway and the claude family, and, in fixGateway, a
+   *  key command that launch's view takes (`cat <absolute file>`). */
+  const fixRoute = {
+    ...pod,
+    SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/",
+    SKILL_SCENARIOS_MODEL_ID: "claude-opus-5-5",
+    SKILL_SCENARIOS_FAMILY: "claude",
+  };
+  const fixGateway = { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "cat /work/keys/gateway" };
+
+  // Catches: a fix-judge Job that runs every world of the scenario, or at another label than its
+  // group's; a control tree not held to its patch, or profiled before its packages; a Job that
+  // asks for owner-walk's plans read or store; a batch at the parallel the caller's environment
+  // gives (5 by default), which rig.sh batch refuses on a build pod, which has no systemd user
+  // manager; one that hides the score's rows or a rig error's logs, or ends on a line that is not
+  // its world's count; and one whose failed batch ends it before the score, or passes it as a Job
+  // that ran.
+  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red one run at a time, and ends on its count line", () => {
+    const gateway = { ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5" };
+    const { repo, work, run } = plantedJob();
+    const job = run(gateway, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const tree = path.join(work, "label-trees/ctl-red/tree");
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `label-tree ctl-red ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-red.txt`,
+        `unpatch-holds ctl-red ${controls}/patches/fix-judge-red.patch`,
+        `install ${tree}`,
+        `profile ctl-red ${tree}`,
+        "batch fix-judge 2 ctl-red",
+        "score fix-judge",
+        "",
+      ].join("\n")
+    );
+    expect(job.env).toBe(
+      `heads_case=touched-test parallel=1 model= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+    );
+    const lines = job.stdout.trim().split("\n");
+    expect(lines).toContain(
+      "fix-judge-touched-test-ctl-red-1\tpass=true\tref=false\tcase=touched-test planted notes"
+    );
+    expect(lines).toContain("  push planted");
+    expect(lines).toContain("fix-judge-touched-test-ctl-red-2\trig error: the planted reason");
+    const tail = lines.indexOf(
+      "scored-job: rig error fix-judge-touched-test-ctl-red-2: the last lines of maps/runs/fix-judge-touched-test-ctl-red-2/fixture.log"
+    );
+    expect(lines[tail + 1]).toBe("  the planted fixture line");
+    expect(lines.at(-1)).toBe(
+      "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
+    );
+    const head = plantedJob();
+    const failed = head.run({ ...gateway, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
+      "fix-judge",
+      "head",
+      "--case",
+      "unrelated-test",
+    ]);
+    expect({ code: failed.code, stderr: failed.stderr, calls: failed.calls }).toEqual({
+      code: 123,
+      stderr: "",
+      calls: [
+        `install ${head.repo}`,
+        `profile head ${head.repo}`,
+        "batch fix-judge 5 head",
+        "score fix-judge",
+        "",
+      ].join("\n"),
+    });
+    const said = failed.stdout.trim().split("\n");
+    expect(said).toContain(
+      "scored-job: a fix-judge batch stores no run, so this Job reads no RT_STORE: its log is the one record of its runs"
+    );
+    expect(said.slice(-2)).toEqual([
+      "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
+    ]);
+  });
+
+  // Catches: a main group that runs at another label than ctl-main, builds it from another manifest
+  // or holds it to a patch it has none of; a Job that does not say how many paths the tree changes
+  // under each of the manifest's directories, or counts a path under two of them; and one that
+  // runs the world at the parallel the caller gives, or ends on a line that is not its world's.
+  test("scored-job.sh fix-judge main --case unrelated-test --count 2 builds ctl-main, prints its changed paths under each of main's directories, runs that world alone at ctl-main one run at a time, and ends on its count line", () => {
+    const { repo, work, run } = plantedJob();
+    const numstat = [
+      "3\t1\tpackages/daemon/internal/prompts/go/implementer.md",
+      "2\t2\tpackages/daemon/internal/prompts/roles/implementer.md",
+      "1\t1\tpackages/daemon/internal/prompts/roles/mechanics/headless.md",
+      "0\t2\tskills/legion-worker/SKILL.md",
+      "0\t121\tskills/legion-worker/references/red-at-the-head.md",
+      "1\t1\tskills/legion-worker/references/results.md",
+      "",
+    ].join("\n");
+    const job = run({ ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5", PLANTED_NUMSTAT: numstat }, [
+      "fix-judge",
+      "main",
+      "--case",
+      "unrelated-test",
+      "--count",
+      "2",
+    ]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const tree = path.join(work, "label-trees/ctl-main/tree");
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `label-tree ctl-main ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-main.txt`,
+        `install ${tree}`,
+        `profile ctl-main ${tree}`,
+        "batch fix-judge 2 ctl-main",
+        "score fix-judge",
+        "",
+      ].join("\n")
+    );
+    expect(job.env).toBe(
+      `heads_case=unrelated-test parallel=1 model= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+    );
+    const lines = job.stdout.trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("scored-job: the label tree ctl-main"))).toEqual([
+      "scored-job: the label tree ctl-main, changed paths under packages/daemon/internal/prompts/roles: 2",
+      "scored-job: the label tree ctl-main, changed paths under packages/daemon/internal/prompts/go: 1",
+      "scored-job: the label tree ctl-main, changed paths under skills: 3",
+    ]);
+    expect(lines).toContain(
+      "fix-judge-unrelated-test-ctl-main-1\tpass=true\tref=false\tcase=unrelated-test planted notes"
+    );
+    expect(lines.at(-1)).toBe(
+      "scored-job fix-judge main unrelated-test, label ctl-main: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
+    );
+  });
+
+  // Catches: a ctl-main tree that changes a path outside main's three directories, as a manifest
+  // line of another verb would, run as the control of main's role texts; a path whose name only
+  // starts as a directory's does (skills.md, roles-old/) read as under it; and a Job that installs,
+  // profiles or runs that tree before it refuses it.
+  test("scored-job.sh fix-judge main refuses a ctl-main tree that changes a path outside the manifest's three directories, naming each, before it installs, profiles or runs it", () => {
+    const { repo, run } = plantedJob();
+    const numstat = [
+      "1\t1\tskills/legion-worker/SKILL.md",
+      "1\t0\tpackages/daemon/internal/prompts/prompts.go",
+      "2\t0\tskills.md",
+      "1\t1\tpackages/daemon/internal/prompts/roles-old/implementer.md",
+      "",
+    ].join("\n");
+    const job = run({ ...fixGateway, PLANTED_NUMSTAT: numstat }, [
+      "fix-judge",
+      "main",
+      "--case",
+      "touched-test",
+    ]);
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    expect({ code: job.code, calls: job.calls, stderr: job.stderr }).toEqual({
+      code: 2,
+      calls: [
+        `install ${repo}`,
+        `label-tree ctl-main ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-main.txt`,
+        "",
+      ].join("\n"),
+      stderr:
+        "scored-job: the label tree ctl-main changes paths under none of its manifest's directories (packages/daemon/internal/prompts/roles packages/daemon/internal/prompts/go skills): packages/daemon/internal/prompts/prompts.go skills.md packages/daemon/internal/prompts/roles-old/implementer.md\n",
+    });
+  });
+
+  // Catches: a fix-judge Job that starts on a group, a world, a family or a model route it does not
+  // run, so it builds and launches before the mistake shows, or runs a world v-fix-judge does not
+  // score: the model stand-in, which no fix-judge run starts, so each run reaches no model; and a
+  // key command that is an executable of its own (the default, the runner's /work/bin/model-token),
+  // which launch's view refuses at each run.
+  test("scored-job.sh fix-judge refuses a group, a world, a gateway family, the model stand-in or a key command it does not run, before any step", () => {
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const touched = ["fix-judge", "head", "--case", "touched-test"];
+    const keyRefused =
+      "a fix-judge Job's agents run through rig.sh's launch, whose view runs no key command of its own and takes the provider route's `!cat <absolute file>` alone, and SKILL_SCENARIOS_MODEL_KEY_COMMAND is ";
+    const keyGiven = ": set it to `cat <absolute file>`, the file that holds the gateway's key";
+    const refusals: [string[], Record<string, string>, string][] = [
+      [["fix-judge", "nope"], standin, "the label group 'nope' is none of head, control and main"],
+      [
+        ["fix-judge", "head", "--case", "nope"],
+        standin,
+        "--case 'nope' is no world of v-fix-judge: its worlds are unrelated-test and touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "tester-beside"],
+        standin,
+        "--case 'tester-beside' is no world",
+      ],
+      [
+        ["fix-judge", "control"],
+        standin,
+        "a fix-judge Job runs one world: name --case unrelated-test or --case touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "touched-test"],
+        pod,
+        "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt",
+      ],
+      [
+        touched,
+        { ...fixGateway, SKILL_SCENARIOS_MODEL: "standin" },
+        "a fix-judge Job runs on the gateway alone: only owner-walk's runs start the model stand-in and route their profile to it (rig.sh's scored_session), so a fix-judge run on SKILL_SCENARIOS_MODEL=standin reaches no model and ends as a rig error; unset SKILL_SCENARIOS_MODEL",
+      ],
+      [touched, fixRoute, `${keyRefused}/work/bin/model-token (the default)${keyGiven}`],
+      [
+        touched,
+        { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "/work/bin/model-token" },
+        `${keyRefused}/work/bin/model-token${keyGiven}`,
+      ],
+      [
+        ["nope", "head"],
+        standin,
+        "nope is no scenario a Job runs: owner-walk and fix-judge are the two",
+      ],
+    ];
+    for (const [args, env, said] of refusals) {
+      const job = plantedJob().run(env, args);
+      expect({ args, code: job.code, calls: job.calls, stderr: job.stderr }).toEqual({
+        args,
+        code: 2,
+        calls: "",
+        stderr: expect.stringContaining(said),
+      });
+    }
   });
 });

@@ -12,6 +12,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
         text=".github/scripts/check-ci-filters.sh"),
 ], reads=reads(
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay compiles it"),
+    ("packages/pi-legion/scripts/skill-scenarios/fix-task.go", "the pi_legion gate's go run -overlay compiles it"),
     (".github/scripts/check-ci-filters.sh", at("ci-filters", CHECK_STEP)),
     # Its go list closures, every command's and every self-starting test binary's of the
     # daemon and envoy modules, are inside the daemon and envoy runs above.

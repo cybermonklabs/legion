@@ -5,6 +5,11 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                'const result = Bun.spawnSync(["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {',
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
+    script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
+               'GOMAXPROCS=4 go run -p 4 -overlay "$scratch/overlay.json" ./cmd/fix-task "$kind"',
+               "rig.sh's fix_task, which `packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fix_prompt and beside_prompt` "
+               f"runs, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/fix-task"], mode="build",
+               overlay={f"{DAEMON}/cmd/fix-task/main.go": "packages/pi-legion/scripts/skill-scenarios/fix-task.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "
