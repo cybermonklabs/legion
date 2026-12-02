@@ -140,3 +140,10 @@ func WithClosedHook(hook func()) ConnectOption {
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
 }
+
+// HookCoverage reads the connection events and how many the successful hook runs covered.
+func HookCoverage(c *Client) (events, covered uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connEvents, c.hookedEvents
+}
