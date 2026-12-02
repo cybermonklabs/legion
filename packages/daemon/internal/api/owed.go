@@ -198,11 +198,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // is owed by nobody, whatever the claim still serves.
 //
 // A running fix comes next, and only for the implementer: a fix runs the task's first
-// implementation step again beside the step the issue stands at (RunningFixOf, which
+// implementation step again beside the step the issue stands at (record.RunningFixOf, which
 // handoffPosition reads for the implementer alone), so while one runs the implementer owes it,
 // whatever phase the issue stands in and whatever its phases row records, and the answer names
-// the fix. The idle release's reminder hold and the idle backstop read the same (workflow's
-// FixWorkOf). The fix ends by its own completion or its own move back, and RunningFixOf then
+// the fix. The fix ends by its own completion or its own move back, and record.RunningFixOf then
 // reads none, so the implementer owes its phase or nothing again by the rule below.
 //
 // A claim that owes none of a look, that retro and a fix owes its phase while the five terms of R1

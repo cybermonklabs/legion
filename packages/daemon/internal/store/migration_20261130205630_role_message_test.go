@@ -14,7 +14,7 @@ import (
 )
 
 // roleMessageBeforeCIKeys is record.RoleMessage as the release before the keys of a CI message
-// has it (#6589's head, 500fd7dd4bdd): its role, its body and a conflict notice's delivery. This
+// has it: its role, its body and a conflict notice's delivery. This
 // test reads the delivery as raw JSON, since no row it queues carries one.
 type roleMessageBeforeCIKeys struct {
 	Role     string          `json:"role"`

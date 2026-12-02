@@ -23,8 +23,7 @@ import (
 // FixTask and BesideFixTask compose the world's tasks with the writers that compose them in the
 // engine, from the records and the start facts those writers read there, and
 // TestAFixWorldsTasksAreTheTasksTheEngineWrites holds each to the task a walk of the same world
-// through the engine writes. The skill-scenario rig gives its fix worlds their tasks with them
-// (packages/pi-legion/scripts/skill-scenarios/fix-task.go).
+// through the engine writes. A rig that runs a fix world gives the world its tasks with them.
 type FixWorld struct {
 	Issue, Title, Repository string
 	Generation               uint64

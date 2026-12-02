@@ -57,8 +57,7 @@ var ciNexts = []CINext{CINextNone, CINextEndHoldCI, CINextEndHoldFix, CINextFixR
 // step the reader runs (a step's reader) or the fix it runs (a fix's reader), and the reader's
 // phases-row entry. The owner of an issue in accepting is a step's reader with entry 0, since
 // the acceptance step starts no worker. A row whose reader is no longer current is finished
-// undelivered (the daemon's ciNews), and EnqueueReadPrompt joins only a pending prompt of the same
-// reader.
+// undelivered, and EnqueueReadPrompt joins only a pending prompt of the same reader.
 type CIReader struct {
 	Phase phase.Phase `json:"phase,omitempty"`
 	Fix   int         `json:"fix,omitempty"`

@@ -110,8 +110,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // awaiting_children), a parent held before its retro for the child at work beneath it
 // (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
 // merge (LEGION-197, task_stopped), and two roots whose task's last step passed, held before their
-// retro, as seedDaemonController holds them: LEGION-198 while a fix of its task reads its failed job
-// (fix_running), and LEGION-199 until each check a CI job runs passes at the head of its open pull
+// retro: LEGION-198 while a fix of its task reads its failed job (fix_running), and LEGION-199 until each check a CI job runs passes at the head of its open pull
 // request (ci_at_head). Its second part is a running tree, LEGION-300, whose members stand in the
 // phases the first part leaves out — planning, testing, reviewing, accepting, retro and held — and
 // its third the phases rows, pull requests and claims both views of the state
