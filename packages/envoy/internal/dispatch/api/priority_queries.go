@@ -119,8 +119,8 @@ const (
 // index, so that fence keeps issues_parent_key off the step. The term's parent_key carries
 // `collate "C"`, and the step joins the same rows a comparison in the default collation would: a
 // non-default implicit collation on one side of a comparison decides it, and en_US is
-// deterministic, so it holds two keys equal exactly when their bytes are (issueAdvancesChainOf
-// says the same of its own start).
+// deterministic, so it holds two keys equal exactly when their bytes are
+// (prioritystore.AdvancesChainOf says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
