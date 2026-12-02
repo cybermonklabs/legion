@@ -599,8 +599,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	// Both attempts share the request. Rollback does not undo the person and approve scopes
 	// granted on it. That is safe because GrantScope skips a scope already granted and the
 	// guard in migration 0055 lets a sign-in's approve change only from false to true.
-	// For any other grant whose condition can change between attempts, wait until commit
-	// to grant the scope on the request.
+	// A scope reaches the token and its response only if the request grants it before
+	// NewAccessResponse. If a future grant's condition can change between attempts, remove
+	// the grant from the request before retrying or give each attempt its own request copy.
+	// oauth2.AccessRequester has no setter for granted scopes.
 	attempt := session
 	if !projectsAsked.IsZero() {
 		attempt = session.Clone().(*oauthstore.ExchangeSession)
@@ -639,7 +641,8 @@ type exchangeStore struct {
 	// request, and one for a sign-in that opened none is refused (ErrApproveNeedsNewSignIn).
 	// Only a person's decision in Dispatch sets person_signins.approve.
 	approve bool
-	// holder is the proved DPoP key thumbprint to bind the issued token to, if any.
+	// holder is the thumbprint of the key proved by the holder proof (oauthwire.HeaderDPoPHolder).
+	// The broker binds the token to that key. If the trade sends no holder proof, holder is empty.
 	holder string
 	// held is the refusal from the Dispatch hold check, applied after the credential checks.
 	held error
