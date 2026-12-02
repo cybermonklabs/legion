@@ -95,6 +95,7 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
+import { placeInView } from "../doc/readers-place";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
 import {
@@ -1940,7 +1941,7 @@ export function AgentsPage(): ReactNode {
   useLayoutEffect(() => {
     if (focusAsked === null) return;
     const row = rowNode(listRef.current, focusAsked.sessionID);
-    row?.scrollIntoView({ block: "nearest" });
+    if (row !== null) placeInView(row, { block: "nearest" });
     row?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.

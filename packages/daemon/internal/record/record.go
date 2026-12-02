@@ -967,9 +967,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	default:
 		step.Phase = plan.RunsAs(row.Role)
 	}
-	if step.Role = claim.Role(row.Role); step.Phase != phase.Step {
-		step.Role = phase.RoleFor(step.Phase)
-	}
+	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "", step.Phase)
 	return step
@@ -1050,6 +1048,19 @@ func (i Issue) WorkerAt(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
 
+// roleAt is the one rule for the role that works a task's place standing in the phase p, where
+// stepRole is the role the plan names for the step at that place: stepRole at phase.Step, where
+// every role the deployment defines runs, so the phase alone names none, and phase.RoleFor(p) at
+// every other phase. stepOfRow reads it with the role of the row's step, for an issue's running
+// steps (RunningStep.Role), and StoredPlan.Running with the role StepRoleAt reads at the running
+// task's place, so the two name one role.
+func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
+	if p == phase.Step {
+		return stepRole
+	}
+	return phase.RoleFor(p)
+}
+
 // StepOfAgent is the running step of agent, false where it runs none. No agent is named "", so
 // none is its step: a step of the key owner names no agent of the issue.
 func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
@@ -1062,6 +1073,16 @@ func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
 		}
 	}
 	return RunningStep{}, false
+}
+
+// StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
+// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
+// role of a running step there (RunsAt) works it, and a report of another such role is of a step no
+// task stands at. At every other phase it answers true, and the caller's own comparison of the
+// phase decides there. It reads Issue.Phase, not StandsAt, so an issue held from step answers true
+// for every role.
+func (i Issue) StepIsOf(role claim.Role) bool {
+	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -1829,6 +1850,15 @@ type PullRequest struct {
 	// before the column existed. Nothing fills it later — no compare is left to — so the check's
 	// task says the commit is unknown and the agent reads it from GitHub (workflow.checkTask).
 	MergeSHA string
+	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
+	// It is zero when no merge time has been recorded.
+	MergedAt time.Time
+}
+
+// StackedCheckWait is a close whose check waits for the queried branch to merge after After.
+type StackedCheckWait struct {
+	Issue string
+	After time.Time
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
@@ -3119,6 +3149,11 @@ type Store interface {
 	// the one write a list read's record calls for (workflow's basePush), which PutPullRequest
 	// refuses.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue, after string) error
+	// SetStackedCheckWait records the next base branch a close waits for, and the merge time
+	// that branch must follow. An empty base clears the wait. Replacing the pull request clears it too.
+	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, base string, after time.Time) error
+	// StackedCheckWaits reads only closes in this project waiting for this repository and branch.
+	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
 	// ProductionCheck is issue's production check, nil for none; PutProductionCheck writes it,
 	// one per issue.
 	ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
@@ -3383,6 +3418,23 @@ type Store interface {
 	// ClearGeneration does, answering the issues whose gates it emptied in the same way
 	// (workflow.Engine.ClearTreeGeneration, the only caller).
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget KeptForget) ([]string, error)
+	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
+	// is the one writer of the snapshot. Where one stands, merge replaces it if its merged_at is
+	// known and later than the stored one, or the stored one is unknown, and also, whatever its
+	// time, where merge is of the issue's own pull request row in state merged and the stored
+	// snapshot is of another pull request (Postgres.PutMergeSnapshot says why). It answers whether
+	// the snapshot was written: false leaves the snapshot as it stands, while a standing
+	// never-merged confirmation is taken all the same. A merge that names no pull request is
+	// refused.
+	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	// ConfirmNeverMerged records, on issue key's row (issues.never_merged_confirmed), that a person
+	// confirmed its work never merged. Only a person's move to backlog sets it, which the caller
+	// judges.
+	ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error
+	// ConsumeNeverMergedConfirmation takes issue key's confirmation in one statement and answers
+	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot and every clear
+	// of a generation take it as well, and PutIssue keeps it.
+	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
@@ -3505,8 +3557,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands; without, each task waiting at no act with its counts at
-	// 0. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
+	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
+	// branch. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3523,6 +3576,16 @@ type Store interface {
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
+	// for the first task of the generation to start, else the first give of the task's slug that
+	// the generation has given no task, even one a later version removed. The one task of a plan of
+	// one takes the issue's own branch again where the generation gave each of its names to the one
+	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
+	// never take one name.
+	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
+	// SetJoinConflicts writes the needs of task whose merge into its branch GitHub refused as a
+	// conflict, in place of what the task held.
+	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)
