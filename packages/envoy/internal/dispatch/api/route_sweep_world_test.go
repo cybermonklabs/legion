@@ -18,18 +18,24 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -153,11 +159,11 @@ type sweepHiddenRows struct {
 	// chainChild; chainChild the TGT child of LIST's chainTop; chainMiddle the TGT child of LIST's
 	// chainRoot and the parent of LIST's chainLeaf. Each is in flight.
 	chainTop, chainChild, chainMiddle string
-	// guide is TGT's project document, in two versions; notes TGT-1's document; comment
-	// rlsOwner's remark on TGT-1, reply sweepTargetSession's reply to it, and cite rlsOwner's
-	// remark citing LIST-1; message rlsOwner's message on TGT-1 to sweepTargetSession; ask the ask
-	// sweepTargetSession asked rlsOwner; check the check result recorded on TGT-1; image and file
-	// TGT-1's two uploads.
+	// guide is TGT's project document, in two versions; notes TGT-1's document, in two versions;
+	// comment rlsOwner's remark on TGT-1, corrected once, reply sweepTargetSession's reply to it,
+	// and cite rlsOwner's remark citing LIST-1; message rlsOwner's message on TGT-1 to
+	// sweepTargetSession, corrected once; ask the ask sweepTargetSession asked rlsOwner; check the
+	// check result recorded on TGT-1; image and file TGT-1's two uploads.
 	guide, notes, comment, reply, cite, message, ask, check, image, file string
 	// direct is rlsOwner's message on no issue to sweepTargetSession, conversationFile a file of
 	// sweepTargetSession's conversation, broadcast rlsOwner's broadcast to it, and going
@@ -169,6 +175,11 @@ type sweepHiddenRows struct {
 	agentEvent, tuple, run int64
 	// aliceToken is rlsOwner's personal token listing TGT.
 	aliceToken string
+	// spec is TGT-1's spec and block a block of it; notesSlug, guideSlug and fileSlug the slugs of
+	// TGT-1's document, TGT's project document and the conversation's file; handoff the planning
+	// handoff sweepTargetSession recorded on TGT-1; and nearCopy the near-copy gate's answer to a
+	// create in TGT.
+	spec, block, notesSlug, guideSlug, fileSlug, handoff, nearCopy string
 }
 
 // sweepSeeded is what each template's seed made, read by every world once storetest made the
@@ -197,6 +208,11 @@ type sweepWorld struct {
 	embedder *fakeEmbedder
 	visible  sweepVisibleRows
 	hidden   sweepHiddenRows
+	// github is the GitHub the world's server reads through (sweepGitHub).
+	github *driveGitHub
+	// runs is the id of the newest deploy run a GET that writes was made fresh for
+	// (freshGETValue), each above every run a seed stores (sweepFreshRuns).
+	runs atomic.Int64
 	// readers is the credential of each reader of R2, by its role (sweepReaderRoles).
 	readers map[string]sweepCredential
 	// The control credentials, each a caller that reads its target and may make its operation:
@@ -228,13 +244,16 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 		caller:   newBrokerCaller(t),
 		embedder: &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}},
 		visible:  sweepSeeded.visible,
+		github:   sweepGitHub(),
 	}
+	world.runs.Store(sweepFreshRuns)
 	if full {
 		world.hidden = sweepSeeded.hidden
 	}
 	world.rlsServer = newRLSServer(t, database, rlsServerConfig{
 		embedder: world.embedder, broker: world.broker, clock: world.clock,
 		envoyURL: driveListener(t, sweepSessionsJSON, nil),
+		app:      sweepGitHubApp(), githubAPIBase: world.github.serve(t),
 	})
 	world.readers = map[string]sweepCredential{
 		sweepReaderRoles[0]: sweepBrowser(rlsMember),
@@ -604,6 +623,7 @@ func seedSweepTemplate(t *testing.T, key, databaseURL string, migrate bool, seed
 		seeder := sweepSeeder{embedder: &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}}
 		seeder.rlsServer = newRLSServer(t, database, rlsServerConfig{
 			embedder: seeder.embedder, envoyURL: driveListener(t, sweepSessionsJSON, nil),
+			app: sweepGitHubApp(), githubAPIBase: sweepGitHub().serve(t),
 		})
 		seed(t, seeder)
 	})
@@ -751,6 +771,13 @@ func seedSweepVisible(t *testing.T, s sweepSeeder) {
 	listOnProject(t, s.database, sweepListed, "person", rlsListed)
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepHush)
 	rows.bobToken = s.personalToken(t, rlsMember, sweepListed)
+	// The delivery settings, which name TGT's repository the deploy repository: in sweep-full only
+	// TGT's issues resolve to it, so each of its runs is a row of a repository no reader sees.
+	settings := pipelineSettings()
+	settings.DeployRepo = sweepTargetRepo
+	if _, err := delivery.PutSettings(t.Context(), s.database.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+		t.Fatalf("store the delivery settings: %v", err)
+	}
 	s.settle(t)
 	fillCoverageCounts(t, s.database)
 	sweepSeeded.visible = rows
@@ -768,6 +795,12 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	word := func(suffix string) string { return sweepWord + suffix + " " + rlsCommonWord }
 	s.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": sweepTarget, "name": "The " + sweepWord + " project"}, http.StatusCreated)
 	s.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepTarget+"/default-repository", map[string]any{"repo": sweepTargetRepo}, http.StatusOK)
+	// TGT's Legion daemon, which nothing samples here, and its architecture source, synced from
+	// the read drive's GitHub (sweepGitHub), as the drive's project names both (driveWorld.seed).
+	s.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepTarget+"/legion/daemon",
+		map[string]any{"state_url": "http://legion-" + sweepWord + ".internal:13370"}, http.StatusOK)
+	s.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepTarget+"/architecture-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
+	s.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects/"+sweepTarget+"/architecture-sources/"+driveSpecRepo+"/sync", nil, http.StatusOK)
 	rows := sweepHiddenRows{issues: []string{
 		s.issue(t, sweepTarget, "The "+word("issue")+" issue"),
 		s.issue(t, sweepTarget, "The "+word("second")+" issue"),
@@ -779,7 +812,7 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 		"route": "session:" + sweepTargetSession,
 	}, http.StatusOK)
 	s.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+rows.issues[1], map[string]any{"status": "in_progress"}, http.StatusOK)
-	rows.run = s.deployRun(t, sweepTargetRepo, 7001)
+	rows.run = sweepDeployRun(t, s.database.Pool, sweepTargetRepo, 7001, time.Now().UTC().Truncate(time.Second).Add(-time.Hour))
 	// The TGT issues and links of the three parent chains: TGT's top states the priority over
 	// LIST's child, LIST's top over TGT's child, and LIST's root over TGT's middle over LIST's leaf.
 	rows.chainTop = s.issue(t, sweepTarget, "The "+word("top")+" issue")
@@ -800,9 +833,12 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 
 	project := "/api/v1/projects/" + sweepTarget
 	uploadDocument(t, s.handler, project, sweepWord+"-guide.md", "# Guide\n\nThe "+word("guide")+" guide.\n")
-	rows.guide = uploadDocument(t, s.handler, project, sweepWord+"-guide.md", "# Guide\n\nThe "+word("guide")+" guide, again.\n").Artifact.ID
+	guide := uploadDocument(t, s.handler, project, sweepWord+"-guide.md", "# Guide\n\nThe "+word("guide")+" guide, again.\n").Artifact
+	rows.guide, rows.guideSlug = guide.ID, guide.Slug
 	owner := "/api/v1/issues/" + first
-	rows.notes = uploadDocument(t, s.handler, owner, sweepWord+"-notes.md", "# Notes\n\nThe "+word("notes")+" notes.\n").Artifact.ID
+	uploadDocument(t, s.handler, owner, sweepWord+"-notes.md", "# Notes\n\nThe "+word("notes")+" notes.\n")
+	notes := uploadDocument(t, s.handler, owner, sweepWord+"-notes.md", "# Notes\n\nThe "+word("notes")+" notes, again.\n").Artifact
+	rows.notes, rows.notesSlug = notes.ID, notes.Slug
 	rows.comment = createThreadComment(t, s.handler, first, map[string]any{"body": "A " + word("remark") + " remark."}, rlsOwner).ID
 	rows.reply = s.sessionComment(t, sweepTargetSession, first, map[string]any{
 		"body": "The session's " + word("reply") + " reply.", "reply_to": rows.comment,
@@ -822,7 +858,27 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	}
 	rows.check = decodeBody[recordedResult](t, recorded).Result.ID
 	rows.image = uploadImage(t, s.handler, first, sweepWord+"-shot.png", sweepWord+"shot").Artifact.ID
-	rows.file = s.upload(t, owner+"/artifacts", sweepWord+"-file.txt", "The "+word("file")+" file.")
+	rows.file = s.upload(t, owner+"/artifacts", sweepWord+"-file.txt", "The "+word("file")+" file.").ID
+	rows.spec = s.text(t, `select id::text from artifacts where issue_key = $1 and is_primary`, first)
+	blocks := decodeBody[[]struct {
+		ID string `json:"id"`
+	}](t, s.asOK(t, rlsOwner, http.MethodGet, "/api/v1/artifacts/"+rows.spec+"/blocks", nil, http.StatusOK))
+	if len(blocks) == 0 || blocks[0].ID == "" {
+		t.Fatalf("%s's spec %s holds no block: %+v", first, rows.spec, blocks)
+	}
+	rows.block = blocks[0].ID
+	handoff := sessionRequest(t, s.handler, http.MethodPost, "/api/v1/issues/"+first+"/handoffs/planning", map[string]any{
+		"body": `{"plan":"The ` + word("handoff") + ` plan."}`, "actor": map[string]any{"kind": "session", "id": sweepTargetSession},
+	})
+	if handoff.Code != http.StatusCreated {
+		t.Fatalf("%s's handoff on %s: status=%d body=%s", sweepTargetSession, first, handoff.Code, handoff.Body.String())
+	}
+	rows.handoff = idOf(t, "handoff", handoff)
+	// rlsOwner's remark and message on TGT-1, each corrected once, so the history of each keeps
+	// the body the correction replaced.
+	s.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/comments/"+rows.comment, map[string]any{"body": "A " + word("remark") + " remark, corrected."}, http.StatusOK)
+	s.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/messages/"+rows.message, map[string]any{"body": "A " + word("message") + " message, corrected."}, http.StatusOK)
+	rows.nearCopy = s.text(t, `select id::text from near_copy_checks where project_key = $1 order by created_at limit 1`, sweepTarget)
 
 	// The items whose rule has a part of their own: sweepTargetSession's conversation, a
 	// broadcast to it and a going request about every project. While a project is private a
@@ -838,7 +894,8 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 		t.Fatalf("rlsOwner's message to %s: status=%d body=%s", sweepTargetSession, direct.Code, direct.Body.String())
 	}
 	rows.direct = decodeBody[model.Message](t, direct).ID
-	rows.conversationFile = s.upload(t, "/api/v1/agents/"+sweepTargetSession+"/artifacts", sweepWord+"-conversation.txt", "The "+word("conversation")+" file.")
+	file := s.upload(t, "/api/v1/agents/"+sweepTargetSession+"/artifacts", sweepWord+"-conversation.txt", "The "+word("conversation")+" file.")
+	rows.conversationFile, rows.fileSlug = file.ID, file.Slug
 	broadcast := postBroadcast(t, s.handler, map[string]any{
 		"body": "A " + word("broadcast") + " call.", "delivery": "btw", "session_ids": []string{sweepTargetSession},
 	}, rlsOwner)
@@ -846,7 +903,7 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 		t.Fatalf("rlsOwner's broadcast to %s: status=%d body=%s", sweepTargetSession, broadcast.Code, broadcast.Body.String())
 	}
 	rows.broadcast = idOf(t, "broadcast", broadcast)
-	rows.going = s.goingRequest(t, "What does the "+word("going")+" hold?")
+	rows.going = sweepGoingRequest(t, s.rlsServer, "", "What does the "+word("going")+" hold?", time.Now())
 	rows.aliceToken = s.personalToken(t, rlsOwner, sweepTarget)
 
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepTarget)
@@ -865,38 +922,52 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 }
 
 // upload posts content as a plain-text file named name to the artifacts route target, as
-// rlsOwner, and answers the stored artifact's id.
-func (s sweepSeeder) upload(t *testing.T, target, name, content string) string {
+// rlsOwner, and answers the stored artifact.
+func (s sweepSeeder) upload(t *testing.T, target, name, content string) model.Artifact {
 	t.Helper()
 	response := multipartRequest(t, s.handler, target, map[string]string{"name": name}, name, "text/plain", []byte(content), rlsOwner)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s to %s: status=%d body=%s", name, target, response.Code, response.Body.String())
 	}
-	return decodeBody[uploadedArtifact](t, response).Artifact.ID
+	return decodeBody[uploadedArtifact](t, response).Artifact
 }
 
-// deployRun stores a finished deploy run of repo on main, as the delivery intake stores one
-// (delivery.UpsertRun), and answers its run id.
-func (s sweepSeeder) deployRun(t *testing.T, repo string, id int64) int64 {
+// sweepDeployRun stores a deploy run of repo on main, pushed, started at at and finished
+// successfully ten minutes later, as the delivery intake stores one (delivery.UpsertRun), with a
+// job of each of jobs that succeeded within it (delivery.UpsertRunJobs), and answers its run id.
+func sweepDeployRun(t *testing.T, pool *store.Pool, repo string, id int64, at time.Time, jobs ...string) int64 {
 	t.Helper()
-	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
-	if err := delivery.UpsertRun(t.Context(), s.database.Pool, delivery.DeliveryRun{
+	if err := delivery.UpsertRun(t.Context(), pool, delivery.DeliveryRun{
 		Repo: repo, RunID: id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("s%d", id), HeadCommitAt: at,
 		StartedAt: at, CompletedAt: new(at.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
 		URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id), HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("store the deploy run %d of %s: %v", id, repo, err)
 	}
+	if len(jobs) == 0 {
+		return id
+	}
+	rows := make([]delivery.DeliveryRunJob, len(jobs))
+	for i, job := range jobs {
+		rows[i] = delivery.DeliveryRunJob{
+			Repo: repo, RunID: id, Name: job, StartedAt: new(at), CompletedAt: new(at.Add(5 * time.Minute)),
+			Conclusion: new(delivery.DeliveryJobConclusion("success")),
+		}
+	}
+	if err := delivery.UpsertRunJobs(t.Context(), pool, repo, id, rows, true); err != nil {
+		t.Fatalf("store the jobs of the deploy run %d of %s: %v", id, repo, err)
+	}
 	return id
 }
 
-// goingRequest stores rlsOwner's going request about every project (the empty project), past its
-// deadline with no ending stored, as the read drive stores one (seedWrites): its author is
-// rlsOwner's browser as the server resolves it, so the rule that passes a question about no
-// project to its own author alone passes her.
-func (s sweepSeeder) goingRequest(t *testing.T, words string) string {
+// sweepGoingRequest stores rlsOwner's going request about project (the empty project: about every
+// project) on server's database, asked two minutes before at and past its deadline ninety seconds
+// before it with no ending stored, as the read drive stores one (seedWrites), and answers its id.
+// Its author is rlsOwner's browser as server resolves it, so the rule that passes a question about
+// no project to its own author alone passes her.
+func sweepGoingRequest(t *testing.T, server *rlsServer, project, words string, at time.Time) string {
 	t.Helper()
-	actor, _, err := s.served.optionalActor(withPerson(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "", ""), rlsOwner))
+	actor, _, err := server.served.optionalActor(withPerson(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "", ""), rlsOwner))
 	if err != nil {
 		t.Fatalf("resolve %s's browser: %v", rlsOwner, err)
 	}
@@ -905,14 +976,36 @@ func (s sweepSeeder) goingRequest(t *testing.T, words string) string {
 		t.Fatalf("encode %s's actor: %v", rlsOwner, err)
 	}
 	var going string
-	if err := s.database.Pool.QueryRow(context.Background(), `
+	if err := server.database.Pool.QueryRow(context.Background(), `
 		insert into going_requests (author, project, words, created_at, ends_at)
-		values ($1::jsonb, '', $2, now() - interval '2 minutes', now() - interval '90 seconds')
+		values ($1::jsonb, $2, $3, $4, $5)
 		returning id::text
-	`, author, words).Scan(&going); err != nil {
+	`, author, project, words, at.Add(-2*time.Minute), at.Add(-90*time.Second)).Scan(&going); err != nil {
 		t.Fatalf("store %s's going request: %v", rlsOwner, err)
 	}
 	return going
+}
+
+// sweepGitHub is the GitHub a server of the sweep reads through: the read drive's (driveGitHub),
+// with its App installed on TGT's repository too, as the drive's is on its project's.
+func sweepGitHub() *driveGitHub {
+	return &driveGitHub{installs: []string{sweepTargetRepo}}
+}
+
+// sweepGitHubAppKey is the private key of the GitHub App every server of the sweep authenticates
+// as: one for the test binary.
+var sweepGitHubAppKey = sync.OnceValue(func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic("generate the sweep's GitHub App key: " + err.Error())
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+})
+
+// sweepGitHubApp is the GitHub App a server of the sweep authenticates as at its GitHub
+// (sweepGitHub), as the read drive's server does (newDriveRig).
+func sweepGitHubApp() *auth.AppConfig {
+	return &auth.AppConfig{ClientID: "Iv1.test", PEM: sweepGitHubAppKey()}
 }
 
 // int64Of is the one number statement answers on the template, failing t, naming what, where it

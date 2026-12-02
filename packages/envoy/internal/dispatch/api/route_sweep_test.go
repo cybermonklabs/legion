@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -28,8 +29,14 @@ type sweepCall struct {
 	// session the path or the body names, or TGT's own daemon (sweepWorld's control credentials).
 	control sweepCredential
 	// missing is the same request with a well-formed id of the same kind that names no item in
-	// the hidden item's place.
+	// the hidden item's place. A request that names no item a reader may not read (a list, a
+	// window, a person's page) is its own twin: there is no id to put in its place, and its id
+	// is empty.
 	missing func(t *testing.T) sweepSend
+	// status is the status the control's call answers: the route's success status, or, on a
+	// route this world serves only as the read drive's rig serves it (no secrets broker, a
+	// document service built without its test hooks), the status that drive holds it to.
+	status int
 }
 
 // asControl is the hidden item's request as the control credential presents it: a fresh target
@@ -42,11 +49,17 @@ func (c sweepCall) asControl(t *testing.T) *http.Request {
 // sweepRequest is one mount's request builder: a function of the world.
 type sweepRequest func(t *testing.T, w *sweepWorld) sweepCall
 
-// sweepRequests is the request builder of each mount a deployment serves with the test hooks off,
-// keyed "<METHOD> <whole pattern>" as register mounts it. The inventory fails for each mount it
-// does not hold, for each entry whose call names no control credential or no missing-id twin, and
-// for each entry that names a mount nothing serves.
-var sweepRequests = map[string]sweepRequest{}
+// sweepRequests is the request builder of each mount a deployment serves, keyed "<METHOD> <whole
+// pattern>" as register mounts it: each mount of the table with the test hooks off, and each test
+// hook, which the caller capture sends too (plan A3). It is built once, when it is first read,
+// from each family's builders (sweepGETRequests), so a family read off another registry reads it
+// whole: readRowDrives is completed by an init of its own (read_class_drive_v2_test.go). The
+// inventory fails for each mount of the table with the test hooks off it does not hold, for each
+// entry whose call names no control credential, no missing-id twin or no status, and for each
+// entry that names a mount neither table serves.
+var sweepRequests = sync.OnceValue(func() map[string]sweepRequest {
+	return sweepGETRequests()
+})
 
 // sweepSocketTarget is one subscription of a socket row: the view a /ws/live subscribe frame
 // names, or the room a GET /ws/doc/{room} upgrade names.
@@ -153,13 +166,17 @@ func sweepOwnPartClasses() []store.RowSecurityClass {
 }
 
 // sweepMountTable is what a deployment serves with the test hooks off, read from the code:
-// every mount register mounts, each "<METHOD> <whole pattern>", and the views GET /ws/live serves.
+// every mount register mounts, each "<METHOD> <whole pattern>", and the views GET /ws/live serves;
+// and beside it the test hooks a server with them on mounts too.
 type sweepMountTable struct {
 	// routes is each row of the route table (routes()) at each version where it mounts, in the
 	// table's order, and sockets the mounts beside them; reads and writes count the routes of each
 	// version by method.
 	routes, sockets []string
 	reads, writes   map[apiVersion]int
+	// hooks is each row the table holds only with the test hooks on (readOnlyTable), in the
+	// table's order: no deployment serves one, and the caller capture sends each (plan A3).
+	hooks []string
 	// views is each view kind of GET /ws/live: the delivery hub's (deliveryLiveKinds) and the
 	// server's own (liveKinds).
 	views []string
@@ -205,6 +222,11 @@ func sweepMounts(t *testing.T) sweepMountTable {
 	if len(table.sockets) != 2 {
 		t.Errorf("register mounted %d mounts beside the route table's rows, %v; want the two sockets", len(table.sockets), table.sockets)
 	}
+	for _, route := range readOnlyTable() {
+		if mount := route.Method + " " + route.Pattern; !rows[mount] {
+			table.hooks = append(table.hooks, mount)
+		}
+	}
 	table.views = slices.Sorted(maps.Keys(deliveryLiveKinds))
 	for kind := range served.liveKinds {
 		table.views = append(table.views, kind)
@@ -213,9 +235,10 @@ func sweepMounts(t *testing.T) sweepMountTable {
 	return table
 }
 
-// sweepNamesAMount reports whether key, an entry of sweepRequests, names a mount of table.
+// sweepNamesAMount reports whether key, an entry of sweepRequests, names a mount of table: a row
+// of the table with the test hooks off, or a test hook.
 func sweepNamesAMount(table sweepMountTable, key string) bool {
-	return slices.Contains(table.routes, key)
+	return slices.Contains(table.routes, key) || slices.Contains(table.hooks, key)
 }
 
 // TestNoRouteGivesAReaderAPrivateProjectItMayNotSee is spec R2 of INFRA-7328: every mount a
@@ -236,18 +259,19 @@ func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 // sweepInventory is the inventory subtest (plan A1).
 func sweepInventory(t *testing.T) {
 	table := sweepMounts(t)
-	t.Logf("a deployment with the test hooks off mounts %d routes at /api/v1 (%d GET, %d writes) and %d at /api/v2 (%d GET, %d writes): %d mounts, beside %d sockets (%s), and GET /ws/live serves %d views (%s)",
+	t.Logf("a deployment with the test hooks off mounts %d routes at /api/v1 (%d GET, %d writes) and %d at /api/v2 (%d GET, %d writes): %d mounts, beside %d sockets (%s), and GET /ws/live serves %d views (%s); the test hooks add %d rows",
 		table.reads[apiV1]+table.writes[apiV1], table.reads[apiV1], table.writes[apiV1],
 		table.reads[apiV2]+table.writes[apiV2], table.reads[apiV2], table.writes[apiV2], len(table.routes),
-		len(table.sockets), strings.Join(table.sockets, ", "), len(table.views), strings.Join(table.views, ", "))
+		len(table.sockets), strings.Join(table.sockets, ", "), len(table.views), strings.Join(table.views, ", "), len(table.hooks))
 
+	requests := sweepRequests()
 	var unswept, stale []string
 	for _, mount := range table.routes {
-		if _, ok := sweepRequests[mount]; !ok {
+		if _, ok := requests[mount]; !ok {
 			unswept = append(unswept, mount)
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(sweepRequests)) {
+	for _, key := range slices.Sorted(maps.Keys(requests)) {
 		if !sweepNamesAMount(table, key) {
 			stale = append(stale, key)
 		}
@@ -256,7 +280,7 @@ func sweepInventory(t *testing.T) {
 		t.Errorf("%d of %d mounts have no request builder in sweepRequests:\n\t%s", len(unswept), len(table.routes), strings.Join(unswept, "\n\t"))
 	}
 	if len(stale) > 0 {
-		t.Errorf("%d entries of sweepRequests name a mount nothing serves:\n\t%s", len(stale), strings.Join(stale, "\n\t"))
+		t.Errorf("%d entries of sweepRequests name a mount nothing serves, with the test hooks off or on:\n\t%s", len(stale), strings.Join(stale, "\n\t"))
 	}
 	socketRows := append(slices.Clone(table.views), sweepDocumentSocketPattern)
 	var unsocketed, staleSockets []string
@@ -280,8 +304,8 @@ func sweepInventory(t *testing.T) {
 	}
 
 	world := newSweepWorld(t, true)
-	for _, key := range slices.Sorted(maps.Keys(sweepRequests)) {
-		call := sweepRequests[key](t, world)
+	for _, key := range slices.Sorted(maps.Keys(requests)) {
+		call := requests[key](t, world)
 		if call.hidden == nil {
 			t.Errorf("sweepRequests[%q] builds no request for the hidden item", key)
 		}
@@ -290,6 +314,9 @@ func sweepInventory(t *testing.T) {
 		}
 		if call.missing == nil {
 			t.Errorf("sweepRequests[%q] builds no missing-id twin", key)
+		}
+		if call.status == 0 {
+			t.Errorf("sweepRequests[%q] names no status its control's call answers", key)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(sweepSockets)) {

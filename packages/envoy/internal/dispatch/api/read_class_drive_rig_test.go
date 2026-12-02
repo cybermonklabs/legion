@@ -485,15 +485,16 @@ func cutBody(body string) string {
 }
 
 // driveGitHub is the GitHub the seeded store is read through. The App is installed on
-// acme/widgets, the repository the drive project's issues name, and legion/arch, its
-// architecture source. acme/widgets's default branch is main and it holds every commit asked
-// about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
-// compare answers what compare does, diverged where it is nil. legion/arch's commits, refs, trees
-// and blobs are architecture_source_test.go's fake repository.
+// acme/widgets, the repository the drive project's issues name, legion/arch, its architecture
+// source, and each repository of installs. acme/widgets's default branch is main and it holds
+// every commit asked about; a commit's pull requests are what pulls answers, an empty list where
+// it is nil, and a compare answers what compare does, diverged where it is nil. legion/arch's
+// commits, refs, trees and blobs are architecture_source_test.go's fake repository.
 type driveGitHub struct {
-	mu      sync.Mutex
-	pulls   func(repo, sha string) string
-	compare func(base, head string) string
+	mu       sync.Mutex
+	pulls    func(repo, sha string) string
+	compare  func(base, head string) string
+	installs []string
 }
 
 func (g *driveGitHub) answersPulls(body func(repo, sha string) string) {
@@ -517,6 +518,9 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		repos:         map[string]*fakeArchitectureRepo{architectureRepo: {commit: shaArch, files: archFiles()}},
 	}).handler(t)
 	installed := map[string]bool{"acme/widgets": true, architectureRepo: true}
+	for _, repo := range g.installs {
+		installed[repo] = true
+	}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
