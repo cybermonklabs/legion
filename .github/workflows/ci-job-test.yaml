@@ -495,9 +495,10 @@ jobs:
       # the CI-filter check's go list over a scratch module, the legion release path check's over
       # a scratch pair of modules, the build-cache prune's builds of a scratch module, the
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
-      # a scratch module, the go.work.sum check's download of the root workspace, its harness's
-      # downloads over fixture workspaces from a file proxy, the build-tag lister and the go test
-      # runs of the red-at-base harness's scratch repository, none of which
+      # a scratch module, the go.work.sum check's downloads of the root workspace and of
+      # packages/envoy's, its harness's downloads over fixture workspaces from a file proxy, the
+      # build-tag lister and the go test runs of the red-at-base harness's scratch repository,
+      # none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
       - id: setup-go

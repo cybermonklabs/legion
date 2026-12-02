@@ -93,8 +93,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in two
-workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
