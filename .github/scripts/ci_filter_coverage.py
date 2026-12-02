@@ -2056,14 +2056,14 @@ ENV_ALLOWED = frozenset({
     "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
     "SUMMARY_FILE",
     "DATABASE_URL",
-    "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
+    "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
     # the same tests with it set as without.
     "DISPATCH_XID_REQUIRE_GAP_JUDGMENT",
     "ENVOY_INFRA_DOCKER_PLUGIN", "ENVOY_SMOKE_HELD_PORT_IMAGE",
-    "ENVOY_SMOKE_IMAGE", "FIRST_ROLLOUT_COMMIT",
+    "ENVOY_SMOKE_IMAGE",
     # Where go keeps what it compiled and the test results it caches, both found by a hash of
     # their inputs, so go compiles the same files and runs the same tests whatever directory it
     # names. envoy-go-build's darwin vet sets it in its step's env, so that vet's darwin objects

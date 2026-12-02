@@ -1332,9 +1332,9 @@ docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
 actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the
+earlier Dispatch build it runs (ci-job-dispatch-two-builds.yaml) and builds it on a miss;
+ci-caches.yaml's dispatch-builds job fills it on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -3794,7 +3794,7 @@ which is what a rolling release runs, and drives each build's CLI, stored docume
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
+each, and the earlier build is built here first. Each row runs the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
@@ -3802,22 +3802,18 @@ out its own commit alone and then fetches main and the release tags with their h
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
 2-minute budget in three merge groups that day (the workflow's comment has the numbers).
-The first-rollout row runs the first-rollout build instead, the newest release before the first
-that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
-resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
-it the same way.
-Each build is cached by its commit and the hash of the script that built it. The script removes
+The build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
 carried before left nothing out: actions/cache resolves its list with @actions/glob and
 `implicitDescendants: false`, so `<dir>` yields that one directory and tar archives it whole (a
 round trip of a `!` line under a listed directory kept every file it named: run 45722872215, job
-139585272669). The job restores each and
-saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds both on a push to
+139585272669). The job restores it and
+saves nothing: .github/workflows/ci-caches.yaml's dispatch-builds job builds it on a push to
 main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
-ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
+ci-caches.yaml with `only: dispatch-builds`), and saves it in main's scope, which every pull
 request and merge group reads; its dispatch-builds-superseded job then deletes main's older
-entries of each build and every entry of it on any other ref. The job saved them itself before,
+entries of the build and every entry of it on any other ref. The job saved it itself before,
 in the scope of its run's own ref, where a merge group's entry is read by no later run and a pull
 request's by that pull request alone: on 2026-11-23 25 such entries held 12.2 GB of the
 repository's 25 GB cache and main held none, and on 2026-11-22 308 of 351 successful jobs built
@@ -3825,10 +3821,10 @@ the previous release again (107 s at the median, against 11 s to restore it). A 
 a release main holds no entry of (one tagged minutes ago, or an older one a pull request's merge
 base still names) builds it. Each row's NATS runs in its own test process (internal/testnats), so the job
 needs no container runtime of its own. Then the browser half
-(packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
-two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, then
-from the first-rollout build's, and each direction's page served by one build against the other
-build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
+(packages/dispatch/e2e/cross-build.multiprocess.e2e.ts): the browser suite's two-process mode
+with Dispatch B run from the previous build's envoy-dispatch and web dist, each direction's page
+served by one build against the other build's server. Playwright installs as it does for
+dispatch-browser-multiprocess, and the rows
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
@@ -3838,7 +3834,7 @@ not after it, on the runs its own `if:` admits (that job's comment says why).
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+When the earlier build comes out of its own cache entry, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
