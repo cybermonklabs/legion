@@ -70,6 +70,7 @@ type createIssueInput struct {
 	Assignee   json.RawMessage `json:"assignee"`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
+	DueDate    json.RawMessage `json:"due_date"`
 	// Route is the route the new issue takes, role:<name> or session:<id>, held to the rule an
 	// update's route is (checkIssueRoute); none, or one written empty, leaves it with none.
 	Route *string      `json:"route"`
@@ -272,6 +273,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var route *string
 	if input.Route != nil && *input.Route != "" {
 		route = input.Route
+	}
+	dueDate, _, err := parseIssueDueDate(input.DueDate)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
@@ -578,9 +584,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, route)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, route)
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, route, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, route, dueDate)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

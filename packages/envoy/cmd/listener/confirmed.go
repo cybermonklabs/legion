@@ -225,7 +225,7 @@ type roleSend struct {
 // did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
 // A nil scope names result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
-	readCtx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
 	if err != nil {
@@ -262,7 +262,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 		slog.String("reason", string(outcome)),
 		slog.String("dedupe_key", s.item.DedupeKey),
 		slog.Int("attempts", s.attempts),
-		slog.String("elapsed", time.Since(s.arrived).String()))
+		slog.String("elapsed", s.d.clk().Now().Sub(s.arrived).String()))
 }
 
 // delivered answers 200 with the envelope, the holder shown names and the state that holder's
@@ -308,7 +308,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		err = mayBeOwnUnread{err}
 	}
 	if recipient != s.holder {
-		readCtx, cancel := withRoleHolderReadBound(ctx, s.d.clk())
+		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
 		cancel()
 		if namedErr != nil || !named {
@@ -555,7 +555,7 @@ func (s *roleSend) missConfirmed() bool {
 	if s.keepTellsNobody() {
 		return true
 	}
-	ctx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	if err != nil {
@@ -851,11 +851,13 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
 	// reads the same stamp this send's own 202 names.
-	send.item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-	firstCtx, cancelFirst := context.WithDeadline(ctx, arrived.Add(sendRequestBudget))
+	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
+	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
 	first, err := send.resolve(firstCtx)
 	cancelFirst()
+	cancelBudget()
 	if err != nil {
 		send.unresolved(err)
 		return

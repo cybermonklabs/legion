@@ -108,7 +108,7 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 		{"generator wrote nothing", "exit 0", verdict.NoResult, "missing shard file", true},
 		{"missing hold", "mkdir shards; printf 'module shard_0 {}' > shards/shard_0.qnt", verdict.NoResult, "missing hold definitions: mutex", true},
 		{"committed shard missing", "", verdict.NoResult, "missing shard file", true},
-		{"without Java", "exit 9", verdict.NotRun, javaRequired, false},
+		{"without Java", "exit 9", verdict.NotRun, "families run with MODELS_JAVA=1 in the CI deep leg (dispatch ci.yaml with formal-models-deep)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := searchFixture(t)
@@ -129,6 +129,9 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(s.results.Rows) != 1 || s.results.Rows[0].Verdict.Status != tc.want || !strings.Contains(s.results.Rows[0].Line(), tc.detail) {
+				t.Fatal(s.results.Rows)
+			}
+			if !tc.java && strings.Contains(s.results.Rows[0].Line(), "cmd/models job") {
 				t.Fatal(s.results.Rows)
 			}
 		})
@@ -161,6 +164,96 @@ func TestFamilyGeneratorTimeoutSkipsTLC(t *testing.T) {
 	rows := s.results.Rows
 	if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "family timed out after 100ms" {
 		t.Fatal(rows)
+	}
+}
+
+func TestFamilyModelLimitAndInterrupt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{"model-limit", &modelLimit{"deep", "1s"}},
+		{"interrupt", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			s.options.Depth = "deep"
+			first := manifest.Input{Family: "first", Path: "shard_{shard}.qnt", Shards: 2,
+				Depth: "deep", Use: "tlc-main", Timeout: "1m", Generate: []string{"fake", "{shard}"}}
+			second := first
+			second.Family = "second"
+			m.Inputs = []manifest.Input{first, second}
+			file(t, s.Root, "fake", "")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			calls := 0
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				calls++
+				if calls != 1 || c.Args[0] == "/quint" {
+					t.Fatalf("checker started after the generator: %v", c.Args)
+				}
+				cancel(tc.cause)
+				if context.Cause(ctx) != tc.cause {
+					t.Fatalf("family did not inherit the model's cause: %v", context.Cause(ctx))
+				}
+				return checker.Output{Code: -1, Problem: "interrupted"}
+			}
+			err := s.families(ctx, selected(*m, "exhaustive"), nil)
+			rows := s.results.Rows
+			if calls != 1 {
+				t.Fatalf("checker calls = %d, want 1", calls)
+			}
+			if tc.cause == context.Canceled {
+				if err != context.Canceled || len(rows) != 0 {
+					t.Fatalf("interrupt: error = %v, rows = %v", err, rows)
+				}
+				return
+			}
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("model limit: error = %v, rows = %v", err, rows)
+			}
+			for i, row := range rows {
+				if row.Family != m.Inputs[i].Family || row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != tc.cause.Error() {
+					t.Fatalf("family row %d = %+v", i, row)
+				}
+			}
+		})
+	}
+}
+
+func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
+	s, m := searchFixture(t)
+	s.options.Depth = "deep"
+	m.Inputs = []manifest.Input{{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2,
+		Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	}}
+	file(t, s.Root, "shard_0.qnt", "module shard_0 { invariant mutex = true }\n")
+	cause := &modelLimit{"deep", "1s"}
+	ctx, cancel := context.WithDeadlineCause(t.Context(), time.Now().Add(time.Second), cause)
+	defer cancel()
+	called := false
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		called = true
+		if c.Args[1] != "verify" {
+			t.Fatalf("unexpected checker: %v", c.Args)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("family checker did not receive a deadline")
+		}
+		<-ctx.Done()
+		if ctx.Err() != context.DeadlineExceeded || context.Cause(ctx) != cause {
+			t.Fatalf("family context: error = %v, cause = %v", ctx.Err(), context.Cause(ctx))
+		}
+		return checker.Output{Code: -1, Problem: ctx.Err().Error()}
+	}
+	err := s.families(ctx, selected(*m, "exhaustive"), nil)
+	rows := s.results.Rows
+	if err != nil || !called || len(rows) != 1 {
+		t.Fatalf("error = %v, TLC called = %t, rows = %v", err, called, rows)
+	}
+	if row := rows[0]; row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != cause.Error() {
+		t.Fatalf("want NORESULT for %q, got %s", cause, row.Line())
 	}
 }
 

@@ -55,6 +55,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { ConversationView } from "../going/ConversationView";
 import {
   asksPerson,
@@ -1195,6 +1196,8 @@ function PaletteDialog({
   // `$mod+k` pressed while the bar is open does that instead (`BROWSER_PANEL_KEYS`).
   useKeymap(DIALOG_SCOPE, [
     {
+      // The focus goes back to whatever opened the bar.
+      effect: "moves the reader",
       id: "search-close",
       inEditable: true,
       keys: "$mod+k",
@@ -1601,7 +1604,8 @@ function PaletteDialog({
       return;
     }
     const keepInView = () => {
-      document.getElementById(shownId)?.scrollIntoView({ block: "nearest" });
+      const highlighted = document.getElementById(shownId);
+      if (highlighted !== null) placeInView(highlighted, { block: "nearest" });
     };
     keepInView();
     const list = listRef.current;

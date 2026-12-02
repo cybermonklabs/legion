@@ -23,7 +23,7 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 			return err
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := interruptErr(ctx); err != nil {
 		return err
 	}
 	if slices.Contains(selected.Stages, "test") {
@@ -33,7 +33,7 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 }
 
 func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
-	tree, err := s.tree(ctx, m, treeOptions{})
+	tree, err := s.quintTree(ctx, m, treeOptions{})
 	if err != nil {
 		return err
 	}
@@ -51,14 +51,16 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
-		if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if tree != "" && ctx.Err() == nil {
+			if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
-		out := s.Capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
-		if err := ctx.Err(); err != nil {
+		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		bounds := "main=" + file
@@ -80,32 +82,39 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	if len(files) == 0 {
 		return nil
 	}
-	tree, err := s.tree(ctx, m, treeOptions{extra: inputs})
+	tree, err := s.quintTree(ctx, m, treeOptions{extra: inputs})
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tree)
 	backend := s.rustBackend()
-	seed, samples := "0x51a7", "10000"
+	pin, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
-		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
+		pin, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
 	}
 	seen := map[string]bool{}
 	for _, file := range files {
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if seen[file] {
 			continue
 		}
 		seen[file] = true
-		seed = s.simulationSeed(seed)
-		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
-		if file == filepath.Join(m.Dir, m.Quint.Main) {
-			args = append(args, "--main", m.Quint.Module)
+		var seed string
+		out := checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		if ctx.Err() == nil {
+			seed = s.simulationSeed(pin)
+			args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
+			if file == filepath.Join(m.Dir, m.Quint.Main) {
+				args = append(args, "--main", m.Quint.Module)
+			}
+			out = s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+			if limitBeforeStart(ctx, out) {
+				seed = ""
+			}
 		}
-		out := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		bounds := "file=" + file + " samples=" + samples

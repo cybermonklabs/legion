@@ -64,10 +64,18 @@ type Timing struct {
 	Elapsed time.Duration
 }
 
+// WallTime measures the checks against their model's limit, without tool installation.
+type WallTime struct {
+	Elapsed      time.Duration
+	Depth, Limit string
+	OverLimit    bool
+}
+
 type Run struct {
 	Models      []selection.Model
 	Rows        []Row
 	Timings     map[string][]Timing
+	WallTimes   map[string]WallTime
 	GoEvents    []string
 	Interrupted bool
 }
@@ -293,8 +301,17 @@ func (r Run) Summary() string {
 	out.WriteString("## Formal models\n\n")
 	props := map[subject]string{}
 	for _, model := range r.Models {
-		if checks := r.Timings[model.ID]; len(checks) > 0 {
-			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time.\n", model.ID, r.total(model.ID).Seconds())
+		checks, wall := r.Timings[model.ID], r.WallTimes[model.ID]
+		if len(checks) > 0 || wall.Limit != "" {
+			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
+			if wall.Limit != "" {
+				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				if wall.OverLimit {
+					fmt.Fprintf(&out, ", over the %s limit", wall.Depth)
+				}
+				out.WriteByte(')')
+			}
+			out.WriteString(".\n")
 			for _, check := range checks {
 				fmt.Fprintf(&out, "  - %s: %.1fs\n", check.Label, check.Elapsed.Seconds())
 			}

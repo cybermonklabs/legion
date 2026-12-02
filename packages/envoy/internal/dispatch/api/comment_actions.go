@@ -450,7 +450,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.publish(r.Context(), *event)
-	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
+	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	if requestAPIVersion(r) == apiV2 {
 		WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 		return

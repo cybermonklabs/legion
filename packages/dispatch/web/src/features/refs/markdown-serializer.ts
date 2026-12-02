@@ -154,9 +154,9 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
         return undefined;
       }
     },
-    parse(markdown, softBreaks = "space") {
+    parse(markdown, softBreaks = "space", rawHtml = "refuse") {
       try {
-        return proof.parseMarkdown(markdown, softBreaks);
+        return proof.parseMarkdown(markdown, softBreaks, rawHtml);
       } catch {
         return undefined;
       }

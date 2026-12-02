@@ -17,6 +17,7 @@ import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
+import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
@@ -63,14 +64,28 @@ function lose(element: HTMLElement, leave: () => void): void {
   leave();
 }
 
-/** Runs `body` with every `scrollIntoView` watched, and expects none of them to have run. */
+/** A scroll the page is asked for (`watchScrolls`), with what it scrolls named: the element by
+ *  `nameOf`, or "the page" itself. */
+interface Scroll {
+  readonly how: WatchedScroll["how"];
+  readonly of: string | null;
+  readonly with: readonly unknown[];
+}
+
+/** `scroll` with what it scrolls named (`Scroll`). */
+function nameScroll({ element, how, with: args }: WatchedScroll): Scroll {
+  return { how, of: element === null ? "the page" : nameOf(element), with: args };
+}
+
+/** Runs `body` with every scroll watched (`watchScrolls`), and expects none of them to have run. */
 async function scrollingNothing(body: () => Promise<void>): Promise<void> {
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const scrolls: Scroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(nameScroll(scroll)));
   try {
     await body();
-    expect(scrolls).not.toHaveBeenCalled();
+    expect(scrolls).toEqual([]);
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
   }
 }
 
@@ -104,7 +119,14 @@ test("an uncaused loss whose place now holds a form scrolls nothing, and the pag
   for (const withFocusout of [true, false]) {
     await scrollingNothing(async () => {
       const walked: string[] = [];
-      const next = { id: "next", keys: "j", label: "Next row", run: () => walked.push("j") };
+      // It only notes its presses, so it moves no one's focus.
+      const next = {
+        effect: "moves nothing" as const,
+        id: "next",
+        keys: "j",
+        label: "Next row",
+        run: () => walked.push("j"),
+      };
       const keys = renderHook(() => useKeymap("global", [next]), { wrapper: KeymapProvider });
       const main = mainOf("Pin");
       try {
@@ -180,20 +202,18 @@ function HandOffLine(props: {
   );
 }
 
-/** One move a hand-off asks of the page: a focus, or a scroll into view, of the element it names
- *  (`nameOf`), with the options it asks with. */
-interface Move {
-  readonly move: "focus" | "scroll";
-  readonly of: string | null;
-  readonly options: unknown;
-}
+/** One move a hand-off asks of the page: a focus of the element it names (`nameOf`), with the
+ *  options it asks with, or a scroll (`Scroll`). */
+type Move =
+  | { readonly move: "focus"; readonly of: string | null; readonly options: unknown }
+  | ({ readonly move: "scroll" } & Scroll);
 
 /** The name a case reads an element by: its `aria-label`, else its text. */
 function nameOf(element: Element): string | null {
   return element.getAttribute("aria-label") ?? element.textContent;
 }
 
-/** Spies on every focus and every scroll into view the page is asked for, in order, until
+/** Spies on every focus and every scroll the page is asked for (`watchScrolls`), in order, until
  *  `restore`. A focus is made as asked; a scroll is only noted, as happy-dom scrolls nothing. */
 function recordMoves(): { moves: Move[]; restore: () => void } {
   const moves: Move[] = [];
@@ -205,17 +225,14 @@ function recordMoves(): { moves: Move[]; restore: () => void } {
     moves.push({ move: "focus", of: nameOf(this), options });
     realFocus.call(this, options);
   });
-  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    options?: boolean | ScrollIntoViewOptions
-  ) {
-    moves.push({ move: "scroll", of: nameOf(this), options });
-  });
+  const stopWatching = watchScrolls((scroll) =>
+    moves.push({ move: "scroll", ...nameScroll(scroll) })
+  );
   return {
     moves,
     restore: () => {
       focus.mockRestore();
-      scroll.mockRestore();
+      stopWatching();
     },
   };
 }
@@ -296,10 +313,6 @@ function withMain<T>(body: (main: HTMLElement) => T): T {
     main.remove();
   }
 }
-
-/** The scroll `land` asks for: to the nearest edge, the least distance that shows the control
- *  whole, which moves nothing for a control wholly in sight. */
-const NEAREST_EDGE = { block: "nearest", inline: "nearest" };
 
 // (cd) A component's own hand-off (`useFocusPlace`) passes over every control out of the reader's
 // sight: the control now at the lost one's place, under the window's bottom edge, and the one
@@ -387,9 +400,9 @@ test("a component's hand-off with nothing in sight lands on its region's own sto
 // (cf) A control any part of which is in the reader's sight is one a component's hand-off lands
 // on (`land`): focused with no scroll of the engine's own, then scrolled to its nearest edge, the
 // least distance that shows it whole. The control before the lost one, cut by the window's top
-// edge or by its bottom edge, takes the focus and is scrolled by that edge alone. The focus asks
-// for `preventScroll`, so the engine's own rule for a focused control - Chromium's and Firefox's
-// centring - moves nothing, and every engine shows the landing the same way.
+// edge or by its bottom edge, takes the focus and is scrolled by that edge alone: 20 px of its 40.
+// The focus asks for `preventScroll`, so the engine's own rule for a focused control - Chromium's
+// and Firefox's centring - moves nothing, and every engine shows the landing the same way.
 test("a component's hand-off lands on a control partly in sight and scrolls it to its nearest edge", () => {
   // What each hand-off asked of the page, and what it belongs to ask.
   const moved: Record<string, Move[]> = {};
@@ -411,7 +424,9 @@ test("a component's hand-off lands on a control partly in sight and scrolls it t
     );
     belongs[named] = [
       { move: "focus", of: "One", options: { preventScroll: true } },
-      { move: "scroll", of: "One", options: NEAREST_EDGE },
+      // The scroll goes through readers-place.ts's placeInView, which measures the browser's own
+      // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy).
+      { how: "scrollBy", move: "scroll", of: "the page", with: [0, edge === "top" ? -20 : 20] },
     ];
   }
   expect(moved).toEqual(belongs);
@@ -484,14 +499,13 @@ test("a landing a later layout effect of its commit scrolls back partly out of s
     ["wholly in sight", 100],
   ] as const) {
     const page = { y: 1_000 };
-    // A scroll into view moves the window by the least that shows the element whole, as
-    // `{ block: "nearest" }` does.
-    const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-      this: Element
-    ) {
-      const box = this.getBoundingClientRect();
-      if (box.top < 0) page.y += box.top;
-      else if (box.bottom > window.innerHeight) page.y += box.bottom - window.innerHeight;
+    // A scroll of the page moves the window by as much. The landing's goes through
+    // readers-place.ts's placeInView, which measures the browser's own
+    // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy).
+    let scrolled = false;
+    const stopWatching = watchScrolls(({ element, how, with: args }) => {
+      scrolled = true;
+      if (element === null && how === "scrollBy") page.y += Number(args[1] ?? 0);
     });
     try {
       landed[named] = await inMain([], async (main) => {
@@ -516,7 +530,7 @@ test("a landing a later layout effect of its commit scrolls back partly out of s
           await Promise.resolve();
           return {
             landed: landing(),
-            scrolled: scrolls.mock.calls.length > 0,
+            scrolled,
             top: one.getBoundingClientRect().top,
           };
         } finally {
@@ -525,7 +539,7 @@ test("a landing a later layout effect of its commit scrolls back partly out of s
         }
       });
     } finally {
-      scrolls.mockRestore();
+      stopWatching();
     }
   }
   expect(landed).toEqual({
@@ -1004,7 +1018,8 @@ test("another key, a pointer press or a Tab out of the press's region disarms it
     "nothing after the press": (_later, answer) => answer.focus(),
   };
   const landed: Record<string, string | null> = {};
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const scrolls: Scroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(nameScroll(scroll)));
   try {
     for (const [named, actAgain] of Object.entries(acts)) {
       landed[named] = await inMain(["Before"], async (main) => {
@@ -1026,9 +1041,9 @@ test("another key, a pointer press or a Tab out of the press's region disarms it
         }
       });
     }
-    expect(scrolls).not.toHaveBeenCalled();
+    expect(scrolls).toEqual([]);
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
   }
   expect(landed).toEqual({
     "a Tab out of the panel": "the page",
@@ -1969,15 +1984,17 @@ test("an input method's Enter, marked composing or at keyCode 229, arms a compon
 const LIST_BOX = { bottom: 500, headBottom: 140, top: 100 } as const;
 
 /** Where a landing below a list's sticky head (`landNearest`) leaves a checkbox laid out 13 px
- *  tall at `top` px down the window, in a list's box (`LIST_BOX`) whose own scroll padding is
- *  `padding`, set as its inline style. happy-dom lays nothing out and scrolls nothing, so the
- *  box's own scroll moves the checkbox by hand. Answers how far the checkbox then stands below the
- *  box's top and above its bottom, and every scroll asked of the box and of the window, once the
- *  landing has looked again after its commit (`land`). */
+ *  square at `top` px down the window and `left` px across it, in a list's box (`LIST_BOX`),
+ *  400 px wide, whose own scroll padding is `padding`, set as its inline style. happy-dom lays
+ *  nothing out and scrolls nothing, so the box's own scroll moves the checkbox by hand. Answers
+ *  how far the checkbox then stands below the box's top and above its bottom, every move of the
+ *  box - a write of its `scrollTop` or its `scrollLeft`, by how far it moved the box - and every
+ *  scroll asked of the window, once the landing has looked again after its commit (`land`). */
 async function landedInBox(
   top: number,
-  padding: Readonly<Record<string, string>>
-): Promise<{ above: number; below: number; box: unknown[]; window: unknown[] }> {
+  padding: Readonly<Record<string, string>>,
+  left = 10
+): Promise<{ above: number; below: number; box: ScrollToOptions[]; window: unknown[] }> {
   const box = document.createElement("div");
   // happy-dom does not expand the `overflow` shorthand, so the case sets the two values the
   // browser computes for the List's `overflow-auto`.
@@ -1993,11 +2010,34 @@ async function landedInBox(
   mark.type = "checkbox";
   mark.setAttribute("aria-label", "Select CORE-7");
   let markTop = top;
-  mark.getBoundingClientRect = () => new DOMRect(10, markTop, 13, 13);
+  let markLeft = left;
+  mark.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 13, 13);
   box.append(head, mark);
   document.body.append(box);
-  const boxScroll = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by === "object") markTop -= by.top ?? 0;
+  // The landing moves the box through readers-place.ts's moveTheBox, which writes the box's
+  // `scrollTop` down and its `scrollLeft` across: each moves the checkbox by as much.
+  const boxMoves: ScrollToOptions[] = [];
+  let boxTop = 0;
+  let boxLeft = 0;
+  Object.defineProperties(box, {
+    scrollLeft: {
+      configurable: true,
+      get: () => boxLeft,
+      set: (value: number) => {
+        boxMoves.push({ left: value - boxLeft });
+        markLeft -= value - boxLeft;
+        boxLeft = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => boxTop,
+      set: (value: number) => {
+        boxMoves.push({ top: value - boxTop });
+        markTop -= value - boxTop;
+        boxTop = value;
+      },
+    },
   });
   const windowScroll = spyOn(window, "scrollBy").mockImplementation(() => {});
   try {
@@ -2008,12 +2048,11 @@ async function landedInBox(
     return {
       above: LIST_BOX.bottom - landed.bottom,
       below: landed.top - LIST_BOX.top,
-      box: [...boxScroll.mock.calls],
+      box: boxMoves,
       window: [...windowScroll.mock.calls],
     };
   } finally {
     windowScroll.mockRestore();
-    boxScroll.mockRestore();
     box.remove();
   }
 }
@@ -2028,7 +2067,7 @@ test("a landing that scrolls a box brings its control below the box's own scroll
   expect(await landedInBox(120, { "scroll-padding-top": "64px" })).toEqual({
     above: 323,
     below: 64,
-    box: [[{ top: -44 }]],
+    box: [{ top: -44 }],
     window: [],
   });
 });
@@ -2041,7 +2080,7 @@ test("a landing that scrolls a box brings its control above the box's own scroll
   for (const padding of ["64px", "16%"]) {
     landed[padding] = await landedInBox(495, { "scroll-padding-bottom": padding });
   }
-  const atPadding = { above: 64, below: 323, box: [[{ top: 72 }]], window: [] };
+  const atPadding = { above: 64, below: 323, box: [{ top: 72 }], window: [] };
   expect(landed).toEqual({ "16%": atPadding, "64px": atPadding });
 });
 
@@ -2052,8 +2091,8 @@ test("a landing in a box with no scroll padding brings its control flush below t
     "from above": await landedInBox(120, {}),
     "from below": await landedInBox(495, {}),
   }).toEqual({
-    "from above": { above: 347, below: 40, box: [[{ top: -20 }]], window: [] },
-    "from below": { above: 0, below: 387, box: [[{ top: 8 }]], window: [] },
+    "from above": { above: 347, below: 40, box: [{ top: -20 }], window: [] },
+    "from below": { above: 0, below: 387, box: [{ top: 8 }], window: [] },
   });
 });
 
@@ -2068,6 +2107,18 @@ test("a landing on a control already whole in sight inside a box's scroll paddin
   }).toEqual({
     "in the bottom strip": { above: 37, below: 350, box: [], window: [] },
     "in the top strip": { above: 337, below: 50, box: [], window: [] },
+  });
+});
+
+// Across, the box moves as it does down: a checkbox the box's right edge cuts, 8 px of its 13
+// past the edge, lands whole by the least scroll across of the box, and the window does not
+// scroll.
+test("a landing on a control the box's right edge cuts scrolls the box across by the cut alone", async () => {
+  expect(await landedInBox(200, {}, 395)).toEqual({
+    above: 287,
+    below: 100,
+    box: [{ left: 8 }],
+    window: [],
   });
 });
 
