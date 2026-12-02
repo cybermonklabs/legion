@@ -40,6 +40,37 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
 
+## Gaps in results
+
+Read each gap, including any phrased as `unknown`, `not measured`, `could not` or `not checked`.
+Review gaps in the live PR body and in results for the current head and check version.
+Ignore results that Dispatch marks retracted or not counted.
+When implementing, review the result and PR text you are about to publish too.
+Give each gap exactly one class with its evidence:
+
+- **Finished:** Cite the work you did to close the gap and what you found.
+  Example: I counted two retries in the request log, at entries 17 and 19.
+
+- **Blocked:** Identify the missing access, record or person.
+  Say whether you requested the access, the record or the person's help.
+  Cite the request if you made one.
+  Example: Only the operator can read the archived request log.
+  I asked the operator for the log in `<request link>`.
+
+- **Bounded:** State how much the gap could change the result.
+  Cite the evidence for that bound.
+  Example: The inventory lists 100 entries, and two outcomes are unavailable.
+  Those outcomes could change the success rate by at most two percentage points.
+
+The implementer closes each gap it can with authorized data and tools, even if the gap already has a class.
+The tester and reviewer reject a gap that lacks a class or its evidence.
+They also reject a blocked or bounded claim if the implementer can close the gap with authorized data and tools.
+
+None of the classes substitutes for the evidence a required check needs to pass.
+A check that is not yet due is not an evidence gap for that step.
+Use the existing CI rules for the status of a `ci_check`.
+Do not change who runs a check, when it runs, or what you may access.
+
 ## The rules every phase's evidence follows
 
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.

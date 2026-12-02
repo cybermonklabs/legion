@@ -21,6 +21,9 @@ Read this before you write a root spec, before any edit to an approved one, and 
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
 
+- Review the spec requirements and Verification checks before you request approval or register a spec without approval.
+  Require changes if either permits an unknown or unmeasured outcome without a named blocker or a bound on its effect.
+
 ## A check CI proves
 
 A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`): it names

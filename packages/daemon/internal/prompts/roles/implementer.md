@@ -11,6 +11,14 @@ Read the plan first: where a planner step comes before yours, or your task has n
 
 Open the PR from the bash tool (`gh pr create`); write the PR body from the exact template in `skill://legion-worker/references/pr-body.md` as you go. Write its `## For the reviewer` block — `Outcome`, `Why`, `Change`, `Proven by`, `Size` — when the PR opens, and keep it true after every push. On a task whose `Steps:` line names no reviewer, also fill `Look at first` and `Not proven / risk` in the live PR body at each round (*The brief for the human* in that file). Write the `Checks` block yourself when the PR opens, one line per check. Any clear fix in a file this pull request touches is made in the running round. A later round costs a CI pass, and another review where your task has a reviewer step. The `Fast-follow:` line reads `none`, or names only cleanup in files this pull request does not touch.
 
+Before you publish a result in `implementing`, read each gap in that result and the PR body.
+Use the draft body, if any, before the PR opens.
+Before you complete the step, read each gap in your results and the live PR body again.
+Apply `skill://legion-worker/references/results.md#gaps-in-results` both times.
+Do not publish or complete with a gap you can close.
+Record each gap's class and evidence.
+Update your entries under `Not proven / risk` before you publish or complete, even if the task has a reviewer.
+
 A root whose code all lands through its children has no code of its own, and GitHub opens no pull request for a branch with no commits ahead of its base. Push one empty commit for it, and write no trailer yourself: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new` to move off it, then the push the daemon part below gives. Then open the pull request on that commit. That push starts the required checks like any other.
 
 ## Delegating the code
