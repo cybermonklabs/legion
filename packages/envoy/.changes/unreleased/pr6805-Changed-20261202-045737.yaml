@@ -12,6 +12,9 @@ body: |-
   with no writers active. Re-enable the triggers before resuming writes.
   The `envoy_dispatch_priorities_request_duration_seconds` histogram times each read by API
   version, full or summary form, and response status class.
+  The load test's judge holds each priorities form its replay offers to a p95 of 0.3 s, a p99 of
+  1 s and a 5xx share of 1 in 1,000 (`priorities.<api>.<form>.<statistic>`), and its replay refuses
+  a copy whose `priority_members` differs from `priority_members_expected()`.
 time: 2026-12-02T04:57:37Z
 custom:
-    Issue: INFRA-7285
+    Issue: pr6805

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -349,6 +350,108 @@ func TestJudgeVerdictTable(t *testing.T) {
 	}
 	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, PodRestarts: 1}), measurePodsRestarts); s != measureFail {
 		t.Errorf("1 restart: %s, want a fail", s)
+	}
+}
+
+// TestJudgePrioritiesForms judges only offered forms, each from its own series and at its limits.
+func TestJudgePrioritiesForms(t *testing.T) {
+	const (
+		v1Summary = "GET /api/v1/priorities?summary=true"
+		v1Full    = "GET /api/v1/priorities"
+		v2Summary = "GET /api/v2/priorities?limit=0"
+		v2Full    = "GET /api/v2/priorities?limit=200&include=fault_issues"
+	)
+	forms := [][2]string{{"v1", "summary"}, {"v1", "full"}, {"v2", "summary"}, {"v2", "full"}}
+	for _, row := range []struct {
+		name, entry, api, form             string
+		fast, withinSecond, slow, failures int
+		p95, p99, errorRate                measureState
+		notOffered                         bool
+		windowReason                       string
+	}{
+		{name: "v1-summary-at-limits", entry: v1Summary, api: "v1", form: "summary",
+			fast: 95, withinSecond: 4, slow: 1, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "v1-summary-over-limits", entry: v1Summary, api: "v1", form: "summary",
+			fast: 94, withinSecond: 4, slow: 2, p95: measureFail, p99: measureFail, errorRate: measurePass},
+		{name: "one-5xx-in-1000", entry: v1Summary, api: "v1", form: "summary",
+			fast: 1000, failures: 1, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "two-5xx-in-1000", entry: v1Summary, api: "v1", form: "summary",
+			fast: 1000, failures: 2, p95: measurePass, p99: measurePass, errorRate: measureFail},
+		{name: "v1-full", entry: v1Full, api: "v1", form: "full",
+			fast: 4, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "v2-full", entry: v2Full, api: "v2", form: "full",
+			fast: 5, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "v2-summary", entry: v2Summary, api: "v2", form: "summary",
+			fast: 6, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "v2-zero-limit-with-fault-issues", entry: "GET /api/v2/priorities?limit=0&include=fault%5Fissues", api: "v2", form: "full",
+			fast: 6, p95: measurePass, p99: measurePass, errorRate: measurePass},
+		{name: "not-offered", entry: v2Summary, api: "v2", form: "summary", fast: 10, notOffered: true},
+		{name: "offered-without-observations", entry: v2Summary, api: "v2", form: "summary",
+			p95: measureUnmeasured, p99: measureUnmeasured, errorRate: measureUnmeasured},
+		{name: "unmeasured-window", entry: v2Summary, api: "v2", form: "summary", fast: 10,
+			p95: measureUnmeasured, p99: measureUnmeasured, errorRate: measureUnmeasured, windowReason: "a scrape was lost"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			delta := map[string]float64{}
+			observe := func(api, form, code string, n int, latency float64) {
+				histObs(delta, accesslog.PrioritiesRequestDurationMetric,
+					map[string]string{"api": api, "form": form, "code": code}, repeat(latency, n)...)
+			}
+			for _, labels := range forms {
+				if labels != [2]string{row.api, row.form} {
+					observe(labels[0], labels[1], "5xx", 1, 2)
+				}
+			}
+			observe(row.api, row.form, "2xx", row.fast-row.failures, 0.3)
+			observe(row.api, row.form, "5xx", row.failures, 0.3)
+			observe(row.api, row.form, "2xx", row.withinSecond, 1)
+			observe(row.api, row.form, "2xx", row.slow, 2)
+
+			total := int64(row.fast + row.withinSecond + row.slow)
+			entry := replayEntryCounts{Entry: row.entry, Offered: max(total, 1)}
+			if row.notOffered {
+				entry.Offered = 0
+			}
+			ms := runJudgeMeasures(judgeInput{
+				Window:  windowSeries{Delta: delta, Unmeasured: row.windowReason != "", Reason: row.windowReason},
+				Entries: []replayEntryCounts{entry},
+			})
+			for _, stat := range []struct {
+				name, unit string
+				limit      float64
+				state      measureState
+				count      int
+			}{
+				{"p95", unitSeconds, 0.3, row.p95, row.fast},
+				{"p99", unitSeconds, 1, row.p99, row.fast + row.withinSecond},
+				{"5xx_rate", unitRatio, 0.001, row.errorRate, row.failures},
+			} {
+				for _, labels := range forms {
+					id := "priorities." + labels[0] + "." + labels[1] + "." + stat.name
+					if row.notOffered || labels != [2]string{row.api, row.form} {
+						if hasMeasure(ms, id) {
+							t.Errorf("unoffered form has measure %s", id)
+						}
+						continue
+					}
+					m := measureByID(t, ms, id)
+					if !m.Gated || m.Unit != stat.unit || m.Limit == nil || *m.Limit != stat.limit || m.State != stat.state {
+						t.Errorf("%s = %+v, want gated %s with limit %g %s", id, m, stat.state, stat.limit, stat.unit)
+					}
+					if stat.state == measureUnmeasured {
+						reason := row.windowReason
+						if reason == "" {
+							reason = "no request in the window"
+						}
+						if m.Reason != reason || m.Value != nil {
+							t.Errorf("%s = %+v, want no value and reason %q", id, m, reason)
+						}
+					} else if want := (measureBasis{AtOrBelow: int64(stat.count), Total: total}); m.Basis == nil || *m.Basis != want {
+						t.Errorf("%s basis = %+v, want %+v", id, m.Basis, want)
+					}
+				}
+			}
+		})
 	}
 }
 

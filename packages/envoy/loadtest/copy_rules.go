@@ -602,6 +602,16 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"key"},
 		KeptBy:       "search_coverage_issues_rows",
 	},
+	"priority_members": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		IDCols:        []string{"priority_id"},
+		MetaTextCols:  []string{"chain_projects", "status"},
+		PKCols:        []string{"issue_key", "priority_id"},
+		KeptBy:        "priority_members_issue_insert",
+	},
 	"comment_watermarks": {
 		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue_key",

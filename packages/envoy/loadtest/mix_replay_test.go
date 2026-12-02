@@ -521,6 +521,52 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 	}
 }
 
+// TestReplayPriorityMembersPreflight checks an intact projection, discrepancies in each direction,
+// and an older copy that has no projection.
+func TestReplayPriorityMembersPreflight(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	t.Run("write a member issue", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
+		copyTestPost(t, handler, "/api/v1/priorities", `{"id":"ship","title":"Ship"}`)
+		copyTestPost(t, handler, "/api/v1/issues", `{"project":"ACME","title":"Member issue","spec":"A member issue.","advances":["ship"]}`)
+	})
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if err := checkMixPriorityMembers(ctx, conn.Conn()); err != nil {
+		t.Fatalf("intact priority_members: %v", err)
+	}
+	for _, row := range []struct {
+		name, change, discrepancy string
+	}{
+		{"different-status", `update public.priority_members set status = 'backlog'`, "1 unexpected rows and 1 missing rows"},
+		{"missing-member", `delete from public.priority_members`, "0 unexpected rows and 1 missing rows"},
+		{"older-copy", `drop table public.priority_members cascade`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, row.change); err != nil {
+				t.Fatal(err)
+			}
+			err := checkMixPriorityMembers(ctx, conn.Conn())
+			if row.discrepancy == "" {
+				if err != nil {
+					t.Fatalf("copy without priority_members: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "priority_members has "+row.discrepancy) ||
+				!strings.Contains(err.Error(), "select public.priority_members_rebuild();") ||
+				!strings.Contains(err.Error(), "with no writers") {
+				t.Fatalf("preflight error = %v, want priority_members discrepancy counts and rebuild instructions", err)
+			}
+		})
+	}
+}
+
 // TestReadCommitsWithTrackingOffCountsRowsWithNoTime: on a server with track_commit_timestamp off,
 // readCommits reads the run's marked commit rows with no time, where reading the time fails.
 func TestReadCommitsWithTrackingOffCountsRowsWithNoTime(t *testing.T) {

@@ -112,12 +112,21 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.sessionIDs()}
 }
 
-// prepareMix reads the copy's own pools the replay draws from (its ids, the question-map sources
-// of the issues the issue read's spread names, the words of its titles) and plans the replay over
-// them, before the window opens.
+// prepareMix holds the copy's priority projection to its base tables (checkMixPriorityMembers),
+// reads the copy's own pools the replay draws from (its ids, the question-map sources of the
+// issues the issue read's spread names, the words of its titles) and plans the replay over them,
+// before the window opens.
 func (st *step) prepareMix(ctx context.Context) error {
 	s := st.cfg.mixReplay
-	pools, err := loadMixPools(ctx, st.cfg.ep.pg, s)
+	conn, err := pgx.Connect(ctx, st.cfg.ep.pg)
+	if err != nil {
+		return fmt.Errorf("mix pools: %w", err)
+	}
+	defer conn.Close(context.Background())
+	if err := checkMixPriorityMembers(ctx, conn); err != nil {
+		return err
+	}
+	pools, err := loadMixPools(ctx, conn, s)
 	if err != nil {
 		return err
 	}
@@ -132,17 +141,42 @@ func (st *step) prepareMix(ctx context.Context) error {
 	return nil
 }
 
+// checkMixPriorityMembers refuses a copy whose projection differs from the base tables.
+// An older copy can lack the projection; check the catalog before referring to it in SQL.
+func checkMixPriorityMembers(ctx context.Context, conn *pgx.Conn) error {
+	var present bool
+	if err := conn.QueryRow(ctx, `
+		select to_regclass('public.priority_members') is not null
+		   and to_regprocedure('public.priority_members_expected()') is not null
+	`).Scan(&present); err != nil {
+		return fmt.Errorf("mix preflight: find priority_members: %w", err)
+	}
+	if !present {
+		return nil
+	}
+	// Compare both directions in one statement, so they see the same snapshot and compute
+	// the expected rows only once.
+	var unexpected, missing int64
+	if err := conn.QueryRow(ctx, `
+		with expected as materialized (select * from public.priority_members_expected())
+		select
+			(select count(*) from (select * from public.priority_members except all select * from expected) unexpected),
+			(select count(*) from (select * from expected except all select * from public.priority_members) missing)
+	`).Scan(&unexpected, &missing); err != nil {
+		return fmt.Errorf("mix preflight: compare priority_members with priority_members_expected(): %w", err)
+	}
+	if unexpected != 0 || missing != 0 {
+		return fmt.Errorf("mix preflight: priority_members has %d unexpected rows and %d missing rows; run select public.priority_members_rebuild(); on the copy database with no writers", unexpected, missing)
+	}
+	return nil
+}
+
 // mixPoolLimit bounds the ids read of each table.
 const mixPoolLimit = 50000
 
-// loadMixPools reads the pools of s from the copy's database at pgURL.
-func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
+// loadMixPools reads the pools of s from the copy's database.
+func loadMixPools(ctx context.Context, conn *pgx.Conn, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}}
-	conn, err := pgx.Connect(ctx, pgURL)
-	if err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
-	}
-	defer conn.Close(context.Background())
 	strs := func(q string, args ...any) ([]string, error) {
 		rows, err := conn.Query(ctx, q, args...)
 		if err != nil {
