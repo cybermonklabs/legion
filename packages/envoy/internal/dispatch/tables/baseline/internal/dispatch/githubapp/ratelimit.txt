@@ -1,0 +1,7 @@
+place decl strike sites=1 writes=github_rate_limits
+place func Store.Clear sites=1 writes=github_rate_limits
+place func Store.Get sites=1 writes=
+place func Store.InForce sites=1 writes=
+place func Store.PreviewStrike sites=1 writes=github_rate_limits
+place func Store.Record sites=1 writes=github_rate_limits
+place func Store.Strike sites=1 writes=github_rate_limits

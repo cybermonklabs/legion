@@ -1,0 +1,3 @@
+place func Announcer.announce sites=2 writes=server_build_announcements
+place func Announcer.publish sites=3 writes=server_build_announcements
+place func readAnnouncements sites=1 writes=

@@ -1,0 +1,1 @@
+place func Insert sites=1 writes=spec_check_results

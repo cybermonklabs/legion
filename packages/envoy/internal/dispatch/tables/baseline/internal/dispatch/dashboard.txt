@@ -1,0 +1,4 @@
+place func Prune sites=3 writes=dashboard_assets,dashboard_builds
+place func Publish sites=3 writes=dashboard_builds
+place func Store.GetAsset sites=1 writes=
+place func storeAssets sites=4 writes=dashboard_assets,dashboard_build_assets

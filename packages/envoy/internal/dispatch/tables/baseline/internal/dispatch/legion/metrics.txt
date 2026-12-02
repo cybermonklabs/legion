@@ -1,0 +1,13 @@
+dynamic func Population.readFilings sites=1 writes=
+place decl roleEventsStatement sites=1 writes=
+place func Population.readAskTurns sites=1 writes=
+place func Population.readFiled sites=1 writes=
+place func Population.readFiledIssues sites=1 writes=
+place func Population.readFilings sites=1 writes=
+place func Population.readHandoffs sites=1 writes=
+place func Population.readIssues sites=1 writes=
+place func Population.readMergeTimes sites=1 writes=
+place func Population.readObservations sites=1 writes=
+place func Population.readRoleEvents sites=1 writes=
+place func Population.readStatusMarks sites=1 writes=
+place func TreeLinks sites=1 writes=

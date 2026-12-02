@@ -1,0 +1,10 @@
+dynamic func queueFollow sites=1 writes=
+dynamic func readHeldAnswer sites=1 writes=
+place func CatchUpFollower sites=2 writes=ask_followers
+place func Followers sites=1 writes=
+place func PlanFollowAuthor sites=1 writes=
+place func PlanInvalidReasons sites=1 writes=
+place func Settled.Queue sites=1 writes=asks
+place func Unfollow sites=1 writes=ask_followers
+place func queueFollow sites=2 writes=
+place func readHeldAnswer sites=1 writes=
