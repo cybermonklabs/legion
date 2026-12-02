@@ -145,6 +145,8 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// clock is Deps.Clock, the clock the server's timers and nows run on; nil is clock.Real().
+	clock clock.Clock
 }
 
 // rlsServer is one test server and what it was built of.
@@ -229,6 +231,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.Embedder = config.embedder
 	input.StreamHeartbeat = config.streamHeartbeat
 	input.AgentStream = config.agentStream
+	input.Clock = config.clock
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
