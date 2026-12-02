@@ -616,13 +616,14 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for the
-// worker of the pod's open phase (workflow.OpenPhaseRole) while that worker gets one
-// (getsBackstop). An architect gets none — nothing of its own is due, and a sub-architect woken
-// for nothing would hold a pod open for the backstop period — and neither does an issue whose
-// phase no role works. The row records now as its arm time, the instant its due time is computed
-// from: the backstop of an issue the daemon records as waiting on another issue is measured from
-// it (workflow.WaitSilenceBound, fireDueBackstops).
+// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for each
+// worker of the pod's open phase (workflow.OpenRoles), the worker of the issue's phase and the
+// implementer while a fix runs beside its step, while that worker gets one (getsBackstop). An
+// architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
+// hold a pod open for the backstop period — and neither does an issue whose phase no role works
+// and beside which no fix runs. Each row records now as its arm time, the instant its due time is
+// computed from: the backstop of an issue the daemon records as waiting on another issue is
+// measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -636,11 +637,13 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // the issue's run and phase that no turn has confirmed, the message of a landed merge forward, a
 // new phase's start. The two kinds are the claims whose task of the issue's run and phase no turn
 // has confirmed, and nothing else sends again: a task of the phase that admission's repair passes
-// over, and a task of news alone whose send failed before any turn. The run and the entry a
-// worker serves are the ones the owed answer reads (supervise.Claim.ServingAt), so a fresh claim
-// whose first task of the run is not yet delivered serves that task's run and entry and owes its
-// phase. The release reads no run of the open phase's worker before it asks getsBackstop, which
-// reads the whole claim. The release logs the facts it read in place of the row.
+// over, and a task of news alone whose send failed before any turn. The implementer of a fix that
+// runs beside the issue's step owes the fix whatever its phases row records (getsBackstop). The
+// run and the entry a worker serves are the ones the owed answer reads
+// (supervise.Claim.ServingAt), so a fresh claim whose first task of the run is not yet delivered
+// serves that task's run and entry and owes its phase. The release reads no run of an open
+// phase's worker before it asks getsBackstop, which reads the whole claim. The release logs the
+// facts it read in place of the row.
 //
 // It also cancels the backstops the release before this one armed, owed or not: that pod is gone,
 // and its backstop has nothing left to bring back. A backstop of an issue that waits for its
@@ -661,8 +664,8 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if r.backstop <= 0 {
 		return nil
 	}
-	role := workflow.OpenPhaseRole(issue.Phase)
-	if role == "" {
+	roles := workflow.OpenRoles(issue)
+	if len(roles) == 0 {
 		return nil
 	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
@@ -670,7 +673,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return err
 	}
 	for _, c := range released {
-		if c.Role != role {
+		if !slices.Contains(roles, c.Role) {
 			continue
 		}
 		// The released-claim read carries no pending delivery, served entry or update round, which
@@ -684,44 +687,49 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 			if err != nil {
 				return err
 			}
-			facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
+			facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.RunningFix > 0, issue.Generation, whole)
 			return err
 		}); err != nil {
-			return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, role, err)
+			return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
 		}
 		if !gets {
 			r.log.Info("wake: the release of an issue's pod arms no backstop for its open phase's role, which owes that phase nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
-				"issue", issue.Key, "role", role, "serving", facts.ServingGeneration, "generation", issue.Generation,
+				"issue", issue.Key, "role", c.Role, "serving", facts.ServingGeneration, "generation", issue.Generation,
 				"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
 				"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
-			return nil
+			continue
 		}
-		if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, role); err != nil || open {
-			if open {
-				r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
-					"issue", issue.Key, "role", role)
-			}
+		_, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, c.Role)
+		if err != nil {
 			return err
+		}
+		if open {
+			r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
+				"issue", issue.Key, "role", c.Role)
+			continue
 		}
 		armed := r.now().UTC()
 		due := armed.Add(r.backstop)
 		r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
-			"issue", issue.Key, "role", role, "due", due.Format(time.RFC3339))
-		return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
-			Role: role, ArmedAt: armed, DueAt: due})
+			"issue", issue.Key, "role", c.Role, "due", due.Format(time.RFC3339))
+		if err := r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
+			Role: c.Role, ArmedAt: armed, DueAt: due}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// getsBackstop is whether c, a claim of the role that works the phase its issue stands at (at,
-// at the issue's generation), gets a backstop when its pod is released or a pause stops it: it
-// owes that phase its completion, by the rule the owed answer and the idle release's reminder
-// hold read (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
-// still get one: a claim that holds a task of the issue's run and phase that no turn has
-// confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
-// or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
-// a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
-// and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
+// getsBackstop is whether c, a claim of a role that works the open phase of its issue
+// (workflow.OpenRolesOf), which stands at at, at the issue's generation, with a fix beside its step
+// where fixRunning, gets a backstop when its pod is released or a pause stops it: it owes that
+// phase its completion, by the rule the owed answer and the idle release's reminder hold read
+// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and still get
+// one: a claim that holds a task of the issue's run and phase that no turn has confirmed, of its
+// row's entry, of an earlier one or of no entry, while it is behind its entry or still serves an
+// earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds a task of news
+// alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever
+// entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
 // in code, which docs/kubernetes.md's restatements name, and those two functions are the one
 // statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
 // and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
@@ -736,6 +744,11 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 // run and the entry it last served and its update round, and the task it holds, of either kind,
 // is that pending delivery.
 //
+// The implementer of a fix that runs beside the issue's step (fixRunning, workflow.FixWorkOf)
+// owes the fix whatever its phases row records, as the owed answer says (api's owedBy), so it
+// gets one while it serves the issue's run, read as above; neither the rule of the phase nor the
+// two kinds are read for it.
+//
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
 // run c serves before it asks, so all four hold the worker to one rule, its run included: a
 // release (armBackstops), a pause's stop (projectPause.stopTx), a cancel of a release while the
@@ -745,7 +758,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 // delivery the store holds: the release, the cancel and the decline read the claim whole
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
-func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase.Phase, generation uint64,
+func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64,
 	c supervise.Claim) (pods.IdleClaim, bool, error) {
 	facts := []pods.IdleClaim{{Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
@@ -753,6 +766,9 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase
 		return pods.IdleClaim{}, false, err
 	}
 	f := facts[0]
+	if workflow.FixWorkOf(at, fixRunning, c.Role) {
+		return f, f.ServingGeneration == generation, nil
+	}
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
 		f.MergeForwardHeld, f.MergedInMerging)
 	return f, owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation), nil
@@ -846,8 +862,8 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
 // records.
-func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	_, gets, err := getsBackstop(ctx, r.records, tx, at, generation, c)
+func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error) {
+	_, gets, err := getsBackstop(ctx, r.records, tx, at, fixRunning, generation, c)
 	return gets, err
 }
 
