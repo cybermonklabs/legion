@@ -203,7 +203,7 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 // still being delivered: their attempts stay pending under a claim nobody holds. Nothing else
 // resumes them - the broadcast's page only ever repeats the send - so the repeat puts every
 // recipient the broadcast still owes on its way before it answers, as a repeat of a single-session
-// send does (sendHeldMessageOn). It hands no recipient a second frame: not the one already
+// send does. It hands no recipient a second frame: not the one already
 // delivered, and not the one a live sender is delivering right now.
 //
 // The server's lapse of a message's delivery claim is what is left of the run

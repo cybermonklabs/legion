@@ -755,13 +755,13 @@ type server struct {
 	// eventMarks is the event log marks the relay's generation starts and GET /auth/whoami bound
 	// the ids a writer can still hold open by (event_marks.go).
 	eventMarks eventMarks
-	// mentions sends comment mentions after their comment's response (comment_mention_sender.go),
-	// on every server register mounts.
+	// mentions sends the comment mentions the delivery sweep hands it held behind an earlier event
+	// of their comment's owner (comment_mention_sender.go), on every server register mounts.
 	mentions *mentionSender
-	// detached is everything a request started that runs on past its client: every keyed write's
+	// detached is everything that runs on past the client that started it: every keyed write's
 	// handler (keyedWrites, which runs it on a context the client's going away does not cancel) and
-	// every delivery a handler started and did not wait for (a broadcast's recipients, a sweep's
-	// resumed attempts). Each runs on a context the request's end does not cancel, and shutdown
+	// every delivery nothing waits for (a sweep's resumed attempts). Each runs on a context the
+	// request's end does not cancel, and shutdown
 	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
@@ -994,8 +994,8 @@ type Background struct {
 	RelayIntent func(ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, then for every live socket and the subscriptions it ran, serving none that opens from
+// waitBackground waits for every keyed handler and every delivery the delivery sweep left running,
+// then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, a delivery by the listener client's receipt

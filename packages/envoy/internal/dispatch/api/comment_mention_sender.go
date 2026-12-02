@@ -63,26 +63,23 @@ type mentionSend struct {
 	created model.Event
 	mention ResolvedMention
 	actor   model.Actor
-	// attempt is the number of the comment_deliveries row the send was queued for: 1 for the
-	// send its comment queues, the owed row's for a send a keyed repeat of that comment queues.
+	// attempt is the number of the comment_deliveries row the send was queued for: the owed row a
+	// send the delivery sweep handed over, held behind an earlier event of its comment's owner
+	// (mentionHeldForOrder), was sending. No write queues a send: a comment commits its mentions'
+	// delivery intents, which the outbox relays (dispatch://INFRA-7343).
 	attempt int
-	// claimed is the claim this process holds on that row: taken when the row was committed
-	// (writeComment) or when a keyed repeat put an owed row back on a lane (replayComment),
-	// written again while the send waits on its lane (refreshHeldClaims), given back when the
-	// sender refuses the send (enqueue), taken over by the send itself when its lane starts it
-	// (claimCommentDeliveryAttempt), and handed back to the lane by a send that waited for an
-	// earlier event of its comment's owner (mentionHeldForOrder), which renewed it.
+	// claimed is the claim this process holds on that row: renewed by the send that handed it to
+	// the sender held (mentionHeldForOrder), written again while the send waits on its lane
+	// (refreshHeldClaims), given back when the sender refuses the send (enqueue), and taken over by
+	// the send itself when its lane starts it (claimCommentDeliveryAttempt).
 	claimed time.Time
-	// takeover paces this send's tries at a listener being replaced. The send its comment queues
-	// carries the pacing that comment's own resolution started (resolveThroughTakeover), so the
-	// resolution and the send share one window; a send a keyed repeat queues starts a window of
-	// its own, as its resolution is the sender's own (replayComment), and so does a send handed to
-	// the sender held (mentionHeldForOrder.send). A send taken from a held lane starts its window
-	// again when its whole delivery starts (sendCommentMention): it waited there - behind an
-	// earlier event, a failed read of the rule or of its claim, or a send of its owner ahead of it
-	// on the lane - for as long as that took, which has no bound, so a window that started before
-	// the wait would have closed before the try it paces, and the first take-over answer would
-	// settle the attempt failed with no try again.
+	// takeover paces this send's tries at a listener being replaced. A send handed to the sender
+	// held starts a window of its own (mentionHeldForOrder.send). A send taken from a held lane
+	// starts its window again when its whole delivery starts (sendCommentMention): it waited there
+	// - behind an earlier event, a failed read of the rule or of its claim, or a send of its owner
+	// ahead of it on the lane - for as long as that took, which has no bound, so a window that
+	// started before the wait would have closed before the try it paces, and the first take-over
+	// answer would settle the attempt failed with no try again.
 	takeover takeoverRetry
 	// fromHeldLane is that the lane this send was last taken from is a held lane (next), so its
 	// whole delivery starts its take-over window again (takeover).
@@ -167,23 +164,25 @@ func (m mentionSend) lane() laneKey {
 	return laneKey{recipient: m.mention.Target}
 }
 
-// mentionSender delivers comment mentions after the comment's response, one FIFO lane per
-// recipient (mentionSend.lane), so each recipient gets the comments this process accepted on one
-// lane in the order it accepted them. role:X shares its holder's lane only when its lookup found
+// mentionSender delivers the comment mentions the delivery sweep hands it held behind an earlier
+// event of their comment's owner (mentionHeldForOrder): no write queues a send, since a comment
+// commits its mentions' delivery intents, which the outbox relays (dispatch://INFRA-7343). It
+// keeps one FIFO lane per recipient (mentionSend.lane), so each recipient gets the sends of one
+// lane in the order they were queued. role:X shares its holder's lane only when its lookup found
 // the holder; an unanswered role:X is keyed by its string, so two comments to one recipient can
 // then arrive in either order. A lane is served by at most one goroutine and at most
 // mentionSendLanes lanes send at once; a goroutine whose lane still has sends while another lane
 // waits moves on to the waiting lane, so one busy recipient cannot hold the others back.
 //
-// A queued send holds its attempt's claim, so nothing else sends it: the attempt is committed
-// claimed (writeComment), this sender writes that claim again every mentionClaimRefresh while
-// the send waits (refreshHeldClaims), and the lane's own send takes it over
-// (claimCommentDeliveryAttempt, which accepts this sender's live claim and refuses another
-// sender's). That is what keeps a held lane in order: however long a recipient's first send
-// takes, the comments queued behind it are not owed to the delivery sweep, which would otherwise
-// send them past it (resumeOwedDeliveries). The outbox counts each of them live for the first
-// model.DeliveryClaimLapse of its attempt's life, holding the mentioned session's copy back; past
-// that lease it counts the attempt resumed (model.MentionResumedSQL) and keeps that copy as a
+// A queued send holds its attempt's claim, so nothing else sends it: the send that queued it took
+// the claim (claimCommentDeliveryAttempt) and renewed it, this sender writes that claim again
+// every mentionClaimRefresh while the send waits (refreshHeldClaims), and the lane's own send
+// takes it over (claimCommentDeliveryAttempt, which accepts this sender's live claim and refuses
+// another sender's). That is what keeps a held lane in order: however long a recipient's first
+// send takes, the comments queued behind it are not owed to the delivery sweep, which would
+// otherwise send them past it (resumeOwedDeliveries). The outbox counts each of them live for the
+// first model.DeliveryClaimLapse of its attempt's life, holding the mentioned session's copy back;
+// past that lease it counts the attempt resumed (model.MentionResumedSQL) and keeps that copy as a
 // comment_fallback_copies row, which the outbox's fallback pass settles with nothing published
 // once the lane's send lands, and publishes should that send fail (publishFallbackCopies in
 // internal/dispatch/outbox).
@@ -340,8 +339,9 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 // queueLocked queues item unless the sender stopped or the queue is full, which it reports, and
 // starts a goroutine for its lane when the lane has none and fewer than mentionSendLanes run. It
 // reports whether this sender holds item's attempt once it returns: it queued it, or it holds it
-// already, a keyed repeat answering while the first send is still queued, whose fresh claim this
-// sender takes over for it. A send refused because the sender stopped is logged here.
+// already, a send queued again under a fresh claim its caller wrote while the first send is still
+// queued, which this sender takes over for it. A send refused because the sender stopped is logged
+// here.
 func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	if m.stoppedLocked() {
 		slog.Warn("dispatch: comment mention not sent: the mention sender has stopped; the delivery sweep sends the pending attempt",
@@ -350,8 +350,8 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	}
 	key := item.key()
 	if state, mine := m.held[key]; mine {
-		// A keyed repeat claimed the attempt anew before it asked (claimQueuedMention), so the
-		// claim its send waits under is the one that repeat just wrote, and the refreshes and the
+		// The caller claimed the attempt anew before it asked (claimCommentDeliveryAttempt), so the
+		// claim its send waits under is the one that caller just wrote, and the refreshes and the
 		// drain's release move that one. A send in flight is among them too, and parks under that
 		// claim unless its try claims the attempt for itself (park).
 		state.claimed, state.unsure = item.claimed, false
@@ -659,8 +659,8 @@ func (m *mentionSender) wait() {
 // sendCommentMention is the mention sender's send: deliverResolvedCommentMention bound to the
 // attempt the send was queued for, to the claim this sender holds on it, so it takes that
 // attempt over rather than opening another, and to the take-over pacing the send carries. A
-// failure is logged and leaves the attempt pending, as deliverBroadcast's does, for the delivery
-// sweep once the claim it took lapses. A send that waited for an earlier event of its comment's
+// failure is logged and leaves the attempt pending for the delivery sweep once the claim it took
+// lapses. A send that waited for an earlier event of its comment's
 // owner, or whose read of that rule failed (mentionHeldForOrder), answers the send to take up
 // again, which its lane parks (park) on a held lane: the same attempt, under the claim that send
 // renewed. A send taken from a held lane starts its take-over window when its whole delivery

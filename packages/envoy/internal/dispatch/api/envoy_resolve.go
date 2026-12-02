@@ -58,12 +58,10 @@ import (
 // being replaced refuses connections, answers 503, or does not hold the session yet for a few
 // seconds, and a send that met one of those waits it out under the attempt and the idempotency key
 // it already holds, renewing its claim before each try, rather than settling the attempt failed. A
-// comment's mention resolution that decides which sessions the comment's other routes skip waits
-// one out too, before the comment's transaction opens and with nothing held
-// (resolveThroughTakeover), and the sender of that mention carries on in the same window rather
-// than opening a second one, unless it waits on a held lane first (mentionSend.takeover). That
-// attempt keeps the resolution those routes were decided on, for whichever sender finishes it
-// (deliverResolvedCommentMention).
+// comment's creation resolves nothing and starts no window: it commits its mentions' delivery
+// intents, which the outbox relays (dispatch://INFRA-7343). An attempt 1 whose comment's other
+// routes an earlier release decided on its mention's resolution keeps that resolution, for
+// whichever sender finishes it (deliverResolvedCommentMention).
 
 // errStaleResolution is how a locked write reports that a row the resolution it was handed
 // depended on had changed by the time it held the lock. That resolution is the pre-transaction
@@ -285,10 +283,8 @@ func retryableDeliveryFailure(failure string) bool {
 }
 
 // takeoverRetry paces one sender's tries at a listener that is being replaced, from the moment of
-// its first try. A comment mention's first try is its resolution before the comment's transaction
-// (resolveThroughTakeover), so its window spans that resolution and the sender's tries after the
-// commit together, unless the send waits on a held lane first, which starts a window of its own at
-// its delivery (mentionSend.takeover).
+// its first try. A comment mention's send that waits on a held lane first starts a window of its
+// own at its delivery (mentionSend.takeover).
 type takeoverRetry struct {
 	// clock is the server's: the moment the first try was made, the span since it and the wait
 	// between two tries are all read from it, so a test that drives a fake decides when the

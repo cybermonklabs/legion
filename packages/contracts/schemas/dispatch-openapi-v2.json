@@ -1543,7 +1543,7 @@
         }
       },
       "post": {
-        "description": "Send an issue-less targeted message to a session, which needs the person scope: delivery is btw, aside or steer, and a reply names a message of this session's conversation in in_reply_to. It is answered 201 once its own attempt has settled. A session the Envoy listener knows and that is not running is a recipient: the listener stores the message and hands it over when that session runs again, and the attempt is recorded queued; one the listener knows nothing about is queued by Dispatch itself on that session's own subject, the attempt recorded queued too, and its attempt fails with \"no live session \u003cid\u003e\" only where Dispatch cannot publish that copy or the send asks for a session running now. connected_only asks for a session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, the second for an in_reply_to outside this session's conversation among others. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+        "description": "Send an issue-less targeted message to a session, which needs the person scope: delivery is btw, aside or steer, and a reply names a message of this session's conversation in in_reply_to. Answers 201 the message with its attempt as the relay settled it within a second, or pending. A session the Envoy listener knows and that is not running is a recipient: the listener stores the message and hands it over when that session runs again, and the attempt is recorded queued; one the listener knows nothing about is queued by Dispatch itself on that session's own subject, the attempt recorded queued too, and its attempt fails with \"no live session \u003cid\u003e\" only where Dispatch cannot publish that copy or the send asks for a session running now. connected_only asks for a session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, the second for an in_reply_to outside this session's conversation among others. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
         "operationId": "postApiV2AgentsBySessionIdMessages",
         "parameters": [
           {
@@ -1641,7 +1641,6 @@
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
           "MESSAGE_INPUT": 400,
-          "MESSAGE_TARGET_CHANGED": 409,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OAUTH_SCOPE_REQUIRED": 403,
@@ -6535,7 +6534,7 @@
     },
     "/api/v2/comments/{id}/deliveries": {
       "post": {
-        "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as its send settled, or still pending where it waits behind an earlier event of the comment's owner, or where Dispatch could not read whether it must; a comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
+        "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as the relay settled it within a second, or pending; a comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
         "operationId": "postApiV2CommentsByIdDeliveries",
         "parameters": [
           {
@@ -12324,7 +12323,7 @@
         }
       },
       "post": {
-        "description": "Post a message on an issue, a bearer naming its session in actor: a reply names the message of this issue it answers in in_reply_to and one block of it in in_reply_to_block; target (role:\u003cname\u003e or session:\u003cid\u003e) with delivery (btw, aside or steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the message once a targeted one's first attempt has settled, with advice beside it; a repeat under its Idempotency-Key answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 ISSUE_NOT_FOUND. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+        "description": "Post a message on an issue, a bearer naming its session in actor: a reply names the message of this issue it answers in in_reply_to and one block of it in in_reply_to_block; target (role:\u003cname\u003e or session:\u003cid\u003e) with delivery (btw, aside or steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the message with a targeted one's first attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 ISSUE_NOT_FOUND. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
         "operationId": "postApiV2IssuesByKeyMessages",
         "parameters": [
           {
@@ -12421,7 +12420,6 @@
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
           "MESSAGE_INPUT": 400,
-          "MESSAGE_TARGET_CHANGED": 409,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -17105,7 +17103,7 @@
     },
     "/api/v2/messages/{id}/deliveries": {
       "post": {
-        "description": "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as its send settled. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+        "description": "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
         "operationId": "postApiV2MessagesByIdDeliveries",
         "parameters": [
           {
@@ -17200,7 +17198,6 @@
           "LOGIN_CHANGED": 409,
           "MESSAGE_INPUT": 400,
           "MESSAGE_NOT_FOUND": 404,
-          "MESSAGE_TARGET_CHANGED": 409,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,

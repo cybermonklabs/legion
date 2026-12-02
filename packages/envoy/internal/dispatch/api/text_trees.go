@@ -316,7 +316,7 @@ func (r *displayTreeReader) storedTrees(sums [][32]byte) map[[32]byte]json.RawMe
 //
 // The store is never the request's own work: it is a goroutine of the server's background work
 // (backgroundWork.goDetached), which runs beside the rest of the request and which shutdown
-// waits for as it waits for a broadcast's delivery. Run on the request's own goroutine it would
+// waits for as it waits for a keyed handler. Run on the request's own goroutine it would
 // be an INSERT a cold reader with misses waits out, after its answer is built and before it has
 // every byte of it.
 //

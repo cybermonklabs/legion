@@ -45,7 +45,8 @@ import (
 // Broadcasting needs the person scope (its route's OAuthScopes, at /api/v1 its declaration's and
 // at /api/v2 the row's), like the one-session route it is built from.
 
-// broadcastDeliveryWorkers bounds the concurrency of delivery workers (used by delivery_sweep.go).
+// broadcastDeliveryWorkers is how many owed attempts one pass of the delivery sweep sends at once
+// (resumeOwedDeliveries), each on a tracking context of its own (store.ForConcurrentRead).
 const broadcastDeliveryWorkers = 4
 
 // broadcastResolveConcurrency is how many per-session listener reads a send has in flight
@@ -165,7 +166,8 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // sendBroadcast sends body in mode delivery to each session of sessionIDs that can take it, as
 // the person actor, once the route has read its body: the work of POST /api/v1/broadcasts and
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
-// delivery running behind the answer, with the sessions it left out; or the refusal.
+// copy committed with its delivery intent, which the outbox relays behind the answer, with the
+// sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
@@ -224,13 +226,12 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.publish(r.Context(), events...)
-	// The send answers as soon as the messages are committed, and delivery runs behind it: a
-	// fan-out to many sessions, each bounded by the listener client's receipt timeout, is too
-	// long to hold an answer for. A single send to one session answers once its own attempt has
-	// settled instead (createStoredMessage), which is what keeps a person's sends to one session
-	// in the order they pressed them; a broadcast is not ordered against a later single send to
-	// one of its recipients. Every recipient's attempt, receipt and reply reaches an open
-	// broadcast view over the live event feed, so nothing is lost by answering first.
+	// The send answers as soon as the messages are committed, each copy with its delivery intent,
+	// and the outbox relays every copy behind the answer (dispatch://INFRA-7343): a fan-out to many
+	// sessions, each bounded by the listener client's receipt timeout, is too long to hold an
+	// answer for. A broadcast is not ordered against a later single send to one of its recipients.
+	// Every recipient's attempt, receipt and reply reaches an open broadcast view over the live
+	// event feed, so nothing is lost by answering first.
 	//
 	// The send's own answer carries the body it has just stored the tree of, so it is read where
 	// it stands rather than from the table.
@@ -287,8 +288,8 @@ type broadcastRecovery struct {
 // replayBroadcast answers a repeat of a keyed broadcast whose broadcast committed: the broadcast as
 // GET /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id} read it, every recipient's attempts
 // as they stand, with the send's own exclusions, under the send's own 201 - answered at once, as
-// the send was, while sendOwedBroadcastRecipients puts every recipient it still owes on its way
-// behind the answer.
+// the send was. It sends nothing: each copy's delivery intent committed with the broadcast, and
+// the outbox relays it.
 func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point broadcastRecovery, _ []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -297,10 +298,6 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 	ctx := r.Context()
 	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.sendOwedBroadcastRecipients(ctx, read); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -571,13 +568,6 @@ func (s *server) writeBroadcast(
 	// and all of them share the one row keying on the text alone gives them.
 	s.storeDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
-}
-
-// sendOwedBroadcastRecipients is a no-op now that every broadcast copy commits its delivery
-// intent in its own transaction and the outbox relays it: a keyed repeat answers the stored
-// broadcast as it stands, sending nothing.
-func (s *server) sendOwedBroadcastRecipients(context.Context, broadcastRead) error {
-	return nil
 }
 
 // GET /api/v1/broadcasts

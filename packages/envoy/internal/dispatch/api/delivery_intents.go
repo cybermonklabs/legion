@@ -132,6 +132,25 @@ func insertDeliveryIntentTx(
 	return "", false, nil
 }
 
+// commitRetryIntent is the part of a Retry that its claim transaction runs before its commit
+// (claimCommentDeliveryAttempt or recordPendingMessageDelivery, unbound, through the hook the
+// Retry route passes): it commits the delivery intent of the attempt the claim took
+// (insertDeliveryIntentTx), then runs the beforeDeliveryCommit seam on tx, naming the intent it
+// inserted, or none for an attempt that already had one.
+func (s *server) commitRetryIntent(
+	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
+) error {
+	id, inserted, err := insertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	if err != nil || s.beforeDeliveryCommit == nil {
+		return err
+	}
+	var ids []string
+	if inserted {
+		ids = []string{id}
+	}
+	return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{PostKind: intent.postKind, PostID: intent.postID, IntentIDs: ids})
+}
+
 // loadMessageFirstEvent reads the id and seq of messageID's creating event (message.created or
 // message.answered), using events_message_state. Returns nil, 0, nil when no event is stored.
 func loadMessageFirstEvent(ctx context.Context, q queryer, messageID string) (*int64, int64, error) {

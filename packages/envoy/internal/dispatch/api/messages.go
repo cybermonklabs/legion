@@ -138,7 +138,8 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
-// 201 the message once its first attempt has settled, or the refusal.
+// 201 the message with its first attempt as committed, pending, or the refusal: the outbox relays
+// the attempt's delivery intent.
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
@@ -166,9 +167,9 @@ type messageRecovery struct {
 	Delivery  string `json:"delivery"`
 }
 
-// recoveredMessage is the message a keyed write committed, read once sendHeldMessageOn has put a
-// targeted one on its way, with its deliveries as they stand and the block it answers, read for
-// who, the writer the repeat answers. It is read from the database before the listener is, so a
+// recoveredMessage is the message a keyed write committed, with its deliveries as they stand and
+// the block it answers, read for who, the writer the repeat answers. It is read from the database
+// alone and sends nothing: the write committed its delivery intent, which the outbox relays, so a
 // repeat never fails because the listener is down.
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
@@ -180,11 +181,6 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 	// the block.
 	if err := hydrateMessageReplyBlocks(ctx, s.deps.Store.Pool, who, &message); err != nil {
 		return model.Message{}, err
-	}
-	if message.Target != nil {
-		if err := s.sendHeldMessageOn(ctx, message, point.Delivery); err != nil {
-			return model.Message{}, err
-		}
 	}
 	if err := s.hydrateWrittenMessage(ctx, s.deps.Store.Pool, &message); err != nil {
 		return model.Message{}, err
@@ -209,8 +205,8 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 // replayIssueMessage answers a repeat of a keyed issue message whose message committed: the
-// message as it stands (recoveredMessage), a targeted one's owed delivery made first, in the first
-// answer's shape - its advice kept - under the post's own 201.
+// message as it stands (recoveredMessage), in the first answer's shape - its advice kept - under
+// the post's own 201.
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -275,56 +271,6 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	s.writeRefreshed(w, r, status, stored, newShapedMessage(reply, wantsDisplayTrees(r)))
 }
 
-// sendHeldMessageOn is a no-op now that every targeted message commits its delivery intent in its
-// own transaction and the outbox relays it: a keyed repeat answers the stored message with its
-// attempts as they stand, sending nothing.
-func (s *server) sendHeldMessageOn(context.Context, model.Message, string) error {
-	return nil
-}
-
-// owedMessageAttempts is the attempt each of the targeted messages owes, keyed by message id, with
-// a message that owes nothing absent: the first attempt of a message with no attempt at all,
-// which only a message an earlier release stored can be, since createStoredMessage writes attempt
-// 1 in the transaction that stores the message - or
-// the message's latest attempt when it is pending and its claim has lapsed, which Postgres judges
-// against the claimed_at it wrote (messageClaimFreeSQL). A pending attempt whose claim is
-// live is in flight and left to its sender, and a latest attempt that settled owes nothing: an
-// earlier pending one a later retry from the agent card overtook is that retry's to answer. A
-// keyed send's repeat (sendHeldMessageOn) and a broadcast's (sendOwedBroadcastRecipients) both
-// ask it.
-func (s *server) owedMessageAttempts(ctx context.Context, messageIDs []string) (map[string]int, error) {
-	owed := make(map[string]int, len(messageIDs))
-	if len(messageIDs) == 0 {
-		return owed, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select m.id::text, coalesce(latest.attempt, 1), coalesce(latest.owed, true)
-		from unnest($1::uuid[]) as m(id)
-		left join lateral (
-			select attempt, state = 'pending' and `+s.messageClaimFreeSQL()+` as owed
-			from message_deliveries where message_id = m.id
-			order by attempt desc
-			limit 1
-		) latest on true
-	`, messageIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var messageID string
-		var attempt int
-		var stranded bool
-		if err := rows.Scan(&messageID, &attempt, &stranded); err != nil {
-			return nil, err
-		}
-		if stranded {
-			owed[messageID] = attempt
-		}
-	}
-	return owed, rows.Err()
-}
-
 // planMessageNode reads, in a request's read phase, the scope of message id, which the request
 // is about to store, and answers the write of its node (graphstore.MessageNode), held for the
 // event that records the message: the request queues the node write before the row's insert
@@ -366,7 +312,8 @@ func planMessageNode(
 
 // createStoredMessage writes one message in a single transaction, with it the keyed request's
 // recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
-// however this request ends, then sends a targeted message's first attempt. connectedOnly is the
+// however this request ends, and a targeted message's first attempt with its delivery intent,
+// which the outbox relays: it sends nothing itself. connectedOnly is the
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process

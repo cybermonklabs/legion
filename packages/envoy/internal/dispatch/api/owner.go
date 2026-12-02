@@ -192,10 +192,10 @@ func refuseMissingArtifact(err error) error {
 
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // owner check will make (lockCommentOwner, requireOpenOwnerStatus). A comment that mentions
-// anyone resolves every mention against the Envoy listener before its transaction opens, and an
-// owner that does not exist - or, for a write a closed issue refuses, is already closed - refuses
-// the write whatever the listener says, so a request that cannot be written costs no listener
-// call at all; an upload to an issue is refused so before its body is spooled
+// anyone reads its owner's delivery routes before its transaction opens (resolveCommentDeliveries),
+// and an owner that does not exist - or, for a write a closed issue refuses, is already closed -
+// refuses the write whatever those reads say, so a request that cannot be written makes none of
+// them; an upload to an issue is refused so before its body is spooled
 // (refuseUploadToAClosedIssue). The locked check still decides; this one only spares the work,
 // and takes no lock of its own so a write on a busy owner waits for that lock once rather than
 // twice.

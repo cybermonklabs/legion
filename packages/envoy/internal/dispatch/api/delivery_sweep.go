@@ -18,23 +18,22 @@ import (
 
 // The delivery sweep (INFRA-258). A write that delivers to sessions - a send to one session, the
 // live view's model and thinking switch, a broadcast's recipients, an issue message to a session,
-// a comment's and a document comment's mentions, and a retry from an agent card - claims each
-// attempt before its send and settles it after. A process that dies between the two leaves the
-// attempt pending under a claim no process holds; once that claim lapses
-// (model.DeliveryClaimFreeSQL, a minute) the attempt is owed. Nobody has to ask again for it:
-// every pass of the maintenance loop (RunMaintenanceSweep, once a minute across the processes)
-// sends each owed attempt, once, under the idempotency key its write gives it (one key for every
-// attempt of a comment mention, model.CommentMentionIdempotencyKey), as a repeat under the write's
-// key does, so the listener drops a frame that did land (DELIVERY_DUPLICATE_WINDOW_MS in
-// packages/contracts).
+// a comment's and a document comment's mentions, and a retry from an agent card - commits each
+// attempt claimed, with its delivery intent, and sends nothing: the outbox relays the intent
+// (dispatch://INFRA-7343). A sender claims each attempt before its send and settles it after, and
+// a process that dies between the two leaves the attempt pending under a claim no process holds;
+// once that claim lapses (model.DeliveryClaimFreeSQL, a minute) the attempt is owed. Nobody has to
+// ask again for it: every pass of the maintenance loop (RunMaintenanceSweep, once a minute across
+// the processes) sends each owed attempt, once, under the idempotency key its write gives it (one
+// key for every attempt of a comment mention, model.CommentMentionIdempotencyKey), so the listener
+// drops a frame that did land (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
 //
 // An attempt is owed when it is its message's latest attempt, or its mention's to send still -
 // no later attempt of that mention stands in its place, every later one having failed
 // (model.MentionAttemptStandsSQL) - and it is pending, its claim lapsed, and opened over a lease
-// ago: an unclaimed attempt the write itself opened (a broadcast recipient's) is its live
-// sender's for the first minute, and a comment mention's attempt is claimed from the moment its
-// comment commits and stays claimed while its send waits on its recipient's lane (mentionSender),
-// so a live process's queue is never swept out of order. A pending attempt a later retry
+// ago: every attempt a write opens commits claimed, and a mention's send that waits on its
+// recipient's lane keeps its claim while it waits (mentionSender), so a live process's queue is
+// never swept out of order. A pending attempt a later retry
 // delivered the write in the place of is that retry's to answer, and the sweep sends the attempt
 // it found owed and no other (deliverMessageResuming and claimCommentDeliveryAttempt, bound to
 // its number). A keyed send whose process died between its message's commit and its first attempt
@@ -60,9 +59,9 @@ import (
 // its claim back and binds to it no more, and this sweep sends only the attempts that stand, so
 // without this pass it would stay pending for good (settleSupersededMentions).
 //
-// Of two senders that both find an attempt owed - this sweep and a repeat under the write's key, or
-// the sweeps of two processes - the one that claims it sends and the other finds it taken and
-// sends nothing (deliverMessageResuming, claimCommentDeliveryAttempt).
+// Of two senders that both find an attempt owed - the sweeps of two processes - the one that
+// claims it sends and the other finds it taken and sends nothing (deliverMessageResuming,
+// claimCommentDeliveryAttempt).
 
 // deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
 // crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
@@ -227,8 +226,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	return nil
 }
 
-// resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to
-// its number and holding no claim of its own: an attempt a live sender took in the meantime, or
+// resumeOwedDelivery sends one owed attempt, bound to its number and holding no claim of its own:
+// an attempt a live sender took in the meantime, or
 // that settled, is left as it is, and no attempt of the sweep's own is opened. A mention attempt
 // whose session must take an earlier event of the comment's owner first, or whose read of that
 // rule failed (mentionHeldForOrder), is handed, under the claim the send took, to this process's

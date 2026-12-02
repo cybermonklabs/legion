@@ -297,8 +297,6 @@ var (
 	QuoteAmbiguous = Condition{"quote ambiguous"}
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
-	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
-	MessageTargetMoved = Condition{"message target changed"}
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}

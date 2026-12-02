@@ -683,9 +683,9 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 }
 
 // beginCommentWrite opens the comment's transaction, takes its owner's lock, and verifies that the
-// route the listener resolved is still the one the issue row carries, read under that lock. A
-// route that moved in between leaves the resolution unusable, so the write is resolved once more
-// rather than suppressing the wrong session's fan-out.
+// route the pre-transaction read saw is still the one the issue row carries, read under that lock.
+// A route that moved in between leaves the resolution unusable, so the write is resolved once more
+// rather than suppressing the wrong route's copy.
 func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -787,12 +787,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 
-	// Every Envoy listener lookup this comment needs happens here, with no transaction and no
-	// pooled connection held (resolveCommentDeliveries). beginCommentWrite re-reads the issue's
-	// route under the owner's lock and refuses a resolution the locked row no longer agrees with -
-	// and refuses, under that same lock, an owner this pooled read already found missing (or, for
-	// a suggestion, closed), which is why a comment the write cannot accept pays for no lookup
-	// here.
+	// The owner's delivery route is read here, with no transaction and no pooled connection held,
+	// and no listener lookup is made (resolveCommentDeliveries): the outbox's relay resolves each
+	// mention when it sends it. beginCommentWrite re-reads the issue's route under the owner's lock
+	// and refuses a resolution the locked row no longer agrees with - and refuses, under that same
+	// lock, an owner this pooled read already found missing (or, for a suggestion, closed).
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed
@@ -820,8 +819,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
-	// Only a pinned session is stored on a mention, its attempt and comment_mentions; an
-	// unanswered mention stays unpinned there, and the sender resolves it after the response.
+	// A session: mention names its session on the mention and in comment_mentions, a role: mention
+	// none; every attempt names none, and the outbox's relay resolves it when it sends.
 	mentions := make([]model.Mention, 0, len(resolvedMentions))
 	for _, resolved := range resolvedMentions {
 		mentions = append(mentions, model.Mention{
@@ -1271,8 +1270,8 @@ func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *
 // queueCommentCreated queues the comment.created event of comment on owner, after the comment's
 // row and its references, and right after that event what the comment states under it (stored,
 // which queueCommentRow answered): the comment as its write leaves it, in thread, with waitingOn
-// (commentThreadTarget.waitingOnAfter), the references it moved, and what the listener's answers
-// (resolved) decide about the comment's other routes (routeSuppression, mentions_decide_routes).
+// (commentThreadTarget.waitingOnAfter), the references it moved, and what the comment's mentions
+// and route (resolved) decide about its other routes (routeSuppression, mentions_decide_routes).
 // The author of the comment is the event's actor.
 func (s *server) queueCommentCreated(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
