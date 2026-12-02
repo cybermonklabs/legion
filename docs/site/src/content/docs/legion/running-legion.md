@@ -201,10 +201,10 @@ commit statuses of each open head from GitHub where the Envoy App's token holds 
 permission, and the settlement names each one with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
-The read as the workflow runtime starts and the read after a handoff are each the backstop for a webhook that never arrived — GitHub can fail to
-deliver one, and Dispatch's redelivery sweep gives up after five attempts — so what a GitHub event
-lost, or that still waits behind the daemon's GitHub consumer, leaves the record behind only until
-the next of them:
+The read as the workflow runtime starts and the read after a handoff can bring the record up
+to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
+arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep gives up after five
+attempts. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request has its own branch, `legion/<KEY>`, looked up. A pull request on that branch that the
@@ -214,10 +214,13 @@ the next of them:
   completed moves on to its task's next step, or toward its retro where that step is the task's
   last.
 
-- **A close or a merge.** A pull request recorded open that GitHub shows closed has its close
-  applied, or its merge with its merge commit: the merge closes an issue waiting on it in
-  `merging` and otherwise tells the architect `pr-merged`, and a close without merging tells
-  the architect `pr-closed-unmerged`.
+- **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
+  the read after GitHub reports the pull request out of the merge queue can apply the merge.
+  A merge into the default branch closes an issue waiting on it in `merging` once the issues
+  beneath it have left the workflow, and tells the architect `pr-merged` if the issue is not
+  yet waiting on the merge. A merge into another branch closes nothing and tells the architect
+  above a child, or the root's own architect, `pr-merged-into-base`. A close without merging
+  tells the architect `pr-closed-unmerged`.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
   hold, the read applies the synchronize its webhook would have carried, under GitHub's
   `updated_at` as its clock, so the same fence decides it: a read older than the record's clock
@@ -401,8 +404,10 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
-  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
+- **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
+  the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
+  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default
+  (`docs/kubernetes.md` in the repository, "Pods in microVMs").
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -887,8 +892,14 @@ What each part is for:
   28 moves back a task's line can make, such as `testing-reviewing` on a task whose reviewer step
   comes before its tester step), or the word `any`, which is also what a hook that leaves the
   key out takes. A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move into `retro` or `merging`, which end every line, and a move from `implementing` to
-  `testing`, `reviewing` or `accepting`, whose steps come after the implementer's. A hook fires
+  fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
+  or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
+  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  `reviewing` or `accepting`, whose steps come after the implementer's.
+  So is a move into or out of `step`, the phase a role the deployment defines runs as
+  (`step-implementing`), which no task of this release makes:
+  `register_plan` and `default_steps` take Legion's roles alone.
+  A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
   ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the
@@ -1323,13 +1334,14 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no model and no provider: how an agent reaches a model is yours. The repository's
+Legion names no provider, and no model but the `model` a role of `roles` names: how an agent reaches a model is yours. The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
 - `models.yml`, an Oh My Pi provider file whose API key is a command reading a mounted credential;
-- `overlay.yml`, an Oh My Pi settings overlay that sets each role's model (`modelRoles`), holds
-  every session to the route's models, and disables every provider the route does not use;
+- `overlay.yml`, an Oh My Pi settings overlay that sets the model of each of Oh My Pi's model roles
+  (`modelRoles`), holds every session to the route's models, and disables every provider the route
+  does not use;
 - `pod.yml`, the `runtime.kubernetes.pod` block that mounts both, and the credential, into every pod.
 
 To stand it up:
@@ -1363,9 +1375,12 @@ Nothing refuses a missing `default`. An Oh My Pi session whose role names no mod
 silently, on one of Oh My Pi's built-in models.
 Set every variable your route depends on in `pod.env`, which outranks a repository's own `.env`.
 
-To change a role's model later, edit its line under `modelRoles` in your `overlay.yml` and run the
-same `apply.sh` command. Pods started after that use it; a running pod keeps its files until it is
-relaunched.
+To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
+`overlay.yml` and run `apply.sh` again.
+Pods started after that use it; a running pod keeps its files until it is relaunched.
+A role whose settings name no model runs on the `default` line.
+A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
+`default` line.
 
 ## Check and start the daemon
 

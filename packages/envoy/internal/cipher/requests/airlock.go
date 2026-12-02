@@ -217,12 +217,17 @@ type AirlockRelease struct {
 }
 
 // AirlockName is one name the airlock holds back: what the command's environment variable of that
-// name holds, the placeholder of each slot that value is built from, and the hosts its kind binds,
-// which the command keeps off its NO_PROXY so they reach the proxy.
+// name holds, the placeholder of each slot that value is built from, the hosts its kind binds,
+// which the command keeps off its NO_PROXY so they reach the proxy, and the variables its kind
+// declares, which the command puts the name's placeholder in.
 type AirlockName struct {
 	Value string            // what the command's NAME holds
 	Slots map[string]string // slot -> placeholder
 	Hosts []string          // the hosts of the name's kind, which the command keeps off its NO_PROXY
+	// Variables is a copy of the variables the name's kind declares, in the kind's order: an empty
+	// list that is not nil for a kind that declares none, an inline rule included, so the wire
+	// writes [] where a broker from before the field writes nothing.
+	Variables []string
 }
 
 // airlockSplit is one airlock name's value taken apart, which one walk of that value answers
@@ -458,9 +463,9 @@ func marshalObject(doc map[string]json.RawMessage) (string, error) {
 
 // airlockRelease mints each airlock name's placeholders, writes proxy as those names' delivery,
 // and answers what the session is told: where the proxy is, the certificate to trust it by, the
-// password its connections open with, and each name's released value, slots and hosts. rules are
-// the airlock's rules of the policy set the release was checked under, whose kinds give each
-// name its hosts and its placeholder prefix.
+// password its connections open with, and each name's released value, slots, hosts and variables.
+// rules are the airlock's rules of the policy set the release was checked under, whose kinds give
+// each name its hosts, its variables and its placeholder prefix.
 func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *time.Time, splits map[string]airlockSplit, rules proxyrules.Rules) (*AirlockRelease, error) {
 	want := map[string][]string{}
 	prefixes := map[string]string{}
@@ -487,7 +492,12 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		if err != nil {
 			return nil, fmt.Errorf("release %s behind the airlock: %w", name, err)
 		}
-		released.Names[name] = AirlockName{Value: value, Slots: slots, Hosts: rules.HostsOf(name)}
+		entry := AirlockName{Value: value, Slots: slots, Variables: []string{}}
+		if kind := rules.KindOf(rules.Lookup(name)); kind != nil {
+			entry.Hosts = kind.Hosts
+			entry.Variables = append(entry.Variables, kind.Variables...)
+		}
+		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
 	// Which names went out as a placeholder rather than as their value, recorded where the
@@ -921,7 +931,9 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	// whether a named project is private, and the channels its owner allows, are Dispatch's and
 	// move no policy version, and the Slack bot token carries no dispatch-project tag, so the
 	// bound above would never reach it. Without it, a project the credential names turning
-	// private, or an owner's change to its list, would never reach a running proxy.
+	// private, or an owner's change to its list, would never reach a running proxy. Its reads of
+	// Dispatch end channelReadReserve before ctx's deadline, so the grant.used row below has its
+	// time while Dispatch does not answer.
 	channels, limited := m.channelLimit(ctx, checked)
 	readAt := time.Now()
 	values := map[string]AirlockSecret{}

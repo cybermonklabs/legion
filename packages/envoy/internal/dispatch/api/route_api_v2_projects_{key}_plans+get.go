@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +
 			"newest close first, their close within from and to on closed_at, RFC3339, from inclusive and to exclusive " +
 			"(400 INVALID_QUERY when from is not before to): each {issue, title, closed_at, plan, ratings, " +
-			"started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps}. plan is " +
+			"started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps, fixes}. plan is " +
 			"the plan of the " +
 			"issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, " +
 			"tasks: [{id, steps, needs}]}, " +
@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step " +
 			"records, ended_at the latest end and duration_seconds the whole seconds between them, each null where " +
 			"no record holds one, and duration_seconds null too where that end is before that start, a time " +
-			"Dispatch cannot count; failed_steps counts its step records of kind step that failed; experiment and " +
+			"Dispatch cannot count; failed_steps counts its step records of kind step that failed, and fixes its step " +
+			"records that name a fix_check, the runs that fixed a failed CI check; experiment and " +
 			"variant are the experiment a draw put the issue in and the variant it drew there, as the step records " +
 			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +
 			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
