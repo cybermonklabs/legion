@@ -1,7 +1,6 @@
 {"Time":"2026-12-02T18:21:56.880206205Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/fold"}
 {"Time":"2026-12-02T18:21:56.907782577Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedSkip"}
 {"Time":"2026-12-02T18:21:56.907842981Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
-{"Time":"2026-12-02T18:21:56.907880339Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedSkip","Output":"    zz_planted_skip_test.go:10: planted\n"}
 {"Time":"2026-12-02T18:21:56.907888907Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
 {"Time":"2026-12-02T18:21:56.907894162Z","Action":"skip","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedSkip","Elapsed":0}
 {"Time":"2026-12-02T18:21:56.907903378Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Output":"PASS\n","OutputType":"frame"}

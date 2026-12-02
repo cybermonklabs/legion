@@ -1,7 +1,6 @@
 {"Time":"2026-12-02T18:20:03.579201355Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/holdrecord"}
 {"Time":"2026-12-02T18:20:03.618307348Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip"}
 {"Time":"2026-12-02T18:20:03.618361921Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
-{"Time":"2026-12-02T18:20:03.618384967Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Output":"    zz_planted_skip_test.go:10: planted\n"}
 {"Time":"2026-12-02T18:20:03.618390343Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
 {"Time":"2026-12-02T18:20:03.618393071Z","Action":"skip","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Elapsed":0}
 {"Time":"2026-12-02T18:20:03.61839987Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration"}

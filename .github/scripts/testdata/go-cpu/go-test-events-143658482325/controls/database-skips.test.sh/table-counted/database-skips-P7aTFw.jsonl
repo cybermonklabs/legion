@@ -6,7 +6,6 @@
 {"Time":"2026-12-02T18:14:04.723931507Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/cipher/api"}
 {"Time":"2026-12-02T18:14:04.765761624Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip"}
 {"Time":"2026-12-02T18:14:04.765823146Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
-{"Time":"2026-12-02T18:14:04.765851563Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Output":"    zz_planted_skip_test.go:10: planted\n"}
 {"Time":"2026-12-02T18:14:04.765857803Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
 {"Time":"2026-12-02T18:14:04.765863211Z","Action":"skip","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Elapsed":0}
 {"Time":"2026-12-02T18:14:04.76586938Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}

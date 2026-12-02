@@ -1,7 +1,6 @@
 {"Time":"2026-12-02T18:14:06.070838012Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/fold"}
 {"Time":"2026-12-02T18:14:06.101183197Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedFail"}
 {"Time":"2026-12-02T18:14:06.101250343Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedFail","Output":"=== RUN   TestPlantedFail\n","OutputType":"frame"}
-{"Time":"2026-12-02T18:14:06.101272896Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedFail","Output":"    zz_planted_skip_test.go:10: planted failure\n","OutputType":"error"}
 {"Time":"2026-12-02T18:14:06.101286168Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedFail","Output":"--- FAIL: TestPlantedFail (0.00s)\n","OutputType":"frame"}
 {"Time":"2026-12-02T18:14:06.101288368Z","Action":"fail","Package":"github.com/sjawhar/envoy/internal/fold","Test":"TestPlantedFail","Elapsed":0}
 {"Time":"2026-12-02T18:14:06.101293409Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Output":"FAIL\n","OutputType":"frame"}

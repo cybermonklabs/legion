@@ -9,7 +9,6 @@
 {"Time":"2026-12-02T18:22:06.542469017Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound"}
 {"Time":"2026-12-02T18:22:06.542493207Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestSearchLatencyOnCorpus"}
 {"Time":"2026-12-02T18:22:06.542506927Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestSearchLatencyOnCorpus","Output":"=== CONT  TestSearchLatencyOnCorpus\n","OutputType":"frame"}
-{"Time":"2026-12-02T18:22:06.54252387Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestSearchLatencyOnCorpus","Output":"    search_bench_test.go:26: DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy\n"}
 {"Time":"2026-12-02T18:22:06.542537901Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound"}
 {"Time":"2026-12-02T18:22:06.542550236Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound","Output":"=== CONT  TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound\n","OutputType":"frame"}
 {"Time":"2026-12-02T18:22:06.542568067Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestSearchLatencyOnCorpus","Output":"--- SKIP: TestSearchLatencyOnCorpus (0.00s)\n","OutputType":"frame"}
