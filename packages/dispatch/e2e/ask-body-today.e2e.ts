@@ -486,10 +486,10 @@ interface LineSurface {
   ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-/** The asker's own element on an open ask's first line: the part the time shares a line with,
- *  before it (`AskBody.tsx`'s `firstLine`). */
+/** The asker's own element (`AskHeader.tsx`'s `named`) is the sibling just before the span
+ *  that holds the time and its dot. */
 function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("time").first().locator("xpath=../*[1]");
+  return body.locator("time").first().locator("xpath=../preceding-sibling::*[1]");
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [

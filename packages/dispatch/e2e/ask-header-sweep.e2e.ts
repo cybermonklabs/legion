@@ -1428,18 +1428,16 @@ test("in German the margin card's header, as the reader narrows its column to 28
   }
 });
 
-/** The viewport widths on either side of the touch floor at `LARGE_FONT`: one pixel under the
- *  shell's compact width at the 16 px default (`COMPACT_VIEWPORT_WIDTH`), which is under `xl` at
- *  `LARGE_FONT` too, where every button is the 44 px touch box, and `xl`, where each control
- *  draws its own box. Of the viewport's own switches the touch floor is the one a header draws
- *  differently across (`web/src/styles.css`, unlayered, so it outranks the `md:` size a control's
- *  classes give it). */
+/** The rows run with touch on at two viewport widths: one pixel under the shell's compact
+ *  width at the 16 px default (`COMPACT_VIEWPORT_WIDTH`), which is also under `xl` at
+ *  `LARGE_FONT`, and at `xl`. With a coarse pointer (touch), the 44 px touch floor applies
+ *  under `xl` and outranks each control's own size. At `xl` each control draws its own box. */
 const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
 
-/** Holds a switch-width row to what it says it reads, by what the page draws: the root at
- *  `LARGE_FONT`, and `header`'s copy control the 44 px touch box under the compact width and a
- *  box of its own at `xl`. A row that read at the browser's own size, or on the other side of
- *  the touch floor, fails here rather than passing for this one. */
+/** Checks that the touch-enabled rows draw the root at `LARGE_FONT` and the copy control
+ *  at 44 px under `xl`, where the coarse pointer triggers the touch floor. At `xl` the copy
+ *  control draws its own box. A row that read at the browser's own size, or on the other side
+ *  of the touch floor, fails here rather than passing for this one. */
 async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void> {
   await expectRootFont(header.page(), LARGE_FONT);
   const copy = header.locator("[data-copy-ref] button").first();
@@ -1471,7 +1469,7 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
   browser,
 }) => {
   const { answered, declined, issue, resolved, retracted, theirs, yours } = await seedAsks();
-  const { alice, page } = await alicePage(browser);
+  const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
     const widths = switchWidths(LARGE_FONT);
@@ -1560,7 +1558,7 @@ test("at a 20 px default font a closed issue's answered block's header holds its
 }) => {
   const { issue } = await seedAnsweredBlock();
   await patchIssue(issue.key, { status: "done" });
-  const { alice, page } = await alicePage(browser);
+  const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force
