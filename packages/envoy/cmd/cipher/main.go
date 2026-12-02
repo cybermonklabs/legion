@@ -810,6 +810,13 @@ func nextBackoff(cur time.Duration) time.Duration {
 // itself, whatever the machine's load.
 var pollBackoff = time.Sleep
 
+// pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is
+// left of that wait, and how long a status read took. Nothing in this program replaces it:
+// exec_wait_test.go builds agent-secrets with one more file that does, with a clock that moves
+// only by the backoffs the loop asks for, so a row sees the loop's whole schedule, each backoff
+// and its cut at the deadline, without sleeping it.
+var pollNow = time.Now
+
 // pollWaitLimit is the longest wait, in whole seconds, the exec form asks the broker to hold a
 // status read for: record.MaxRequestWaitSeconds, the longest wait the broker takes. The one file
 // exec_wait_test.go adds to its build of agent-secrets (backoffHook) shortens it, so a row sees a
@@ -1311,7 +1318,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// request waits on the enrollment, which nothing else renews while no other command runs.
 		stopWatch := watchRenewer(signer)
 		judging := result.JudgeDeciding
-		deadline := time.Now().Add(*wait)
+		deadline := pollNow().Add(*wait)
 		// backoff is the sleep before the next read after one that came back undecided before
 		// the wait it asked had run out. The broker holds a read until the request is decided or
 		// that wait passes, so a pending answer that comes sooner is from a broker before ?wait=,
@@ -1319,7 +1326,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// sleep. Without it the loop would ask such a broker as fast as it answers.
 		backoff := 2 * time.Second
 		for state == "pending" {
-			remaining := time.Until(deadline)
+			remaining := deadline.Sub(pollNow())
 			if remaining <= 0 {
 				break
 			}
@@ -1328,7 +1335,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so
 			// the command learns of it at once rather than at its next poll.
 			asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
-			sent := time.Now()
+			sent := pollNow()
 			status, _, err := c.GetRequest(ctx, signer, requestID, asked)
 			switch {
 			case err == nil:
@@ -1350,8 +1357,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				refuse(stderr, "agent-secrets", src(), err)
 				return 1
 			}
-			if state == "pending" && time.Since(sent) < time.Duration(asked)*time.Second {
-				pollBackoff(min(backoff, time.Until(deadline)))
+			if state == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+				pollBackoff(min(backoff, deadline.Sub(pollNow())))
 				backoff = nextBackoff(backoff)
 			}
 		}

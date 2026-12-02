@@ -98,6 +98,7 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
     set_model_steps: { on: 7, off: 1, unknown: 2 },
     experiment: null,
     variant: null,
+    fixes: 0,
   };
 }
 
