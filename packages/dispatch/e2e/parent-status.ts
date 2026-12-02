@@ -266,18 +266,20 @@ export async function leaveBoardForInbox(page: Page): Promise<void> {
   await expect(page.getByRole("region", { name: "Project board" })).toHaveCount(0);
 }
 
-/** The tail both drops below end with: the parent `parent`'s card dragged onto `backlog`, Move
- *  them with it, which puts the chosen change out, and Escape once the question says Saving…,
- *  which closes it while that change is still held at the route. */
-async function dropIntoBacklogLeftOut(
+/** The tail every drop that leaves its question closed ends with: the parent `parent`'s card
+ *  dragged onto `backlog` - at its middle, or `yOffset` below its top - the choice `choice` (Move
+ *  them with it, unless a row names another), which puts the chosen change out, and Escape once
+ *  the question says Saving…, which closes it while that change is still held at the route. */
+export async function dropIntoBacklogLeftOut(
   page: Page,
   parent: string,
   card: Locator,
-  backlog: Locator
+  backlog: Locator,
+  { choice = choiceLabel.include_children, yOffset }: { choice?: string; yOffset?: number } = {}
 ): Promise<void> {
-  await mouseDrag(page, card, backlog);
+  await mouseDrag(page, card, backlog, yOffset);
   const shelving = question(page, parent, "backlog");
-  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+  await shelving.getByRole("button", { name: choice, exact: true }).click();
   await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
   // Escape closes the question while the change is out, and the change goes on.
   await page.keyboard.press("Escape");

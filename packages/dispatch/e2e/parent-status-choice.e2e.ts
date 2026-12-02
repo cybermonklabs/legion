@@ -11,6 +11,7 @@ import { goOffline, stopOfflineWrite } from "./offline-writes";
 import {
   boardDropLeftOut,
   choiceLabel,
+  dropIntoBacklogLeftOut,
   entryLine,
   expectQuestion,
   holdChosenChange,
@@ -18,6 +19,7 @@ import {
   laneDropLeftOut,
   leaveBoardForInbox,
   madeChanges,
+  openBoard,
   placeBodies,
   question,
   seedLoneCard,
@@ -1069,6 +1071,129 @@ test("parent-status-choice: on a board with lanes, a drag made while a late plac
       placeBodies(patches),
       "the waiting place wrote a place of its own beside the drag's"
     ).toHaveLength(1);
+  } finally {
+    await context.close();
+  }
+});
+
+// The landing of a chosen change draws the card where Dispatch holds it: at the status the
+// change set, where its rank puts it among the cards of that status (`withCardStatus`,
+// board-moves.ts). The late place is planned from that draw at its turn. Here the reader drags a
+// parent's card, first of Todo, to the foot of Backlog, below the child Dispatch already holds
+// there, chooses Unlink them and presses Escape while that change is held at the route; then the
+// change lands. The list holds Backlog's cards, then Todo's, so the first of Todo stands right
+// after Backlog's last card. The rank assertion fails where the landing draws the card where it
+// stands in the list: at the foot of Backlog, where the reader dropped it, so the late place
+// finds no move to make and writes nothing, and the next read of the list draws the card above
+// the child, where its rank puts it, with nothing said.
+// SLOW(>=2s): a seeded tree of four issues, a load of the board, a whole-card drag, the
+// question's dry runs and the held change's landing.
+test("parent-status-choice: a drop at the foot of a column whose question closed while its chosen change was out is placed at the foot once the change lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Foot", "todo");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    // The child in Backlog is the column's one card. A drop over a card goes above it, so the
+    // reader lets the card go over the column below the child, which puts it at the foot.
+    const child = backlog.getByRole("article");
+    await expect(child).toHaveCount(1);
+    const [column, childBox] = await Promise.all([backlog.boundingBox(), child.boundingBox()]);
+    if (column === null || childBox === null) throw new Error("Backlog is not drawn");
+    const below = childBox.y + childBox.height + 24 - column.y;
+    expect(below, "Backlog has no room below its card to drop on").toBeLessThan(column.height);
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      page.locator(`[data-board-card="${parent}"]`),
+      backlog,
+      {
+        choice: choiceLabel.unlink_children,
+        yOffset: below,
+      }
+    );
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await expect
+      .poll(
+        async () => {
+          const [card, child] = await Promise.all([getIssue(parent), getIssue(tree.waiting.key)]);
+          return card.rank > child.rank;
+        },
+        {
+          message: "the drop at the foot of Backlog was lost: the late place wrote no rank",
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert")
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// A late place holds the board's list in the cache from the question's close until it has ended
+// (`placeOnceChanged`, board-moves.ts): once the reader has left the board nothing else
+// observes the list, and TanStack drops a list no one observes once its `gcTime`, five minutes,
+// has run. Here the reader drops a parent's card from the No priority lane into the P0 lane's
+// Backlog, chooses Move them with it and closes the question while that change is held; moves a
+// lone card within its lane, whose PATCH is held, which holds the board's scope; the change
+// lands, so the late place waits behind that PATCH; the reader leaves the board for the Inbox;
+// the page's clock runs past five minutes; and the held PATCH is let through. The priority
+// assertion fails where the place lets the list go: at its turn it finds no list to plan from,
+// and writes nothing with nothing said.
+// SLOW(>=2s): a seeded tree of four issues, a lone card and a P0 anchor, a load of the board with
+// lanes, two whole-card drags, the question's dry runs, the held change's landing, a page change
+// and another card's PATCH held at the route.
+test("parent-status-choice: a late place that waits in the board's scope after the reader has left the board still writes the drop's place once its list would have left the cache", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    let lone = "";
+    const { change, tree } = await laneDropLeftOut(page, "Kept list", async () => {
+      lone = (await seedLoneCard()).key;
+    });
+    const parent = tree.parent.key;
+    const noPriority = page.getByRole("region", { name: "No priority lane" });
+
+    // The reader moves the lone card within its lane, and its PATCH is held at the route: that
+    // move holds the board's scope, so the late place the landing below makes waits behind it.
+    const loneSaves = await holdIssuePatches(page, lone);
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${lone}"]`),
+      noPriority.getByRole("region", { name: "In progress", exact: true })
+    );
+    await expect.poll(() => loneSaves.holding()).toBe(1);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await expect(
+      noPriority
+        .getByRole("region", { name: "Backlog", exact: true })
+        .getByRole("article", { name: `${parent} ${tree.parent.title}` })
+    ).toBeVisible();
+
+    await leaveBoardForInbox(page);
+    await page.clock.fastForward("05:30");
+    loneSaves.release();
+    await expect
+      .poll(async () => (await getIssue(parent)).priority, {
+        message: "the late place wrote nothing once the list it plans from had left the cache",
+        timeout: 15_000,
+      })
+      .toBe(0);
   } finally {
     await context.close();
   }
