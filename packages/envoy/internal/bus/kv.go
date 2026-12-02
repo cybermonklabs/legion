@@ -87,11 +87,12 @@ const RequestTimeout = 10 * time.Second
 // RequestTimeout: a handle's open (wrapKeyValue), ReadStreamState, a read from the stream's leader
 // (leaderMessage) and the stream read behind a too-large write (tooLarge). A d of zero or less
 // keeps RequestTimeout. It is for a test build of a program that connects through this package,
-// whose process no clock or option of a test reaches: cmd/listener sets it only from its
+// whose process no clock or option of a test reaches: cmd/listener's main sets it only from its
 // test-build variable (storeRequestWaitBuild), which is empty in every deployed build
 // (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). A test's own
-// client holds that bound on its clock instead (WithClock). No deployment sets it, and production
-// keeps RequestTimeout's 10 s.
+// client holds that bound on its clock instead (WithClock), and one that must keep the real clock,
+// as a client whose server the row stops and starts must, sets the time left to its give-up here.
+// No deployment sets it, and production keeps RequestTimeout's 10 s.
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
 }

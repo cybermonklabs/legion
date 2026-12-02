@@ -897,11 +897,13 @@ func TestSenderLimitCost(t *testing.T) {
 	// (bus.WithPromptReconnect), so the row's wait for the reconnect after the restart is short.
 	t.Run("topic publish while the listener waits for NATS to reconnect, sending nothing (503) costs nothing", func(t *testing.T) {
 		acks := clocktest.New(senderLimitStart)
-		down, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithPromptReconnect(), bus.WithPublishAcknowledgementClock(acks))
+		down, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithPromptReconnect(), bus.WithPublishAcknowledgementClock(acks), bus.WithBucketReadTimeout(untilGiveUp(t)))
 		budgetsUntilTheDeadline(t, down.deps)
 		// The routes are held to the give-up (heldToTheGiveUp), so the publish ends at the request's
 		// end below and at no budget of the route's. The client keeps its own clock: the row stops and
-		// starts its server, and the client must reconnect.
+		// starts its server, and the client must reconnect. So the bound the bus arms on that clock for
+		// each bucket read it bounds itself (RequestTimeout) takes the time left to the give-up
+		// instead (bus.WithBucketReadTimeout), and a read the server never answers ends there.
 		down.deps.clock = heldToTheGiveUp(t)
 		down.limit(4, 1)
 		const sender = "ses_cost_reconnecting"
