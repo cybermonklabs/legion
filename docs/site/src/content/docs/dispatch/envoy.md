@@ -325,6 +325,20 @@ Either way the forward to the live holder is stored on
 the holder's inbox, and it counts as delivered once the stream has stored it, so a holder that
 restarts or loses its connection gets the forward once when it is back. No session answers a
 receipt for one.
+Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
+`keep_for`, a Go duration such as `3h`, at most 3 hours. The listener takes that field from
+Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone, and answers `403` naming it to
+every other caller, and to every caller of a listener that names no Dispatch principal. A value
+that does not parse, is not positive or is past 3 hours, a publish to a topic that is not a role's,
+a send with no role, and a request that also sets `keep: false` or `connected_only: true` are
+refused `400` naming `keep_for`. When no live session holds the role and no Legion daemon takes
+the message, the listener keeps it for that time though it names no `source_session`, and answers
+`202` with `kept_until` at the end of that time. A session that holds the role live before then
+is handed the message. When the time ends with no session taking it, the listener stores an
+expiry notice for Dispatch with the message's dedupe key and the keep time (below), and sends no
+dead letter. A request with no `keep_for` keeps the message for one hour, as before.
+A role publish can also set `connected_only: true`, as a send can: when no live session takes the
+publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the
@@ -512,6 +526,10 @@ notification topic.
 with `include=unresponsive`; `GET /v1/registry/<session_id>` answers for one and takes the same
 selector, so without it an `unresponsive` session is a `404` that still names that session's
 `state` and `last_seen`.
+`GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
+same selector, and leaves out an id that names no session it would list. It takes at most 200
+distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
+`ids`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -1058,6 +1076,17 @@ the bucket again keeps every row until it completes.
 either name form, stopped sessions included, each matching session once with all its topics. It
 answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
 the whole list.
+
+`GET /v1/interests/?topic=<subject>` lists only the interests that follow one subject, each with
+only its topics that match the subject, in the spelling the session stored them. A topic matches
+when it, or its other name form, matches the subject as NATS matches a subscription, so a session
+that follows an issue's old form and one that follows its project form both answer.
+`GET /v1/interests/<session_id>?topic=<subject>` answers one session's row with its topics
+narrowed the same way, and `topics` is `[]` when none matches. `topic` names one literal subject:
+an empty topic, a topic with a `*` or `>` token, and a request that names both `topic` and
+`subject` are refused `400`. The list answers the same `refilling` `503` as the whole list, and
+an edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
+alone, with the topics of its token's projects alone, before the narrowing.
 
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.

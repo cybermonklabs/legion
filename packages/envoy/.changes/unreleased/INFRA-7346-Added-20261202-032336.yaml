@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, at most 200 distinct ids
+  (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`.
+  `GET /v1/interests/?topic=<subject>` lists only the interests that follow one literal subject,
+  each with only its matching topics, and `GET /v1/interests/<session_id>?topic=<subject>` narrows
+  one session's topics the same way. Both keep the whole list's refusals and the edge listener's
+  project scope, and a request without them answers as before.
+
+  A role publish and a send marked with a role take `keep_for`, a keep time of at most 3 hours,
+  from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone; every other caller is
+  refused `403` naming the field. With no live holder the listener keeps the message for that time,
+  answers `202` with `kept_until`, and at the end of the keep stores an expiry notice for Dispatch
+  with the message's dedupe key and `keep_for`. A role publish also takes `connected_only`, refused
+  `409` with nothing kept when no live session holds the role. A request without these fields keeps
+  the one-hour keep of before.
+time: 2026-12-02T03:23:36Z
+custom:
+    Issue: INFRA-7346
