@@ -93,9 +93,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the ids unbroken from 1 of a log reset beneath the relay: an id is missing only where no event holds it, never where a viewer may not read the event that does"},
 
 	// The reads on a context taken from a lifetime or a socket, and a hedged search's two reads
-	// beside the request that made it: the delivery hub's recompute, whose change position stays
-	// system work and whose body reads under its view's viewer, a live subscription's start, and
-	// the hedged search's reads, each on a hold mark of its own over the request's context.
+	// beside the request that made it:
 	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues, positions in the whole change log, are system work; a view keyed by a viewer that does not see every project reads its body under that viewer (deliveryLiveSpec.sighted, rows V1, V2), and a view of a viewer that sees every project reads it as system work, as on main"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
 	"search.go server.runHedgedMeaningSearch ForConcurrentRead#1":    {apiViewerRead, "a hedged search's meaning read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
