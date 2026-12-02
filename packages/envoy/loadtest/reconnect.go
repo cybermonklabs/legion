@@ -243,8 +243,13 @@ type liveSockets struct {
 	// frame receives every frame of every socket, replayed ones marked.
 	frame func(liveFrame)
 	bytes atomic.Int64
-	mu    sync.Mutex
-	recs  []reconnectRec
+	// open is how many of these sockets are open now, and reconnected how many reopened after an
+	// earlier socket of the same viewer ended: the mix record reads them beside the doc sockets'
+	// (mixSocketCounts).
+	open        atomic.Int64
+	reconnected atomic.Int64
+	mu          sync.Mutex
+	recs        []reconnectRec
 }
 
 // reconnects are the reconnects recorded so far, in the order their sockets started.
@@ -302,6 +307,10 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 					return
 				}
 				started = true
+				s.open.Add(1)
+				if opened {
+					s.reconnected.Add(1)
+				}
 				if !reconnect {
 					return
 				}
@@ -327,6 +336,9 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		_ = conn.Close()
 		s.bytes.Add(n)
 		sockEnd = time.Now()
+		if started {
+			s.open.Add(-1)
+		}
 		if !started {
 			failed++
 			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))

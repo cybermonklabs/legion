@@ -1729,7 +1729,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Replay = st.replay.record(ss, durS)
 	}
 	if st.mix != nil {
-		sum.Mix = st.mix.record(reqs, commits, frames, cfg.live)
+		sum.Mix = st.mix.record(reqs, commits, frames, mixSocketCounts{Registered: cfg.live, Open: live.sockets.open.Load(), Reconnected: live.sockets.reconnected.Load()})
 	}
 	return sum
 }

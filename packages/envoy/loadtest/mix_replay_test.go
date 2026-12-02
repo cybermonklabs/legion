@@ -13,11 +13,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -508,7 +513,7 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 		st.winStart, st.winEnd = st.start, st.start.Add(time.Second)
 		load, done := st.runMix(context.Background(), newAPI(srv.URL, "", 64), &population{requestStream: requestStream})
 		<-done
-		return st.mix.record(load.recs.snapshot(), nil, nil, 0)
+		return st.mix.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})
 	}
 	over := run(200*time.Millisecond, 2)
 	e := over.Entries[0]
@@ -586,7 +591,7 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	}
 	first, second := &liveFrames{nonce: nonce}, &liveFrames{nonce: nonce}
 	frames := []liveFrame{frame(first, 202), frame(first, 201), frame(second, 201)}
-	sum := summary{Events: events, Mix: mr.record(nil, commits, frames, 2)}
+	sum := summary{Events: events, Mix: mr.record(nil, commits, frames, mixSocketCounts{Registered: 2})}
 	if err := stepFailure(sum); err != nil {
 		t.Fatalf("the step failed: %v", err)
 	}
@@ -672,5 +677,116 @@ func TestTheReplayKeepsAnUnevenCreateSplit(t *testing.T) {
 	share := float64(bodies["BETA"]) / n
 	if sd := math.Sqrt(0.1 * 0.9 / n); !within(share, 0.1, 4*sd) {
 		t.Errorf("BETA took %.3f of %d creates, want 0.10 ± %.3f", share, int(n), 4*sd)
+	}
+}
+
+// TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles draws the fixture's whole mix and checks that
+// every write entry drew a body the replay can send and that no path has an unresolved or empty
+// hole, so CI exercises every body generator and every resolver (the fixture holds one route of
+// each shape the real mix holds above 100 a day).
+func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
+	s := mixTestSetup(t, mixReplayOptions{})
+	ids := s.sessionIDs()
+	var counter int64
+	const nonce = 20261130
+	d := newMixDrawer(s, ids, nonce, func() int64 { counter++; return counter })
+	bodied := map[string]bool{}
+	r := rand.New(rand.NewPCG(7, 0x6669))
+	for range 300000 {
+		req := d.draw(r)
+		for _, seg := range strings.Split(strings.SplitN(req.path, "?", 2)[0], "/") {
+			if strings.ContainsAny(seg, "{}") {
+				t.Fatalf("%s left a hole unresolved: %s", req.entry.Name, req.path)
+			}
+		}
+		for i, seg := range strings.Split(strings.TrimPrefix(strings.SplitN(req.path, "?", 2)[0], "/"), "/") {
+			if seg == "" {
+				t.Fatalf("%s resolved a hole to an empty segment (%d): %s", req.entry.Name, i, req.path)
+			}
+		}
+		if req.entry.Kind != kindWrite {
+			continue
+		}
+		if req.body == nil {
+			t.Fatalf("%s is a write but drew no body", req.entry.Name)
+		}
+		b, err := json.Marshal(req.body)
+		if err != nil {
+			t.Fatalf("%s drew a body that does not marshal: %v", req.entry.Name, err)
+		}
+		if !json.Valid(b) {
+			t.Fatalf("%s drew invalid JSON: %s", req.entry.Name, b)
+		}
+		bodied[req.entry.Name] = true
+	}
+	for _, e := range s.entries {
+		if e.Kind == kindWrite && !bodied[e.Name] {
+			t.Errorf("no body was ever drawn for the write %s", e.Name)
+		}
+	}
+}
+
+// TestADocumentSocketOfTheReplayStaysOpen opens a document socket on a server built at the head on
+// storetest.Open with the handshake the editor sends (schema_version, schema_creatable and the
+// first sync message, mixDocHandshake and connection.ts): the socket receives the room's sync and
+// stays open for 10 s, since the server keeps a socket that sends the editor's opening frames.
+func TestADocumentSocketOfTheReplayStaysOpen(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"DOC","name":"Doc room"}`)
+	created := copyTestPost(t, handler, "/api/v1/issues", `{"project":"DOC","title":"A document to observe","spec":"# Spec\n\nText the room holds.\n"}`)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created, &issue); err != nil {
+		t.Fatal(err)
+	}
+	var artID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key).Scan(&artID); err != nil {
+		t.Fatalf("find the issue's primary document: %v", err)
+	}
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artID +
+		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
+	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": {"alice"}}, artID, crdt.New())
+	select {
+	case <-peer.Answers:
+	case <-peer.Ended:
+		t.Fatal("the document socket ended before it received the room's sync")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the document socket received no sync within 10 s")
+	}
+	select {
+	case <-peer.Ended:
+		t.Fatal("the document socket closed before it had stayed open for 10 s")
+	case <-time.After(10 * time.Second):
+	}
+}
+
+// TestRemappedKeysAreDrawnByIssueSize: a right-skewed issue-bytes distribution draws a higher rank
+// more often than a uniform draw would, and remapIssueNumber stays within the project's span, so a
+// key the copy does not hold remaps to a larger issue more often (the plan's "Items").
+func TestRemappedKeysAreDrawnByIssueSize(t *testing.T) {
+	d := copyDistribution{Count: 1000, P50: 3000, P90: 9000, P95: 15000, P99: 40000, Max: 120000}
+	r := rand.New(rand.NewPCG(5, 5))
+	const n = 200000
+	var sum float64
+	for range n {
+		rank := sizeWeightedRank(d, r.Float64())
+		if rank < 0 || rank >= 1 {
+			t.Fatalf("rank %v is outside [0, 1)", rank)
+		}
+		sum += rank
+	}
+	if mean := sum / n; mean <= 0.55 {
+		t.Errorf("the size-weighted mean rank is %.3f, want it clearly above a uniform draw's 0.5", mean)
+	}
+	s := mixTestSetup(t, mixReplayOptions{})
+	for range 10000 {
+		if num := s.remapIssueNumber(400, r); num < 1 || num > 400 {
+			t.Fatalf("remap issue number %d is outside 1..400", num)
+		}
 	}
 }

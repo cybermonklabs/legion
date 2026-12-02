@@ -160,7 +160,7 @@
     },
     {
       "method": "PATCH", "route": "/api/v1/issues/{key}", "family": "other", "kind": "write",
-      "requests_per_day": 50, "basis": "exact",
+      "requests_per_day": 150, "basis": "exact",
       "requests_per_hour": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2],
       "statuses": {"2xx": 50}, "not_modified_share": 0, "conditional": false,
       "caller_kinds": {"user": 50},
@@ -169,6 +169,281 @@
       "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 1}], "distinct": 1, "rest_weight": 0}],
       "answer_bytes": {"p50": 2000, "p95": 9000},
       "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/messages", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 900, "p95": 2000}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/artifacts", "family": "documents", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 800, "p95": 4000}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/projects/{key}/artifacts", "family": "documents", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT", "weight": 0.7}], "distinct": 2, "rest_weight": 0.3}],
+      "answer_bytes": {"p50": 800, "p95": 4000}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/claim", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 800, "p95": 1200}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/issues/{key}/design-gates", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 115, "p95": 201}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/issues/{key}/role-holders", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 375, "p95": 601}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/handoffs/{phase}", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "phase", "top": [{"key": "phase-1", "weight": 1}], "distinct": 4, "rest_weight": 0}],
+      "answer_bytes": {"p50": 382, "p95": 396}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/issues/{key}/plans/{id}", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000001", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 267, "p95": 277}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/issues/{key}/steps/{id}", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000002", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 533, "p95": 649}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/issues/{key}/steps/{id}/rating", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000003", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 892, "p95": 984}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/results", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 1504, "p95": 2902}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/results/dry-run", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 198, "p95": 219}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/results/{id}/retract", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000004", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 610, "p95": 822}, "modeled": ["body"]
+    },
+    {
+      "method": "PATCH", "route": "/api/v1/comments/{id}", "family": "comments", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-a000-000000000001", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 1203, "p95": 2791}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/asks/{id}/answer", "family": "asks", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-b000-000000000001", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 1543, "p95": 2352}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/artifacts/{id}/approval-requests", "family": "documents", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-8001-000000000001", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 1294, "p95": 2054}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/artifacts/{id}/edits", "family": "documents", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-8001-000000000002", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 1286, "p95": 1677}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/artifacts/{id}/plan-reviews", "family": "documents", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-8001-000000000003", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 577, "p95": 588}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/deploys", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 491, "p95": 494}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/markdown/round-trip", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 7312, "p95": 72046}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/markdown/file-round-trip", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 15494, "p95": 60000}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/me/documents/{id}/read", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-8001-000000000004", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 107, "p95": 109}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/me/issues/{key}/state", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 60, "p95": 61}, "modeled": ["body"]
+    },
+    {
+      "method": "PUT", "route": "/api/v1/me/threads/{id}/read", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000005", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 0, "p95": 0}, "modeled": ["body"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/me/inbox/dismiss", "family": "other", "kind": "write",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 16, "p95": 16}, "modeled": ["body"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}/artifacts/{slug}", "family": "documents", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "slug", "top": [{"key": "slug-1", "weight": 0.5}, {"key": "slug-2", "weight": 0.3}], "distinct": 10, "rest_weight": 0.2}],
+      "answer_bytes": {"p50": 1346, "p95": 31790}, "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "family": "documents", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "slug", "top": [{"key": "slug-1", "weight": 1}], "distinct": 5, "rest_weight": 0}, {"hole": "number", "top": [{"key": "1", "weight": 1}], "distinct": 3, "rest_weight": 0}],
+      "answer_bytes": {"p50": 86054, "p95": 120000}, "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/github/app-installation/{owner}/{repo}", "family": "other", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "owner", "top": [{"key": "owner-1", "weight": 1}], "distinct": 2, "rest_weight": 0}, {"hole": "repo", "top": [{"key": "repo-1", "weight": 0.5}, {"key": "repo-2", "weight": 0.3}], "distinct": 8, "rest_weight": 0.2}],
+      "answer_bytes": {"p50": 19, "p95": 19}, "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/artifacts/{id}/blocks/{block_id}", "family": "documents", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-8001-000000000005", "weight": 1}], "distinct": 1, "rest_weight": 0}, {"hole": "block_id", "top": [{"key": "00000000-0000-4000-c000-000000000001", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 103, "p95": 302}, "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/handoffs/{id}", "family": "other", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000006", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 984, "p95": 3667}, "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}/handoffs/{phase}/latest", "family": "other", "kind": "read",
+      "requests_per_day": 150, "basis": "exact",
+      "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}, {"hole": "phase", "top": [{"key": "phase-1", "weight": 1}], "distinct": 4, "rest_weight": 0}],
+      "answer_bytes": {"p50": 924, "p95": 3574}, "modeled": ["query"]
     }
   ],
   "sockets": [

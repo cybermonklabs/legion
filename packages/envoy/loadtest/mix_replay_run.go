@@ -3,6 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -13,9 +18,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -309,10 +311,11 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	}
 	base := "ws" + strings.TrimPrefix(st.cfg.ep.dispatch, "http")
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
+	creatable := strconv.Itoa(pmdoc.SchemaCreatable())
 	rooms := mr.setup.docRooms(n)
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	for i, room := range rooms {
-		url := base + "/ws/doc/" + room + "?schema_version=" + schema
+		url := base + "/ws/doc/" + room + "?schema_version=" + schema + "&schema_creatable=" + creatable
 		header := http.Header{"X-Dispatch-User": {fmt.Sprintf("person-doc-%d", i)}}
 		wg.Go(func() {
 			opened := false
@@ -327,6 +330,14 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 				}
 				opened = true
 				mr.docOpen.Add(1)
+				// The server keeps a socket that sends the editor's opening handshake; a reader
+				// that only reads is dropped (mixDocHandshake).
+				if err := mixDocHandshake(conn, room, schema); err != nil {
+					_ = conn.Close()
+					mr.docOpen.Add(-1)
+					sleepUntil(ctx, time.Now().Add(time.Second))
+					continue
+				}
 				go func() {
 					<-ctx.Done()
 					_ = conn.Close()
@@ -343,6 +354,29 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 		})
 	}
 	return &wg
+}
+
+// mixDocHandshake sends a document socket's opening frames the editor sends
+// (packages/dispatch/web/src/features/doc/connection.ts): the Hocuspocus auth token, the page's
+// schema version, and sync step 1, so the server admits the socket and answers the room's sync.
+// The socket is read-only: the replay observes the room and never writes an update to it.
+func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
+	frame := func(tag uint64, payload []byte) []byte {
+		return encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString(room)
+			e.WriteVarUint(tag)
+			e.WriteRaw(payload)
+		})
+	}
+	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(hocuspocusAuthToken)
+		e.WriteVarString(schema)
+	})
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusAuth, auth)); err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New())))
 }
 
 // docRooms are n rooms: the room hole's source values by its spread, each mapped to a replica,
@@ -387,7 +421,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
-		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test"}
+		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
 		wg.Go(func() {
 			if !sleepUntil(ctx, at) {
 				return
@@ -444,9 +478,9 @@ type mixRecord struct {
 	Sessions       int     `json:"sessions"`
 	PollsPerSecond float64 `json:"polls_per_second"`
 	// LiveSockets are the browser sockets the run opened on /ws/live, the dashboard's own
-	// (startDashboard); DocSockets the document sockets with how many were open at the end and
-	// how many reopened.
-	LiveSockets int              `json:"live_sockets"`
+	// (startDashboard): registered, open at the window's end and reopened after an earlier socket
+	// ended; DocSockets the document sockets counted the same way.
+	LiveSockets mixSocketCounts  `json:"live_sockets"`
 	DocSockets  mixSocketCounts  `json:"doc_sockets"`
 	Messages    mixMessageCounts `json:"messages"`
 	// Writes are the marked writes of the window, Committed those whose event the commit rows
@@ -495,12 +529,12 @@ type mixEntryRecord struct {
 }
 
 // record is the run's mixRecord from its in-window request records and the commit rows read.
-func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, liveSockets int) *mixRecord {
+func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.hourName, RateMultiple: s.opt.rate,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: liveSockets,
+		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docOpen.Load(), Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
 		LeftOut:     s.leftOut}
@@ -555,7 +589,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 	}
 	out.Frames.Events = len(events)
-	out.Frames.Expected = len(events) * liveSockets
+	out.Frames.Expected = len(events) * live.Registered
 	for _, f := range frames {
 		if f.replay || !events[f.id] {
 			continue
