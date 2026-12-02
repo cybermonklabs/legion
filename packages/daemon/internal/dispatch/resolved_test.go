@@ -223,3 +223,124 @@ func describeResolved(resolved *ResolvedPriority) string {
 		return fmt.Sprintf("level %d from %q", *resolved.Priority, resolved.From)
 	}
 }
+
+// Dispatch's issue answers carry `due_date`: the day the issue is
+// due, `YYYY-MM-DD`, or null for none, on every issue it answers. The daemon reads nothing of it:
+// its client decodes each answer with encoding/json into a response type that names no such member
+// (issueSummaryResponse, issueResponse), and encoding/json skips a member its type does not name.
+// So each of the three reads the daemon takes an issue from, a listing's row, the detail read and
+// the issue a status write's PATCH answers, decodes to the same thing with `due_date` a day, with
+// it null and without it. Each row is a recorded answer of testdata/resolved, of the older shape
+// (acme-1549) and of the resolved shape (resolved-0), with the member written as the row says: a
+// decoder that kept the member would read the day apart from its absence, and fail here.
+func TestAnIssueReadWithADueDateDecodesAsWithoutIt(t *testing.T) {
+	for _, file := range []string{"acme-1549", "resolved-0"} {
+		for _, read := range []string{"listing", "detail", "patch"} {
+			t.Run(file+"/"+read, func(t *testing.T) {
+				recorded := resolvedBody(t, read+"-"+file+".json")
+				without := decodedRead(t, read, withDueDate(t, read, recorded, nil))
+				for _, day := range []json.RawMessage{json.RawMessage(`"2026-12-03"`), json.RawMessage(`null`)} {
+					if got := decodedRead(t, read, withDueDate(t, read, recorded, day)); !reflect.DeepEqual(got, without) {
+						t.Errorf("the %s with due_date %s decodes to %+v, want %+v as the %s without the member decodes", read, day, got, without, read)
+					}
+				}
+			})
+		}
+	}
+}
+
+// withDueDate is body, an answer of read, with `due_date` written on its issue as day, a nil day
+// leaving the member out: on the one row of a listing, and on the issue a detail read or a PATCH
+// answers. Both forms of a row pass through the same encoding, so they differ in that member alone.
+func withDueDate(t *testing.T, read string, body []byte, day json.RawMessage) []byte {
+	t.Helper()
+	set := func(raw []byte) []byte {
+		var issue map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &issue); err != nil {
+			t.Fatalf("read the issue of the %s as an object: %v", read, err)
+		}
+		delete(issue, "due_date")
+		if day != nil {
+			issue["due_date"] = day
+		}
+		written, err := json.Marshal(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return written
+	}
+	if read != "listing" {
+		return set(body)
+	}
+	listing, err := json.Marshal([]json.RawMessage{set(listingRow(t, body))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listing
+}
+
+// listingRow is the one row of body, a listing.
+func listingRow(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("the listing body holds %d rows (%v), want one", len(rows), err)
+	}
+	return rows[0]
+}
+
+// decodedRead is body, served as Dispatch serves read, as the client's own read of it decodes it:
+// the rows ListIssues answers for a listing, the issue IssueRow answers for a detail read, served
+// as the answer of the row read IssueRow makes first, and SetStatusAt for a status write's PATCH.
+// It fails the test unless the read decodes the body's own issue, so no row passes on two reads
+// that both decoded nothing.
+func decodedRead(t *testing.T, read string, body []byte) any {
+	t.Helper()
+	issueBody := body
+	if read == "listing" {
+		issueBody = listingRow(t, body)
+	}
+	served := servedFields(t, issueBody)
+	method, path, query := http.MethodGet, "/api/v1/issues", ""
+	switch read {
+	case "detail":
+		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+	case "patch":
+		method, path = http.MethodPatch, path+"/"+served.Key
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+			t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+	switch read {
+	case "listing":
+		issues, err := client.ListIssues(ctx, "ACME", nil)
+		if err != nil || len(issues) != 1 || issues[0].Key != served.Key {
+			t.Fatalf("the listing read %+v (%v), want the one row of %s", issues, err, served.Key)
+		}
+		return issues
+	case "detail":
+		issue, err := client.IssueRow(ctx, served.Key)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the detail read %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	case "patch":
+		issue, err := client.SetStatusAt(ctx, Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the PATCH answered %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	}
+	t.Fatalf("no read %q", read)
+	return nil
+}
