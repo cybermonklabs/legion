@@ -56,7 +56,7 @@ func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 	if files.bundle == "" {
 		t.Fatal("the run wrote no bundle, so it named no directory to check")
 	}
-	vars, err := airlockVars(environ, release, files)
+	vars, err := airlockVars(environ, releasedOf(t, environ, nil, release), release, files)
 	if err != nil {
 		t.Fatalf("airlockVars: %v", err)
 	}

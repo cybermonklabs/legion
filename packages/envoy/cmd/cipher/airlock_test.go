@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,10 +41,12 @@ func testRelease(name string, hosts []string, slots map[string]string) *AirlockR
 	}
 }
 
-// prepareAirlock is prepareProxyFilesFor with one environment as both agent-secrets' own and the
-// command's, as a test that releases no value into the command's environment has, and no refusal.
+// prepareAirlock is prepareProxyTrustForCommand with one environment as both agent-secrets' own
+// and the command's, as a test that releases no value into the command's environment has, so the
+// release fills nothing, takes nothing away and clashes with no trust variable. Its lines about a
+// relative trust setting are left out.
 func prepareAirlock(environ []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
-	return prepareProxyFilesFor(environ, environ, release, grantID, expiresAt)
+	return prepareProxyTrustForCommand(environ, releasedEnv{}, release, grantID, expiresAt, io.Discard)
 }
 
 // releasedOf is releasedVariables' answer for a run that names each released name with no

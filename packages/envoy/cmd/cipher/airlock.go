@@ -221,23 +221,6 @@ const airlockBuildPrefix = ".building-"
 // outlive their run, and how long a grant lasts is in the expires file.
 const airlockBuildLifetime = time.Hour
 
-// prepareProxyFilesFor writes the files for a command that needs a trust bundle. It reads two
-// environments: own, agent-secrets' own, which places the airlock root (makeAirlockRoot), and
-// command, the one the command will run with, which the decision and the files are made from.
-//
-// A command that reaches the proxy with the trust it already has gets none of this: where the
-// machine's own system trust bundle (systemTrust) trusts every root the release carries, the
-// command's environment shows that every client family reads that store, and no trust variable,
-// wget startup file or SSL_CERT_DIR of the command takes a root away (proxyRootsTrusted),
-// nothing is made or written, and the answer is no files. Such a run tidies nothing either; what
-// earlier runs left waits for the next run that writes, and holds nothing secret.
-func prepareProxyFilesFor(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
-	if proxyRootsTrusted(command, release.CACertificate, systemTrust) {
-		return airlockFiles{}, nil
-	}
-	return writeProxyFiles(own, command, release, grantID, expiresAt)
-}
-
 // writeProxyFiles prepares the grant's directory for this trust: the bundle, the wgetrc and the
 // expires file. It returns the two paths the child's environment names. Nothing of this CLI runs
 // once the command starts, so it first tidies away what earlier runs left (tidyAirlockDirs).
@@ -510,7 +493,7 @@ func trustBundle(environ []string, caPEM string) []byte {
 // agent-secrets reuses a live grant across the commands of a session, so two runs of one grant
 // can name different trust: before this name, both took the grant's id alone, the second run
 // found the first's directory under it and answered that (the rename's collision in
-// prepareProxyFilesFor), and the second command got the first command's bundle. Runs of one
+// writeProxyFiles), and the second command got the first command's bundle. Runs of one
 // grant and one trust still take one name, and so one directory, which the rename hands over
 // finished.
 //
@@ -659,7 +642,10 @@ func proxyTrustDirGrant(name string) (string, bool) {
 // prepareProxyTrustForCommand decides and writes the trust bundle for the exec form's command.
 // It uses the command's environment (releasedEnv.command), with what the release removes and
 // what it fills. A released trust setting, HOME or SSL_CERT_DIR counts as the command's own.
-// The decision also accounts for trust settings the release removes.
+// The decision also accounts for trust settings the release removes. A command that reaches the
+// proxy with the trust it already has (proxyRootsTrusted) gets no files: nothing is made, written
+// or tidied, and what earlier runs left waits for the next run that writes, and holds nothing
+// secret.
 // Where the airlock root goes is agent-secrets' own choice (airlockRootParts), made from the
 // inherited environment alone, so a released value named XDG_RUNTIME_DIR or TMPDIR, which the
 // broker answers and agent-secrets does not choose, does not move where it writes and tidies.
@@ -723,12 +709,12 @@ func relativeTrustSettings(environ []string) []string {
 // SSL_CERT_FILE=/dev/null adds nothing, not the system bundle.
 //
 // In a run whose broker URL is https, SSL_CERT_FILE reaches here second: agent-secrets' own
-// connection to the broker reads it first, before prepareProxyFilesFor runs, for the roots of Go's
-// TLS client (crypto/x509's root.go reads it with os.ReadFile). So, as before readTrustSource, a pipe
-// it names arrives here drained and adds nothing, a named pipe with no writer stalls that
-// connection until its timeout, and a device that never ends is read there with no bound. With a
-// plain-http broker, such as the local stack's loopback one, no TLS handshake reads it, so it
-// reaches this read first, as the other variables always do.
+// connection to the broker reads it first, before prepareProxyTrustForCommand runs, for the roots
+// of Go's TLS client (crypto/x509's root.go reads it with os.ReadFile). So, as before
+// readTrustSource, a pipe it names arrives here drained and adds nothing, a named pipe with no
+// writer stalls that connection until its timeout, and a device that never ends is read there with
+// no bound. With a plain-http broker, such as the local stack's loopback one, no TLS handshake
+// reads it, so it reaches this read first, as the other variables always do.
 func readTrustFile(environ []string, key string) ([]byte, bool) {
 	var candidates []string
 	if named := envValue(environ, key); named != "" {
@@ -789,26 +775,58 @@ var airlockBundleVars = []string{
 	"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 }
 
+// airlockProxyVars are the variables airlockVars writes for the airlock's proxy on every release
+// with an airlock entry, each with what it holds, and so the variables no released name may go in
+// then (releasedVariables): the proxy and its NO_PROXY, each in the two spellings clients read,
+// and Node 24's switch, without which Node reads no HTTPS_PROXY; every other client family reads
+// the proxy variables on their own.
+var airlockProxyVars = []airlockProxyVar{
+	{"HTTPS_PROXY", holdsProxy},
+	{"https_proxy", holdsProxy},
+	{"NO_PROXY", holdsNoProxy},
+	{"no_proxy", holdsNoProxy},
+	{"NODE_USE_ENV_PROXY", holdsNodeSwitch},
+}
+
+// airlockProxyVar is one of airlockProxyVars: its name, and what airlockVars writes in it.
+type airlockProxyVar struct {
+	name  string
+	holds proxyVarHolds
+}
+
+// proxyVarHolds is what airlockVars writes in a variable of airlockProxyVars.
+type proxyVarHolds int
+
+const (
+	holdsProxy      proxyVarHolds = iota // the proxy URL, with the grant's proxy password (airlockProxyURL)
+	holdsNoProxy                         // the NO_PROXY the proxy needs (airlockNoProxy)
+	holdsNodeSwitch                      // "1"
+)
+
+// isAirlockProxyVar reports whether variable is one of airlockProxyVars.
+func isAirlockProxyVar(variable string) bool {
+	return slices.ContainsFunc(airlockProxyVars, func(v airlockProxyVar) bool { return v.name == variable })
+}
+
 // airlockVars are the environment variables an airlock release adds to the command's
-// environment for the grant itself: the proxy, the NO_PROXY the proxy needs, Node's switch for
+// environment for the grant itself: the proxy, the NO_PROXY the proxy needs and Node's switch for
 // reading them (airlockProxyVars), git's pairs for the proxy and the GitHub name's credential
-// (gitProxyPairs), and, where writeProxyFiles wrote one, the bundle every client family
-// reads. Where each name held back goes, its placeholder and an AWS pair's slots, is the variable
-// rule's (releasedVariables), which refuses a release that would put a name in one of these.
-// environ is the inherited environment, before the variable rule's drop.
-func airlockVars(environ []string, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
+// (gitProxyPairs, from released's plan for git), and, where writeProxyFiles wrote one, the bundle
+// every client family reads. Where each name held back goes, its placeholder and an AWS pair's
+// slots, is the variable rule's (releasedVariables), which refuses a release that would put a
+// name in one of these. environ is the inherited environment, before the variable rule's drop, and
+// released is that rule's answer for release.
+func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
 	proxy, err := airlockProxyURL(release)
 	if err != nil {
 		return nil, err
 	}
-	git := gitProxyPairs(environ, release, proxy)
+	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
 	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
-	vars["HTTPS_PROXY"], vars["https_proxy"] = proxy, proxy
-	// Node 24 reads HTTPS_PROXY only when this is set; every other client family reads the
-	// proxy variables on their own.
-	vars["NODE_USE_ENV_PROXY"] = "1"
-	noProxy := airlockNoProxy(environ, release)
-	vars["NO_PROXY"], vars["no_proxy"] = noProxy, noProxy
+	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
+	for _, v := range airlockProxyVars {
+		vars[v.name] = holds[v.holds]
+	}
 	// No bundle was written where the command needs none, and then the command
 	// keeps each trust variable and the WGETRC it has.
 	if files.bundle != "" {
@@ -856,29 +874,36 @@ const gitConfigMaxCount = math.MaxInt32
 // githubHost is the host a GitHub name binds (githubPlaceholder).
 const githubHost = "github.com"
 
-// gitProxyPairs are the variables an airlock release adds to the command's environment for git
-// (R3 and R4): from n, the inherited GIT_CONFIG_COUNT as git reads it (readInheritedGitConfig),
-// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for each pair of the release's gitPlan, in order, with
-// proxy, the command's HTTPS_PROXY, as the value of each proxy pair; then GIT_CONFIG_COUNT, the
-// final n. git reads these pairs after every configuration file, so for a URL of the same length
-// the run's proxy wins over a file's, and the run's empty helper empties every helper a file or an
-// inherited pair names before the run's own helper answers. git reads GIT_CONFIG_PARAMETERS after
-// the pairs, and the run leaves it as it is (D3). An inherited pair keeps its index and its value,
-// and no file is written.
+// gitPlaceholderVar is the variable a run with a GitHub name writes that name's placeholder in,
+// which the run's helper prints (gitCredentialHelper). It is outside the AGENT_SECRETS_ prefix, so
+// the command of a nested run inherits it (buildChildEnv), and no release and no NAME=VARIABLE may
+// name it (refuseNameArgs, releasedVariables), so only a run's own GitHub name sets it.
+const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
+
+// gitProxyPairs are the variables an airlock release adds to the command's environment for git:
+// from n, the inherited GIT_CONFIG_COUNT as git reads it (inherited), GIT_CONFIG_KEY_n and
+// GIT_CONFIG_VALUE_n for each pair of plan, in order, with proxy, the command's HTTPS_PROXY, as
+// the value of each proxy pair; then GIT_CONFIG_COUNT, the final n; and, for plan's GitHub name,
+// its placeholder in gitPlaceholderVar, which the name's helper prints. git reads these pairs after
+// every configuration file, so for a URL of the same length the run's proxy wins over a file's,
+// and the run's empty helper empties every helper a file or an inherited pair names before the
+// run's own helper answers. git reads GIT_CONFIG_PARAMETERS after the pairs, and the run leaves it
+// as it is. An inherited pair keeps its index and its value, and no file is written.
 //
-// environ is the inherited environment, as it was before the variable rule's drop (buildChildEnv
-// passes it so), so a drop never moves where the run's pairs start. Under an inherited count that
-// git refuses, git refuses every command, and the run writes nothing and leaves every inherited
-// GIT_CONFIG_* as it is. Nor does it write anything where its pairs would take the count past what
-// git reads, which releasedVariables refuses before any file is written.
-func gitProxyPairs(environ []string, release *AirlockRelease, proxy string) map[string]string {
-	inherited := readInheritedGitConfig(environ)
-	plan := planReleaseGitPairs(release)
+// releasedVariables read inherited from the inherited environment, as it was before the variable
+// rule's drop, so a drop never moves where the run's pairs start. Under an inherited count that git
+// refuses, git refuses every command, and the run writes no pair and leaves every inherited
+// GIT_CONFIG_* as it is. A run with no GitHub name leaves an inherited gitPlaceholderVar as it is,
+// which the helper of the outer run that wrote it prints.
+func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map[string]string {
 	pairs := plan.pairs()
-	if !inherited.takes || pairs == 0 || !inherited.fits(pairs) {
-		return nil
+	vars := make(map[string]string, 2*pairs+2)
+	if len(plan.githubHosts) > 0 {
+		vars[gitPlaceholderVar] = plan.placeholder
 	}
-	vars := make(map[string]string, 2*pairs+1)
+	if !inherited.takes || pairs == 0 {
+		return vars
+	}
 	n := inherited.count
 	add := func(key, value string) {
 		index := strconv.Itoa(n)
@@ -888,13 +913,10 @@ func gitProxyPairs(environ []string, release *AirlockRelease, proxy string) map[
 	for _, host := range plan.hosts {
 		add("http.https://"+host+"/.proxy", proxy)
 	}
-	if len(plan.githubHosts) > 0 {
-		helper := gitCredentialHelper(plan.placeholder)
-		for _, host := range plan.githubHosts {
-			key := "credential.https://" + host + ".helper"
-			add(key, "")
-			add(key, helper)
-		}
+	for _, host := range plan.githubHosts {
+		key := "credential.https://" + host + ".helper"
+		add(key, "")
+		add(key, gitCredentialHelper)
 	}
 	vars[gitConfigCountVar] = strconv.Itoa(n)
 	return vars
@@ -902,31 +924,11 @@ func gitProxyPairs(environ []string, release *AirlockRelease, proxy string) map[
 
 // gitPlan is what a run gives git for a release, before the proxy URL that is the value of each
 // proxy pair is known: the hosts of those pairs, and its GitHub name's hosts and placeholder, for
-// the credential pairs after them.
+// the credential pairs after them. releasedVariables makes it, and gitProxyPairs writes it.
 type gitPlan struct {
 	hosts       []string // every host the release binds, in lower case, once, sorted: a proxy pair each
 	githubHosts []string // the GitHub name's hosts, read so too: two credential pairs each
-	placeholder string   // the GitHub name's placeholder, which its helper answers
-}
-
-// planReleaseGitPairs collects the proxy hosts and finds the one GitHub name for the helper
-// pairs. A release of no GitHub name gets no helper pairs, and neither does one of two.
-func planReleaseGitPairs(release *AirlockRelease) gitPlan {
-	var hosts []string
-	var githubHosts []string
-	var password string
-	github := 0
-	for _, held := range release.Names {
-		hosts = append(hosts, held.Hosts...)
-		if placeholder, ok := githubPlaceholder(held); ok {
-			github++
-			githubHosts, password = held.Hosts, placeholder
-		}
-	}
-	if github != 1 {
-		githubHosts, password = nil, ""
-	}
-	return planGitPairs(hosts, githubHosts, password)
+	placeholder string   // the GitHub name's placeholder, which gitProxyPairs writes in gitPlaceholderVar
 }
 
 // planGitPairs normalizes the bound hosts for git. Git matches a "*." pattern one label deep.
@@ -948,7 +950,7 @@ func foldedHosts(hosts []string) []string {
 	return slices.Compact(folded)
 }
 
-// githubPlaceholder is held's placeholder where held is a GitHub name (D2, R4): a name behind the
+// githubPlaceholder is held's placeholder where held is a GitHub name: a name behind the
 // proxy whose hosts include github.com, read in lower case, and whose value is one placeholder, the
 // one of its one slot. The release names no kind, and the broker serves each GitHub profile under
 // a kind of its own (githubxwrite for GITHUB_WRITE), so a GitHub name is found by its hosts. A
@@ -967,14 +969,14 @@ func githubPlaceholder(held AirlockName) (string, bool) {
 }
 
 // gitCredentialHelper is the helper of a GitHub name's credential pairs: a shell function that
-// answers git's get with the username x-access-token and placeholder as the password. It holds the
-// placeholder as data, single-quoted, each quote in it closed, escaped and opened again (POSIX
-// quoting), so any character of a kind's placeholder_prefix, which placeholder.Mint puts before the
-// drawn characters unchecked, reaches git as it is; the characters git's credential protocol cannot
-// carry are releasedVariables' refusal (gitUncarried).
-func gitCredentialHelper(placeholder string) string {
-	return `!f() { test "$1" = get && printf 'username=x-access-token\npassword=%s\n' '` + strings.ReplaceAll(placeholder, "'", `'\''`) + `'; }; f`
-}
+// answers git's get with the username x-access-token and, as the password, the placeholder the run
+// wrote in gitPlaceholderVar. git starts a `!` helper as a shell command line, which its traces
+// (GIT_TRACE, GIT_TRACE2) print whole, and lists it among its configuration, so the helper's own
+// text holds no placeholder: the shell reads it from the command's environment when git runs the
+// helper. printf writes it as data, so any character of a kind's placeholder_prefix, which
+// placeholder.Mint puts before the drawn characters unchecked, reaches git as it is; the characters
+// git's credential protocol cannot carry are releasedVariables' refusal (gitUncarried).
+const gitCredentialHelper = `!f() { test "$1" = get && printf 'username=x-access-token\npassword=%s\n' "$` + gitPlaceholderVar + `"; }; f`
 
 // gitUncarried are the characters git's credential protocol cannot carry in a value, each with the
 // words a refusal names it in: a newline ends the line the value is on and a NUL ends the value,
@@ -1043,8 +1045,8 @@ func (g inheritedGitConfig) fits(pairs int) bool { return pairs <= gitConfigMaxC
 
 // keeps reports whether the command keeps variable as environ holds it for git, so that a release
 // with an airlock entry may neither fill it nor take it away: an inherited GIT_CONFIG_PARAMETERS,
-// which the run never rewrites (D3); an inherited pair variable below a count git takes, whose pair
-// keeps its index and its value (R3); and, under a count git refuses, after which the run leaves
+// which the run never rewrites; an inherited pair variable below a count git takes, whose pair
+// keeps its index and its value; and, under a count git refuses, after which the run leaves
 // every inherited GIT_CONFIG_* as it is, the count and each inherited pair variable.
 func (g inheritedGitConfig) keeps(environ []string, variable string) bool {
 	if !envHas(environ, variable) {
@@ -1220,8 +1222,13 @@ func noProxyHost(entry string) string {
 }
 
 // nameArg is one word of a run before --: the secret it names, which the request signs and the
-// release answers for, and the variable NAME=VARIABLE gives it, "" for a word with no =.
-type nameArg struct{ Name, Variable string }
+// release answers for; the variable NAME=VARIABLE gives it, the text after the word's first =; and
+// whether the word holds an = at all, so NAME=, whose variable is empty and which refuseNameArgs
+// refuses, is told from NAME, which gives none.
+type nameArg struct {
+	Name, Variable string
+	hasVariable    bool
+}
 
 // parseNameArgs reads each word of a run before -- as NAME or NAME=VARIABLE, cut at its first =,
 // so the request signs NAME alone, never VARIABLE. A word that names no secret, empty or with
@@ -1230,11 +1237,11 @@ type nameArg struct{ Name, Variable string }
 func parseNameArgs(words []string) ([]nameArg, error) {
 	args := make([]nameArg, len(words))
 	for i, word := range words {
-		name, variable, _ := strings.Cut(word, "=")
+		name, variable, hasVariable := strings.Cut(word, "=")
 		if name == "" {
 			return nil, errors.New("a word before -- names no secret: each is NAME or NAME=VARIABLE")
 		}
-		args[i] = nameArg{Name: name, Variable: variable}
+		args[i] = nameArg{Name: name, Variable: variable, hasVariable: hasVariable}
 	}
 	return args, nil
 }
@@ -1282,21 +1289,21 @@ func kindOf(name string, kinds []SettingsKind) (SettingsKind, bool) {
 }
 
 // refuseNameArgs is the refusal of a run's names that the client makes before it asks the broker
-// for anything, nil for a run that passes every rule. words are the run's words before --, which
-// parseNameArgs read into args: an empty VARIABLE (NAME=) reads there as none, so the rules read
-// each word for its =. kinds are the kinds the broker declares (readKinds), nil for a run that
-// names no dotted name and reads none, and environ is the environment the command inherits.
+// for anything, nil for a run that passes every rule. args are the run's words before --
+// (parseNameArgs), kinds are the kinds the broker declares (readKinds), nil for a run that names
+// no dotted name and reads none, and environ is the environment the command inherits.
 //
 // The rules of two names come first: a name given twice, two dotted names of one kind whatever
 // their variables, and two names that claim one variable (claims). The rules of one name come
 // after them: a VARIABLE that is empty or no shell name, a VARIABLE among sessionIdentityVars that
 // the parent holds (buildChildEnv keeps the parent's value there on every run, so the two always
-// collide), a dotted name of no kind with no VARIABLE, which nothing names a variable for, and a
+// collide), the VARIABLE gitPlaceholderVar, which the run writes itself for git's credential
+// helper, a dotted name of no kind with no VARIABLE, which nothing names a variable for, and a
 // VARIABLE for a dotted name whose kind declares more than one variable, which it cannot stand in
 // for. So a pair refused whatever its variables is named whole, even where one of its VARIABLEs is
 // refused on its own too. A VARIABLE that is no shell name is not printed: such a word may be a
 // credential pasted in the wrong place.
-func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, environ []string) error {
+func refuseNameArgs(args []nameArg, kinds []SettingsKind, environ []string) error {
 	for i, arg := range args {
 		for _, other := range args[i+1:] {
 			if other.Name == arg.Name {
@@ -1316,8 +1323,8 @@ func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, enviro
 		}
 	}
 	claimedBy := map[string]string{}
-	for i, arg := range args {
-		for _, variable := range claims(words[i], arg, kinds) {
+	for _, arg := range args {
+		for _, variable := range claims(arg, kinds) {
 			first, claimed := claimedBy[variable]
 			switch {
 			case !claimed:
@@ -1327,10 +1334,10 @@ func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, enviro
 			}
 		}
 	}
-	oneName := []func(word string, arg nameArg) error{
-		func(word string, arg nameArg) error {
+	oneName := []func(arg nameArg) error{
+		func(arg nameArg) error {
 			switch {
-			case !strings.Contains(word, "="):
+			case !arg.hasVariable:
 				return nil
 			case arg.Variable == "":
 				return fmt.Errorf("%s= gives no variable after its =", arg.Name)
@@ -1339,20 +1346,26 @@ func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, enviro
 			}
 			return nil
 		},
-		func(_ string, arg nameArg) error {
+		func(arg nameArg) error {
 			if keptSessionVariable(environ, arg.Variable) {
 				return fmt.Errorf("%s=%s names %s, which the command keeps as this session's own", arg.Name, arg.Variable, arg.Variable)
 			}
 			return nil
 		},
-		func(_ string, arg nameArg) error {
+		func(arg nameArg) error {
+			if arg.Variable == gitPlaceholderVar {
+				return fmt.Errorf("%s=%s names %s, which the run writes itself for git's credential helper", arg.Name, arg.Variable, arg.Variable)
+			}
+			return nil
+		},
+		func(arg nameArg) error {
 			label, dotted := kindLabel(arg.Name)
 			if _, ok := kindOf(arg.Name, kinds); dotted && !ok && arg.Variable == "" {
 				return fmt.Errorf("%s is a dotted name, and %s is no kind the broker declares, so nothing names its variable: give it one as %s=VARIABLE", arg.Name, label, arg.Name)
 			}
 			return nil
 		},
-		func(_ string, arg nameArg) error {
+		func(arg nameArg) error {
 			kind, ok := kindOf(arg.Name, kinds)
 			if !ok || arg.Variable == "" {
 				return nil
@@ -1364,8 +1377,8 @@ func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, enviro
 		},
 	}
 	for _, rule := range oneName {
-		for i, arg := range args {
-			if err := rule(words[i], arg); err != nil {
+		for _, arg := range args {
+			if err := rule(arg); err != nil {
 				return err
 			}
 		}
@@ -1373,15 +1386,15 @@ func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, enviro
 	return nil
 }
 
-// claims is each variable arg claims before the request, from the word it was read from: its
-// VARIABLE where it gives one; else its own name for an uppercase name, and each variable of its
-// kind for a dotted name of a kind. A dotted name of no kind with no VARIABLE claims nothing, and
-// neither does NAME=, which a rule of one name refuses.
-func claims(word string, arg nameArg, kinds []SettingsKind) []string {
+// claims is each variable arg claims before the request: its VARIABLE where it gives one; else its
+// own name for an uppercase name, and each variable of its kind for a dotted name of a kind. A
+// dotted name of no kind with no VARIABLE claims nothing, and neither does NAME=, which a rule of
+// one name refuses.
+func claims(arg nameArg, kinds []SettingsKind) []string {
 	switch {
 	case arg.Variable != "":
 		return []string{arg.Variable}
-	case strings.Contains(word, "="):
+	case arg.hasVariable:
 		return nil
 	}
 	if _, dotted := kindLabel(arg.Name); !dotted {
@@ -1417,11 +1430,15 @@ func distinctVariables(variables []string) []string {
 // does not inherit, whether or not set fills it. bundleClash is the refusal of a release that
 // fills a variable the trust bundle is named in (WGETRC or one of airlockBundleVars), which holds
 // only where the command needs the bundle. prepareProxyTrustForCommand returns it after its
-// trust decision and before it writes anything. It is nil when there is no clash.
+// trust decision and before it writes anything. It is nil when there is no clash. gitPlan is what
+// the run gives git for the release, and inheritedGit is the GIT_CONFIG_COUNT the command inherits
+// as git reads it, where the run's pairs start: gitProxyPairs writes the pairs from the two.
 type releasedEnv struct {
-	set         map[string]string
-	drop        map[string]bool
-	bundleClash error
+	set          map[string]string
+	drop         map[string]bool
+	bundleClash  error
+	gitPlan      gitPlan
+	inheritedGit inheritedGitConfig
 }
 
 // command is the command's environment under r: environ less every variable r drops or sets, then
@@ -1453,10 +1470,6 @@ func (r *releaseRefusal) Error() string { return r.reason }
 func refuseRelease(format string, args ...any) error {
 	return &releaseRefusal{fmt.Sprintf(format, args...)}
 }
-
-// airlockProxyVars are the variables airlockVars writes for the airlock's proxy on every release
-// with an airlock entry, which no released name may go in then.
-var airlockProxyVars = []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"}
 
 // awsSlotVariable is one of the variables an AWS key pair fills from its slots, with its slot.
 type awsSlotVariable struct{ variable, slot string }
@@ -1628,10 +1641,11 @@ func keptSessionVariable(environ []string, variable string) bool {
 }
 
 // releasedVariables maps a release to the command's environment: what each released name fills,
-// the inherited variables the command does not inherit, and every refusal of the variable rule.
-// environ is the environment the command inherits, args the run's names (nil for a form whose
-// names have no VARIABLE, such as result-grant's), values the release's values and release its
-// airlock, nil for a release that holds no name back. A refusal is a *releaseRefusal.
+// the inherited variables the command does not inherit, what the run gives git (gitPlan) from the
+// GIT_CONFIG_COUNT the command inherits, and every refusal of the variable rule. environ is the
+// environment the command inherits, args the run's names (nil for a form whose names have no
+// VARIABLE, such as result-grant's), values the release's values and release its airlock, nil for
+// a release that holds no name back. A refusal is a *releaseRefusal.
 //
 // The refusals of two names come first: two names that fill one variable, a value and a
 // placeholder among them, and two AWS key pairs, which both fill AWS_ACCESS_KEY_ID; then two names
@@ -1640,17 +1654,19 @@ func keptSessionVariable(environ []string, variable string) bool {
 // before the request, refuseNameArgs); then two GitHub names (githubPlaceholder), since git under
 // one run takes one credential for github.com. The refusals of one name come after them: a
 // VARIABLE for an entry that names more than one variable, or for an AWS key pair; then a dotted
-// name handed over as a value with no VARIABLE, which nothing names a variable for; then, on a
-// release with an airlock entry, a name that would go in a variable the run sets for the proxy
-// (airlockProxyVars) or for git (inheritedGitConfig.writes), or would fill or take away a variable
-// the command keeps as the session's own or as git's (keptSessionVariable,
-// inheritedGitConfig.keeps, and GIT_CONFIG_PARAMETERS, which a release may never fill); then a
-// GitHub name whose placeholder holds a character git's credential protocol cannot carry
-// (gitUncarried); and last an inherited GIT_CONFIG_COUNT that leaves no room below git's bound for
-// the run's pairs (gitProxyPairs). A value-only release writes none of these, so its value may go
-// there. So a pair the rule refuses whatever its VARIABLEs is named whole. The last refusal, a name
-// that would go in a variable the trust bundle is named in, holds only where the command needs the
-// bundle, and is answered with the trust decision (releasedEnv.bundleClash).
+// name handed over as a value with no VARIABLE, which nothing names a variable for; then, whatever
+// the release holds, a name that would fill or take away gitPlaceholderVar, which only the run
+// writes, for its helper; then, on a release with an airlock entry, a name that would go in a
+// variable the run sets for the proxy (airlockProxyVars) or for git (inheritedGitConfig.writes), or
+// would fill or take away a variable the command keeps as the session's own or as git's
+// (keptSessionVariable, inheritedGitConfig.keeps, and GIT_CONFIG_PARAMETERS, which a release may
+// never fill); then a GitHub name whose placeholder holds a character git's credential protocol
+// cannot carry (gitUncarried); and last an inherited GIT_CONFIG_COUNT that leaves no room below
+// git's bound for the run's pairs (gitProxyPairs). A value-only release writes none of the
+// variables of the refusals on a release with an airlock entry, so its value may go there. So a
+// pair the rule refuses whatever its VARIABLEs is named whole. The last refusal, a name that would
+// go in a variable the trust bundle is named in, holds only where the command needs the bundle,
+// and is answered with the trust decision (releasedEnv.bundleClash).
 func releasedVariables(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) (releasedEnv, error) {
 	git := readInheritedGitConfig(environ)
 	names := releasedNames(environ, git, args, values, release)
@@ -1696,6 +1712,12 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 		return releasedEnv{}, refuseRelease("%s and %s are two GitHub names, each bound to github.com with one placeholder, and git under one run takes one GitHub credential",
 			github[0].name, github[1].name)
 	}
+	var githubHosts []string
+	var placeholder string
+	if len(github) == 1 {
+		githubHosts, placeholder = github[0].hosts, github[0].placeholder
+	}
+	plan := planGitPairs(hosts, githubHosts, placeholder)
 	for _, n := range names {
 		if n.held == nil || n.Variable == "" {
 			continue
@@ -1714,17 +1736,19 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			return releasedEnv{}, refuseRelease("the release hands %s over as a value, and a dotted name names no variable of its own: give it one as %s=VARIABLE", n.Name, n.Name)
 		}
 	}
-	if release != nil {
-		var githubHosts []string
-		var placeholder string
-		if len(github) == 1 {
-			githubHosts, placeholder = github[0].hosts, github[0].placeholder
+	// Every variable a name fills is one it takes away too (newReleasedName), so its drops hold
+	// the name itself, its VARIABLE and each variable its entry names.
+	for _, n := range names {
+		if slices.Contains(n.drops, gitPlaceholderVar) {
+			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))
 		}
-		pairs := planGitPairs(hosts, githubHosts, placeholder).pairs()
+	}
+	if release != nil {
+		pairs := plan.pairs()
 		for _, n := range names {
 			for _, f := range n.fills {
 				switch {
-				case slices.Contains(airlockProxyVars, f.variable):
+				case isAirlockProxyVar(f.variable):
 					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", n.Name, variableWords(f.variable))
 				case f.variable == gitConfigParametersVar || git.keeps(environ, f.variable):
 					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))
@@ -1753,7 +1777,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 				git.count, pairs, gitConfigMaxCount)
 		}
 	}
-	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy))}
+	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git}
 	for _, n := range names {
 		for _, f := range n.fills {
 			released.set[f.variable] = f.holds

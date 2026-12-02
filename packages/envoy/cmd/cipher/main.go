@@ -1301,7 +1301,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		src, kinds = func() source { return read }, declared
 	}
 	environ := os.Environ()
-	if err := refuseNameArgs(words, nameArgs, kinds, environ); err != nil {
+	if err := refuseNameArgs(nameArgs, kinds, environ); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
@@ -1571,10 +1571,11 @@ var sessionIdentityVars = map[string]bool{
 // each placeholder in the variables its name and its kind give it), and, for a grant the airlock
 // holds a name of (release, and files, what prepareProxyTrustForCommand wrote for it: nothing
 // where the command needs no bundle), the proxy, git's pairs and the trust bundle where it wrote
-// one (airlockVars). Those are read from environ, the inherited environment before the drop, so
-// git's pairs start at the GIT_CONFIG_COUNT the command inherits (gitProxyPairs). release is nil
-// for every grant the airlock holds no name of, which is every grant of a broker with no rules
-// file, and then nothing of the airlock is in the child's environment at all.
+// one (airlockVars). git's pairs are released's plan for git, from the GIT_CONFIG_COUNT that
+// releasedVariables read in environ, the inherited environment before the drop, so they start at
+// the count the command inherits (gitProxyPairs). release is nil for every grant the airlock holds
+// no name of, which is every grant of a broker with no rules file, and then nothing of the
+// airlock is in the child's environment at all.
 //
 // The set entries are appended in sorted order, so one grant's child environment is one string
 // whatever Go's map iteration gave.
@@ -1582,7 +1583,7 @@ func buildChildEnv(environ []string, released releasedEnv, release *AirlockRelea
 	set := make(map[string]string, len(released.set))
 	maps.Copy(set, released.set)
 	if release != nil {
-		vars, err := airlockVars(environ, release, files)
+		vars, err := airlockVars(environ, released, release, files)
 		if err != nil {
 			return nil, err
 		}

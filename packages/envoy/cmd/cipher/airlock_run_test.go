@@ -710,12 +710,13 @@ func tooOldLine(src, dotted string) string {
 	return "agent-secrets: " + src + " declares no kinds, as a broker from before the kinds does; nothing was asked: the broker is too old for the dotted name " + dotted + "\n"
 }
 
-// TestAMalformedVariableFormIsRefusedBeforeTheRequest: the refusals of C3 that need no broker. An
-// empty VARIABLE, a VARIABLE that is no shell name, a name given twice, a VARIABLE among the
-// session variables the parent holds (runAgentSecrets gives the parent AGENT_SECRETS_URL, which
-// the command keeps as the session's own), and a word that names no secret before its = each
-// exit 2 with their own line, and the stand-in takes no POST /v1/requests. Two names of their own
-// run.
+// TestAMalformedVariableFormIsRefusedBeforeTheRequest: the refusals before the request that need
+// no broker. An empty VARIABLE, a VARIABLE that is no shell name, a name given twice, a VARIABLE
+// among the session variables the parent holds (runAgentSecrets gives the parent
+// AGENT_SECRETS_URL, which the command keeps as the session's own), the VARIABLE
+// CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper, and a word that
+// names no secret before its = each exit 2 with their own line, and the stand-in takes no POST
+// /v1/requests. Two names of their own run.
 func TestAMalformedVariableFormIsRefusedBeforeTheRequest(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -731,6 +732,8 @@ func TestAMalformedVariableFormIsRefusedBeforeTheRequest(t *testing.T) {
 		{"a name given twice", []string{"FOO", "FOO"}, "agent-secrets: FOO is named twice; nothing was asked\n"},
 		{"a session variable the parent holds", []string{"FOO=AGENT_SECRETS_URL"},
 			"agent-secrets: FOO=AGENT_SECRETS_URL names AGENT_SECRETS_URL, which the command keeps as this session's own; nothing was asked\n"},
+		{"the variable git's credential helper prints", []string{"FOO=CIPHER_GIT_PLACEHOLDER"},
+			"agent-secrets: FOO=CIPHER_GIT_PLACEHOLDER names CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper; nothing was asked\n"},
 		{"a variable with no name before its =", []string{"=FOO"},
 			"agent-secrets: a word before -- names no secret: each is NAME or NAME=VARIABLE; nothing was asked\n"},
 	} {

@@ -76,6 +76,12 @@ func gitKeepsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would change the variable " + variable + ", which the command keeps as git's own configuration; nothing was run\n"
 }
 
+// helperVariableLine is the refusal of name, whose release would fill or take away
+// CIPHER_GIT_PLACEHOLDER, the variable the run writes itself for git's credential helper.
+func helperVariableLine(name string) string {
+	return "agent-secrets: " + name + " would change the variable CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper; nothing was run\n"
+}
+
 // bundleClashText is the refusal of name, which would go in variable, one the trust bundle is
 // named in, as prepareProxyTrustForCommand answers it.
 func bundleClashText(name, variable string) string {
@@ -399,10 +405,11 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 	})
 }
 
-// frozenRelease is POST /v1/grants/{id}/values's answer as the client before this change decoded
-// it: GrantValues, AirlockRelease and AirlockName of client.go at the base, written out here so a
-// later change to client.go does not change them. Its AirlockName has no variables member, so a
-// release that decodes into it is one an agent-secrets already installed reads.
+// frozenRelease is POST /v1/grants/{id}/values's answer as the decoder of cmd/cipher/client.go at
+// the merge base decodes it: GrantValues, AirlockRelease and AirlockName of client.go at the merge
+// base, written out here so a later change to client.go does not change them. Its AirlockName has
+// no variables member, so a release that decodes into it is one an agent-secrets already installed
+// reads.
 type frozenRelease struct {
 	Values        map[string]string              `json:"values"`
 	ExpiresAt     *time.Time                     `json:"expires_at"`
@@ -422,9 +429,9 @@ type frozenAirlockName struct {
 	Hosts []string          `json:"hosts"`
 }
 
-// decodeBoth decodes the release capture file as this client does and as the frozen copy of the
-// client before this change does, failing t unless both read it and agree on every member the
-// frozen copy has.
+// decodeBoth decodes the release capture file as this client does and as the decoder of
+// cmd/cipher/client.go at the merge base does (frozenRelease), failing t unless both read it and
+// agree on every member the frozen copy has.
 func decodeBoth(t *testing.T, file string) GrantValues {
 	t.Helper()
 	raw := readCapture(t, file)
@@ -432,40 +439,40 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 	if err := json.Unmarshal(raw, &now); err != nil {
 		t.Fatalf("this client cannot decode %s: %v", file, err)
 	}
-	var before frozenRelease
-	if err := json.Unmarshal(raw, &before); err != nil {
-		t.Fatalf("the client before this change cannot decode %s: %v", file, err)
+	var base frozenRelease
+	if err := json.Unmarshal(raw, &base); err != nil {
+		t.Fatalf("the decoder of cmd/cipher/client.go at the merge base cannot decode %s: %v", file, err)
 	}
-	if !maps.Equal(now.Values, before.Values) || !slices.Equal(now.Locations, before.Locations) ||
-		!expiresEqual(now.ExpiresAt, before.ExpiresAt) || len(now.GitHubLeftOut) != len(before.GitHubLeftOut) || (now.Airlock == nil) != (before.Airlock == nil) {
-		t.Fatalf("%s decodes otherwise with the client before this change", file)
+	if !maps.Equal(now.Values, base.Values) || !slices.Equal(now.Locations, base.Locations) ||
+		!expiresEqual(now.ExpiresAt, base.ExpiresAt) || len(now.GitHubLeftOut) != len(base.GitHubLeftOut) || (now.Airlock == nil) != (base.Airlock == nil) {
+		t.Fatalf("%s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
 	}
-	for name, accounts := range before.GitHubLeftOut {
+	for name, accounts := range base.GitHubLeftOut {
 		for account, cut := range accounts {
 			if !slices.Equal(now.GitHubLeftOut[name][account], cut) {
-				t.Errorf("%s: what %s left out for %s decodes otherwise with the client before this change", file, name, account)
+				t.Errorf("%s: what %s left out for %s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file, name, account)
 			}
 		}
 	}
-	if before.Airlock == nil {
+	if base.Airlock == nil {
 		return now
 	}
-	if now.Airlock.ProxyURL != before.Airlock.ProxyURL {
-		t.Errorf("%s: proxy_url decodes otherwise with the client before this change", file)
+	if now.Airlock.ProxyURL != base.Airlock.ProxyURL {
+		t.Errorf("%s: proxy_url decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
 	}
-	if now.Airlock.CACertificate != before.Airlock.CACertificate {
-		t.Errorf("%s: ca_certificate decodes otherwise with the client before this change", file)
+	if now.Airlock.CACertificate != base.Airlock.CACertificate {
+		t.Errorf("%s: ca_certificate decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
 	}
-	if now.Airlock.ProxyPassword != before.Airlock.ProxyPassword {
-		t.Errorf("%s: proxy_password decodes otherwise with the client before this change", file)
+	if now.Airlock.ProxyPassword != base.Airlock.ProxyPassword {
+		t.Errorf("%s: proxy_password decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
 	}
-	if len(now.Airlock.Names) != len(before.Airlock.Names) {
-		t.Fatalf("%s holds %d airlock names for this client and %d for the client before this change", file, len(now.Airlock.Names), len(before.Airlock.Names))
+	if len(now.Airlock.Names) != len(base.Airlock.Names) {
+		t.Fatalf("%s holds %d airlock names for this client and %d for the decoder of cmd/cipher/client.go at the merge base", file, len(now.Airlock.Names), len(base.Airlock.Names))
 	}
-	for name, old := range before.Airlock.Names {
+	for name, old := range base.Airlock.Names {
 		entry := now.Airlock.Names[name]
 		if entry.Value != old.Value || !maps.Equal(entry.Slots, old.Slots) || !slices.Equal(entry.Hosts, old.Hosts) {
-			t.Errorf("%s: the entry %s decodes otherwise with the client before this change", file, name)
+			t.Errorf("%s: the entry %s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file, name)
 		}
 	}
 	return now
@@ -482,9 +489,9 @@ func expiresEqual(a, b *time.Time) bool {
 // TestAnAnswerWithNoVariablesSetsTheNameAlone: an entry with no variables member puts its
 // placeholder in the variable of its own name alone; an entry whose variables are [] does too for
 // a shell name and fills nothing for a dotted name; a list adds each variable it names. Each
-// answer decodes with this client and with the client before this change, and so do a release of
-// a grant that lasts until its session ends, whose expires file is empty, and a release of a
-// profile that left accounts out, which says so and runs.
+// answer decodes with this client and with the decoder of cmd/cipher/client.go at the merge base,
+// and so do a release of a grant that lasts until its session ends, whose expires file is empty,
+// and a release of a profile that left accounts out, which says so and runs.
 func TestAnAnswerWithNoVariablesSetsTheNameAlone(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -718,7 +725,7 @@ func TestAVariableMovesTheValueOfANameWithNoKind(t *testing.T) {
 }
 
 // TestAnUppercaseNameKeepsItsOwnVariable: an uppercase name the release hands over as a value,
-// given with no =VARIABLE, puts its value in the variable of its own name, as before this change.
+// given with no =VARIABLE, puts its value in the variable of its own name.
 func TestAnUppercaseNameKeepsItsOwnVariable(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -912,7 +919,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 			s.answerReleaseCapture(t, "release-mixed.json", map[string]string{"CERTS": "AIRLOCK_PLAIN_GITHUB", "AIRLOCK_DEMO_TOKEN": "AIRLOCK_DEMO_TOKEN"})
 			release := trustRelease(t, s)
 			values := map[string]string{"CERTS": rootFile}
-			released, err := releasedVariables(environ, []nameArg{{Name: "AIRLOCK_DEMO_TOKEN"}, {Name: "CERTS", Variable: "SSL_CERT_FILE"}}, values, release)
+			released, err := releasedVariables(environ, []nameArg{{Name: "AIRLOCK_DEMO_TOKEN"}, {Name: "CERTS", Variable: "SSL_CERT_FILE", hasVariable: true}}, values, release)
 			if err != nil {
 				t.Fatalf("releasedVariables: %v", err)
 			}
@@ -945,7 +952,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		// The capture is read by a path relative to the package, so the run moves to the directory
 		// the command starts in only after it.
 		t.Chdir(start)
-		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "XDG_RUNTIME_DIR"}}, nil, release)
+		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "XDG_RUNTIME_DIR", hasVariable: true}}, nil, release)
 		if err != nil {
 			t.Fatalf("releasedVariables: %v", err)
 		}
@@ -969,7 +976,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		environ := append([]string{"XDG_RUNTIME_DIR=" + t.TempDir()}, proxyStoreSettings(t, rootFile)...)
 		s := proxyRelease(t, "UONE", "NODE_EXTRA_CA_CERTS")
 		release := trustRelease(t, s)
-		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "OTHER"}}, nil, release)
+		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "OTHER", hasVariable: true}}, nil, release)
 		if err != nil {
 			t.Fatalf("releasedVariables: %v", err)
 		}
@@ -988,7 +995,8 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 }
 
 // TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun checks collisions with the
-// session's own variables, the proxy variables and git's configuration in the built binary.
+// session's own variables, the proxy variables, git's configuration and the variable git's
+// credential helper prints in the built binary.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1036,7 +1044,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, runSetsLine("UONE", "HTTPS_PROXY"), "UONE=HTTPS_PROXY")
 	})
 
-	// git's configuration (C5): an inherited GIT_CONFIG_COUNT of 1 with a whole pair at index 0,
+	// git's configuration: an inherited GIT_CONFIG_COUNT of 1 with a whole pair at index 0,
 	// which the run keeps, a count git refuses, under which the run keeps every GIT_CONFIG_* as it
 	// is, and GIT_CONFIG_PARAMETERS, which the run never rewrites.
 	inherited := pairEntries("1", inheritedPairs(1))
@@ -1108,5 +1116,25 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"GIT_CONFIG_PARAMETERS='core.unrelated'='kept'"}, gitKeepsLine("UONE", "GIT_CONFIG_PARAMETERS"), "UONE=GIT_CONFIG_PARAMETERS")
+	})
+
+	// The variable git's credential helper prints, which the run writes itself: no release may
+	// fill it or take it away, whatever the release holds, through a name, its VARIABLE or its
+	// entry's variables.
+	t.Run("UONE=OTHER whose release names CIPHER_GIT_PLACEHOLDER", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "CIPHER_GIT_PLACEHOLDER")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, helperVariableLine("UONE"), "UONE=OTHER")
+	})
+	t.Run("a name behind the proxy requested as CIPHER_GIT_PLACEHOLDER=OTHER", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "CIPHER_GIT_PLACEHOLDER", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, helperVariableLine("CIPHER_GIT_PLACEHOLDER"), "CIPHER_GIT_PLACEHOLDER=OTHER")
+	})
+	t.Run("a value named CIPHER_GIT_PLACEHOLDER on a value-only grant, under an inherited one", func(t *testing.T) {
+		t.Parallel()
+		s := newCipherStandIn(t)
+		s.answerReleaseCapture(t, "release-value-only.json", map[string]string{"CIPHER_GIT_PLACEHOLDER": "AIRLOCK_PLAIN_GITHUB"})
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"CIPHER_GIT_PLACEHOLDER=" + capturePlaceholder(1)}, helperVariableLine("CIPHER_GIT_PLACEHOLDER"), "CIPHER_GIT_PLACEHOLDER")
 	})
 }
