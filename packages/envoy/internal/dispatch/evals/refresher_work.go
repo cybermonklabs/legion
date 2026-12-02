@@ -195,6 +195,12 @@ type refresh struct {
 	batched   *gapBatch
 	walkBuilt int
 	report    refreshed
+	// writes is the loop's signal of a person's write (RefresherDeps.Writes), which the pages, the
+	// rebuild's check runs and the flip's first transaction yield to (flip_yield.go), nil for none;
+	// flips is the loop's count of the flip's first transactions (flipAttempts), which load takes
+	// from the loop's seeding.
+	writes <-chan PersonWrite
+	flips  *flipAttempts
 }
 
 // load reads the projects and the delivery settings and seeds the projects the pass owes a seed
@@ -205,9 +211,10 @@ type refresh struct {
 // once that artifact is a document (seedRefusals). A project whose seed fails is logged and seeded
 // again by the next pass; its day rows are written all the same, since a day row needs no
 // definition. seeds is the loop's, which each pass reads and moves, and which holds the loop's
-// watch of the release rule too (releaseWatch).
+// watch of the release rule too (releaseWatch), and its count of the flip's first transactions
+// (flipAttempts).
 func (r *refresh) load(ctx context.Context, seeds *seeding) error {
-	r.release = &seeds.release
+	r.release, r.flips = &seeds.release, &seeds.flips
 	var err error
 	if r.projects, err = r.store.Projects(ctx); err != nil {
 		return err
@@ -420,6 +427,16 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 // that commits while a pass reads a backlog of changes is so brought to the rows by the pass's
 // next page, wherever its own change stands in the log.
 //
+// The page yields to a person's write (flip_yield.go). Just before it reads the settings it takes
+// a write that waits on the pass's signal, which that read and its later read of the projects'
+// default repositories (syncDefaults) serve, and it reads the settings then, the pass's first page
+// too. Once syncSettings has brought the rows to those settings (a settings rewrite is the write's
+// own work, which no write cancels), the rest of its work up to its commit runs under a watch
+// (watchWrites): a write that arrives meanwhile cancels it, the commit not sent and the cursors
+// where the page found them, the page answers no more rows, and the pass is yielded, which ends it
+// (refresh); one line logs the page's cursors, how long it ran, the write and the times of its
+// rollback (logRollback).
+//
 // A database holding no cursor row has committed no pass: the cursors start at the feeds' heads,
 // and a rebuild of every family begins (rebuild.go), which builds every day the feeds' history
 // could name. A change cursor that may have passed over changes it never read (delivery.CursorLost,
@@ -437,6 +454,7 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 // the pass's moment (now), whatever the page's reading.
 func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error) {
 	r.beginPage()
+	began := time.Now()
 	parts := &r.report.parts
 	parts.pages++
 	checked := r.clock()
@@ -490,8 +508,9 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		work.addEvents(events)
 		parts.mark(partEvents)
 	}
-	// parts.pages counts this page, and load read the settings just before the pass's first.
-	if work.settings || parts.pages > 1 {
+	// parts.pages counts this page, and load read the settings just before the pass's first. A
+	// person's write that waits now committed before the read below, which so serves it.
+	if _, waits := r.takeWrite(); waits || work.settings || parts.pages > 1 {
 		held := r.settings
 		if err := r.loadSettings(ctx); err != nil {
 			return false, err
@@ -511,20 +530,33 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		return false, err
 	}
 	parts.mark(partSettings)
-	if err := r.syncKept(ctx, work); err != nil {
-		return false, err
+	watched, watch := r.watchWrites(ctx)
+	marked, err := func() (map[staleCut]cutMark, error) {
+		watch.sending("the kept repositories")
+		if err := r.syncKept(watched, work); err != nil {
+			return nil, err
+		}
+		parts.mark(partKept)
+		watch.sending("the default repositories")
+		if err := r.syncDefaults(watched, work); err != nil {
+			return nil, err
+		}
+		parts.mark(partDefaults)
+		watch.sending("the page's days")
+		rebuilds, err := r.apply(watched, work)
+		if err != nil {
+			return nil, err
+		}
+		parts.mark(partWork)
+		watch.sending("the page's commit")
+		return r.commitPage(watched, moved, work.restarts(r.projects), work, rebuilds)
+	}()
+	if yield := watch.stop(); yield != nil && err != nil {
+		r.logRollback("dispatch: the eval day-row refresher rolled back a page for a person's write", began, yield, err,
+			func() (time.Time, error) { return r.store.watchEnded(ctx) },
+			"page", parts.pages, "change_cursor", cursors.changes.Seq, "events_cursor", cursors.events)
+		return false, nil
 	}
-	parts.mark(partKept)
-	if err := r.syncDefaults(ctx, work); err != nil {
-		return false, err
-	}
-	parts.mark(partDefaults)
-	rebuilds, err := r.apply(ctx, work)
-	if err != nil {
-		return false, err
-	}
-	parts.mark(partWork)
-	marked, err := r.commitPage(ctx, moved, work.restarts(r.projects), work, rebuilds)
 	if err != nil {
 		return false, err
 	}

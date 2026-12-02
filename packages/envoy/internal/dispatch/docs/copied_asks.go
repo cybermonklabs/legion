@@ -172,7 +172,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK"), a project's stored eval figures (the evals
-// package's lockProjectFigures, "FIGS") and the boot's repository rename pass
+// package's lockProjectFigures, "FIGS"), the eval refresher's watch of a person's write (the
+// evals package's watchLockNamespace, "YELD") and the boot's repository rename pass
 // (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.

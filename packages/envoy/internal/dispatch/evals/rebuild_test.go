@@ -252,17 +252,21 @@ func (r *refresherRig) corruptDays(t *testing.T, project string) {
 	r.pass(t)
 }
 
-// TestARebuildThatMovesValuesLandsInOneCommit: a release whose rebuild moves values lands them
-// in one commit, when the rebuild finishes. Over the settled delivery history, walked two
-// days a pass, three days of pr-open-to-merge, a day of deploy-frequency and a member are moved
-// away from what their input builds and their figures folded; then a new build's passes run until
-// they have nothing left to do. They commit every day row, member and stored figure they write in
-// one transaction; a reader between any two commits of them reads the rows before or the rows
-// after, never a state between; the eval_days changes they log are one per eval, each with the
-// rebuild's mark, the moved ones among them; and the database then holds the rows, members and
-// figures of a second database that walked the same history whole (expectSameAsWalk). Red where
-// the new build's walk writes each day in a commit of its own.
-func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
+// TestARebuildThatMovesValuesLandsItsRowsInOneCommitAndItsFiguresInBatches: a release whose
+// rebuild moves values lands its day rows and members in one commit, the flip's first
+// transaction, and the stored figures they move in batches after it, each a transaction that
+// writes stored figures alone. Over the settled delivery history, walked two days a pass, three
+// days of pr-open-to-merge, a day of deploy-frequency and a member are moved away from what their
+// input builds and their figures folded; then a new build's passes run until they have nothing
+// left to do. One transaction writes every day row and member they write, and no stored figure;
+// every other that writes is a later one and writes stored figures alone; a reader between any two
+// commits of them, of the rows, the members and what the eval list answers of a first paint and of
+// an older window of the project's own cut and of the deploy repository's (readSettingsSnapshot),
+// reads the state before or the state after, never a state between; the eval_days changes they
+// log are one per eval, each with the rebuild's mark, the moved ones among them; and the database
+// then holds the rows, members and figures of a second database that walked the same history
+// whole (expectSameAsWalk). Red where the new build's walk writes each day in a commit of its own.
+func TestARebuildThatMovesValuesLandsItsRowsInOneCommitAndItsFiguresInBatches(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRigByIssue(t, 2)
 	main := deliveries.Project
@@ -272,28 +276,47 @@ func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
 	}
 	seq := r.latestSeq(t)
 	wrote := recordWrites(t, r.rig)
-	prints := &commitPrints{t: t, rig: r.rig}
+	plain := r.registry
+	prints := &commitPrints{t: t, rig: r.rig, snapshot: func() string {
+		return readSettingsSnapshot(t, plain, main, deliveries.DeployRepo)
+	}}
 	before := prints.read()
-	r.registry = New(storetest.TracedStore(t, r.database, prints), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, prints), r.documents, plain.events, plain.attributor)
 	r.release("release-build")
 	passes, _ := r.settle(t)
 	after := prints.read()
 
 	transactions := wrote()
-	if len(transactions) != 1 {
-		t.Errorf("the restart wrote day rows, members or figures in %d transactions, want one: %v", len(transactions), transactions)
+	var rows []int64
+	for txid, tables := range transactions {
+		if slices.Contains(tables, "eval_days") || slices.Contains(tables, "eval_day_members") {
+			rows = append(rows, txid)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the restart wrote day rows or members in %d transactions, want one: %v", len(rows), transactions)
+	}
+	figures := 0
+	for txid, tables := range transactions {
+		switch {
+		case txid == rows[0]:
+			if slices.Contains(tables, "eval_range_figures") || slices.Contains(tables, "eval_day_figures") {
+				t.Errorf("the transaction that wrote the restart's day rows and members wrote stored figures too: %v", tables)
+			}
+		case txid < rows[0]:
+			t.Errorf("the transaction %d wrote %v before the one that wrote the restart's day rows and members, %d", txid, tables, rows[0])
+		default:
+			figures++
+		}
+	}
+	if figures == 0 {
+		t.Errorf("the restart wrote no stored figure after its day rows and members, and its rebuild moves some: %v", transactions)
 	}
 	if before == after {
 		t.Errorf("the restart left the rows as they stood, and its rebuild moves them")
 	}
-	states := map[string]bool{}
-	for _, seen := range prints.seen {
-		states[seen] = true
-	}
-	delete(states, before)
-	delete(states, after)
-	if len(states) > 0 {
-		t.Errorf("a reader between two commits of the restart saw %d states that are neither the one before it nor the one after it", len(states))
+	if states := prints.others(before, after); states > 0 {
+		t.Errorf("a reader between two commits of the restart saw %d states that are neither the one before it nor the one after it", states)
 	}
 	if _, err := delivery.DrainPending(t.Context(), r.database.Pool); err != nil {
 		t.Fatalf("drain the change log's outbox: %v", err)
@@ -324,8 +347,7 @@ func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
 	}
 	walk, _ := newSettingsRigByIssue(t, walkBatch)
 	r.expectSameAsWalk(t, "the rebuild of a release", walk)
-	t.Logf("%d passes wrote in the transactions %v, logged %v, and left %d states between %d commits",
-		passes, transactions, logged, len(states), len(prints.seen))
+	t.Logf("%d passes wrote in the transactions %v and logged %v", passes, transactions, logged)
 }
 
 // TestAFoldOnlyMoveMarksTheViews (07:59Z, 1): a release whose folds differ from the build before it
@@ -1405,10 +1427,11 @@ func (r *refresherRig) writeDuringRebuild(t *testing.T, deliveries deliveryseed.
 // four days a new build's rebuild has built are written with plain SQL, which queues them; then
 // every pass is made with a wake owed, until the rebuild flips. No pass takes more than two days,
 // or of a project more than two end days, off the queue; the rebuild flips only once its queue is
-// empty; and the database then holds what a second database that walked the history whole holds.
-// Red where the pass that builds the queue again builds every day of it in one transaction and
-// folds the end days of every range that holds any of them in another, however far apart, with no
-// stop for a wake.
+// empty; and once the passes after the flip have applied the staged figures its first transaction
+// left to the refold of its marks (rebuild_apply.go), the database holds what a second database
+// that walked the history whole holds. Red where the pass that builds the queue again builds every
+// day of it in one transaction and folds the end days of every range that holds any of them in
+// another, however far apart, with no stop for a wake.
 func TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRigByIssue(t, 2)
@@ -1447,6 +1470,7 @@ func TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake(t *testing.T
 			t.Errorf("the rebuild flipped with %d days queued: %v", len(after), after)
 		}
 	}
+	r.settle(t)
 	walk, _ := newSettingsRigByIssue(t, walkBatch)
 	r.expectSameAsWalk(t, "a rebuild whose queue was built again with a wake owed", walk)
 	t.Logf("%d passes with a wake owed, at most %v taken off the queue in one", passes, most)

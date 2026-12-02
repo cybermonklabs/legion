@@ -148,13 +148,15 @@ func (s *Store) UnseededProjects(ctx context.Context) ([]string, error) {
 // (refresh.load): whether a pass of this process has seeded every project yet, the projects
 // whose seed failed, which the next pass seeds again, and those whose seed was refused for their
 // `evals-md` (seedRefusals); and, beside them, the process's watch of the release rule
-// (releaseWatch, rebuild.go), which its first pass decides. One goroutine runs the loop's passes,
-// so it takes no lock.
+// (releaseWatch, rebuild.go), which its first pass decides, and its count of the flip's first
+// transactions (flipAttempts, flip_yield.go). One goroutine runs the loop's passes, so it takes no
+// lock.
 type seeding struct {
 	everyProject bool
 	failed       map[string]bool
 	refused      seedRefusals
 	release      releaseWatch
+	flips        flipAttempts
 }
 
 // owed is the projects a pass seeds besides those it reads to seed: every one whose seed failed,

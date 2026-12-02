@@ -12,7 +12,23 @@ body: |-
   they moved in their own transaction, the walks fold theirs at the end of each batch, the
   refresher's figures walk builds each project's figures once and then each new day's ranges, and
   its read of the change log from the figures' own cursor folds the days a write left unfolded. A
-  release folds them again aside in its rebuild, and its flip writes only those its rules move. A
+  release folds them again aside in its rebuild and keeps only those its rules move; its flip's
+  first transaction writes the day rows, writes no stored figure and marks stale each cut whose
+  figures moved, and the refresher then writes the kept figures in short batches under each
+  project's figures lock, logging one INFO line a batch, until which a read of a marked eval folds
+  its day rows. That first transaction yields to a person's write: a save of the delivery
+  settings or a move of a project's default repository, which now notifies
+  `dispatch_default_repository` with the project's key, holds it back while the write waits, and
+  cancels it, rolled back whole, when the write arrives while it runs; it begins again in a later
+  pass, and each begin, hold and rollback logs an INFO line. The rebuild's checks of the days and
+  figures written while it ran, each one transaction, and a refresher page's work after its
+  settings rewrite yield to such a write the same way: a check rolls back whole, its days left
+  queued, and a page rolls back what it had not committed, its cursors where it found them, which
+  the next pass reads again; a page never yields to a write it serves, and each hold and rollback
+  logs an INFO line. A batch never writes a kept figure
+  over a day a write moved since the rebuild began, which a new table, `eval_rebuild_moved`,
+  records: it folds that batch's days from the rows instead, and its log line says `fell_back`. A
+  project's delete deletes its rows there. A
   move of a project's default repository and a rewrite after a delivery settings change mark
   stale, in the transaction that publishes them, the cuts whose rows they move, and fold no first
   paint there; once that commit and its drain have published the write, the refresher folds the

@@ -47,14 +47,22 @@ import (
 //     what was staged of them (verifyQueued), so the flip neither undoes a write in the open nor
 //     writes it twice. No writer deletes what was staged: the rebuild's own passes replace it. A
 //     queued day that moves a series' first input day the rebuild found walks the rebuild back to
-//     it.
-//   - The flip is one transaction of set-based statements that read the staging by the rebuild's
-//     id and send no list (flipRebuild): it writes the staged rows, members and figures under the
-//     rebuild's mark (MarkRebuild), so each eval whose rows moved logs one eval_days change, logs
-//     an eval_days change of each eval whose figures alone moved, moves the serving record to the
-//     rebuild's build, and records the walks the rebuild built as built. A rebuild whose values do
-//     not move stages nothing, so its flip writes no row and logs nothing. The staged rows are
-//     then deleted in short chunks (cleanRebuilds).
+//     it. Each such run yields to a person's write, and a write that arrives while it runs rolls
+//     it back whole, its days left on the queue (flip_yield.go).
+//   - The flip's first transaction (flipRebuild) writes, in set-based statements that read the
+//     staging by the rebuild's id and send no list (flipStatements), the staged rows and members
+//     under the rebuild's mark (MarkRebuild), so each eval whose rows moved logs one eval_days
+//     change; logs an eval_days change of each eval whose figures alone moved; moves the serving
+//     record to the rebuild's build; records the walks the rebuild built as built; and marks stale
+//     every cut whose figures the rebuild staged, naming the evals it staged them of
+//     (markStagedCuts). It writes no stored figure: the refold of those marks applies the staged
+//     figures after it, each batch a short transaction under its project's figures lock
+//     (rebuild_apply.go), and a read of a marked eval folds the day rows the flip wrote until the
+//     batch that applies the stored rows it reads has committed (builtCut.serves). A rebuild whose
+//     values do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
+//     The first transaction yields to a person's write, and a write that arrives while it runs
+//     rolls it back whole (flip_yield.go). The staged rows are then deleted in short chunks once
+//     no mark applies them (cleanRebuilds).
 //
 // At most one rebuild is building. A rewrite of a settings change and a page that finds a
 // repository's runs gone abandon it and begin it again
@@ -597,7 +605,9 @@ type stagedMember struct {
 // rows and members one pass at a time (RefresherLease), so what it reads before the transaction is
 // what stands at its commit, but for what a writer outside it writes meanwhile, as the boot's
 // rename pass renames an owner key (store.RewriteRenamedRepositories) and a project's delete
-// deletes the project's rows (eval_days_project_deleted, migration 20261117100006).
+// deletes the project's rows (eval_days_project_deleted, migration 20261117100006). Of a check run
+// (checkRun), the transaction is the run's last, so it makes the run's check before the commit
+// (writeWatch.beforeCommit), and the loop of its projects stops at a person's write's cancel.
 func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFamily, days []ProjectDay, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()
 	pool := r.store.database.Pool
@@ -608,6 +618,10 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 	var rows []stagedRow
 	var members []stagedMember
 	for _, project := range slices.Sorted(maps.Keys(byProject)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		watchOf(ctx).sending("its stored rows' reads")
 		dates := byProject[project]
 		evalIDs := make([]string, len(family.slugs))
 		for i, slug := range family.slugs {
@@ -684,6 +698,7 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 			}
 		}
 	}
+	watchOf(ctx).sending("its staged rows' transaction")
 	err := r.store.inTx(ctx, "a rebuild's staged rows", func(tx pgx.Tx) error {
 		if progress != nil {
 			if err := unstageWalked(ctx, tx, rb.id, family, *progress); err != nil {
@@ -722,7 +737,10 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 		if err := dropVerified(ctx, tx, rb.id, family.walk, verified); err != nil {
 			return err
 		}
-		return r.queueFigureEnds(ctx, tx, rb, verified)
+		if err := r.queueFigureEnds(ctx, tx, rb, verified); err != nil {
+			return err
+		}
+		return watchOf(ctx).beforeCommit()
 	})
 	if err != nil {
 		return err
@@ -1010,13 +1028,16 @@ func touchRebuild(ctx context.Context, q executor, rb int64) error {
 	return nil
 }
 
-// finishRebuild is the rest of the rebuild's part of a pass, after the walks of the day rows and
-// the stored figures' part (figuresPass): once the rebuild its own build runs has no day left to
-// walk (rowsLeft), it folds what the pass's batch has left of its figures over the stored rows
-// overlaid with its staged ones; once those are done, it builds again what the pass's batch has
-// left of the days pages wrote while it ran (verifyQueued), and flips it (flipRebuild) in the pass
-// that leaves none of them. Then it deletes, in short chunks, the staged rows of every rebuild that
-// is not building. It answers whether the rebuild or its cleanup has work left.
+// finishRebuild is the rest of the rebuild's part of a pass, after the walks of the day rows, the
+// stored figures' part (figuresPass) and the refold of the stale cuts (refoldStaleCuts): once the
+// rebuild its own build runs has no day left to walk (rowsLeft), it folds what the pass's batch has
+// left of its figures over the stored rows overlaid with its staged ones; once those are done, it
+// builds again what the pass's batch has left of the days pages wrote while it ran (verifyQueued),
+// and flips it (flipRebuild) in the pass that leaves none of them, unless one of those runs or the
+// flip's first transaction yields to a person's write (flip_yield.go), which leaves the rebuild
+// pending for a later pass. Then it deletes, in short chunks, the staged rows of every rebuild that
+// is not building and whose staged figures no mark applies. It answers whether the rebuild, the
+// apply of a flip's staged figures or its cleanup has work left.
 func (r *refresh) finishRebuild(ctx context.Context, rowsLeft bool) (bool, error) {
 	pending := rowsLeft
 	if rb := r.rebuilding; rb != nil && rb.build == r.build && !rowsLeft {
@@ -1036,13 +1057,15 @@ func (r *refresh) finishRebuild(ctx context.Context, rowsLeft bool) (bool, error
 				pending = true
 				break
 			}
-			flipped, err := r.flipRebuild(ctx, rb)
-			if err != nil {
+			if _, err := r.flipRebuild(ctx, rb); err != nil {
 				return false, err
 			}
 			// A rebuild replaced since the pass read it (replaceRebuild, by a lost cursor of the
-			// figures this pass) flips nothing; the one in its place is the next pass's.
-			pending = pending || !flipped
+			// figures this pass) flips nothing; the one in its place is the next pass's. One whose
+			// first transaction yielded to a person's write flips in a later pass. One that flipped
+			// leaves its staged figures to the refold of the marks it made, which the next pass
+			// applies (refoldStaleCuts), and its staging to the cleanup after that.
+			pending = true
 			r.rebuilding = nil
 		}
 	}
@@ -1157,7 +1180,9 @@ type stagedDay struct {
 // rows, which no lock holds still between the two reads: a readings write of a logged eval that
 // commits between them moves the stored figure the staged one was staged against, which the flip
 // then leaves as it stands (flipStatements), where a figure folded of the rows before the write and
-// staged against the figure after it would be written over the write's.
+// staged against the figure after it would be written over the write's. Of a check run
+// (checkRun), the transaction is the run's last, so it makes the run's check before the commit
+// (writeWatch.beforeCommit), and the loop of its cuts stops at a person's write's cancel.
 func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project string, first, last time.Time, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()
 	pool := r.store.database.Pool
@@ -1195,6 +1220,10 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 	built := map[rangeFigureKey]rangeFigureRow{}
 	builtDays := map[dayFigureKey]dayFigureRow{}
 	for _, cut := range cuts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		watchOf(ctx).sending("its fold of a cut")
 		groups, err := readOverlayGroups(ctx, pool, rb.id, scope, byID, evalIDs, cut, read)
 		if err != nil {
 			return err
@@ -1242,6 +1271,7 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 			days = append(days, stagedDay{op: "d", key: key, was: &was})
 		}
 	}
+	watchOf(ctx).sending("its staged figures' transaction")
 	if err := r.store.inTx(ctx, "a rebuild's staged figures", func(tx pgx.Tx) error {
 		from := &first
 		if progress != nil && progress.from == nil {
@@ -1261,7 +1291,10 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 				return err
 			}
 		}
-		return dropVerified(ctx, tx, rb.id, walkFigures, verified)
+		if err := dropVerified(ctx, tx, rb.id, walkFigures, verified); err != nil {
+			return err
+		}
+		return watchOf(ctx).beforeCommit()
 	}); err != nil {
 		return err
 	}
@@ -1513,16 +1546,19 @@ func readOverlayGroups(ctx context.Context, q delivery.Querier, rb int64, scope 
 // and the stored figures fill whatever process's statement it was), and stages what differs from
 // what stands, replacing what it had staged of the day: so the flip neither undoes a write in the
 // open nor writes it twice. It takes the queue as the walks take their days, what the pass's batch
-// (gapBatch) has left each walk of rb, a transaction each, and stops before each for an owed wake
-// (yields): first the queued days of each walk of the day rows, in day order, staged (stageDays)
-// in a transaction that drops them from the queue and queues the end days of the ranges that hold
-// them (queueFigureEnds); then each project's queued end days, a run of consecutive ones at a
-// time, folded again (stageFigures) in a transaction that drops them from the queue. So no
-// transaction holds more than a batch of days or of end days, and a pass that ends between two
-// leaves the queue holding what is left. A day whose input moves a first input day rb found (one
-// before it, or a first input day that holds no input of it any more) walks rb back to it instead
-// (walkBack), and the days after it are built by the walk again. It answers whether the queue holds
-// days it left or it walked rb back: either keeps rb from its flip.
+// (gapBatch) has left each walk of rb, a run of one transaction each, and stops before each for an
+// owed wake (yields): first the queued days of each walk of the day rows, in day order, staged
+// (stageDays) in a transaction that drops them from the queue and queues the end days of the
+// ranges that hold them (queueFigureEnds); then each project's queued end days, a run of
+// consecutive ones at a time, folded again (stageFigures) in a transaction that drops them from the
+// queue. So no transaction holds more than a batch of days or of end days, and a pass that ends
+// between two leaves the queue holding what is left. Each run yields to a person's write
+// (checkRun, flip_yield.go): one that waits holds it back, one that arrives while it runs rolls it
+// back whole, its days left on the queue and in the pass's batch, and the pass ends. A day whose
+// input moves a first input day rb found (one before it, or a first input day that holds no input
+// of it any more) walks rb back to it instead (walkBack), and the days after it are built by the
+// walk again. It answers whether the queue holds days it left, it walked rb back or a person's
+// write ended the pass: each keeps rb from its flip.
 func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, error) {
 	queued, err := r.store.readQueued(ctx, rb.id, walkDelivery, walkLegion)
 	if err != nil {
@@ -1547,13 +1583,23 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 				return true, nil
 			}
 			days := byWalk[walk]
-			batch := r.verifyBatch(rebuildBatchKey(walkKey{family: family.walk, project: walk}), days)
+			key := walkKey{family: family.walk, project: walk}
+			spent := rebuildBatchKey(key)
+			batch, built := r.verifyBatch(spent, days)
 			left = left || len(batch) < len(days)
 			if len(batch) == 0 {
 				continue
 			}
-			if back, err := r.verifyDays(ctx, rb, family, firsts, batch); err != nil || back {
-				return back, err
+			back := false
+			if yielded, err := r.checkRun(ctx, rb, key, built, func(ctx context.Context) (err error) {
+				back, err = r.verifyDays(ctx, rb, family, firsts, batch)
+				return err
+			}); yielded || err != nil {
+				return yielded, err
+			}
+			r.batched.spend(spent, built)
+			if back {
+				return true, nil
 			}
 		}
 	}
@@ -1566,7 +1612,8 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 	}
 	for _, project := range slices.Sorted(maps.Keys(byProject)) {
 		ends := byProject[project]
-		spent := rebuildBatchKey(walkKey{family: walkFigures, project: project})
+		key := walkKey{family: walkFigures, project: project}
+		spent := rebuildBatchKey(key)
 		for len(ends) > 0 {
 			if r.yields(ctx) {
 				return true, nil
@@ -1581,8 +1628,10 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 				break
 			}
 			folded := int(through.Sub(ends[0].day)/(24*time.Hour)) + 1
-			if err := r.stageFigures(ctx, rb, project, ends[0].day, through, nil, ends[:folded]); err != nil {
-				return false, err
+			if yielded, err := r.checkRun(ctx, rb, key, folded, func(ctx context.Context) error {
+				return r.stageFigures(ctx, rb, project, ends[0].day, through, nil, ends[:folded])
+			}); yielded || err != nil {
+				return yielded, err
 			}
 			r.batched.spend(spent, folded)
 			r.walkBuilt++
@@ -1590,6 +1639,33 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 		}
 	}
 	return left, nil
+}
+
+// checkRun runs run, one run of verifyQueued that builds days days of rb's walk key again, under a
+// watch of the pass's signal of a person's write (watchWrites, flip_yield.go), and answers whether
+// a write ended the pass. One that waits as the run would begin, whatever the pass has built
+// (yields leaves the pass's first write to it), holds the run back: it begins nothing. One that
+// arrives while it runs cancels it: its reads, the loops of its fold and its transaction, which
+// rolls back whole at its next statement or its check before the commit. Either way the pass is
+// yielded, the run's days are spent of no batch, and one line is logged.
+func (r *refresh) checkRun(ctx context.Context, rb *rebuildState, key walkKey, days int, run func(context.Context) error) (bool, error) {
+	check := []any{"rebuild", rb.id, "check_family", key.family, "check_walk", key.project, "check_days", days}
+	if write, waits := r.takeWrite(); waits {
+		r.report.yielded = true
+		slog.Info("dispatch: the eval day-row refresher held a rebuild's check run back for a person's write",
+			append(check, "channel", write.Channel, "project", write.Project, "known_ms", msSince(write.At, time.Now()))...)
+		return true, nil
+	}
+	began := time.Now()
+	watched, watch := r.watchWrites(ctx)
+	watch.sending("its reads")
+	err := run(watched)
+	if yield := watch.stop(); yield != nil && err != nil {
+		r.logRollback("dispatch: the eval day-row refresher rolled back a rebuild's check run for a person's write", began, yield, err,
+			func() (time.Time, error) { return r.store.watchEnded(ctx) }, check...)
+		return true, nil
+	}
+	return false, err
 }
 
 // readQueued is the days of each of families the rebuild rb's queue holds (eval_rebuild_reverify),
@@ -1616,20 +1692,20 @@ func (s *Store) readQueued(ctx context.Context, rb int64, families ...string) (m
 }
 
 // verifyBatch is the first of days, one walk's queued days in day order, whose days the pass's
-// batch (gapBatch) has left the walk to build, counted under spent, which it spends.
-func (r *refresh) verifyBatch(spent walkKey, days []projectDay) []projectDay {
-	n := 0
-	for n < len(days) {
+// batch (gapBatch) has left the walk to build, counted under spent, and how many days they are,
+// which the caller spends once the run that builds them has committed: a run a person's write
+// rolls back spends none, so the next pass, which keeps a yielded pass's batch, builds them still.
+func (r *refresh) verifyBatch(spent walkKey, days []projectDay) ([]projectDay, int) {
+	left := r.batched.left(spent, r.batch)
+	n, built := 0, 0
+	for n < len(days) && built < left {
 		day := days[n].day
-		if _, ok := r.batched.through(spent, r.batch, day, day); !ok {
-			break
-		}
-		r.batched.spend(spent, 1)
 		for n < len(days) && days[n].day.Equal(day) {
 			n++
 		}
+		built++
 	}
-	return days[:n]
+	return days[:n], built
 }
 
 // verifyDays builds days again, queued days of one walk of family, by rb's rules and the first
@@ -1648,6 +1724,10 @@ func (r *refresh) verifyDays(ctx context.Context, rb *rebuildState, family dayFa
 		}
 	}
 	for _, one := range days {
+		// A person's write that cancels the check run stops it here (checkRun).
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		switch {
 		case family.walk == walkDelivery && r.settings == nil:
 			// No delivery settings, no delivery row: the day holds none.
@@ -1703,7 +1783,8 @@ func (r *refresh) verifyDays(ctx context.Context, rb *rebuildState, family dayFa
 // empty string for the delivery walk), in one transaction: each walk stands at its day, forgets
 // the first input days it found from it on and the queued days from it on, which it builds again,
 // each batch replacing what was staged of every day it walks (unstageWalked), and the figures walk
-// of each project whose rows it walks again begins again.
+// of each project whose rows it walks again begins again. That transaction ends a check run
+// (checkRun), so it makes the run's check before the commit (writeWatch.beforeCommit).
 func (r *refresh) walkBack(ctx context.Context, rb *rebuildState, family dayFamily, back map[string]time.Time) error {
 	projects := []string{}
 	for walk := range back {
@@ -1735,7 +1816,7 @@ func (r *refresh) walkBack(ctx context.Context, rb *rebuildState, family dayFami
 			rb.id, walkFigures, projects); err != nil {
 			return fmt.Errorf("begin the rebuild's figures walks again: %w", err)
 		}
-		return nil
+		return watchOf(ctx).beforeCommit()
 	}); err != nil {
 		return err
 	}
@@ -1743,22 +1824,18 @@ func (r *refresh) walkBack(ctx context.Context, rb *rebuildState, family dayFami
 	return nil
 }
 
-// flipStatements is the flip's statements (flipRebuild), each set-based over the staging of the
-// rebuild $1 and sending nothing else: first the rebuild flipped, where it is still building, so
-// the triggers that queue the days a write touches for the building rebuild (migration
-// 20261117100021) queue none of the flip's own; then the staged rows, the members and the figures,
-// the order every writer of the three takes them in, each written in the byte order of its keys;
-// the figures each written only where the stored figure stands as it was staged (a figure a
-// readings write moved since is left as it stands), their rows locked in that order first, once
-// the flip holds the figures lock of every project it staged figures of, taken in the byte order
-// of their keys (lockProjectFigures): every other writer of a project's stored figures takes that
-// lock before its first stored row, a readings write of a logged eval, whose rows the flip writes
-// too with no lock of the eval, among them, so no such write holds a stored row the flip locks
-// while the flip holds one it waits for; an eval_days change of each eval whose figures the
+// flipStatements is the statements of the flip's first transaction (flipRebuild) that write what
+// the rebuild staged, each set-based over the staging of the rebuild $1 and sending nothing else:
+// first the rebuild flipped, where it is still building, so the triggers that queue the days a
+// write touches for the building rebuild (migration 20261117100021) queue none of the flip's own;
+// then the staged rows and the members, the order every writer of the two takes them in, each
+// written in the byte order of its keys; an eval_days change of each eval whose figures the
 // rebuild staged, which widens the change its rows logged in the transaction where they moved; and
-// the serving records, the walks and the figures' marker. The refresher's lease keeps every other
-// writer of the rebuild's record out of the transaction. A staged row of a project deleted since
-// is left; an owner key's (owners.go) belongs to its repository, no project, and is written.
+// the serving records, the walks and the figures' marker. They write no stored figure and take no
+// figures lock: the refold of the marks the transaction makes after them applies the staged
+// figures (markStagedCuts, applyStagedFigures). The refresher's lease keeps every other writer of
+// the rebuild's record out of the transaction. A staged row of a project deleted since is left; an
+// owner key's (owners.go) belongs to its repository, no project, and is written.
 var flipStatements = []struct{ what, sql string }{
 	{"rebuild flipped", `update eval_rebuilds set state = 'flipped', updated_at = now() where id = $1 and state = 'building'`},
 	{"day rows written", `
@@ -1798,66 +1875,6 @@ var flipStatements = []struct{ what, sql string }{
 		delete from eval_day_members m using eval_rebuild_members s
 		where s.rebuild_id = $1 and s.op = 'd' and m.project_key = s.project_key and m.family = s.family
 			and m.deploy_repo = s.deploy_repo and m.row_key = s.row_key and m.day = s.from_day`},
-	{"figures locks taken", `
-		select eval_figures_lock(staged.project_key)
-		from (
-			select project_key from (
-				select project_key from eval_rebuild_range_figures where rebuild_id = $1
-				union
-				select project_key from eval_rebuild_day_figures where rebuild_id = $1
-			) projects
-			order by project_key collate "C"
-		) staged`},
-	{"range figures locked", `
-		select 1 from eval_range_figures f join eval_rebuild_range_figures s on s.project_key = f.project_key and s.repo = f.repo
-			and s.days = f.days and s.end_day = f.end_day and s.eval_id = f.eval_id and s.deploy_repo = f.deploy_repo
-		where s.rebuild_id = $1
-		order by f.project_key collate "C", f.repo collate "C", f.days, f.end_day, f.eval_id collate "C", f.deploy_repo collate "C"
-		for update of f`},
-	{"range figures written", `
-		update eval_range_figures f
-		set fold_key = s.fold_key, figures = s.figures, oldest_updated_at = s.oldest_updated_at, built_by = b.built_by
-		from eval_rebuild_range_figures s join eval_rebuilds b on b.id = s.rebuild_id
-		where s.rebuild_id = $1 and s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days
-			and f.end_day = s.end_day and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)`},
-	{"range figures made", `
-		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
-		select s.project_key, s.repo, s.days, s.end_day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.oldest_updated_at, b.built_by
-		from eval_rebuild_range_figures s join eval_rebuilds b on b.id = s.rebuild_id join projects p on p.key = s.project_key
-		where s.rebuild_id = $1 and s.op = 'u' and not s.held
-		order by s.project_key collate "C", s.repo collate "C", s.days, s.end_day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, days, end_day, eval_id, deploy_repo) do nothing`},
-	{"range figures deleted", `
-		delete from eval_range_figures f using eval_rebuild_range_figures s
-		where s.rebuild_id = $1 and s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.days = s.days
-			and f.end_day = s.end_day and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at)`},
-	{"day figures locked", `
-		select 1 from eval_day_figures f join eval_rebuild_day_figures s on s.project_key = f.project_key and s.repo = f.repo
-			and s.day = f.day and s.eval_id = f.eval_id and s.deploy_repo = f.deploy_repo
-		where s.rebuild_id = $1
-		order by f.project_key collate "C", f.repo collate "C", f.day, f.eval_id collate "C", f.deploy_repo collate "C"
-		for update of f`},
-	{"day figures written", `
-		update eval_day_figures f
-		set fold_key = s.fold_key, figures = s.figures, rows_stamp = s.rows_stamp, built_by = b.built_by
-		from eval_rebuild_day_figures s join eval_rebuilds b on b.id = s.rebuild_id
-		where s.rebuild_id = $1 and s.op = 'u' and s.held and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)`},
-	{"day figures made", `
-		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
-		select s.project_key, s.repo, s.day, s.eval_id, s.deploy_repo, s.fold_key, s.figures, s.rows_stamp, b.built_by
-		from eval_rebuild_day_figures s join eval_rebuilds b on b.id = s.rebuild_id join projects p on p.key = s.project_key
-		where s.rebuild_id = $1 and s.op = 'u' and not s.held
-		order by s.project_key collate "C", s.repo collate "C", s.day, s.eval_id collate "C", s.deploy_repo collate "C"
-		on conflict (project_key, repo, day, eval_id, deploy_repo) do nothing`},
-	{"day figures deleted", `
-		delete from eval_day_figures f using eval_rebuild_day_figures s
-		where s.rebuild_id = $1 and s.op = 'd' and f.project_key = s.project_key and f.repo = s.repo and f.day = s.day
-			and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
-			and (f.fold_key, f.figures, f.rows_stamp) = (s.was_fold_key, s.was_figures, s.was_rows_stamp)`},
 	{"evals whose figures moved", `
 		select eval_days_change_log(moved.project_key, moved.eval_id, moved.first_day, moved.last_day)
 		from (
@@ -1899,39 +1916,87 @@ var flipStatements = []struct{ what, sql string }{
 		where eval_figures_built.through < excluded.through`},
 }
 
-// flipRebuild makes what rb staged visible in one transaction of flipStatements, marked a
-// rebuild's (MarkRebuild), so its eval_days changes carry the rebuild's mark, one change per
-// eval: the flip of a rebuild that staged nothing writes no row, member or figure and logs no
-// change, and moves the rebuild's state, the serving records, the walks and the figures' marker
-// alone. The transaction first locks rb's row and reads it again: a rebuild
-// replaced since the pass read it (replaceRebuild abandoned it)
-// flips nothing, and flipRebuild answers false. It then moves the change log's outbox into the
-// log, logs how many rows each statement wrote and how long the transaction was open, and records
-// in the process's watch of the release rule that its own build serves the rows (releaseWatch's
-// flipped).
+// flipRebuild makes what rb staged visible in the flip's first transaction, a short one: it writes
+// flipStatements, marked a rebuild's (MarkRebuild), so its eval_days changes carry the rebuild's
+// mark, one change per eval, and then marks stale every cut whose figures rb staged, naming the
+// evals it staged them of, with the staged figures for each mark's refold to apply in batches after
+// it (markStagedCuts, applyStagedFigures); it writes no stored figure and takes no figures lock.
+// It reads those cuts on the pool before the transaction (stagedMarks), which no write moves once
+// the pass that flips has verified its queue, since only the refresher's pass stages. The flip of
+// a rebuild that staged nothing writes no row or member, marks no cut and logs no change, and
+// moves the rebuild's state, the serving records, the walks and the figures' marker alone. The
+// transaction first locks rb's row and reads it again: a rebuild replaced since the pass read it
+// (replaceRebuild abandoned it) flips nothing, and flipRebuild answers false. It then moves the
+// change log's outbox into the log, logs how many rows each statement wrote, how many cuts it
+// marked and how long the transaction was open, and records in the process's watch of the release
+// rule that its own build serves the rows (releaseWatch's flipped).
+//
+// The transaction yields to a person's write (flip_yield.go). Where one waits on the pass's signal
+// once the cuts are read, flipRebuild takes it and begins no transaction. Every statement of the
+// transaction, markStagedCuts' among them, runs under a context of its own (watchWrites), which a
+// write that arrives while they run cancels, and its check before its commit
+// (writeWatch.beforeCommit) rolls it back for a write that came after its last statement. Either
+// way it answers false, the transaction rolled back whole, and the pass is yielded
+// (refreshed.yielded), so the next pass serves the write's page and begins the transaction again.
+// It logs each transaction it begins, each it holds back, each a write rolls back (flipYielded),
+// and, on the line of the one that flips, how many began, were rolled back and were held back.
 func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, error) {
+	read := time.Now()
+	staged, err := r.store.stagedMarks(ctx, rb.id)
+	if err != nil {
+		return false, err
+	}
+	flips := r.flips.of(rb.id)
+	if write, waits := r.takeWrite(); waits {
+		flips.held++
+		r.report.yielded = true
+		slog.Info("dispatch: the eval day-row refresher held a flip's first transaction back for a person's write",
+			"rebuild", rb.id, "reason", rb.reason, "attempts", flips.began, "held", flips.held, "channel", write.Channel,
+			"project", write.Project, "known_ms", msSince(write.At, time.Now()))
+		return false, nil
+	}
 	began := time.Now()
-	written := make([]any, 0, 2*len(flipStatements))
+	attempt := flips.begin(began)
+	slog.Info("dispatch: the eval day-row refresher began a flip's first transaction",
+		"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "since_first_attempt_ms", began.Sub(flips.first).Milliseconds())
+	t0, watch := r.watchWrites(ctx)
+	defer watch.stop()
+	written := make([]any, 0, 2*len(flipStatements)+4)
 	building := false
-	if err := r.store.inTx(ctx, "the flip of a rebuild", func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `select state = 'building' from eval_rebuilds where id = $1 for update`, rb.id).Scan(&building); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	err = r.store.inTx(ctx, "the flip of a rebuild", func(tx pgx.Tx) error {
+		watch.sending("the rebuild's row")
+		if err := tx.QueryRow(t0, `select state = 'building' from eval_rebuilds where id = $1 for update`, rb.id).Scan(&building); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the rebuild %d before its flip: %w", rb.id, err)
 		}
 		if !building {
 			return nil
 		}
-		if err := MarkRebuild(ctx, tx); err != nil {
+		watch.sending("the rebuild's mark")
+		if err := MarkRebuild(t0, tx); err != nil {
 			return err
 		}
 		for _, statement := range flipStatements {
-			tag, err := tx.Exec(ctx, statement.sql, rb.id)
+			watch.sending(statement.what)
+			tag, err := tx.Exec(t0, statement.sql, rb.id)
 			if err != nil {
 				return fmt.Errorf("flip the rebuild (%s): %w", statement.what, err)
 			}
 			written = append(written, strings.ReplaceAll(statement.what, " ", "_"), tag.RowsAffected())
 		}
-		return nil
-	}); err != nil {
+		watch.sending("cuts marked")
+		marked, applying, err := markStagedCuts(t0, tx, rb.id, staged)
+		if err != nil {
+			return err
+		}
+		written = append(written, "cuts_marked", marked, "cuts_applying_staged_figures", applying)
+		return watch.beforeCommit()
+	})
+	// A write that came once the transaction found the rebuild replaced rolled back nothing.
+	if yield := watch.stop(); yield != nil && err != nil {
+		r.flipYielded(ctx, rb, attempt, began, yield, err)
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	if !building {
@@ -1944,20 +2009,39 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 	r.serving = nil
 	r.release.flipped()
 	slog.Info("dispatch: the eval day-row refresher flipped a rebuild",
-		append([]any{"reason", rb.reason, "build", rb.build, "transaction_ms", open.Milliseconds()}, written...)...)
+		append([]any{"reason", rb.reason, "build", rb.build, "rebuild", rb.id, "transaction_ms", open.Milliseconds(),
+			"staged_read_ms", began.Sub(read).Milliseconds(), "attempt", attempt, "attempts_cancelled", flips.cancelled, "held", flips.held,
+			"since_first_attempt_ms", time.Since(flips.first).Milliseconds()}, written...)...)
 	return true, nil
+}
+
+// flipYielded records a first transaction of rb that yield rolled back, the transaction's attempt
+// attempt, begun at began, cause its answer: the pass is yielded, and one line logs the write and
+// the times of its rollback (logRollback), the end of the rollback on Postgres read by flipEnded.
+func (r *refresh) flipYielded(ctx context.Context, rb *rebuildState, attempt int, began time.Time, yield *writeYield, cause error) {
+	flips := r.flips.of(rb.id)
+	flips.cancelled++
+	r.logRollback("dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write", began, yield, cause,
+		func() (time.Time, error) { return r.store.flipEnded(ctx, rb.id) },
+		"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "attempts_cancelled", flips.cancelled)
 }
 
 // cleanRebuilds deletes the rows every rebuild that is not building holds, in each table that holds
 // a rebuild's rows besides eval_rebuilds itself, a statement of at most rebuildChunk rows each, each
 // a transaction of its own, so no delete holds a lock or the event horizon for long; and marks each
-// rebuild whose rows are gone. Each statement names its table, so the item-row census (api's
+// rebuild whose rows are gone. It leaves the rows of a rebuild whose staged figures a mark its flip
+// made still applies (staged_rebuild, generation 1: stagedOf), until that mark is gone. Each
+// statement names its table, so the item-row census (api's
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of no item row. It stops
 // between two statements for an owed wake (yields), and answers whether rows are left.
 func (r *refresh) cleanRebuilds(ctx context.Context) (bool, error) {
 	pool := r.store.database.Pool
 	var ids []int64
-	if err := pool.QueryRow(ctx, `select coalesce(array_agg(id), '{}') from eval_rebuilds where state <> 'building' and staged`).Scan(&ids); err != nil {
+	if err := pool.QueryRow(ctx, `
+		select coalesce(array_agg(b.id), '{}') from eval_rebuilds b
+		where b.state <> 'building' and b.staged
+			and not exists (select 1 from eval_figure_cuts_stale s where s.staged_rebuild = b.id and s.generation = 1)
+	`).Scan(&ids); err != nil {
 		return false, fmt.Errorf("read the rebuilds whose staged rows are left: %w", err)
 	}
 	if len(ids) == 0 {
@@ -1971,6 +2055,7 @@ func (r *refresh) cleanRebuilds(ctx context.Context) (bool, error) {
 		`delete from eval_rebuild_firsts where ctid = any(array(select ctid from eval_rebuild_firsts where rebuild_id = any($1) limit $2))`,
 		`delete from eval_rebuild_reverify where ctid = any(array(select ctid from eval_rebuild_reverify where rebuild_id = any($1) limit $2))`,
 		`delete from eval_rebuild_walks where ctid = any(array(select ctid from eval_rebuild_walks where rebuild_id = any($1) limit $2))`,
+		`delete from eval_rebuild_moved where ctid = any(array(select ctid from eval_rebuild_moved where rebuild_id = any($1) limit $2))`,
 	} {
 		for {
 			if r.yields(ctx) {

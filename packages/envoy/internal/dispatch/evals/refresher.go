@@ -174,6 +174,13 @@ type RefresherDeps struct {
 	// Deliveries is signalled when a delivery change commits: the hub's wake on
 	// delivery.ChangesChannel.
 	Deliveries <-chan struct{}
+	// Writes is signalled when a person's write commits that the refresher's work yields to
+	// (flip_yield.go: a page's work after its settings rewrite, a rebuild's check runs and its
+	// flip's first transaction), a save of the delivery settings or a move of a project's default
+	// repository: in the server the hub's handlers of delivery.SettingsChannel and
+	// api.DefaultRepositoryChannel (PersonWrites.Note). nil is no signal, and the work yields to
+	// none.
+	Writes <-chan PersonWrite
 }
 
 // refresherSchedule is the loop's pace and the clocks a pass builds and paces by, which a test
@@ -309,8 +316,8 @@ type gapBatch struct {
 // through is the last day of the days the batch has left key's walk of size days to build from
 // next, at most last, and false where it has none left.
 func (b *gapBatch) through(key walkKey, size int, next, last time.Time) (time.Time, bool) {
-	left := max(size, 1) - b.built[key]
-	if left <= 0 {
+	left := b.left(key, size)
+	if left == 0 {
 		return time.Time{}, false
 	}
 	end := next.AddDate(0, 0, left-1)
@@ -318,6 +325,11 @@ func (b *gapBatch) through(key walkKey, size int, next, last time.Time) (time.Ti
 		end = last
 	}
 	return end, true
+}
+
+// left is how many of the size days the batch gives key's walk it has left to build.
+func (b *gapBatch) left(key walkKey, size int) int {
+	return max(max(size, 1)-b.built[key], 0)
 }
 
 // spend records that key's walk built n more days of the batch.
@@ -376,10 +388,12 @@ func (s *Store) RefreshThrough(ctx context.Context, deps RefresherDeps, now time
 // order it ran them. The unowned-p0 row of today is recorded under its slug, and a logged eval's
 // zero fill under walkLogged and the day it filled through. walksLeft is whether a walk of the day
 // rows or a figures walk has days left after the pass's batch, the refold stopped for an owed
-// wake with a mark left (refoldStaleCuts), or the rebuild or its cleanup has work left
-// (finishRebuild), yielded whether its walks or its refold stopped for an owed wake with work left
-// (refresh.yields), heldBack whether its safe horizon held an event back (refresh), and parts how
-// long each part of it took (passParts).
+// wake with a mark left (refoldStaleCuts), the rebuild or its cleanup has work left
+// (finishRebuild), or a person's write ended the pass before its batch's work, yielded whether its
+// walks or its refold stopped for an owed wake with work left (refresh.yields) or a page, a
+// rebuild's check run or the flip's first transaction yielded to a person's write (flip_yield.go),
+// heldBack whether its safe horizon held an event back (refresh), and parts how long each part of
+// it took (passParts).
 type refreshed struct {
 	days      map[builtDay]bool
 	seeded    []string
@@ -546,7 +560,10 @@ func (r refreshed) sorted() []string {
 // next batch (runRefresher). Either way the refold runs to its end or to an owed wake, whose pass
 // the loop starts at once and which goes on with it. It answers what it wrote, given batch whether
 // a walk, the refold, the rebuild or its cleanup has work left, whether its walks or its refold
-// stopped for an owed wake, and how long each of its parts took (passParts).
+// stopped for an owed wake, and how long each of its parts took (passParts). A page a person's
+// write rolls back (page, flip_yield.go) ends the pass there, yielded, with the batch's work left:
+// the owed pass, which the write's own change wakes, reads the settings at its start and the
+// page's changes again from the cursor the page left.
 //
 // A pass that leaves an event id standing above the safe horizon it read has read less than the
 // log holds (events.Horizon.HeldBack): an event that committed while a lower id was still open,
@@ -557,6 +574,11 @@ func (r refreshed) sorted() []string {
 func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch) (refreshed, time.Time, error) {
 	r := s.newRefresh(deps.Build, sched.now().UTC(), sched.batch)
 	r.clock, r.refoldBudget = sched.now, sched.refoldBudget
+	// A person's write that waits now is one this pass's pages serve, since they read every change
+	// committed before them, so the pass takes it, and its work yields only to a write that comes
+	// later (flip_yield.go).
+	r.writes = deps.Writes
+	r.takeWrite()
 	parts := &r.report.parts
 	parts.start()
 	if _, err := delivery.DrainPending(ctx, s.database.Pool); err != nil {
@@ -576,6 +598,12 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 		more, err := r.page(ctx, safe, sched.page)
 		if err != nil {
 			return r.report, time.Time{}, err
+		}
+		// Before the batch's work only a page a person's write rolled back yields the pass.
+		if r.report.yielded {
+			r.report.walksLeft = batch != nil
+			r.report.heldBack = deps.Horizon.HeldBack(safe)
+			return r.report, time.Time{}, nil
 		}
 		if !more {
 			break
@@ -641,7 +669,7 @@ func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 		clock:  func() time.Time { return now },
 		report: refreshed{days: map[builtDay]bool{}},
 		first:  map[walkKey]map[evalKey]time.Time{}, since: map[string]LegionSince{},
-		batched: &gapBatch{},
+		batched: &gapBatch{}, flips: &flipAttempts{},
 	}
 }
 
@@ -740,7 +768,10 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // cut in a transaction of its own (foldMarkedFirstPaints), so the move and its change are published
 // before any of those folds. A fold that fails fails the pass: the move stands published, its marks
 // owe their first paints, and the next pass's refold folds them first, while a read of a marked cut
-// folds the day rows of the evals its mark names.
+// folds the day rows of the evals its mark names. Under a page's watch (watchWrites, flip_yield.go)
+// the transaction is the page's last, so it makes the page's check before the commit
+// (writeWatch.beforeCommit): a person's write that came since rolls it back, the cursors where
+// the page found them.
 func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) (map[staleCut]cutMark, error) {
 	var rebuildWalks []walkKey
 	if work.rebuild != "" {
@@ -760,6 +791,9 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		return nil, fmt.Errorf("begin the eval day-row refresher's cursors: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := joinWatch(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := writeSpans(ctx, tx, spans); err != nil {
 		return nil, err
 	}
@@ -813,6 +847,9 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 			return nil, err
 		}
 		published = &move
+	}
+	if err := watchOf(ctx).beforeCommit(); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the eval day-row refresher's cursors: %w", err)
