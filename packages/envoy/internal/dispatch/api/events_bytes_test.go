@@ -141,6 +141,7 @@ var eventWriters = map[string]eventWriter{
 	"message.edited":                            {"api/message_corrections.go", `"message.edited"`},
 	"priority.updated":                          {"api/priorities.go", `"priority.updated"`},
 	"project.access_changed":                    {"access/store.go", `"project.access_changed"`},
+	"project.controller_changed":                {"api/project_controller.go", `"project.controller_changed"`},
 	"project.created":                           {"api/projects.go", `"project.created"`},
 	"project.updated":                           {"api/project_gated_steps.go", `"project.updated"`},
 	"result.recorded":                           {"api/results.go", `"result.recorded"`},
@@ -229,6 +230,7 @@ var eventBytesBounds = map[string]int64{
 	"message.edited":                            14902,
 	"priority.updated":                          630,
 	"project.access_changed":                    694,
+	"project.controller_changed":                822,
 	"project.created":                           1142,
 	"project.updated":                           950,
 	"result.recorded":                           1270,
@@ -864,6 +866,15 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		source := "access/store.go, projectChangeEvent"
 		return eventsPayload{source: source, owner: eventsOnProject, actor: eventsPerson,
 			payload: eventsPayloadOf(t, source, model.ProjectAccessEventPayload{Project: eventsProject, Change: model.AccessVisibilityChanged})}
+	},
+	"project.controller_changed": func(t *testing.T, f *eventsFixture) eventsPayload {
+		source := "api/project_controller.go, storeProjectController"
+		return eventsPayload{source: source, owner: eventsOnProject, actor: eventsPerson,
+			payload: eventsPayloadOf(t, source, projectControllerChange{
+				// Two session ids of a session id's full length (a UUID), the controller before and after.
+				PreviousSession: new("01a20000-0000-7000-8000-000000000001"), Session: new("01a20000-0000-7000-8000-000000000002"),
+				WrittenAt: eventsFixtureTime,
+			})}
 	},
 	"role.undelivered": func(t *testing.T, f *eventsFixture) eventsPayload {
 		// The outbox writes it as its graph writer, a system actor (outbox/delivered_graph.go).
