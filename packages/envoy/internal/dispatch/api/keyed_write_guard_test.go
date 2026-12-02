@@ -102,14 +102,21 @@ type keyedWriteOffence struct {
 	at, function, why string
 }
 
-// keyedWriteGuard is what the guard reads off the graph: every keyed write route's handler
-// (keyedRouteNames), and every function those handlers run while their commit step may be live
-// (walk).
+// keyedWriteGuard is what the guard reads off the graph: every guarded write route's handler
+// (keyedRouteNames for the keyed layer's guard), and every function those handlers run while their
+// commit step may be live (walk). The Legion fence's guard walks the daemon's routes through it
+// too (TestNoDaemonRouteWritesOutsideAFencedTransaction), with stops and an allow-list of its own.
 type keyedWriteGuard struct {
 	graph   *lockGraph
 	objects map[*lockFunction]*types.Func
 	routes  map[string]*lockFunction
 	reached map[*lockFunction]bool
+	// stops are the functions the walk does not follow, and allowed the functions whose bare writes
+	// it leaves, each with its reason: keyedWriteGuardStops and keyedWriteGuardAllowed for the
+	// keyed layer's guard. stopped is each stop the walk met, so a guard can hold its list to the
+	// stops it needs.
+	stops, allowed map[string]string
+	stopped        map[string]bool
 	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
 	// function that makes it: the guard's proof that it sees them.
 	poolStatements map[string]int
@@ -275,12 +282,23 @@ func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 	return false
 }
 
+// newKeyedWriteGuard is the keyed layer's guard: every keyed write route's handler, walked past
+// keyedWriteGuardStops, its bare writes left where keyedWriteGuardAllowed names their function.
 func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
+	t.Helper()
+	return newWriteGuard(t, keyedRouteNames(), keyedWriteGuardStops, keyedWriteGuardAllowed)
+}
+
+// newWriteGuard walks the handler of every route named in routes ("<method> <pattern>", as the
+// table mounts it) through the copy-lock guard's graph, past stops, and judges the bare writes it
+// reaches but those of the functions allowed names.
+func newWriteGuard(t *testing.T, routes map[string]bool, stops, allowed map[string]string) *keyedWriteGuard {
 	t.Helper()
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
 		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, carriers: map[*types.Func]int{},
+		stops: stops, allowed: allowed, stopped: map[string]bool{},
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -290,9 +308,8 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 		t.Fatalf("read the SQL functions the migrations define: %v", err)
 	}
 	guard.writingCall = writingCallOf(writing)
-	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
-		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
+		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !routes[name] })
 		if len(names) == 0 {
 			continue
 		}
@@ -456,7 +473,8 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 	if fn == nil || g.reached[fn] {
 		return
 	}
-	if _, stop := keyedWriteGuardStops[fn.name]; stop {
+	if _, stop := g.stops[fn.name]; stop {
+		g.stopped[fn.name] = true
 		return
 	}
 	g.reached[fn] = true
@@ -526,7 +544,7 @@ func (g *keyedWriteGuard) writes(statement string) bool {
 func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 	var offences []keyedWriteOffence
 	refuse := func(fn *lockFunction, call ast.Node, why string) {
-		if _, allowed := keyedWriteGuardAllowed[fn.name]; !allowed {
+		if _, allowed := g.allowed[fn.name]; !allowed {
 			offences = append(offences, keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why})
 		}
 	}

@@ -185,7 +185,7 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 		if err != nil {
 			s.countFenceCheck(fenceCheckRequest, "epoch_input")
 			slog.Info(legionFenceRefusedMessage, "route", name, "project", project,
-				"legion_epoch", r.Header.Values(contracts.LegionEpochHeader), "fence", fence.Epoch, "code", apicode.EpochInput.Name())
+				"field_lines", len(r.Header.Values(contracts.LegionEpochHeader)), "fence", fence.Epoch, "code", apicode.EpochInput.Name())
 			s.writeHandlerError(w, r, err)
 			return
 		}

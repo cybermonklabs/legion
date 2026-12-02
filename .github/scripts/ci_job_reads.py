@@ -2305,6 +2305,9 @@ TEXT_CHECK_TESTS = {
     f"{ENVOY}/internal/dispatch/api/keyed_write_guard_test.go": {
         "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
         "TestTheKeyedWriteGuardSeesWhatItGuards"},
+    f"{ENVOY}/internal/dispatch/api/legion_fence_guard_test.go": {
+        "TestNoDaemonRouteWritesOutsideAFencedTransaction",
+        "TestOnlyTheRaiseWritesTheFence"},
     f"{ENVOY}/internal/dispatch/api/lock_level_test.go": {
         "TestNoForUpdateOnOwnerTables"},
     f"{ENVOY}/internal/dispatch/api/one_expression_guard_test.go": {

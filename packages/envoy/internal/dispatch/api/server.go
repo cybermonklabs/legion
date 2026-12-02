@@ -667,6 +667,12 @@ type server struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// afterCloseSettlement runs in writeIssue once a close has settled its issue's documents
+	// (settleIssueBeforeClose) and before it opens its own transaction, with the issue's key, so
+	// between two transactions of one write, holding no lock; nil, which every server the
+	// deployment builds leaves it, runs nothing. Only a test sets it: it is how a case raises a
+	// Legion fence between the settlement and the close (TestARaiseBetweenTwoTransactionsKeepsTheFirst).
+	afterCloseSettlement func(ctx context.Context, key string)
 	// crossProjectWait overrides how long the related-item check waits for its cross-project leg
 	// once its meaning stage has answered (awaitCrossProject); zero, which every server the
 	// deployment builds leaves it, means crossProjectGrace. Only a test sets it, so a grace that

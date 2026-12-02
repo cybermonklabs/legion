@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -175,7 +176,9 @@ const (
 // A transaction that wrote is judged on the fence read after the gate, held shared to its commit:
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
-//     is ErrFenceIsolation) and counted "isolation", whatever its epoch;
+//     is ErrFenceIsolation), counted "isolation", whatever its epoch, and logged with the project
+//     and the level: the API answers it 500 and logs nothing of it, since a handler's error can
+//     carry a caller's words;
 //   - below the fence it is refused (*StaleEpochError) and counted "stale_epoch";
 //   - at or above it, it is counted "passed", and testAfterGate, when not nil, runs then, with the
 //     gate held and before the step returns: a test's barrier between the step and the COMMIT.
@@ -213,6 +216,8 @@ func TransactionStep(project string, epoch int64, count func(outcome string), te
 			return nil
 		case !gated:
 			counted("isolation")
+			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
+				"project", project, "level", isolation)
 			return &FenceIsolationError{Project: project, Level: isolation}
 		case fence > epoch:
 			counted("stale_epoch")

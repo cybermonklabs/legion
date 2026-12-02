@@ -11,6 +11,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,4 +160,101 @@ func fenceMigrationWrites(root string) ([]string, error) {
 		}
 	}
 	return writes, nil
+}
+
+// fenceGuardStops are the functions TestNoDaemonRouteWritesOutsideAFencedTransaction does not
+// follow from a daemon route's handler, each with the reason what it runs is no write of the
+// daemon's that the fence must check; beside them the guard leaves the shared pool's own statement
+// methods, which it judges at their call sites as the keyed layer's guard does
+// (keyedWriteGuardStops' store.Pool entries).
+var fenceGuardStops = map[string]string{
+	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
+	// token's last use, a sign-in's person and session rows). A daemon's broker token is resolved
+	// before the fence's first check reads it (decideBrokerToken, legionDaemonProject), and what
+	// the resolution writes is the caller's, not the write's (spec, "The first check: the
+	// request": the caller's own bookkeeping, such as a spent proof of a broker token, is not the
+	// write's).
+	"api.server.optionalActor": "the caller's own bookkeeping, resolved before the fence's first check",
+}
+
+// fenceGuardAllowed are the bare writes of the store's pool a daemon route may make outside a
+// transaction, each with the reason it is no change of the write's own that a raise must order
+// (spec, "The guarantee": what can follow a raise is not the write's own change, and the statements
+// a handler sends outside a transaction to complete a write that committed are named there: the
+// display and version trees of a document version, a read mark).
+var fenceGuardAllowed = map[string]string{
+	// A read mark: the head rows of the pull requests whose links a committed issue write changed,
+	// left unread for the delivery reconcile's next pass (api's leaveRelinkedHeadsUnread), after
+	// that write's own transaction committed, whose step judged it. It changes no row the write
+	// owns, is idempotent, and a failure is only logged.
+	"delivery.Attributor.LeaveLinkedHeadsUnread": "a read mark of the pull request heads of the links a committed issue write changed, after its fenced commit",
+	// The display trees of a text a committed write stored, written after that write's fenced
+	// transaction committed (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a
+	// read made for itself, written after its answer (api's displayTreeReader): the reading of a
+	// text, keyed by the text itself and inserted `on conflict do nothing`, so a row never written
+	// costs a reader one markdown parse; a failure is only logged, and no write is undone for it.
+	"texttrees.Table.StoreModeTrees": "the display and version trees of a text a committed write stored, after its fenced commit",
+}
+
+// TestNoDaemonRouteWritesOutsideAFencedTransaction (plan, Inventories: every daemon route's write
+// commits in a fenced transaction) holds what the fence's second check rests on: the Legion fence's
+// step runs in each transaction the shared pool opens for a daemon's write (store.WithFenceStep),
+// and a statement a handler sends on the pool outside a transaction commits on its own and runs no
+// step, so a deposed daemon's write could commit it after a raise returned. It walks the handler of
+// each route the daemon's client calls (daemonClientWriteRoutes), keyed or not, with the keyed
+// layer's walker (newWriteGuard: TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks says how
+// it follows a handler and what it refuses) and refuses every bare write it reaches, of the shared
+// pool or of any other pool or connection, and every transaction of another pool, but those
+// fenceGuardStops and fenceGuardAllowed name with their reasons. It must see each route's handler
+// and the writes behind them, or it would pass by seeing nothing.
+func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
+	t.Parallel()
+	daemon := map[string]bool{}
+	for _, route := range daemonClientWriteRoutes(t, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		daemon[route.Name] = true
+	}
+	stops := maps.Clone(fenceGuardStops)
+	for name, reason := range keyedWriteGuardStops {
+		if strings.HasPrefix(name, "store.Pool.") {
+			stops[name] = reason
+		}
+	}
+	guard := newWriteGuard(t, daemon, stops, fenceGuardAllowed)
+	var offences []string
+	for _, offence := range guard.offences() {
+		offences = append(offences, offence.at+" in "+offence.function+": "+offence.why)
+	}
+	slices.Sort(offences)
+	offences = slices.Compact(offences)
+	if len(offences) > 0 {
+		t.Errorf("a route the Legion daemon's client calls reaches a write outside the transactions the fence's step runs in:\n\t%s\n"+
+			"Make the write inside a transaction of the shared pool (s.begin, store.Pool.Begin), whose commit runs the "+
+			"fence's step, or name it in fenceGuardAllowed with the reason it is no change of the daemon's write.",
+			strings.Join(offences, "\n\t"))
+	}
+	for _, route := range slices.Sorted(maps.Keys(daemon)) {
+		if guard.routes[route] == nil {
+			t.Errorf("the guard finds no handler for %s, a route the daemon's client calls", route)
+		}
+	}
+	for _, function := range []string{"api.server.writeIssue", "api.server.storeArtifact", "api.server.createStoredMessage", "api.server.claimWrite"} {
+		if !guard.reaches(function) {
+			t.Errorf("the guard does not follow a daemon route's handler to %s", function)
+		}
+	}
+	if len(guard.poolStatements) == 0 {
+		t.Error("the guard sees no bare pool statement behind the daemon's routes, which read through several")
+	}
+	// Each entry of the two lists is one the walk needs: a stop it met, and an allowed function
+	// it reaches, so neither list keeps an exception no daemon route has.
+	for _, name := range slices.Sorted(maps.Keys(fenceGuardStops)) {
+		if !guard.stopped[name] {
+			t.Errorf("fenceGuardStops names %s, which no daemon route's handler reaches", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(fenceGuardAllowed)) {
+		if !guard.reaches(name) {
+			t.Errorf("fenceGuardAllowed names %s, which no daemon route's handler reaches", name)
+		}
+	}
 }

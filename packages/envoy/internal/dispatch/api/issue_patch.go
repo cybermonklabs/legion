@@ -387,6 +387,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
+		if s.afterCloseSettlement != nil {
+			s.afterCloseSettlement(ctx, key)
+		}
 	}
 	// Use a fresh snapshot per statement. In particular, a controller check at the start
 	// of the write phase must see any change since the read phase.
