@@ -81,3 +81,11 @@ func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 	}
 	return match[1], strings.ToUpper(match[2]) + "-" + match[3], match[4], true
 }
+
+// RoleToken is the token of role on issue under the Legion project token project,
+// legion-<project>-<issue lower-cased>-<role>, the shape CutClaimToken reads back. It is the one
+// builder of a role token in Envoy, which the Legion agent registry's entries and Dispatch's
+// collaborators view both take.
+func RoleToken(project, issue, role string) string {
+	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
+}

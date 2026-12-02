@@ -82,3 +82,21 @@ func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 		}
 	}
 }
+
+// A role token is legion-<project>-<issue lower-cased>-<role>, the token the daemon names a role
+// by, and CutClaimToken reads it back to the project, the issue key and the role it was built from.
+func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ project, issue, role, want string }{
+		{"infra", "INFRA-448", "tester", "legion-infra-infra-448-tester"},
+		{"sjawharlegion", "LEGION-7", "architect", "legion-sjawharlegion-legion-7-architect"},
+	} {
+		token := legionclaim.RoleToken(c.project, c.issue, c.role)
+		if token != c.want {
+			t.Fatalf("RoleToken(%q, %q, %q) = %q, want %q", c.project, c.issue, c.role, token, c.want)
+		}
+		if project, issue, role, ok := legionclaim.CutClaimToken(token); !ok || project != c.project || issue != c.issue || role != c.role {
+			t.Fatalf("CutClaimToken(%q) = %q, %q, %q, %t; want %q, %q, %q", token, project, issue, role, ok, c.project, c.issue, c.role)
+		}
+	}
+}

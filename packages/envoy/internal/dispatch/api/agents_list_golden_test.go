@@ -11,8 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,68 +21,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The settings of a run that records goldens rather than comparing with them: recordGoldensEnv=1
-// records, and recordBaseEnv names the commit whose server the run records, which each golden
-// records it was recorded at.
-const (
-	recordGoldensEnv = "DISPATCH_RECORD_GOLDENS"
-	recordBaseEnv    = "DISPATCH_RECORD_BASE"
-)
-
-// recordingGoldens reports whether this run records goldens (recordGoldensEnv=1).
-func recordingGoldens() bool {
-	return os.Getenv(recordGoldensEnv) == "1"
-}
-
-// goldenCommit is the spelling of a commit a recording names: a git commit id, whole or
-// abbreviated, as `git rev-parse` prints it.
-var goldenCommit = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-
-// goldenRecordBase is the commit a recording is made at (recordBaseEnv), failing t when the run
-// names none or names no commit id.
-func goldenRecordBase(t *testing.T) string {
-	t.Helper()
-	base := os.Getenv(recordBaseEnv)
-	if !goldenCommit.MatchString(base) {
-		t.Fatalf("%s=%q: a recording names the commit it is made at, the id `git rev-parse` prints for it", recordBaseEnv, base)
-	}
-	return base
-}
-
-// goldenRecordCommand is the command that records both goldens of dispatch://INFRA-7342, run from
-// the repository's root, each naming base as the commit whose server answered it: the
-// collaborators parity golden, which TestRecordTheCollaboratorsParityGoldens records, and the
-// agents list golden, which TestTheAgentsListAnswersTheSameBytes records. Neither recorder is at
-// the base 5da5c22c, and the parity recorder is deleted once its golden is committed, so the
-// goldens are recorded with this command, base 5da5c22c, at goldenRecorderCommit. The run needs a
-// test database (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
+// goldenRecordCommand is the command, run from the repository's root, that recorded both goldens
+// at goldenRecorderCommit, each naming base as the commit whose server answered it: the
+// collaborators parity golden, which TestRecordTheCollaboratorsParityGoldens recorded, and the
+// agents list golden, which TestTheAgentsListAnswersTheSameBytes recorded. Each recorder is
+// deleted once its golden is committed: run at any later head, it would record that head's own
+// answers under a base that did not answer them. The run needs a test database
+// (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
 func goldenRecordCommand(base string) string {
-	return "cd packages/envoy && " + recordGoldensEnv + "=1 " + recordBaseEnv + "=" + base +
+	return "cd packages/envoy && DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=" + base +
 		" go test -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
 }
 
-// goldenRecorderCommit is the commit the goldens are recorded at (goldenRecordCommand): the base
-// of dispatch://INFRA-7342, 5da5c22c, plus the two recorders. It is an ancestor of the pull
-// request's head, so after the squash merge `git fetch origin pull/6804/head` reaches it.
+// goldenRecorderCommit is the commit the goldens were recorded at (goldenRecordCommand): the base
+// 5da5c22c plus the two recorders. It is an ancestor of the pull request's head, so after the
+// squash merge `git fetch origin pull/6804/head` reaches it.
 const goldenRecorderCommit = "6d15ed3e7f87"
-
-// writeGolden writes golden to path as JSON: two spaces of indent, each map's keys in order, no
-// character escaped that JSON does not need escaped, and a newline at the end, so two recordings
-// of the same bodies are the same bytes.
-func writeGolden(t *testing.T, path string, golden any) {
-	t.Helper()
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(golden); err != nil {
-		t.Fatalf("encode %s: %v", path, err)
-	}
-	if err := os.WriteFile(path, encoded.Bytes(), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-	t.Logf("wrote %s", path)
-}
 
 // readGolden decodes the golden at path into golden, failing t when there is none: a golden is
 // recorded at goldenRecorderCommit (goldenRecordCommand) and committed, so a missing one is a test
@@ -152,7 +104,7 @@ func indentedJSONBody(body string) string {
 }
 
 // agentsListGoldenPath is the golden of the agents list: the exact bodies GET /api/v1/agents and GET
-// /api/v2/agents answered at the base commit of dispatch://INFRA-7342 over agentsListSessions.
+// /api/v2/agents answered at the base commit over agentsListSessions.
 const agentsListGoldenPath = "testdata/agents_list.json"
 
 // agentsListGolden is agentsListGoldenPath: the base commit the bodies were recorded at, the
@@ -261,20 +213,17 @@ func servedKeyPaths(value any, prefix string, paths map[string]bool) {
 	}
 }
 
-// TestTheAgentsListAnswersTheSameBytes holds the agents list's bytes, which dispatch://INFRA-7342
-// does not change while it moves the collaborators view off the listener's Legion agent registry:
-// GET /api/v1/agents and GET /api/v2/agents, read whole, answer exactly the bodies the base commit
-// answered (agentsListGoldenPath), over a stand-in listener whose session list is
-// agentsListSessions, an open ask of ses-full's on an open issue (open_asks) and an event of
-// ses-stalled's at a fixed time (last_activity).
+// TestTheAgentsListAnswersTheSameBytes holds the agents list's bytes, which the collaborators
+// view's move off the listener's Legion agent registry does not change: GET /api/v1/agents and GET
+// /api/v2/agents, read whole, answer exactly the bodies the base commit answered
+// (agentsListGoldenPath), over a stand-in listener whose session list is agentsListSessions, an
+// open ask of ses-full's on an open issue (open_asks) and an event of ses-stalled's at a fixed time
+// (last_activity).
 //
 // The list carries every key of listenerwire.SessionInfo on at least one row, the tmux place's
 // with it: a walk of the struct's json tags (jsonKeyPaths) fails the test on a key no row serves,
 // so a key the list leaves out is one a later change of the wire type adds, and this list must
-// add. It also holds a row in no pane and an unresponsive row.
-//
-// With DISPATCH_RECORD_GOLDENS=1 the test records the golden instead, at the commit
-// DISPATCH_RECORD_BASE names (goldenRecordCommand); otherwise a missing golden fails it.
+// add. It also holds a row in no pane and an unresponsive row. A missing golden fails the test.
 func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 	t.Parallel()
 	served, err := json.Marshal(agentsListSessions)
@@ -325,29 +274,6 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 		"GET /api/v1/agents": "/api/v1/agents",
 		"GET /api/v2/agents": "/api/v2/agents?limit=" + strconv.Itoa(maxListLimit),
 	})
-
-	if recordingGoldens() {
-		var rows []struct {
-			SessionID    string  `json:"session_id"`
-			OpenAsks     int     `json:"open_asks"`
-			LastActivity *string `json:"last_activity"`
-		}
-		if err := json.Unmarshal([]byte(bodies["GET /api/v1/agents"]), &rows); err != nil {
-			t.Fatalf("decode GET /api/v1/agents: %v", err)
-		}
-		ids := make([]string, len(rows))
-		for index, row := range rows {
-			ids[index] = row.SessionID
-		}
-		if !slices.Equal(ids, []string{"ses-full", "ses-no-pane", "ses-stalled"}) ||
-			rows[0].OpenAsks != 1 || rows[2].LastActivity == nil || *rows[2].LastActivity != activity.Format(time.RFC3339) {
-			t.Fatalf("the base answered %s; want ses-full, ses-no-pane and ses-stalled, ses-full with its open ask and ses-stalled with its event's time, before it is recorded",
-				bodies["GET /api/v1/agents"])
-		}
-		base := goldenRecordBase(t)
-		writeGolden(t, agentsListGoldenPath, agentsListGolden{BaseCommit: base, RecordedBy: goldenRecordCommand(base), Bodies: bodies})
-		return
-	}
 
 	var golden agentsListGolden
 	readGolden(t, agentsListGoldenPath, &golden)

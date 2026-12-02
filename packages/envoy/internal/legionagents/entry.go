@@ -158,16 +158,10 @@ func ValidateRoleToken(token string) error {
 	return nil
 }
 
-// RoleToken is the token of issue's role under the Legion project token project, the one a valid
-// entry carries.
-func RoleToken(project, issue, role string) string {
-	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
-}
-
-// RoleTokenParts reads a role token back to the Legion project token and the issue key RoleToken
-// built it from: legion-<legion_project>-<issue lower-cased>-<role> (legionclaim.CutClaimToken),
-// the role one of Legion's six or a role the deployment defines. A token ValidateRoleToken refuses
-// reads as neither.
+// RoleTokenParts reads a role token back to the Legion project token and the issue key
+// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
+// (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment defines. A
+// token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
@@ -191,7 +185,7 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
+	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
 	}
 	if len(entry.Title) > maxTitleBytes {

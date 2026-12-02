@@ -186,10 +186,10 @@ type Spec struct {
 	// recorded rows.
 	CheckedTree bool
 	// Coalesce has the daemon's publisher publish only the last value of each issue's field in
-	// each batch of Coalesce observations, which is what dispatch://INFRA-7342 asks of Dispatch's
-	// Legion metrics: whether such a publisher moves them. The observations, in time order with
-	// ties in the order this rig recorded them, are cut into consecutive batches of Coalesce, and
-	// of each batch only the last observation of each issue's field is written, at its own time
+	// each batch of Coalesce observations, to show whether such a publisher moves Dispatch's
+	// Legion metrics. The observations, in time order with ties in the order this rig recorded
+	// them, are cut into consecutive batches of Coalesce, and of each batch only the last
+	// observation of each issue's field is written, at its own time
 	// (coalesce). Zero writes every observation without cutting them, and one cuts them into
 	// batches of one, which keeps every observation, row for row. The issues, events, handoffs and
 	// pull requests are written whole, and the Fixture's fields that come from the observations

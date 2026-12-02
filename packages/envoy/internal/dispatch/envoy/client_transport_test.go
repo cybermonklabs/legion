@@ -21,8 +21,7 @@ import (
 // once, twice over, and the second round opens no connection: each of the ten the first round
 // opened is kept idle (listenerIdleConnections) and taken again. The stand-in listener holds every
 // read of a round until all ten have arrived, so the ten are open together and each has a
-// connection of its own. At the base New built a bare http.Client on Go's default transport,
-// which keeps 2 idle connections per host, so the second round opened 8 new ones.
+// connection of its own.
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	const atOnce = 10
 	var opened atomic.Int32

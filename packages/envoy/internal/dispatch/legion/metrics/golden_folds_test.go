@@ -146,10 +146,10 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	goldenControl(t, built, windows)
 }
 
-// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports answers
-// F-dispatch-server-384 (dispatch://INFRA-7342): whether a daemon publisher that publishes only
-// the last value of each issue's field per batch of observations moves Dispatch's Legion metrics.
-// It runs TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
+// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports answers whether a
+// daemon publisher that publishes only the last value of each issue's field per batch of
+// observations moves Dispatch's Legion metrics. It runs
+// TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
 // observations coalesced per batch of 1, 10 and 100 (legiontest.Spec.Coalesce), each on a
 // database of its own, and each logs how many of the sampler's observations the coalesced history
 // kept.

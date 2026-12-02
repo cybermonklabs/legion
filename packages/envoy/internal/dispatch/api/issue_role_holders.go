@@ -159,16 +159,16 @@ func legionDaemonSessionOf(key string) string {
 	return legionDaemonSessionPrefix + legionProjectOf(key)
 }
 
-// legionRoleTokenOf is the role token of role on the issue key, built from the key alone:
-// legion-<project>-<key>-<role>, the project being legionProjectOf(key), and the project and the
-// key each lower-cased. It is the token the Legion daemon names its claim of that role by, by the
-// daemon's own rule: the daemon's `project` is a Dispatch project key (packages/daemon's
-// config.CheckProjectKey), its token is that key lower-cased (claim.ProjectToken, which drops
-// nothing from a key of that shape), and it publishes the role holders only of its own project's
-// issues (claim.KeyOfProject, which its store's role-holder queue takes). So each pair stored for
-// an issue names a claim of the daemon of the project the key names.
+// legionRoleTokenOf is the role token of role on the issue key, built from the key alone
+// (legionclaim.RoleToken), its Legion project token being legionProjectOf(key) lower-cased. It is
+// the token the Legion daemon names its claim of that role by, by the daemon's own rule: the
+// daemon's `project` is a Dispatch project key (packages/daemon's config.CheckProjectKey), its
+// token is that key lower-cased (claim.ProjectToken, which drops nothing from a key of that
+// shape), and it publishes the role holders only of its own project's issues (claim.KeyOfProject,
+// which its store's role-holder queue takes). So each pair stored for an issue names a claim of
+// the daemon of the project the key names.
 func legionRoleTokenOf(key, role string) string {
-	return "legion-" + strings.ToLower(legionProjectOf(key)) + "-" + strings.ToLower(key) + "-" + role
+	return legionclaim.RoleToken(strings.ToLower(legionProjectOf(key)), key, role)
 }
 
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
