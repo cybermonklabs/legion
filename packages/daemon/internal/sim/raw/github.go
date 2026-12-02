@@ -302,6 +302,11 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		}
 		event.Commit, event.At = *fields.SHA, fields.Committer.Date.UTC()
 	case EventReviewed:
+		// A review its author started and never submitted reads as `pending` with no
+		// submitted_at: it stands on no head and approves nothing, so it is no review here.
+		if fields.State != nil && strings.EqualFold(*fields.State, "pending") && fields.SubmittedAt == nil {
+			return TimelineEvent{}, false, nil
+		}
 		if fields.ID == nil || fields.State == nil || fields.SubmittedAt == nil || fields.CommitID == nil {
 			return TimelineEvent{}, false, errors.New("the review has no id, state, submitted_at or commit_id")
 		}
