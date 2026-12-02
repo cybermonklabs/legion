@@ -176,6 +176,8 @@ It carries:
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` is a broken pod and not a name in the write at all.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
+  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
+  Neither line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
   `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
 
@@ -207,6 +209,19 @@ It carries:
   No package runner in the image reaches any of the four, and `busybox`, which installs no applet links, puts no `xz` or `bzip2` on `PATH`.
   A role cannot install them in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
+
+- GNU tar at `/usr/bin/tar`, which is not Debian's binary but the Dockerfile's `tar` stage's static build on musl of Ubuntu's tar source package, at the version `ARG TAR_VERSION` pins:
+  Debian 13's tar follows a link that an earlier archive left and writes outside the extraction folder (CVE-2025-45582), while Ubuntu's own fixed tar, which calls glibc's `openat2`, fails every extraction of a nested member where `openat2` answers `ENOSYS`.
+  This build carries gnulib's `openat2`, whose fallback walks the member's path itself when the call answers `ENOSYS`, so it refuses that write and extracts nested members both where `openat2` answers and where it answers `ENOSYS`.
+  This tar refuses to extract through a link already in the folder that points outside the folder, or through any absolute link, even one that points inside the folder.
+  Debian's tar follows both kinds of link.
+  `dpkg-divert` keeps a later install of Debian's `tar` package off `/usr/bin/tar`:
+  Debian's binary then lands at `/usr/libexec/tar.debian`, on no `PATH`.
+  Against Debian's tar it lacks SELinux context support (`--selinux` says "SELinux support is not available", and no caller in this repository passes it) and message catalogues, and it resolves user and group names through `/etc/passwd` and `/etc/group` alone, the one source the image's `/etc/nsswitch.conf` names for them.
+  The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
+  `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
+  `tar-options.sh` runs every tar option this repository calls where `openat2` answers `ENOSYS`.
+  `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
@@ -2087,6 +2102,65 @@ A step below that reads or writes the daemon's database by hand gives `psql` or 
 Write each field as it is, not as a URL writes it: a password that `postgres_dsn` percent-encodes (`%40` for `@`) goes into the file decoded, and a `:` or a `\` inside a field is written `\:` or `\\`, or libpq reads the line wrong and the command fails to authenticate.
 So each command reads `PGPASSFILE=<pgpass file> psql '<postgres_url>' …`, and libpq takes the password from the file.
 Delete the file when the step is done.
+
+### Counting each issue's merge history
+
+`legion merge-history-report` counts the recorded issues of a project by what the daemon's record shows of each issue's merge.
+It reads the database that the file's `postgres_dsn` names, in one read-only transaction, and it migrates and writes nothing.
+So it also reads the database of a release before this one, whose issues hold no merge snapshot.
+
+```sh
+legion merge-history-report --config <legion.yaml> --project <PROJECT> --repo <owner/name> --repo <owner/name>
+```
+
+Each issue is in one class, which the command derives from the rows at each run, and which no row stores:
+
+- `ANSWERED`: a row proves the merge.
+  It is the issue's merge snapshot, its pull request row in state `merged`, or a production check of a pull request other than 0.
+
+- `PARTIAL`: rows name the issue, and none proves a merge.
+  They are a pull request row that did not merge, a clock that a clear kept, or a production check of pull request 0.
+
+- `NONE`: no row bears on the merge.
+  This does not prove that the work never merged.
+
+`--repo` counts only the issues on that repository, compared without case: give it once for each repository.
+Without `--repo` the command counts every recorded issue of the project, and without `--project` it counts the file's own project.
+Each line of the report is a name and its values:
+
+- `project` and `repos`: the selection, where `all` is every repository.
+
+- `snapshot_at`: the time of the database snapshot that the counts are of.
+
+- `selected`: the count of issues, then the key of each.
+
+- `ANSWERED`, `PARTIAL`, `NONE` and `total`: `issues`, `done` (in the phase `done`), `requested` (done, and Dispatch shows `todo`) and `missing_metadata` (an `ANSWERED` merge whose base or final head is unknown).
+
+A count that the command could not read is `UNKNOWN`, never 0.
+Then the report ends with a line `unknown` and one of four codes, and the command exits 1.
+For `config`, `connect` and `read` the error goes to stderr, and `empty` writes none:
+
+- `config`: the file was refused.
+
+- `connect`: the database was not reached.
+
+- `read`: the read failed, or the database's catalog shows no record.
+
+- `empty`: the selection holds no issue.
+
+With `--read-candidates` the command does more than count the record: after it prints the counts, it reads the merge candidates of each `PARTIAL` and `NONE` issue over Dispatch and GitHub, and applies nothing.
+It writes neither the record nor an outbox row, and its reads take the database's one merge read slot, so they stand one at a time with every other reader of it.
+It reads each issue's links and results from Dispatch and each candidate pull request from GitHub, through the file's `dispatch_url`, `dispatch_token_file` and `github_apps`.
+`--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
+The file holds a header of the project, the database the `postgres_dsn` names (its host, port and database name, and no credential) and the repository selection, and a resume refuses a file whose header differs, naming each field that differs and both values, as a file read against another database, project or selection would.
+`--max-gets` bounds how many of the candidate reads' GET attempts one run makes, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
+A count, in `--max-gets` and in `gets`, is one attempt, saved before it is sent: a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt, the row read and then the issue's `/api/v2` and `/api/v1` detail reads.
+`token_requests` counts the token leases the candidate reads asked for, which the mint mostly serves from its cache; neither it nor `gets` counts the mint's own requests to GitHub, which are counted nowhere.
+`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default; a root whose scheme is not `https` is refused, except on a loopback host, so the App's tokens never cross a plain-HTTP hop.
+The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, `token_requests`, and `dispatch_downstream`, Dispatch's downstream work the daemon cannot see, which is always `UNKNOWN`.
+The `read_cost` line's `gets`, `retries`, `uncertain`, `passes` and `token_requests` are the running totals of every run that wrote the progress file, not this run's alone, while the `candidates` counts cover only this run's selection.
+The command prints these candidate lines only after it has read the counts, so a `config`, `connect`, `read` or `empty` failure prints the counts' `unknown` line and no `read_*` line.
+A run that could not read prints each candidate count `UNKNOWN` and exits 1.
 
 ### Daemon migration identifiers and release order
 
@@ -6893,6 +6967,19 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
 
+For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
+A commit a parent tag tip reaches counts as held if the clone has that tip.
+The guard reads the destination afresh at each push, with one REST read and its own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
+The parent's listing and fetch send no credential and read no configuration of the clone, and the lookup, the listing and the fetch each run for at most two minutes.
+For each parent branch tip the clone lacks, the guard fetches every commit that tip reaches, without trees or blobs, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`.
+The fetch writes nothing into the clone, and the guard fetches no parent tag tip that the clone lacks.
+The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
+
+A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.
+Where the clone is not SHA-1, or the lookup, the listing or the check of which parent tips the clone has fails, only the destination's tips count.
+Where the scratch repository's setup, the fetch or the check of the fetched tips fails, the parent tips the clone has still count.
+Where listing the push's commits with the parent's tips fails, the guard lists every update again with the destination's tips alone.
+
 The key and the variable below work the same way under `runtime: tmux` (`docs/deployment.md`, "What a pane's Dispatch credential is").
 
 **Where the file is named.**
@@ -8011,8 +8098,11 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
-   The leak guard counts a commit as published only where an advertised tip or the update's remote
-   commit reaches it in the clone: a push built on a branch the clone lacks can scan more commits.
+
+   - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](#the-deployments-private-name-rules)).
+     For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
+     The guard reads the parent with no credential and fetches the commits of missing branch tips, not missing tag tips.
+     A push built on a destination branch the clone lacks can scan more commits, unless those commits count as published through the parent.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

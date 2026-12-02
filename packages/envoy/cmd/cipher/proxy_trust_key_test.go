@@ -49,14 +49,14 @@ func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 	plain := unkeyedTrustDigest(environ, release.CACertificate)
 
 	var stderr strings.Builder
-	files, err := prepareProxyTrustForCommand(environ, nil, release, "grant-one", nil, &stderr)
+	files, err := prepareProxyTrustForCommand(environ, releasedEnv{}, release, "grant-one", nil, &stderr)
 	if err != nil {
 		t.Fatalf("prepareProxyTrustForCommand: %v", err)
 	}
 	if files.bundle == "" {
 		t.Fatal("the run wrote no bundle, so it named no directory to check")
 	}
-	vars, err := airlockVars(environ, release, files)
+	vars, err := airlockVars(environ, releasedOf(t, environ, nil, release), release, files)
 	if err != nil {
 		t.Fatalf("airlockVars: %v", err)
 	}

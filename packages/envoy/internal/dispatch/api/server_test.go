@@ -286,6 +286,10 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// searchHedgeAfter is the server's Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how
+	// long a search of the present lets its meaning statement run before it starts its keyword
+	// statement beside it. Zero is no hedge, the deployment that has not set it.
+	searchHedgeAfter time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -524,6 +528,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
