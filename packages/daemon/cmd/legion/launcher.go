@@ -87,7 +87,8 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir
 		}
 		if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
-			// Run's error names itself (`launcher: …`), so it is written as it is.
+			// Run's error names itself (`launcher: …`), so it is written as it is, through the
+			// URL rule.
 			fmt.Fprintln(stderr, redact.URLCredentials(err.Error()))
 			return 1
 		}
@@ -100,8 +101,8 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
 
 // A failure before the shim started exits launcher.RoleInitSetupFailedExit, the one status the
-// launcher reports as a setup failure. Its own lines pass the URL rule; stderr itself goes to the
-// role's shim as that child's own stream.
+// launcher reports as a setup failure. Role-init's own lines pass the URL rule; stderr itself goes
+// to the role's shim as that child's own stream.
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
 }
@@ -184,7 +185,8 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 // The read runs in a namespace of its own where every path a role's namespace covers, and the
-// volume's reviews directory beside the workspace, are each an empty filesystem of its own, so no
+// volume's reviews directory beside the workspace, are each an empty filesystem of its own and
+// each jj runs in the role's own user namespace nested in it, where those covers are locked, so no
 // program a configuration names that jj runs reads what no role may or writes the reviewer's
 // clone. Its own lines pass the URL rule; stdout carries its answer to the launcher as written.
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {

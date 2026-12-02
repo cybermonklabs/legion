@@ -41,7 +41,8 @@ const (
 	tempVolume      = "tmp"
 	configVolume    = "config"
 	providersVolume = "providers"
-	// Only that role's namespace sees each gh volume at GHConfigDir.
+	// ghVolume is the prefix of each launcher role's gh volume, which only that role's namespace
+	// sees at GHConfigDir.
 	ghVolume                    = "gh"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
@@ -147,8 +148,8 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 }()
 
 // Kept out of runtimeOwned so deployments without dispatch_token_broker leave the variable to the
-// operator's pod env and launch specs. It is no address: a role started under another value holds
-// its credential for its life and is never relaunched for it.
+// operator's pod env and launch specs. It is no handed address: a role started under another value
+// holds its credential for its life and is never relaunched for it.
 var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
 
 var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
@@ -311,7 +312,8 @@ type keptPod struct {
 	// file.
 	store   ompsessions.StoreKind
 	checker string
-	// recorded is false for a pod built under no setting, or by a daemon before the record.
+	// recorded is whether the pod records a checker at all; a pod that records none was built
+	// under no setting, or by a daemon before the record.
 	recorded bool
 }
 
@@ -729,10 +731,11 @@ func microVMDiskClass(kind podKind, microVM *MicroVM) string {
 }
 
 // Suspended, so no pod starts before the claim's Secret is written. An issue's Sandbox owns no
-// volume unless its microVM pod keeps it, so nothing of an issue survives the pod that did it; the
-// controller's owns one, so the working root its launcher runs in outlives the pod that left it.
-// Its pod template never runs: the relaunch's Running patch replaces it with the template the
-// launch computes before the controller creates a pod.
+// volume, so nothing of an issue survives the pod that did it, unless its microVM pod keeps its
+// volume, whose claim outlives the issue's pods until the Sandbox goes; the controller's owns one,
+// so the working root its launcher runs in outlives the pod that left it. Its pod template never
+// runs: the relaunch's Running patch replaces it with the template the launch computes before the
+// controller creates a pod.
 func (r *Runtime) sandboxManifest(l launch) sandbox {
 	templates, _ := l.kind.disk(r, l)
 	return sandbox{
@@ -975,7 +978,7 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMo
 }
 
 // The session writer token is under RolesDir, which no role's namespace shows. No init container
-// mounts any of them.
+// mounts any of these tokens.
 func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
 	var mounts []corev1.VolumeMount
 	if r.sessionWriterAudience() != "" {
@@ -990,8 +993,9 @@ func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
 
 // Each provider key is a file named for the variable Oh My Pi reads, which is what the shim
 // exports into Oh My Pi's environment; each providers secret and the postgres store's URL key is a
-// file the shim skips, since the container's `<NAME>_FILE` points at it. None of them without any
-// of the three, so a deployment with none needs no such Secret.
+// file the shim skips, since the container's `<NAME>_FILE` points at it. Neither the providers
+// Secret's volume nor its mount exists without any of the three, so a deployment with none needs
+// no such Secret.
 func (r *Runtime) providers() ([]corev1.Volume, []corev1.VolumeMount) {
 	if !r.mountsProviders() {
 		return nil, nil
@@ -1127,11 +1131,12 @@ const settingsOverlays = "PI_CONFIG_FILES"
 // made too early to hold, and Oh My Pi refuses to start on an entry that is not there, so a role
 // told that value would never start in the pod its launch keeps.
 //
-// The detector that reads runtime.SpendAttributesVariable assigns last-wins, which is why the
-// daemon's pairs are written after the operator's rather than before. Its arms are the ones
-// launch.overlays carries, not every arm the unit was drawn into, so a launch that keeps a pod
-// lacking an arm's overlays names no such arm. It is the launch's own, not the pod's: it travels
-// in the generation's start command, so no pod is replaced for it.
+// runtime.SpendAttributesVariable carries the launch's issue, its role and the arms it runs in
+// after the operator's own attributes: the detector that reads the value assigns last-wins, which
+// is why the daemon's pairs are written after the operator's rather than before. The arms are the
+// ones launch.overlays carries, not every arm the unit was drawn into, so a launch that keeps a
+// pod lacking an arm's overlays names no such arm. The entry is the launch's own, not the pod's:
+// it travels in the generation's start command, so no pod is replaced for it.
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	overlays, carried := l.overlays(r)
 	told := strings.Join(overlays, ":")
@@ -1414,6 +1419,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	return env
 }
 
+// The helper for https://github.com is reset, then set to `legion git-credential`, and
 // credential.useHttpPath is on for github.com, so git hands the helper the path whose owner picks
 // the token. The issue's roles share the clone, and each can write its `.git/config` and hooks, so
 // without the fsmonitor and hooks entries a `git status` or `git commit` of one role would run a
