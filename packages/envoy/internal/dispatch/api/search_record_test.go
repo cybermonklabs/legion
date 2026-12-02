@@ -588,8 +588,8 @@ func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
 }
 
 // plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub as lockSiteProblems checks them (lockSiteImporter), and
-// answers every error the checker reports in that file.
+// the name file, each import an empty stub (lockSiteImporter), and answers every error the checker
+// reports in that file.
 func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
 	t.Helper()
 	sources := packageSources(t)

@@ -13,12 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -529,7 +524,8 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 // the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
 // keeps its provenance, which the text route takes off, and it settles again once its source is
 // answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. Last, the source of docs and pmdoc declares neither deleted writer.
+// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
+// code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -600,8 +596,6 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
 		baseWritten: true,
 	})
-
-	scanForTheDeletedWriters(t)
 }
 
 // oneAnswerSourceBlock and carriedSourceBlock are the asks the copy steps copy, the head's and the
@@ -1199,78 +1193,4 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
-}
-
-// scanForTheDeletedWriters parses the source of the docs and pmdoc packages and fails where either
-// declares setAskServerAttributes or IsAnswerAttribute. It allows rollWindowAskAttributes, the
-// roll-window helper, where its fleet guard returns nothing on a fleet of one build, and prints
-// that finding and the one of restoresApprovedText, which stays.
-func scanForTheDeletedWriters(t *testing.T) {
-	t.Helper()
-	declared := map[string]string{}
-	var guard string
-	files := token.NewFileSet()
-	for _, dir := range []string{"../../internal/dispatch/docs", "../../internal/dispatch/pmdoc"} {
-		packages, err := parser.ParseDir(files, dir, func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", dir, err)
-		}
-		for _, parsed := range packages {
-			for name, file := range parsed.Files {
-				for _, decl := range file.Decls {
-					function, ok := decl.(*ast.FuncDecl)
-					if !ok {
-						continue
-					}
-					declared[function.Name.Name] = filepath.Base(name) + ":" + strconv.Itoa(files.Position(function.Pos()).Line)
-					if function.Name.Name == "rollWindowAskAttributes" {
-						guard = fleetGuard(function)
-					}
-				}
-			}
-		}
-	}
-	for _, deleted := range []string{"setAskServerAttributes", "IsAnswerAttribute"} {
-		if at, found := declared[deleted]; found {
-			t.Errorf("the scan finds %s declared at %s, want it gone", deleted, at)
-		}
-	}
-	at, found := declared["rollWindowAskAttributes"]
-	if !found || guard == "" {
-		t.Errorf("the scan finds rollWindowAskAttributes at %q with fleet guard %q, want the roll-window helper returning nothing on a fleet of one build", at, guard)
-	}
-	t.Logf("scan: allowed rollWindowAskAttributes at %s, which keeps the copy in step with the asks row while two builds serve and %s", at, guard)
-	if at, found := declared["restoresApprovedText"]; found {
-		t.Logf("scan: restoresApprovedText stays, at %s", at)
-	} else {
-		t.Errorf("the scan finds no restoresApprovedText, which stays")
-	}
-}
-
-// fleetGuard describes the fleet guard function opens with - `if !twoBuilds { return nil }` - or is
-// "" where it opens with none.
-func fleetGuard(function *ast.FuncDecl) string {
-	if function.Body == nil || len(function.Body.List) == 0 {
-		return ""
-	}
-	guard, ok := function.Body.List[0].(*ast.IfStmt)
-	if !ok || len(guard.Body.List) != 1 {
-		return ""
-	}
-	not, ok := guard.Cond.(*ast.UnaryExpr)
-	if !ok || not.Op != token.NOT {
-		return ""
-	}
-	fleet, ok := not.X.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	returned, ok := guard.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(returned.Results) != 1 {
-		return ""
-	}
-	if nothing, ok := returned.Results[0].(*ast.Ident); !ok || nothing.Name != "nil" {
-		return ""
-	}
-	return "returns nil while !" + fleet.Name
 }

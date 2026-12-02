@@ -11,9 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
+	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
+	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
+	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
+	"github.com/sjawhar/envoy/internal/lint/headsreads"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
@@ -25,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/routefacts"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
+	"github.com/sjawhar/envoy/internal/lint/schemawake"
+	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 )
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
@@ -34,9 +40,13 @@ var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
 	askedofexpr.Analyzer,
 	copyrule.Analyzer,
+	deletedwriters.Analyzer,
 	errorbody.Analyzer,
+	evalsimports.Analyzer,
 	eventinsert.Analyzer,
+	expectsreply.Analyzer,
 	formgate.Analyzer,
+	headsreads.Analyzer,
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
@@ -48,4 +58,6 @@ var Analyzers = []*analysis.Analyzer{
 	reviewwrite.Analyzer,
 	routefacts.Analyzer,
 	routefiles.Analyzer,
+	schemawake.Analyzer,
+	senderlocks.Analyzer,
 }

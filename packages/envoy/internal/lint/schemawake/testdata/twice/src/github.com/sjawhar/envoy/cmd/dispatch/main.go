@@ -1,0 +1,24 @@
+// Command dispatch runs an installer whose OnSwitch closes the sockets twice.
+package main
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/pglisten"
+)
+
+type documents struct{}
+
+func (documents) CloseDocumentSockets() {}
+
+func main() {
+	listenerHub := &pglisten.Hub{}
+	documentService := documents{}
+	installer := schemanodes.Installer{ // want `^schemawake: the schemanodes\.Installer of main\.go has an OnSwitch that calls CloseDocumentSockets 2 times`
+		Wake: schemanodes.RegisterWake(listenerHub),
+		OnSwitch: func() {
+			documentService.CloseDocumentSockets()
+			defer documentService.CloseDocumentSockets()
+		},
+	}
+	installer.Run()
+}
