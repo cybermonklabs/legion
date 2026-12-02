@@ -83,7 +83,8 @@ const mentionLookupTimeout = 250 * time.Millisecond
 // to that stopped agent's session, an agent whose idle issue pod the daemon released among them,
 // and every other Legion role no live session holds - a workflow role the registry names no
 // answering session for, or a project controller's role - resolves to the role itself, kept for
-// its next holder unless an operator or a controller holds its claim (unheldRoleTarget); either
+// its next holder, unless it is no role of Legion's that Dispatch holds or the daemon suspended its
+// agent at a person's or at the controller's request (unheldRoleTarget, keptForRole); either
 // carries the listener's own answer beside it (redirect), which the attempt records when the
 // listener refuses the send (sendResolvedDelivery).
 func (s *server) resolveMentionTarget(

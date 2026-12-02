@@ -625,6 +625,16 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
+/**
+ * The last sentence of each failure Dispatch records, without publishing anything, for a send to a
+ * Legion role whose agent the daemon suspended at a person's or at the controller's request: the
+ * Dispatch server sent nothing, so no copy of the message is anywhere. The dashboard gives an
+ * attempt whose cause ends in it no line about a second delivery and keeps its Retry, which
+ * delivers once the daemon resumes the agent. Generated into Go as `contracts.SentNothingCause`,
+ * which the server ends each such failure with.
+ */
+export const SENT_NOTHING_CAUSE = "The Dispatch server sent nothing.";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
  * mode delivers it a second time: the one list the dashboard keys that warning on. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [

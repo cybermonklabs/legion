@@ -4,6 +4,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
+  SENT_NOTHING_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
@@ -215,6 +216,23 @@ test("a kept copy whose forward to the role's holder was not confirmed is warned
     expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A message to a Legion role whose agent the daemon suspended at a person's request failed with a
+// cause that ends in `SENT_NOTHING_CAUSE`: the server published nothing. Its card reads the cause
+// alone, with no line about a second delivery, and keeps the Retry that delivers once the daemon
+// resumes the agent.
+test("a role message the server sent nothing for reads its cause alone, beside Retry", () => {
+  const failure = `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at a person's request, and resumes it only at a person's request. ${SENT_NOTHING_CAUSE}`;
+  const view = render(card({ attempts: [attempt({ error: failure })] }));
+  try {
+    expect(screen.getByText(`Failed: ${failure}`)).toBeTruthy();
+    expect(screen.queryByText(/deliver it twice/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/delivers it again/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   } finally {
     view.unmount();
   }

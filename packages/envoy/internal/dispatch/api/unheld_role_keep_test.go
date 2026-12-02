@@ -27,12 +27,17 @@ const (
 	causeControllerHold     = "a role whose claim a controller holds"
 	causeExitSuspended      = "a role whose claim its own exit suspended, the hold lifted"
 	causeHoldOfNoDaemon     = "a role whose hold an earlier daemon left, its project naming no daemon now"
+	causeMisspeltRole       = "a misspelt role of a held issue, with no claim of it recorded"
+	causeIssueNotHeld       = "a role of an issue Dispatch does not hold"
+	causeProjectNotHeld     = "a controller of a project Dispatch does not hold"
+	causeOwnRoleClaimed     = "a role the deployment defines, with a claim of it recorded"
 )
 
 var unheldRoleCauses = []string{
 	causeNewestAnswers, causeNoEntryAnswering, causeNoEntryNotAnswer, causeNewestNotAnswering,
 	causeRegistryDown, causeController, causeNoLegionRole, causeConnectedOnly, causeOperatorHold,
-	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon,
+	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon, causeMisspeltRole,
+	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed,
 }
 
 // The outcomes of a role route no live session holds.
@@ -71,18 +76,24 @@ func heldClaimState(state, hold string) string {
 // error and the kept copy's envelope, with no resolve error. A role that is no Legion role keeps
 // the listener's no-holder answer.
 //
-// A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read
-// records it (legion.ReadClaimHold): a claim an operator or a controller holds fails with the
-// hold's reason and publishes nothing, since only that holder's resume starts its agent; a claim
-// whose hold was lifted and that its own exit suspended, and a hold an earlier daemon left in a
-// project that names no daemon now, are kept. A connected-only send asks for a running session,
-// which no keep gives, so it fails with the listener's no-holder answer and publishes nothing.
+// A keep is only for a role of Legion's that Dispatch holds (keptForRole). A misspelt role of an
+// issue Dispatch holds whose daemon recorded no claim of it, a role of an issue Dispatch does not
+// hold, and a controller of a project Dispatch does not hold each fail at once with the listener's
+// no-holder answer and publish nothing; a role the deployment defines is kept once the daemon
+// recorded a claim of it on the issue. A keep reads who holds the role's claim from the daemon's
+// state as Dispatch's whole read records it (legion.ReadClaimRecord): a claim an operator or a
+// controller holds fails with the hold's reason and publishes nothing, since only that holder's
+// resume starts its agent; a claim whose hold was lifted and that its own exit suspended, and a
+// hold an earlier daemon left in a project that names no daemon now, are kept. A connected-only
+// send asks for a running session, which no keep gives, so it fails with the listener's no-holder
+// answer and publishes nothing.
 //
 // The stand-in listener (stoppedAgentListener) holds two stopped planner sessions of
 // legion-test-test-1-planner and no entry for legion-test-test-1-reviewer, and each row reads its
-// registry as the row's cause says. The daemon's state is served by a stand-in daemon and recorded
-// through the intake's own whole read (fakeLegionDaemon). No route makes a connected-only send to a
-// role, so that row sends the role's resolved target as a connected-only send directly.
+// registry as the row's cause says. Each row's Dispatch holds the project TEST and its issue
+// TEST-1, and no other. The daemon's state is served by a stand-in daemon and recorded through the
+// intake's own whole read (fakeLegionDaemon). No route makes a connected-only send to a role, so
+// that row sends the role's resolved target as a connected-only send directly.
 func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 	t.Parallel()
 	const controllerRole = "legion-test-controller"
@@ -100,10 +111,11 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		// readsRegistry says the role's registry entries are read.
 		readsRegistry bool
 	}
-	operatorHolds := "An operator holds role " + unregisteredRole +
-		": its agent is suspended until the operator resumes it, so Dispatch kept nothing."
-	controllerHolds := "The project's controller holds role " + unregisteredRole +
-		": its agent is suspended until the controller resumes it, so Dispatch kept nothing."
+	operatorHolds := "The daemon suspended the agent of role:" + unregisteredRole +
+		" at a person's request, and resumes it only at a person's request. The Dispatch server sent nothing."
+	controllerHolds := "The daemon suspended the agent of role:" + unregisteredRole +
+		" at the controller's request, and resumes it only at the request of the controller or of a person." +
+		" The Dispatch server sent nothing."
 	// held names TEST's daemon and reads each of its claims of the reviewer in turn, as the
 	// daemon's state route serves it, through a whole read.
 	type claim struct{ state, hold string }
@@ -149,6 +161,26 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			},
 			want: keptForTheRole, readsRegistry: true,
 		},
+		{
+			cause: causeMisspeltRole, role: "legion-test-test-1-architec", daemon: held(claim{"working", ""}),
+			want: failedAtTheRole, failure: "no holder for role legion-test-test-1-architec", readsRegistry: true,
+		},
+		{
+			cause: causeIssueNotHeld, role: "legion-test-test-9-reviewer",
+			want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer", readsRegistry: true,
+		},
+		{
+			cause: causeProjectNotHeld, role: "legion-acme-controller",
+			want: failedAtTheRole, failure: "no holder for role legion-acme-controller",
+		},
+		{
+			cause: causeOwnRoleClaimed, role: "legion-test-test-1-checker",
+			daemon: func(t *testing.T, handler http.Handler, database *store.Store) {
+				newFakeLegionDaemon(t, handler, "TEST").read(t, database, legionStateOf("TEST",
+					`"TEST-1":{"key":"TEST-1","phase":"step","stepRole":"checker","workers":{"checker":{"claim":{"state":"idle"}}}}`))
+			},
+			want: keptForTheRole, readsRegistry: true,
+		},
 	}
 	for _, r := range rows {
 		if !slices.Contains(unheldRoleCauses, r.cause) {
@@ -171,7 +203,8 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				// session. So the row takes the target the route resolves to and sends it as such a
 				// send would be sent (sendResolvedDelivery), which every message's attempt goes
 				// through.
-				_, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+				createInteractionIssue(t, handler, "TEST", "A role nobody holds", "before")
 				roleTarget := "role:" + r.role
 				found := served.resolveDeliveryTarget(t.Context(), model.Route{Kind: "role", ID: r.role}, "aside")
 				if found.redirect == nil || found.redirect.keepForRole != r.role || found.resolveError != "" {

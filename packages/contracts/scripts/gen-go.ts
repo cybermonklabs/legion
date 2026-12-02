@@ -77,6 +77,7 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
+  SENT_NOTHING_CAUSE,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -447,6 +448,13 @@ const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 // KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
+
+// SentNothingCause is the last sentence of each failure Dispatch records, without publishing
+// anything, for a send to a Legion role whose agent the daemon suspended at a person's or at the
+// controller's request. Generated from SENT_NOTHING_CAUSE in packages/contracts so the string
+// Dispatch ends those failures with and the string the dashboard drops its retry wording on
+// cannot drift apart.
+const SentNothingCause = ${JSON.stringify(SENT_NOTHING_CAUSE)}
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's

@@ -6,6 +6,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
   POSSIBLY_DELIVERED_CAUSES,
+  SENT_NOTHING_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentPart } from "../refs/AgentName";
@@ -359,12 +360,18 @@ export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
  * that shows one: the promise to the same-mode Retry while `isSafeRetry` holds, the pointer at a
  * new key for an attempt its session answered with an error (which gets no Retry), and nothing
  * otherwise. Each sentence names a control in that row, so a surface asks only while it shows it.
+ *
+ * A cause that ends in `SENT_NOTHING_CAUSE` gets nothing either: the server published nothing for
+ * a Legion role whose agent the daemon suspended, so no copy of the message is anywhere and there
+ * is no second delivery to speak of. The attempt keeps its Retry (`isSafeRetry`), which delivers
+ * once the daemon resumes the agent.
  */
 export function failureGuidance(
   attempt: DeliveryOutcome & { readonly error?: string | null },
   surface: "card" | "mention",
   now: number = Date.now()
 ): string | undefined {
+  if (attempt.error?.endsWith(SENT_NOTHING_CAUSE) === true) return undefined;
   if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
   if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
   return undefined;
