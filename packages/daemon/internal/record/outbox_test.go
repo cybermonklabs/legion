@@ -130,6 +130,13 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding of the retro waits on your role topic.", WakeKind: pods.WakeRoleMessage, RetroWake: true},
 		RetroBound{Generation: 3},
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
+		// A CI message carries the values its body is written from: a settlement's the pull
+		// request, the head, its checks and its commit statuses; a failed CI job's the pull
+		// request, the head, the check and the job's case.
+		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "Pull request #42: CI settled at c0de: unit failed.",
+			PullRequest: 42, Head: "c0de", Checks: []string{"build=succeeded", "unit=failed"}, Statuses: []string{"ci/lint=success"}},
+		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: `Pull request #42: check "k3" fails at c0de.`,
+			PullRequest: 42, Head: "c0de", Check: "k3", CICase: "failure"},
 		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 			Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"},
 		// The move dropped a merge forward that had not landed, which the message names.
@@ -616,6 +623,22 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "start without role", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208"}, reason: "start requires role"},
 		{name: "a role message without a role", payload: RoleMessage{Body: "Pull request #42 settled."}, reason: "role message requires role"},
 		{name: "a role message without a body", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect"}, reason: "role message requires body"},
+		// A CI message's checks are of one pull request at one head, and it names either one failed
+		// CI job or a settlement's checks.
+		{name: "a failed CI job of no pull request", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "k3 fails.", Head: "c0de", Check: "k3", CICase: "failure"},
+			reason: "a role message that names checks names the pull request and the head they are of"},
+		{name: "a failed CI job's case at no head", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "k3 fails.", PullRequest: 42, CICase: "failure"},
+			reason: "a role message that names checks names the pull request and the head they are of"},
+		{name: "a settlement's checks at no head", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", PullRequest: 42, Checks: []string{"unit=failed"}},
+			reason: "a role message that names checks names the pull request and the head they are of"},
+		{name: "a settlement's statuses of no pull request", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", Head: "c0de", Statuses: []string{"ci/lint=success"}},
+			reason: "a role message that names checks names the pull request and the head they are of"},
+		{name: "a failed CI job beside a settlement's checks", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "k3 fails.",
+			PullRequest: 42, Head: "c0de", Check: "k3", CICase: "failure", Checks: []string{"unit=failed"}},
+			reason: "a role message names one failed CI job or a settlement's checks, not both"},
+		{name: "a failed CI job's case beside a settlement's statuses", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "k3 fails.",
+			PullRequest: 42, Head: "c0de", CICase: "failure", Statuses: []string{"ci/lint=success"}},
+			reason: "a role message names one failed CI job or a settlement's checks, not both"},
 		{name: "a gated-steps publish without a project", payload: GatedStepsPublish{Steps: []DesignStep{DesignStepSpec}}, reason: "requires the project whose row it writes"},
 		{name: "a gated-steps publish naming no step of the gate", payload: GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{"verification"}}, reason: `names "verification", which is no design-gate step`},
 		{name: "a check look on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
