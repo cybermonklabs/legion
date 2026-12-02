@@ -42,6 +42,11 @@ import (
 // explains each statement once, under the plan made for its values. Its report gives the band
 // check against production's means, then each statement family's gate. It fails only on an
 // error of its own: a family past its gate is a finding of the report, not a failure.
+//
+// Its issue sample is the issues with the most links and others at random, or, where
+// DISPATCH_BENCH_REFERENCES_ISSUES names issues, those in its order in the place of the ones with
+// the most links, as TestReferencesPlantProductionShape's heavy-keys mode logs their keys, each
+// refused where the database holds no such issue.
 func TestReferencesStatementsAtProductionSize(t *testing.T) {
 	// Not parallel: its readings are times on the one measurement database, and a test beside it would load the server they time (EXPLAIN ANALYZE).
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
@@ -206,6 +211,9 @@ type referencesSizeSettings struct {
 	top    int
 	random int
 	head   string
+	// issues, where it holds keys (DISPATCH_BENCH_REFERENCES_ISSUES), is the issue sample in its
+	// order, in the place of the issues with the most links.
+	issues []string
 }
 
 func readReferencesSizeSettings(t *testing.T) referencesSizeSettings {
@@ -227,6 +235,15 @@ func readReferencesSizeSettings(t *testing.T) referencesSizeSettings {
 				t.Fatalf("%s is %q; it is a count", name, raw)
 			}
 			*value = parsed
+		}
+	}
+	if raw := os.Getenv("DISPATCH_BENCH_REFERENCES_ISSUES"); raw != "" {
+		for key := range strings.SplitSeq(raw, ",") {
+			key = strings.TrimSpace(key)
+			if key == "" || slices.Contains(settings.issues, key) {
+				t.Fatalf("DISPATCH_BENCH_REFERENCES_ISSUES is %q; it is issue keys, comma-separated, each named once", raw)
+			}
+			settings.issues = append(settings.issues, key)
 		}
 	}
 	return settings
@@ -252,6 +269,9 @@ var sizeOrigins = text.NewOrigins("https://dispatch.seed.invalid")
 // referencesSizeSample is what the measurement reads.
 type referencesSizeSample struct {
 	topIssues, randomIssues []string
+	// named is whether topIssues are the issues DISPATCH_BENCH_REFERENCES_ISSUES names, rather
+	// than the issues with the most links.
+	named bool
 	// nodes are the edge read's subjects: each sampled issue in and out, and for every other
 	// node kind the nodes with the most edges in, the most out, and others at random.
 	nodes []sizeNode
@@ -262,6 +282,15 @@ type referencesSizeSample struct {
 	// event log, up to its newest id, which stands for the safe horizon on a database no one
 	// writes to.
 	since, through int64
+}
+
+// issueSample names the head of the issue sample: the issues with the most links, or the named
+// ones, each by its key.
+func (s referencesSizeSample) issueSample() string {
+	if s.named {
+		return fmt.Sprintf("the %d issues DISPATCH_BENCH_REFERENCES_ISSUES names (%s)", len(s.topIssues), strings.Join(s.topIssues, ", "))
+	}
+	return fmt.Sprintf("%d issues with the most links", len(s.topIssues))
 }
 
 type sizeNode struct {
@@ -325,28 +354,41 @@ func (r referencesSizeReading) total() float64 { return r.PlanningMS + r.Executi
 func (run *referencesSizeRun) readSample() referencesSizeSample {
 	run.t.Helper()
 	var sample referencesSizeSample
-	// Every link that ends at an issue, one of its documents, a block of one, one of its items
-	// or a block of one, or that starts at one of its documents or items, counted to the issue.
-	run.strings(&sample.topIssues, `
-		with own (issue_key, kind, id) as (
-			select key, 'issue', key from issues
-			union all select issue_key, 'artifact', ref_key from artifacts where issue_key is not null
-			union all select a.issue_key, 'block', d.node_id from artifacts a join document_blocks d on d.artifact_id = a.id where a.issue_key is not null
-			union all select issue_key, 'comment', id::text from comments where issue_key is not null
-			union all select issue_key, 'message', id::text from messages where issue_key is not null
-			union all select issue_key, 'ask', id::text from asks where issue_key is not null
-		),
-		links (kind, id) as (
-			select to_kind, to_id from refs
-			union all select from_kind, from_id from refs
-			union all select to_kind, to_id from block_refs
-			union all select 'artifact', artifact_id::text from block_refs
-			union all select to_kind, to_id from comment_block_refs
-			union all select to_kind, to_id from message_block_refs
-			union all select to_kind, to_id from ask_block_refs
-		)
-		select o.issue_key from own o join links l on l.kind = o.kind and l.id = o.id
-		group by o.issue_key order by count(*) desc, md5(o.issue_key) limit $1`, run.settings.top)
+	if len(run.settings.issues) > 0 {
+		// The named issues take the place of the issues with the most links, each refused where
+		// the database holds no such issue.
+		var held []string
+		run.strings(&held, `select key from issues where key = any($1)`, run.settings.issues)
+		for _, key := range run.settings.issues {
+			if !slices.Contains(held, key) {
+				run.t.Fatalf("DISPATCH_BENCH_REFERENCES_ISSUES names %s, and the database holds no issue of that key", key)
+			}
+		}
+		sample.topIssues, sample.named = slices.Clone(run.settings.issues), true
+	} else {
+		// Every link that ends at an issue, one of its documents, a block of one, one of its items
+		// or a block of one, or that starts at one of its documents or items, counted to the issue.
+		run.strings(&sample.topIssues, `
+			with own (issue_key, kind, id) as (
+				select key, 'issue', key from issues
+				union all select issue_key, 'artifact', ref_key from artifacts where issue_key is not null
+				union all select a.issue_key, 'block', d.node_id from artifacts a join document_blocks d on d.artifact_id = a.id where a.issue_key is not null
+				union all select issue_key, 'comment', id::text from comments where issue_key is not null
+				union all select issue_key, 'message', id::text from messages where issue_key is not null
+				union all select issue_key, 'ask', id::text from asks where issue_key is not null
+			),
+			links (kind, id) as (
+				select to_kind, to_id from refs
+				union all select from_kind, from_id from refs
+				union all select to_kind, to_id from block_refs
+				union all select 'artifact', artifact_id::text from block_refs
+				union all select to_kind, to_id from comment_block_refs
+				union all select to_kind, to_id from message_block_refs
+				union all select to_kind, to_id from ask_block_refs
+			)
+			select o.issue_key from own o join links l on l.kind = o.kind and l.id = o.id
+			group by o.issue_key order by count(*) desc, md5(o.issue_key) limit $1`, run.settings.top)
+	}
 	run.strings(&sample.randomIssues, `select key from issues where not (key = any($1)) order by md5(key) limit $2`, sample.topIssues, run.settings.random)
 	if len(sample.topIssues)+len(sample.randomIssues) == 0 {
 		run.t.Fatal("the database holds no issue to sample")
@@ -409,8 +451,8 @@ func (run *referencesSizeRun) readSample() referencesSizeSample {
 			sample.documents = append(sample.documents, document)
 		}
 	}
-	run.t.Logf("sample: %d issues with the most links, %d at random, %d edge read subjects, %d documents",
-		len(sample.topIssues), len(sample.randomIssues), len(sample.nodes), len(sample.documents))
+	run.t.Logf("sample: %s, %d at random, %d edge read subjects, %d documents",
+		sample.issueSample(), len(sample.randomIssues), len(sample.nodes), len(sample.documents))
 	return sample
 }
 
@@ -1003,8 +1045,8 @@ func (run *referencesSizeRun) report(sample referencesSizeSample, started, ended
 		}
 		fmt.Fprintf(&out, "| %s | %s |\n", setting, value)
 	}
-	fmt.Fprintf(&out, "\nSample: %d issues with the most links, %d at random, %d edge read subjects, %d documents; %d calls, %d distinct statements measured.\n\n",
-		len(sample.topIssues), len(sample.randomIssues), len(sample.nodes), len(sample.documents), len(run.calls), len(run.measured))
+	fmt.Fprintf(&out, "\nSample: %s, %d at random, %d edge read subjects, %d documents; %d calls, %d distinct statements measured.\n\n",
+		sample.issueSample(), len(sample.randomIssues), len(sample.nodes), len(sample.documents), len(run.calls), len(run.measured))
 
 	readings := run.readings()
 	byFamily := map[string]map[string][]referencesSizeReading{}
@@ -1017,7 +1059,12 @@ func (run *referencesSizeRun) report(sample referencesSizeSample, started, ended
 
 	// Production's mean weighs each issue by how often it is read, which no record this pod reads
 	// gives, so the check reads the mean over the whole issue sample and over the issues with the
-	// most links alone, the heavy end those reads lean on.
+	// most links alone, the heavy end those reads lean on, or over the named issues alone where
+	// DISPATCH_BENCH_REFERENCES_ISSUES names them.
+	heavyEnd := "most links"
+	if sample.named {
+		heavyEnd = "named"
+	}
 	top := map[string]bool{}
 	for _, key := range sample.topIssues {
 		top[key] = true
@@ -1029,7 +1076,7 @@ func (run *referencesSizeRun) report(sample referencesSizeSample, started, ended
 	fmt.Fprintf(&out, "## The band check (%s pass, %s plans)\n\n", run.settings.pass, planCustom)
 	out.WriteString("| Statement | Issues | Mean here | Production's mean | Band | Verdict |\n| --- | --- | ---: | ---: | --- | --- |\n")
 	for _, production := range sizeProductionMeans {
-		for _, issues := range []string{"all sampled", "most links"} {
+		for _, issues := range []string{"all sampled", heavyEnd} {
 			var times []float64
 			for _, family := range production.families {
 				for _, reading := range byFamily[family][planCustom] {

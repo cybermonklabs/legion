@@ -4,15 +4,21 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -44,6 +50,18 @@ const (
 	plantExtraLinksEnv  = "DISPATCH_BENCH_PLANT_EXTRA_LINKS"
 	plantExtraTopEnv    = "DISPATCH_BENCH_PLANT_EXTRA_TOP"
 	plantExtraOwnersEnv = "DISPATCH_BENCH_PLANT_EXTRA_OWNERS"
+
+	// The heavy-keys mode's: how many heavy issues it adds (unset, the mode is off), each one's own
+	// documents, its source documents and the paragraph blocks of each, every one of which mentions
+	// the issue's node, and its comments and its messages and the paragraphs of each, which do too.
+	plantHeavyKeysEnv          = "DISPATCH_BENCH_PLANT_HEAVY_KEYS"
+	plantHeavyOwnDocsEnv       = "DISPATCH_BENCH_PLANT_HEAVY_OWN_DOCS"
+	plantHeavyDocSourcesEnv    = "DISPATCH_BENCH_PLANT_HEAVY_DOC_SOURCES"
+	plantHeavyDocBlocksEnv     = "DISPATCH_BENCH_PLANT_HEAVY_DOC_BLOCKS"
+	plantHeavyCommentsEnv      = "DISPATCH_BENCH_PLANT_HEAVY_COMMENTS"
+	plantHeavyCommentBlocksEnv = "DISPATCH_BENCH_PLANT_HEAVY_COMMENT_BLOCKS"
+	plantHeavyMessagesEnv      = "DISPATCH_BENCH_PLANT_HEAVY_MESSAGES"
+	plantHeavyMessageBlocksEnv = "DISPATCH_BENCH_PLANT_HEAVY_MESSAGE_BLOCKS"
 )
 
 // Step A's heavy tail: at scale 1 and above, plantHeavyIssues issues each linked into as
@@ -85,14 +103,24 @@ const (
 	plantChecks          = 5
 )
 
+// The heavy-keys mode's shape beside its settings: how many seed documents, of sizes spread over
+// the seed's, its issues' own documents are copies of, and how many of its comments and messages
+// the API writes at once.
+const (
+	plantHeavyOwnTemplates = 10
+	plantHeavyWriters      = 8
+)
+
 // The plant draws everything from rand.New(rand.NewPCG(plantSeed, stream)), one stream for each
 // sort of draw, so that two plants of one seeded database draw alike.
 const (
-	plantSeed          = 7284
-	plantStreamOwners  = 1
-	plantStreamTargets = 2
-	plantStreamIDs     = 3
-	plantStreamChecks  = 4
+	plantSeed                = 7284
+	plantStreamOwners        = 1
+	plantStreamTargets       = 2
+	plantStreamIDs           = 3
+	plantStreamChecks        = 4
+	plantStreamCommentOwners = 5
+	plantStreamMessageOwners = 6
 )
 
 // plantCensusTables are the tables whose rows and sizes the plant logs when it ends.
@@ -108,7 +136,8 @@ var plantCensusTables = []string{
 // cost, so a measurement on the seed alone reads neither production's sizes nor its worst issues.
 // It runs once on each seeded database, in the Job that seeds it, before the measurement
 // (TestReferencesStatementsAtProductionSize), and it refuses a database that already holds a
-// planted document (a slug that starts plant-), unless it is adding links (plantExtraLinksEnv).
+// planted document (a slug that starts plant-), unless it is adding links (plantExtraLinksEnv) or
+// heavy issues (plantHeavyKeysEnv).
 //
 // Step A, the heavy tail: plantHeavyIssues new issues in SEED1, each linked into as seedLinkedInto
 // links its issue (seedIssueLinkedInto): 40 documents of its own of 50 blocks, and 500 documents of
@@ -134,11 +163,24 @@ var plantCensusTables = []string{
 // targets are drawn as step B draws them, so those issues' own content, which the references
 // read's out statement and an issue's edge read read, grows.
 //
+// The heavy-keys mode, plantHeavyKeysEnv set, skips the refusal and both steps as the additive
+// mode does, and adds that many issues of the shape of production's heaviest keys of the
+// references read, each of about 200 documents of its own and about 10,000 mentions of the issue's
+// node itself from some 1,500 sources: new issues, each made through the API in the database's
+// projects in turn, and for each its own documents, copies of seed documents of sizes spread over
+// the seed's (heavyOwnDocuments); its source documents, each owned by another open issue drawn as
+// step B draws an issue owner, and each of paragraph blocks that each mention the issue's node
+// (heavySourceDocuments); and its comments on other open issues and its messages in the threads
+// the database holds, each written through the API and each of paragraphs that each mention the
+// issue's node (heavyItems).
+//
 // Every run then reads back plantChecks planted links drawn at random, each listed in the
 // references read of its target issue (refs.Closure), and every target of one planted document
-// in its own read of its edges out (refs.Edges). It vacuums and analyzes the database, as
-// dispatch-seed leaves it, logs the rows and sizes of the tables the reads read, and appends a
-// line of what it planted to the database's comment, the seed's provenance.
+// in its own read of its edges out (refs.Edges), and the heavy-keys mode every source of each of
+// its issues (checkHeavy). It vacuums and analyzes the database, as dispatch-seed leaves it, logs
+// the rows and sizes of the tables the reads read, and appends a line of what it planted to the
+// database's comment, the seed's provenance, which names the heavy issues; and it logs each heavy
+// issue's key on a line of its own, `heavy key: <key>`, which a later Job greps.
 func TestReferencesPlantProductionShape(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
@@ -154,19 +196,23 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 	database := benchtime.OpenStore(t, databaseURL)
 
 	planted := plantCount(t, database, `select count(*) from artifacts where slug like 'plant-%'`)
-	if settings.extraLinks == 0 && planted > 0 {
-		t.Fatalf("the database already holds %d planted documents (slugs that start plant-): the plant writes production's shape once a database, and %s adds links to one that holds it",
-			planted, plantExtraLinksEnv)
+	if settings.extraLinks == 0 && settings.heavyKeys == 0 && planted > 0 {
+		t.Fatalf("the database already holds %d planted documents (slugs that start plant-): the plant writes production's shape once a database, and %s adds links to one that holds it, %s heavy issues",
+			planted, plantExtraLinksEnv, plantHeavyKeysEnv)
 	}
 	blockRefsBefore := plantCount(t, database, `select count(*) from block_refs`)
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
 	// Every stream of a run is drawn apart by the planted documents the database held before it,
-	// so that each run of the additive mode names its copies by uuids of its own.
+	// so that each run of the additive or the heavy-keys mode names its copies by uuids of its own.
 	p := &plant{database: database, handler: handler, run: uint64(planted)}
 	p.ids = plantIDs(p.random(plantStreamIDs))
 	p.sample = &plantSample{random: p.random(plantStreamChecks)}
 
-	if settings.extraLinks == 0 {
+	var heavyIssues []model.Issue
+	switch {
+	case settings.heavyKeys > 0:
+		heavyIssues = p.heavyKeys(t, settings)
+	case settings.extraLinks == 0:
 		heavy := p.heavyTail(t, settings.scale)
 		count := plantCount(t, database, `select count(*) from block_refs`)
 		documents := max(0, plantCeil(settings.target(plantCensusBlockRefs)-count, plantLinks))
@@ -182,7 +228,7 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 			draws.count(snapshot.index[key], links)
 		}
 		p.density(t, "step B", "plant-density-", 1, documents, draws, snapshot.owners(p.random(plantStreamOwners), settings.zipf))
-	} else {
+	default:
 		documents := plantCeil(settings.extraLinks, plantLinks)
 		snapshot := readPlantSnapshot(t, database)
 		first := plantCount(t, database, `select count(*) from artifacts where slug like 'plant-extra-%'`) + 1
@@ -214,6 +260,7 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 		t.Fatalf("block_refs grew by %d rows, want the %d links planted", grown, p.links)
 	}
 	p.check(t)
+	p.checkHeavy(t, settings, heavyIssues)
 
 	counts := map[string]int{}
 	for _, table := range plantCensusTables {
@@ -242,8 +289,17 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 
 	// The comment is the seed's provenance: each run appends what it planted, so a measurement
 	// read on the database later names the plant it read.
-	line := fmt.Sprintf("%s %s: %s; planted %d documents, %d links; block_refs %d, refs %d, artifacts %d; took %s",
-		started.UTC().Format(time.RFC3339), t.Name(), settings, p.documents, p.links,
+	keys := make([]string, len(heavyIssues))
+	for index, issue := range heavyIssues {
+		keys[index] = issue.Key
+	}
+	wrote := fmt.Sprintf("planted %d documents, %d links", p.documents, p.links)
+	if len(keys) > 0 {
+		wrote += fmt.Sprintf(", %d comments and %d messages; heavy keys %s",
+			len(keys)*settings.heavyComments, len(keys)*settings.heavyMessages, strings.Join(keys, " "))
+	}
+	line := fmt.Sprintf("%s %s: %s; %s; block_refs %d, refs %d, artifacts %d; took %s",
+		started.UTC().Format(time.RFC3339), t.Name(), settings, wrote,
 		counts["block_refs"], counts["refs"], counts["artifacts"], time.Since(started).Round(time.Second))
 	comment := line
 	if old != "" {
@@ -257,19 +313,28 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 		t.Fatalf("comment on the database: %v", err)
 	}
 	t.Logf("provenance: %s", line)
+	for _, key := range keys {
+		t.Logf("heavy key: %s", key)
+	}
 }
 
 // plantSettings are the plant's settings, each read from its variable: the scale of the census
 // targets and of step A, the exponent s of both Zipf laws (rank r weighs 1/r^s), the most planted
 // links into one issue, the links the additive mode adds (0, unset, outside it), and how many of
-// the issues linked into most it adds them to.
+// the issues linked into most it adds them to; and the heavy-keys mode's: its issues (0, unset,
+// outside it), and for each its own documents, its source documents and their blocks, its
+// comments and their blocks, and its messages and their blocks.
 type plantSettings struct {
 	scale, zipf                                 float64
 	issueCap, extraLinks, extraTop, extraOwners int
+
+	heavyKeys, heavyOwnDocs, heavyDocSources, heavyDocBlocks             int
+	heavyComments, heavyCommentBlocks, heavyMessages, heavyMessageBlocks int
 }
 
 // readPlantSettings reads the plant's settings, failing t on one that does not parse or is out of
-// range: a scale above 0, an exponent of 0 or more, and a positive count for each other one set.
+// range: a scale above 0, an exponent of 0 or more, and a positive count for each other one set;
+// and on the additive and the heavy-keys mode set together, since a run plants one mode.
 func readPlantSettings(t *testing.T) plantSettings {
 	t.Helper()
 	readFloat := func(name string, fallback float64, admits func(float64) bool, want string) float64 {
@@ -294,14 +359,27 @@ func readPlantSettings(t *testing.T) plantSettings {
 		}
 		return value
 	}
-	return plantSettings{
+	settings := plantSettings{
 		scale:       readFloat(plantScaleEnv, 1, func(value float64) bool { return value > 0 }, "a number above 0"),
 		zipf:        readFloat(plantZipfEnv, 1, func(value float64) bool { return value >= 0 }, "a number of at least 0"),
 		issueCap:    readInt(plantIssueCapEnv, 10_000),
 		extraLinks:  readInt(plantExtraLinksEnv, 0),
 		extraTop:    readInt(plantExtraTopEnv, 100),
 		extraOwners: readInt(plantExtraOwnersEnv, 0),
+
+		heavyKeys:          readInt(plantHeavyKeysEnv, 0),
+		heavyOwnDocs:       readInt(plantHeavyOwnDocsEnv, 200),
+		heavyDocSources:    readInt(plantHeavyDocSourcesEnv, 1_000),
+		heavyDocBlocks:     readInt(plantHeavyDocBlocksEnv, 8),
+		heavyComments:      readInt(plantHeavyCommentsEnv, 300),
+		heavyCommentBlocks: readInt(plantHeavyCommentBlocksEnv, 4),
+		heavyMessages:      readInt(plantHeavyMessagesEnv, 200),
+		heavyMessageBlocks: readInt(plantHeavyMessageBlocksEnv, 4),
 	}
+	if settings.heavyKeys > 0 && settings.extraLinks > 0 {
+		t.Fatalf("%s and %s are both set: a run plants one mode", plantExtraLinksEnv, plantHeavyKeysEnv)
+	}
+	return settings
 }
 
 func (s plantSettings) String() string {
@@ -309,7 +387,14 @@ func (s plantSettings) String() string {
 	if s.extraLinks > 0 {
 		extra = strconv.Itoa(s.extraLinks)
 	}
-	return fmt.Sprintf("scale=%g zipf=%g issue_cap=%d extra_links=%s extra_top=%d extra_owners=%d", s.scale, s.zipf, s.issueCap, extra, s.extraTop, s.extraOwners)
+	heavy := "unset"
+	if s.heavyKeys > 0 {
+		heavy = strconv.Itoa(s.heavyKeys)
+	}
+	return fmt.Sprintf("scale=%g zipf=%g issue_cap=%d extra_links=%s extra_top=%d extra_owners=%d "+
+		"heavy_keys=%s heavy_own_docs=%d heavy_doc_sources=%d heavy_doc_blocks=%d heavy_comments=%d heavy_comment_blocks=%d heavy_messages=%d heavy_message_blocks=%d",
+		s.scale, s.zipf, s.issueCap, extra, s.extraTop, s.extraOwners,
+		heavy, s.heavyOwnDocs, s.heavyDocSources, s.heavyDocBlocks, s.heavyComments, s.heavyCommentBlocks, s.heavyMessages, s.heavyMessageBlocks)
 }
 
 // target is a census count times the scale.
@@ -421,6 +506,351 @@ func (p *plant) heavyTail(t *testing.T, scale float64) map[string]int {
 			time.Since(started).Round(time.Millisecond))
 	}
 	return heavy
+}
+
+// heavyKeys is the heavy-keys mode (plantHeavyKeysEnv): settings.heavyKeys new issues, each made
+// through the API in the database's projects in turn (in the order of md5(key)), and for each its
+// own documents (heavyOwnDocuments), its source documents (heavySourceDocuments), and its
+// comments and messages (heavyItems). Every source is owned by an issue that is open, since the
+// API writes neither a document nor a comment of a closed one, and that is no heavy issue. It
+// answers the issues.
+func (p *plant) heavyKeys(t *testing.T, settings plantSettings) []model.Issue {
+	t.Helper()
+	started := time.Now()
+	rows, err := p.database.Pool.Query(context.Background(), `select key from projects order by md5(key)`)
+	if err != nil {
+		t.Fatalf("heavy keys: read the projects: %v", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(projects) == 0 {
+		t.Fatalf("heavy keys: the database holds %d projects (%v); the plant needs a seeded database", len(projects), err)
+	}
+	sources := settings.heavyDocSources + settings.heavyComments + settings.heavyMessages
+	issues := make([]model.Issue, settings.heavyKeys)
+	keys := make([]string, len(issues))
+	for number := range issues {
+		project := projects[number%len(projects)]
+		response := dispatchRequest(t, p.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": fmt.Sprintf("Planted heavy issue %d of %d that %d sources mention", number+1, len(issues), sources),
+			// The titles differ in a number alone, which the near-copy gate would refuse.
+			"force": true,
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("heavy keys: create heavy issue %d in %s: status=%d body=%s", number+1, project, response.Code, response.Body.String())
+		}
+		issues[number] = decodeBody[model.Issue](t, response)
+		keys[number] = issues[number].Key
+	}
+	t.Logf("heavy keys: made %s", strings.Join(keys, ", "))
+	snapshot := readPlantSnapshot(t, p.database)
+	heavy := make(map[int]bool, len(issues))
+	for _, issue := range issues {
+		index, found := snapshot.index[issue.Key]
+		if !found {
+			t.Fatalf("heavy keys: the snapshot holds no issue %s, which the API made", issue.Key)
+		}
+		heavy[index] = true
+	}
+	admits := func(index int) bool { return !heavy[index] && !snapshot.issues[index].closed }
+	p.heavyOwnDocuments(t, settings, snapshot, issues)
+	p.heavySourceDocuments(t, settings, snapshot.issueOwners(p.random(plantStreamOwners), settings.zipf, snapshot.owned, admits), issues)
+	p.heavyItems(t, settings, snapshot, admits, issues)
+	t.Logf("heavy keys: %d issues, each with %d own documents, %d source documents of %d blocks, %d comments of %d blocks and %d messages of %d blocks, planted in %s",
+		len(issues), settings.heavyOwnDocs, settings.heavyDocSources, settings.heavyDocBlocks, settings.heavyComments, settings.heavyCommentBlocks,
+		settings.heavyMessages, settings.heavyMessageBlocks, time.Since(started).Round(time.Second))
+	return issues
+}
+
+// plantSeedDocument is a seed document the own documents of a heavy issue are copies of: its
+// ref_key, and the size in bytes and the markdown of its latest version.
+type plantSeedDocument struct {
+	refKey, markdown string
+	bytes            int
+}
+
+// readPlantSeedDocuments is count seed documents of sizes spread over the seed's: of the issues'
+// documents the seed wrote, which the plant's person (plantReader) wrote none of, as the plant
+// writes every document and issue it plants, in the order of the size of their latest version,
+// cut into count bands of as near one length as ntile cuts them, the middle document of each band.
+func readPlantSeedDocuments(t *testing.T, database *store.Store, count int) []plantSeedDocument {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		with sized as (
+			select a.id, a.ref_key, octet_length(v.markdown) as bytes,
+			       ntile($1) over (order by octet_length(v.markdown), md5(a.ref_key)) as band
+			from artifacts a
+			cross join lateral (select markdown from artifact_versions where artifact_id = a.id order by number desc limit 1) v
+			where a.kind = 'doc' and a.issue_key is not null and a.created_by->>'id' <> $2 and octet_length(v.markdown) > 0
+		), placed as (
+			select id, ref_key, bytes, band,
+			       row_number() over (partition by band order by bytes, md5(ref_key)) as place,
+			       count(*) over (partition by band) as size
+			from sized
+		)
+		select p.ref_key, p.bytes, v.markdown from placed p
+		cross join lateral (select markdown from artifact_versions where artifact_id = p.id order by number desc limit 1) v
+		where p.place = (p.size + 1) / 2
+		order by p.band`, count, plantReader.ID)
+	if err != nil {
+		t.Fatalf("heavy keys: read the seed documents to copy: %v", err)
+	}
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (plantSeedDocument, error) {
+		var document plantSeedDocument
+		return document, row.Scan(&document.refKey, &document.bytes, &document.markdown)
+	})
+	if err != nil || len(documents) == 0 {
+		t.Fatalf("heavy keys: read %d seed documents to copy (%v); the plant needs a seeded database", len(documents), err)
+	}
+	return documents
+}
+
+// plantHeavyTemplateTexts is the blocks of an own document made from markdown, a seed document's
+// latest version, in their order: each block the seed wrote, which its blank lines cut apart, a
+// heading or a table (a block that starts with # or | or holds a line feed) whole, and a paragraph
+// without its mentions (each word that holds dispatch://), so that the copy links nothing, cut at
+// its spaces into paragraphs of at most refs.BlockExcerptRunes runes. A copy's block holds its
+// whole text as its excerpt (seedDocumentCopies), and the server's excerpt of a block is the first
+// that many runes of it, so only a block no longer is copied as the server writes it.
+func plantHeavyTemplateTexts(markdown string) []string {
+	var texts []string
+	for _, block := range strings.Split(markdown, "\n\n") {
+		block = strings.TrimSpace(block)
+		switch {
+		case block == "":
+		case strings.HasPrefix(block, "#") || strings.HasPrefix(block, "|") || strings.Contains(block, "\n"):
+			texts = append(texts, block)
+		default:
+			var paragraph strings.Builder
+			runes := 0
+			for _, word := range strings.Fields(block) {
+				if strings.Contains(word, "dispatch://") {
+					continue
+				}
+				length := utf8.RuneCountInString(word)
+				if runes > 0 && runes+1+length > refs.BlockExcerptRunes {
+					texts = append(texts, paragraph.String())
+					paragraph.Reset()
+					runes = 0
+				}
+				if runes > 0 {
+					paragraph.WriteByte(' ')
+					runes++
+				}
+				paragraph.WriteString(word)
+				runes += length
+			}
+			if runes > 0 {
+				texts = append(texts, paragraph.String())
+			}
+		}
+	}
+	return texts
+}
+
+// heavyOwnDocuments writes each heavy issue's settings.heavyOwnDocs own documents, named
+// plant-heavy-own-, their number from 1 and ".md": in turn, copies of up to plantHeavyOwnTemplates
+// seed documents of sizes spread over the seed's (readPlantSeedDocuments), each made into blocks
+// the copy path copies (plantHeavyTemplateTexts). The first issue's first own documents are
+// written through the API, a template of each seed document, and every other own document is a
+// copy of its template's rows (seedDocumentCopies) with its own uuids and owner.
+func (p *plant) heavyOwnDocuments(t *testing.T, settings plantSettings, snapshot plantSnapshot, issues []model.Issue) {
+	t.Helper()
+	const step = "heavy keys"
+	started := time.Now()
+	seeds := readPlantSeedDocuments(t, p.database, min(plantHeavyOwnTemplates, settings.heavyOwnDocs))
+	texts := make([][]string, len(seeds))
+	for index, seed := range seeds {
+		texts[index] = plantHeavyTemplateTexts(seed.markdown)
+	}
+	writers := make([]plantWriter, len(seeds))
+	for _, issue := range issues {
+		owner := plantOwner{issue: snapshot.index[issue.Key], key: issue.Key, project: issue.Project}
+		for number := 1; number <= settings.heavyOwnDocs; number++ {
+			seed := (number - 1) % len(seeds)
+			document := plantPending{owner: owner, texts: texts[seed], name: "plant-heavy-own-" + strconv.Itoa(number) + ".md"}
+			document.slug = model.ArtifactSlug(document.name)
+			p.documents++
+			writer := &writers[seed]
+			if writer.template.ID != "" {
+				p.copy(t, step, writer, document, started)
+				continue
+			}
+			p.writeTemplate(t, step, writer, document)
+			var links int
+			if err := p.database.Pool.QueryRow(context.Background(), `
+				select (select count(*) from block_refs where artifact_id = $1)
+				     + (select count(*) from refs where from_kind = 'artifact' and from_id = $2)
+			`, writer.template.ID, writer.template.ID).Scan(&links); err != nil || links != 0 {
+				t.Fatalf("%s: the own document %s, of the text of %s, holds %d links (%v); its copies are written with none",
+					step, writer.template.RefKey, seeds[seed].refKey, links, err)
+			}
+			t.Logf("%s: own document %s holds the text of %s, %d bytes, in %d blocks, and its copies are of it",
+				step, writer.template.RefKey, seeds[seed].refKey, seeds[seed].bytes, len(document.texts))
+		}
+	}
+	for index := range writers {
+		p.flush(t, step, &writers[index], started)
+	}
+}
+
+// heavySourceDocuments writes each heavy issue's settings.heavyDocSources source documents, named
+// plant-heavy-source-, their number and ".md", numbered on from those the database holds: each of
+// settings.heavyDocBlocks paragraph blocks that each mention the issue's node, and owned by an
+// issue owners draws. The first is written through the API, the template, and checked
+// (checkPlantTemplate), and every other one is a copy of its rows with its own uuids, owner and
+// target, as step B writes its documents.
+func (p *plant) heavySourceDocuments(t *testing.T, settings plantSettings, owners *plantOwners, issues []model.Issue) {
+	t.Helper()
+	const step = "heavy keys"
+	started := time.Now()
+	number := plantCount(t, p.database, `select count(*) from artifacts where slug like 'plant-heavy-source-%'`)
+	var writer plantWriter
+	for _, issue := range issues {
+		target := plantTarget{issue: issue.Key, kind: "issue", id: issue.Key, node: issue.Key, ref: "dispatch://" + issue.Key}
+		targets := slices.Repeat([]plantTarget{target}, settings.heavyDocBlocks)
+		texts := make([]string, len(targets))
+		for index := range texts {
+			texts[index] = "Block " + strconv.Itoa(index+1) + " cites " + target.ref + " here."
+		}
+		for range settings.heavyDocSources {
+			number++
+			owner, err := owners.draw()
+			if err != nil {
+				t.Fatalf("%s: the owner of source document %d, of %s: %v", step, number, issue.Key, err)
+			}
+			document := plantPending{owner: owner, targets: targets, texts: texts, name: "plant-heavy-source-" + strconv.Itoa(number) + ".md"}
+			document.slug = model.ArtifactSlug(document.name)
+			p.documents++
+			p.links += len(texts)
+			if writer.template.ID != "" {
+				p.copy(t, step, &writer, document, started)
+				continue
+			}
+			p.writeTemplate(t, step, &writer, document)
+			checkPlantTemplate(t, p.database, writer.template, writer.blocks, targets)
+			p.sample.document(writer.template.ID, targets)
+		}
+	}
+	p.flush(t, step, &writer, started)
+}
+
+// heavyItems writes each heavy issue's settings.heavyComments comments and settings.heavyMessages
+// messages through the API, one write each (serve), each of paragraphs that each mention the
+// issue's node, so the server writes their blocks, their block links and their mentions itself. A
+// comment is on an issue the owners' law of the issues admits admits draws (issueOwners); a
+// message answers the root of a thread the database holds, drawn uniformly from those of an issue
+// such a law draws among the ones that hold a thread, and names no target, as no root it answers
+// does, so no delivery is made of it. Each law counts its own draws toward plantMostOwned.
+func (p *plant) heavyItems(t *testing.T, settings plantSettings, snapshot plantSnapshot, admits func(int) bool, issues []model.Issue) {
+	t.Helper()
+	const step = "heavy keys"
+	rows, err := p.database.Pool.Query(context.Background(), `
+		select id::text, issue_key from messages
+		where in_reply_to is null and issue_key is not null and target is null and deleted_at is null
+		order by md5(id::text)`)
+	if err != nil {
+		t.Fatalf("%s: read the threads: %v", step, err)
+	}
+	threads := make([][]string, len(snapshot.issues))
+	roots := 0
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			t.Fatalf("%s: read the threads: %v", step, err)
+		}
+		if index, found := snapshot.index[key]; found && admits(index) {
+			threads[index] = append(threads[index], id)
+			roots++
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: read the threads: %v", step, err)
+	}
+	none := make([]int, len(snapshot.issues))
+	commentOwners := snapshot.issueOwners(p.random(plantStreamCommentOwners), settings.zipf, none, admits)
+	random := p.random(plantStreamMessageOwners)
+	messageOwners := snapshot.issueOwners(random, settings.zipf, none, func(index int) bool { return len(threads[index]) > 0 })
+	var writes []plantWrite
+	for _, issue := range issues {
+		ref := "dispatch://" + issue.Key
+		for number := 1; number <= settings.heavyComments; number++ {
+			owner, err := commentOwners.draw()
+			if err != nil {
+				t.Fatalf("%s: the issue of comment %d, of %s: %v", step, number, issue.Key, err)
+			}
+			body := map[string]any{"body": plantItemBody("comment", number, ref, settings.heavyCommentBlocks)}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+owner.key+"/comments", body, "alice")
+			writes = append(writes, plantWrite{what: fmt.Sprintf("comment %d of %s, on %s", number, issue.Key, owner.key), request: request})
+		}
+		for number := 1; number <= settings.heavyMessages; number++ {
+			owner, err := messageOwners.draw()
+			if err != nil {
+				t.Fatalf("%s: the thread of message %d, of %s: %v", step, number, issue.Key, err)
+			}
+			root := threads[owner.issue][random.IntN(len(threads[owner.issue]))]
+			body := map[string]any{"body": plantItemBody("message", number, ref, settings.heavyMessageBlocks), "in_reply_to": root}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+owner.key+"/messages", body, "alice")
+			writes = append(writes, plantWrite{what: fmt.Sprintf("message %d of %s, in thread %s on %s", number, issue.Key, root, owner.key), request: request})
+		}
+	}
+	t.Logf("%s: %d comments of %d blocks and %d messages of %d blocks, the messages in the %d threads of open issues the database holds",
+		step, len(issues)*settings.heavyComments, settings.heavyCommentBlocks, len(issues)*settings.heavyMessages, settings.heavyMessageBlocks, roots)
+	p.serve(t, step, writes)
+}
+
+// plantItemBody is the body of the number-th planted item of kind: blocks paragraphs, a blank
+// line apart, where itemblocks.Split cuts an item's blocks, each mentioning ref.
+func plantItemBody(kind string, number int, ref string, blocks int) string {
+	paragraphs := make([]string, blocks)
+	for index := range paragraphs {
+		paragraphs[index] = fmt.Sprintf("Paragraph %d of planted %s %d cites %s here.", index+1, kind, number, ref)
+	}
+	return strings.Join(paragraphs, "\n\n")
+}
+
+// plantWrite is a write of the heavy-keys mode through the API: what it writes, its request,
+// which the test's goroutine builds (newDispatchRequest), and the answer serve records.
+type plantWrite struct {
+	what     string
+	request  *http.Request
+	response *httptest.ResponseRecorder
+}
+
+// serve sends writes through the plant's server, plantHeavyWriters at a time, and once they have
+// answered fails t naming the first whose answer is not 201 Created. After such an answer it
+// sends no more.
+func (p *plant) serve(t *testing.T, step string, writes []plantWrite) {
+	t.Helper()
+	started := time.Now()
+	next := make(chan *plantWrite)
+	var refused atomic.Bool
+	var writers sync.WaitGroup
+	for range plantHeavyWriters {
+		writers.Go(func() {
+			for write := range next {
+				if refused.Load() {
+					continue
+				}
+				write.response = httptest.NewRecorder()
+				p.handler.ServeHTTP(write.response, write.request)
+				if write.response.Code != http.StatusCreated {
+					refused.Store(true)
+				}
+			}
+		})
+	}
+	for index := range writes {
+		next <- &writes[index]
+	}
+	close(next)
+	writers.Wait()
+	for _, write := range writes {
+		if write.response != nil && write.response.Code != http.StatusCreated {
+			t.Fatalf("%s: %s: status=%d body=%s", step, write.what, write.response.Code, write.response.Body.String())
+		}
+	}
+	t.Logf("%s: %d writes through the API, %d at a time, in %s", step, len(writes), plantHeavyWriters, time.Since(started).Round(time.Millisecond))
 }
 
 // plantSnapshot is the database's issues as a step reads them before it writes: each issue in the
@@ -782,9 +1212,10 @@ func (d *plantDraws) target(kind string, weight, owner int, taken []plantTarget)
 	return plantTarget{}, fmt.Errorf("%d draws found no %s that is not the owner's, not taken and under the cap", plantDrawAttempts, kind)
 }
 
-// plantOwners draws the owners of planted documents: an issue for plantIssueOwnedShare of them,
-// by a Zipf law over the issues in the order of md5(key || 'source'), up to plantMostOwned planted
-// documents an issue, and otherwise a project drawn uniformly.
+// plantOwners draws the owners of planted documents and items: an issue for issueShare of them
+// (plantIssueOwnedShare, or all of them for a law of issues alone, issueOwners), by a Zipf law over
+// the issues in the order of md5(key || 'source'), up to plantMostOwned planted documents or items
+// an issue, and otherwise a project drawn uniformly.
 type plantOwners struct {
 	random   *rand.Rand
 	issues   []plantIssue
@@ -795,6 +1226,8 @@ type plantOwners struct {
 	// fixed, where it holds issues, is every owner the law draws: each of them, uniformly, by its
 	// place in issues, with no bound on how many documents one owns (ownedBy).
 	fixed []int
+	// issueShare is the share of the draws that are an issue, the others being a project.
+	issueShare float64
 }
 
 // plantOwner is a planted document's owner: an issue, by its place in the snapshot's issues, and
@@ -814,13 +1247,22 @@ func (o plantOwner) issueKey() string {
 
 // owners is the law of the snapshot's owners under exponent.
 func (s plantSnapshot) owners(random *rand.Rand, exponent float64) *plantOwners {
+	owners := s.issueOwners(random, exponent, s.owned, func(int) bool { return true })
+	owners.issueShare = plantIssueOwnedShare
+	return owners
+}
+
+// issueOwners is the law of owners that are issues alone, those admits admits by their places in
+// the snapshot's issues, drawn as owners draws an issue: by the Zipf law under exponent, up to
+// plantMostOwned draws an issue, owned counting the ones each issue held before the law.
+func (s plantSnapshot) issueOwners(random *rand.Rand, exponent float64, owned []int, admits func(index int) bool) *plantOwners {
 	weights := make([]float64, len(s.sources))
 	for rank, index := range s.sources {
-		if s.owned[index] < plantMostOwned {
+		if owned[index] < plantMostOwned && admits(index) {
 			weights[rank] = zipfWeight(rank, exponent)
 		}
 	}
-	return &plantOwners{random: random, issues: s.issues, sources: s.sources, law: newPlantLaw(weights), owned: slices.Clone(s.owned), projects: s.projects}
+	return &plantOwners{random: random, issues: s.issues, sources: s.sources, law: newPlantLaw(weights), owned: slices.Clone(owned), projects: s.projects, issueShare: 1}
 }
 
 // ownedBy is the law whose every draw is one of issues, by their places in the snapshot's issues,
@@ -838,13 +1280,13 @@ func (o *plantOwners) draw() (plantOwner, error) {
 		issue := o.issues[index]
 		return plantOwner{issue: index, key: issue.key, project: issue.project}, nil
 	}
-	if o.random.Float64() >= plantIssueOwnedShare {
+	if o.random.Float64() >= o.issueShare {
 		project := o.projects[o.random.IntN(len(o.projects))]
 		return plantOwner{issue: -1, key: project, project: project}, nil
 	}
 	rank, open := o.law.draw(o.random)
 	if !open {
-		return plantOwner{}, fmt.Errorf("every issue owns %d planted documents", plantMostOwned)
+		return plantOwner{}, fmt.Errorf("no issue the law may draw is left under %d planted documents or items", plantMostOwned)
 	}
 	index := o.sources[rank]
 	o.owned[index]++
@@ -882,7 +1324,7 @@ func (p *plant) density(t *testing.T, step, prefix string, first, documents int,
 		if err != nil {
 			t.Fatalf("%s: the targets of document %d, owned by %s: %v", step, number, owner.key, err)
 		}
-		document := plantPending{owner: owner, targets: targets, texts: make([]string, plantLinks), name: prefix + strconv.Itoa(number) + ".md"}
+		document := plantPending{owner: owner, targets: targets[:], texts: make([]string, plantLinks), name: prefix + strconv.Itoa(number) + ".md"}
 		for index, target := range targets {
 			document.texts[index] = "Block " + strconv.Itoa(index+1) + " cites " + target.ref + " here."
 		}
@@ -897,12 +1339,7 @@ func (p *plant) density(t *testing.T, step, prefix string, first, documents int,
 		case writer.template.ID == "" && owner.issue >= 0 && owners.issues[owner.issue].closed:
 			waiting = append(waiting, document)
 		case writer.template.ID == "":
-			writer.template = p.writeTemplate(t, owner, document.name, document.texts)
-			if writer.template.Slug != document.slug || writer.template.RefKey != owner.key+"/"+document.slug {
-				t.Fatalf("%s: the API wrote %s as slug %q, ref_key %q; its copies are written as slug %q, ref_key %q",
-					step, document.name, writer.template.Slug, writer.template.RefKey, document.slug, owner.key+"/"+document.slug)
-			}
-			writer.blocks = templateBlockIDs(t, p.database, writer.template.ID, document.texts)
+			p.writeTemplate(t, step, writer, document)
 			checkPlantTemplate(t, p.database, writer.template, writer.blocks, targets[:])
 			p.sample.document(writer.template.ID, targets[:])
 			if writer == &byIssue {
@@ -922,11 +1359,12 @@ func (p *plant) density(t *testing.T, step, prefix string, first, documents int,
 	p.flush(t, step, &byProject, started)
 }
 
-// plantPending is a planted document before it is written: its owner, its targets, the text of
-// each of its blocks, and its name and slug.
+// plantPending is a planted document before it is written: its owner, its targets, one for each
+// of its blocks or none for a document that links nothing, the text of each of its blocks, and its
+// name and slug.
 type plantPending struct {
 	owner      plantOwner
-	targets    [plantLinks]plantTarget
+	targets    []plantTarget
 	texts      []string
 	name, slug string
 }
@@ -937,25 +1375,37 @@ func (p *plant) copy(t *testing.T, step string, writer *plantWriter, document pl
 	copied := seededDocument{
 		id: p.ids(), slug: document.slug, name: document.name, refKey: document.owner.key + "/" + document.slug,
 		markdown: paragraphsMarkdown(document.texts), issueKey: document.owner.issueKey(), projectKey: document.owner.project,
-		blocks: make([]seededBlock, plantLinks),
+		blocks: make([]seededBlock, len(document.texts)),
 	}
-	for index, target := range document.targets {
-		copied.blocks[index] = seededBlock{template: writer.blocks[index], id: p.ids(), text: document.texts[index], target: target.id}
+	for index := range document.texts {
+		copied.blocks[index] = seededBlock{template: writer.blocks[index], id: p.ids(), text: document.texts[index]}
+		if len(document.targets) > 0 {
+			copied.blocks[index].target = document.targets[index].id
+		}
 	}
-	p.sample.document(copied.id, document.targets[:])
+	p.sample.document(copied.id, document.targets)
 	writer.pending = append(writer.pending, copied)
 	if len(writer.pending) == plantBatch {
 		p.flush(t, step, writer, started)
 	}
 }
 
-// writeTemplate writes the first planted document of owner's kind through the API.
-func (p *plant) writeTemplate(t *testing.T, owner plantOwner, name string, texts []string) model.Artifact {
+// writeTemplate writes document, the first planted document of writer's kind, through the API as
+// writer's template, failing t unless the API names it as its copies are named, and reads the ids
+// of the blocks the API wrote for its texts.
+func (p *plant) writeTemplate(t *testing.T, step string, writer *plantWriter, document plantPending) {
 	t.Helper()
-	if owner.issue < 0 {
-		return createProjectDocument(t, p.handler, owner.project, name, paragraphsMarkdown(texts))
+	markdown := paragraphsMarkdown(document.texts)
+	if document.owner.issue < 0 {
+		writer.template = createProjectDocument(t, p.handler, document.owner.project, document.name, markdown)
+	} else {
+		writer.template = uploadDocument(t, p.handler, "/api/v1/issues/"+document.owner.key, document.name, markdown).Artifact
 	}
-	return uploadDocument(t, p.handler, "/api/v1/issues/"+owner.key, name, paragraphsMarkdown(texts)).Artifact
+	if refKey := document.owner.key + "/" + document.slug; writer.template.Slug != document.slug || writer.template.RefKey != refKey {
+		t.Fatalf("%s: the API wrote %s as slug %q, ref_key %q; its copies are written as slug %q, ref_key %q",
+			step, document.name, writer.template.Slug, writer.template.RefKey, document.slug, refKey)
+	}
+	writer.blocks = templateBlockIDs(t, p.database, writer.template.ID, document.texts)
 }
 
 // flush copies the documents writer holds in one transaction.
@@ -964,10 +1414,18 @@ func (p *plant) flush(t *testing.T, step string, writer *plantWriter, started ti
 	if len(writer.pending) == 0 {
 		return
 	}
+	links := 0
+	for _, document := range writer.pending {
+		for _, block := range document.blocks {
+			if block.target != "" {
+				links++
+			}
+		}
+	}
 	copied := time.Now()
 	seedDocumentCopies(t, p.database, writer.template, writer.pending)
 	t.Logf("%s: copied %d documents of %s (%d links) in %s; %d documents and %d links planted, %s in",
-		step, len(writer.pending), writer.template.RefKey, len(writer.pending)*plantLinks, time.Since(copied).Round(time.Millisecond),
+		step, len(writer.pending), writer.template.RefKey, links, time.Since(copied).Round(time.Millisecond),
 		p.documents, p.links, time.Since(started).Round(time.Second))
 	writer.pending = writer.pending[:0]
 }
@@ -1092,6 +1550,9 @@ func (s *plantSample) document(id string, targets []plantTarget) {
 	}
 }
 
+// plantReader is who the plant's checks read as: a person who may see every seed project.
+var plantReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
+
 // check fails t unless the references read of each sampled link's target issue lists the link's
 // document in linked_from, and the read of the edges out of the first sampled link's document
 // lists each of its targets, as a person who may see every seed project reads them.
@@ -1101,7 +1562,7 @@ func (p *plant) check(t *testing.T) {
 	if len(p.sample.links) == 0 {
 		t.Fatalf("the run planted no link to read back")
 	}
-	who := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	who := plantReader
 	for _, link := range p.sample.links {
 		started := time.Now()
 		references, err := refs.Closure(ctx, p.database.Pool, who, link.target.issue, text.Origins{})
@@ -1138,4 +1599,54 @@ func (p *plant) check(t *testing.T) {
 		return
 	}
 	t.Logf("check: the %d edges out of %s list each of its %d links' targets", len(edges), document.document, len(document.targets))
+}
+
+// checkHeavy fails t unless the references read of each heavy issue lists each of its sources
+// once in linked_from, one row a node (settings.heavyDocSources documents, settings.heavyComments
+// comments and settings.heavyMessages messages), and the read of the mentions into its node lists
+// each block of theirs that mentions it, one edge a mention row, counted by the kind of the
+// block's document or item, as plantReader reads them; it names the issue and the counts otherwise.
+func (p *plant) checkHeavy(t *testing.T, settings plantSettings, issues []model.Issue) {
+	t.Helper()
+	ctx := context.Background()
+	wantLinked := map[string]int{"artifact": settings.heavyDocSources, "comment": settings.heavyComments, "message": settings.heavyMessages}
+	wantMentions := map[string]int{
+		"artifact": settings.heavyDocSources * settings.heavyDocBlocks,
+		"comment":  settings.heavyComments * settings.heavyCommentBlocks,
+		"message":  settings.heavyMessages * settings.heavyMessageBlocks,
+	}
+	for _, issue := range issues {
+		started := time.Now()
+		references, err := refs.Closure(ctx, p.database.Pool, plantReader, issue.Key, text.Origins{})
+		if err != nil {
+			t.Fatalf("heavy check: read the references of %s: %v", issue.Key, err)
+		}
+		closure := time.Since(started)
+		linked := map[string]int{}
+		for _, row := range references.LinkedFrom {
+			linked[row.Node.Kind]++
+		}
+		started = time.Now()
+		edges, err := refs.Edges(ctx, p.database.Pool, plantReader, refs.Query{Direction: "in", Kind: "issue", ID: issue.Key, Kinds: []string{"mentions"}})
+		if err != nil {
+			t.Fatalf("heavy check: read the mentions into %s: %v", issue.Key, err)
+		}
+		// A mention's edge names the block that holds it, whose parent is its document or its item.
+		mentions := map[string]int{}
+		for _, edge := range edges {
+			from := edge.Node.Kind
+			if edge.Node.Parent != nil {
+				from = edge.Node.Parent.Kind
+			}
+			mentions[from]++
+		}
+		if !maps.Equal(linked, wantLinked) {
+			t.Errorf("heavy check: the references of %s list %d nodes in linked_from, by kind %v, want %v", issue.Key, len(references.LinkedFrom), linked, wantLinked)
+		}
+		if !maps.Equal(mentions, wantMentions) {
+			t.Errorf("heavy check: the mentions into %s are %d edges, by the kind of their source %v, want %v", issue.Key, len(edges), mentions, wantMentions)
+		}
+		t.Logf("heavy check: %s: linked_from lists %d nodes, by kind %v, read in %s; the mentions into it are %d edges, by the kind of their source %v, read in %s",
+			issue.Key, len(references.LinkedFrom), linked, closure.Round(time.Millisecond), len(edges), mentions, time.Since(started).Round(time.Millisecond))
+	}
 }
