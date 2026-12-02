@@ -21,10 +21,13 @@ import (
 const Pipeline = "pipeline schema 1"
 
 type Row struct {
-	Model, Property, Stage, Fault string
-	Verdict                       verdict.Verdict
-	Backend, Bounds, Seed         string
-	Elapsed                       *time.Duration
+	Model, Property, Stage string
+	Verdict                verdict.Verdict
+	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
+	Backend, Bounds, Seed  string
+	Elapsed                *time.Duration
+	Fault, Family          string
+	Shard, Shards          int
 }
 
 func (r Row) Line() string {
@@ -34,6 +37,9 @@ func (r Row) Line() string {
 	}
 	if r.Fault != "" {
 		subject += " fault " + r.Fault
+	}
+	if r.Family != "" {
+		subject += fmt.Sprintf(" family %s shard %d/%d", r.Family, r.Shard, r.Shards)
 	}
 	completed := "no"
 	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
@@ -103,7 +109,8 @@ func DecidingStages(p manifest.Property) []string {
 func decided(rows []Row, prop manifest.Property) bool {
 	stages := DecidingStages(prop)
 	return slices.ContainsFunc(rows, func(row Row) bool {
-		return row.Fault == "" && (row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage)))
+		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
+			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))
 	})
 }
 
@@ -165,7 +172,12 @@ func (r Run) events(yield func(event) bool) {
 		if !yield(pkg) {
 			return
 		}
+		var interrupted Row
 		for _, row := range modelRows {
+			if row.Stage == "selection" && row.Verdict.Status == verdict.NoResult && row.Verdict.Detail == "interrupted" {
+				interrupted = row
+				continue
+			}
 			if !rowEvents(pkg, row, yield) {
 				return
 			}
@@ -185,14 +197,19 @@ func (r Run) events(yield func(event) bool) {
 				return
 			}
 			allPass, failed := true, false
+			hasPass := false
 			var elapsed time.Duration
 			for _, row := range testRows {
 				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}
-				allPass = allPass && row.Verdict.Status == verdict.Pass
-				failed = failed || row.Verdict.Status == verdict.Fail
+				status := row.Verdict.Status
+				if status != verdict.Deferred {
+					allPass = allPass && status == verdict.Pass
+					hasPass = hasPass || status == verdict.Pass
+					failed = failed || status == verdict.Fail
+				}
 				if row.Elapsed != nil {
 					elapsed += *row.Elapsed
 				}
@@ -201,7 +218,7 @@ func (r Run) events(yield func(event) bool) {
 			action := "pass"
 			if failed {
 				action = "fail"
-			} else if !allPass || !decided(testRows, prop) {
+			} else if !allPass || !hasPass || !decided(testRows, prop) {
 				continue
 			}
 			seconds := fmt.Sprintf("%.2f", elapsed.Seconds())
@@ -222,6 +239,9 @@ func (r Run) events(yield func(event) bool) {
 			if !yield(e) {
 				return
 			}
+		}
+		if interrupted.Stage != "" && !rowEvents(pkg, interrupted, yield) {
+			return
 		}
 		label, action := "ok  ", "pass"
 		if bad {
@@ -289,16 +309,19 @@ func (r Run) Summary() string {
 	}
 	allPass := true
 	for _, row := range r.Rows {
-		if row.Verdict.Status == verdict.Pass {
+		if row.Verdict.Status == verdict.Deferred || (row.Verdict.Status == verdict.Pass && row.Family == "") {
 			continue
 		}
-		allPass = false
+		allPass = allPass && row.Verdict.Status == verdict.Pass
 		name := "`" + row.Model + "`"
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
 		}
 		if row.Fault != "" {
 			name += " / fault `" + row.Fault + "`"
+		}
+		if row.Family != "" {
+			name += fmt.Sprintf(" / family `%s` shard %d/%d", row.Family, row.Shard, row.Shards)
 		}
 		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
 	}
