@@ -63,10 +63,9 @@ func newLines(t *testing.T, capture *logtest.Recorder, message, level string, se
 // The named revert: drop the line of an entry no longer left out, and the second release logs
 // none.
 func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t)
+	capture := captureRecords(machine)
 	fixtureStore(machine).Put(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), askingProfile, fixtureService)
 	var value string
@@ -134,11 +133,10 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 // The named revert: judge a logged entry by the release's own LeftOut alone, and the read-only
 // release logs both entries as no longer left out.
 func TestAReleaseThatAsksForLessThanItsProfileSaysNothingOfWhatItDidNotAsk(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	local := memory.New(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	machine := &Machine{Policy: policytest.ProfiledCurrent(t, local, askingProfile, fixtureService)}
+	capture := captureRecords(machine)
 	full := &secrets.GitHubScope{Accounts: []string{"ada"}, Permissions: map[string]string{"contents": "write", "members": "read", "metadata": "read"}, Value: githubname.ValueInstallations}
 	readOnly := &secrets.GitHubScope{Accounts: []string{"ada"}, Permissions: map[string]string{"contents": "read", "metadata": "read"}, Value: githubname.ValueInstallations}
 	both := secrets.Minted{Value: installationsOf("ada"), Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}

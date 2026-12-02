@@ -206,7 +206,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	// SIGTERM on to git, running in a group of its own inside the namespace so that it gets it once
 	// (PackRefs).
 	killed := procgroup.Configure(cmd)
-	if err := applyRoleNamespace(cmd.SysProcAttr); err != nil {
+	if err := applyRoleNamespace(cmd.SysProcAttr, false); err != nil {
 		_ = write.Close()
 		failed("did not start: %q", err.Error())
 		return

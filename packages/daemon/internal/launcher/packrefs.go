@@ -160,7 +160,7 @@ func PackRefs(cfg PackRefsConfig) error {
 	defer signal.Stop(caught)
 	// git never inherits the launcher's status pipe: this process alone reports git's end.
 	syscall.CloseOnExec(cfg.StatusFD)
-	if err := containEveryRoleCover(cfg.RoleCover, cfg.ReviewsDir); err != nil {
+	if err := containEveryRoleCover(cfg.RoleCover, cfg.ReviewsDir, false); err != nil {
 		return fmt.Errorf("pack-refs: %w", err)
 	}
 	// By its path, once the covers are there: the clone is on the volume, which no cover hides.

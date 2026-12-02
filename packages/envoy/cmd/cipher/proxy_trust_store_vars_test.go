@@ -52,7 +52,7 @@ func TestProxyTrustStoreVarsChild(t *testing.T) {
 	files, err := prepareAirlock(in.Environ, release, "grant-one", nil)
 	if err == nil {
 		out.Bundle = files.bundle
-		out.Vars, err = airlockVars(in.Environ, release, files)
+		out.Vars, err = airlockVars(in.Environ, releasedOf(t, in.Environ, nil, release), release, files)
 	}
 	if err != nil {
 		out.Error = err.Error()
