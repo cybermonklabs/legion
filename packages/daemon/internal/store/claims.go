@@ -728,6 +728,7 @@ func deliveryInt4Columns(d supervise.Delivery) []int4Column {
 		{"check_look", d.CheckLook.Look},
 		{"send_failures", d.SendFailures},
 		{"provider_error_retries", d.ProviderErrorRetries},
+		{"fix", d.Fix},
 	}
 }
 

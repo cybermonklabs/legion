@@ -143,10 +143,14 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 		t.Fatalf("migrate the store: %v", err)
 	}
 
+	// One log for both rigs: the daemon's log is the fix rig's (boot), and a turn a claimant of
+	// the step rig works alone waits for the start line of its own turn in the step rig's
+	// (stepClaimant.turnAlone), which is that same log.
+	logs := &syncBuffer{}
 	r := &fixRig{
 		ownerStepsRig: &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-			claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}},
-		natsURL: natsURL, checks: checks, dispatchDB: dispatchDB, logs: &syncBuffer{}, started: time.Now(),
+			claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), logs: logs}, specs: map[string]string{}},
+		natsURL: natsURL, checks: checks, dispatchDB: dispatchDB, logs: logs, started: time.Now(),
 		pulls: newFixRigGitHub(t),
 	}
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Fix rig"}, http.StatusCreated, nil)
