@@ -43,8 +43,6 @@ import (
 // repository cache's Ready.
 const issuePodStartLiveWait = 30 * time.Minute
 
-// issuePodStartLiveTipWait bounds the driver's wait for the script's read of GitHub's tip before
-// the second launch (LEGION_E2E_TIP_BEFORE).
 const issuePodStartLiveTipWait = 10 * time.Minute
 
 // issuePodStartLiveBound is the driver's whole run: the first launch, the cache, the tip and the
@@ -298,9 +296,6 @@ func outOfMemory(ctx context.Context, roots *liveRoots) ([]string, error) {
 	return killed, nil
 }
 
-// outOfMemoryText is the failure that names the containers outOfMemory found: the issue pod's
-// memory limit is then too small for the start, and both arms' limit is raised alike
-// (issuePodStartLiveResources).
 func outOfMemoryText(killed []string) string {
 	return fmt.Sprintf("OOMKilled: the kernel killed %s for memory; raise both arms' memory limit alike (issuePodStartLiveResources)", strings.Join(killed, ", "))
 }

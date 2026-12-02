@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -208,10 +209,9 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 		access := newFakeAccess()
 		access.sees[person] = []string{project}
 		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
-			c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
 			c.Exchange.Projects = access
 			c.Approve = approveSettings()
-		})
+		}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person}))
 		key := newKey(t)
 		form := exchangeForm(fleet.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
 		if traded := fleet.exchanged(t, form, key); traded == "" {

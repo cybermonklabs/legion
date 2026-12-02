@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -193,8 +194,8 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 	defer tx.Rollback(ctx)
 	if err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: machine,
-		Account: store.IssuerSubject{Issuer: f.google.URL(), Subject: "109" + person}, EndUnrecorded: true,
-	}); err != nil {
+		Account: store.IssuerSubject{Issuer: f.googleIssuer.URL(), Subject: "109" + person}, EndUnrecorded: true,
+	}, google.PersonSubject(person, machine, thumbprint)); err != nil {
 		t.Fatalf("RecordPersonSignIn: %v", err)
 	}
 	var id string
@@ -266,8 +267,8 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 		// The sign-in's credential expires with the identity token its ordinary trade presents,
 		// here five minutes away: inside the fixture's fifteen-minute access lifetime, so the read
 		// token's expiry below shows the clamp to the credential's.
-		identity := f.google.Mint(t, f.googleKey, map[string]any{
-			"iss": f.google.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
+		identity := f.googleIssuer.Mint(t, f.googleKey, map[string]any{
+			"iss": f.googleIssuer.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(5 * time.Minute).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
 		})
 		status, body := f.exchange(t, signInForm(identity, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
