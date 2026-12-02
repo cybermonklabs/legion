@@ -167,6 +167,39 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 	}
 }
 
+// A run alone on a cluster whose own STREAM.CREATE lands while its answer is lost sends the create
+// again, and the cluster answers that send without did_create, since the stream is there. No other
+// client made the bucket, so the run's line names no other client: the answer shows only that the
+// bucket is there, and this run's own first create, sent and never answered (bus.ErrStreamCreateSent),
+// may be the one that made it. A holdingRelay holds every request after the account info for 12 s,
+// past the create's 10 s wait (bus.RequestTimeout), so the first create goes unanswered and the
+// second reaches the cluster after it. At e10580ca16 the run printed "envoy_known_sessions present
+// at 3 copies with its own configuration, made by another client after the read: left as it is".
+func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
+	const bucket = bus.KnownSessionBucket
+	uri := testnats.StartCluster(t, 3).Servers[0].URL()
+	_, js := jetStream(t, uri)
+	relay := startHoldingRelay(t, uri, "$JS.API.INFO")
+	go func() {
+		select {
+		case <-relay.held:
+			time.Sleep(bus.RequestTimeout + 2*time.Second)
+		case <-time.After(30 * time.Second):
+		}
+		relay.end()
+	}()
+	code, stdout, stderr := runCreate(t, "create", "--nats", relay.url, "--bucket", bucket, "--replicas", "3")
+	if code != 0 || !strings.Contains(stdout, bucket+" present at 3 copies with its own configuration") {
+		t.Fatalf("create = %d, stdout %q, stderr %q; want exit 0 and the bucket named present at 3 copies", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, "made by another client after the read") {
+		t.Errorf("the run says another client made the bucket, but none did: its own first create landed and its answer was lost\nstdout: %s\nstderr: %s", stdout, stderr)
+	}
+	streamOf(t, js, bucket)
+}
+
 // create can run again. A bucket there at the copies asked for with its own configuration is
 // present: the run says so on a line naming it, exits 0, takes no proof, and sends the bucket's
 // stream one read and nothing else, so the stream is the one it was, keys and all. The second run
