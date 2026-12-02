@@ -24,7 +24,9 @@ import (
 // r.issue_title, the title alone, because a snippet is drawn around the query's own words in it,
 // while an answer must be given what meaning search embedded for the issue, which is its title
 // and its primary document - issue_embedding_text(i.title, issue_embedding_spec(i.key)), the
-// expression that embedqueue's coverIssues and the issue enqueue triggers read.
+// expression the search upkeep worker queues an issue's text from after each write commits
+// (upkeep/apply.go), which embedqueue's coverIssues repairs from and the kept issue enqueue
+// triggers still write for the release before.
 // An issue ranked by meaning was ranked on its spec, so showing a model the title alone would
 // show it none of what the hit matched.
 //
