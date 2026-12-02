@@ -124,10 +124,10 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // Suite is the last-known state of one GitHub check suite for a commit. Its status is the one
 // GitHub reports, but for a workflow run waiting for a person to approve it (awaitsApproval),
 // which GitHub reports completed with the conclusion action_required and which is written with the
-// status waiting (approvalWaitStatus), its conclusion and NoPullRequest kept. A listener of the
-// release before #6376 keeps a suite's status and holds GitHub Actions' suite that has not
-// completed, so it holds such a head too; NoPullRequest alone it drops at its next write, and it
-// would settle the head green. A record written before the listener stopped taking a suite before
+// status waiting (approvalWaitStatus), its conclusion and NoPullRequest kept. A listener that
+// writes no mark keeps a suite's status and holds GitHub Actions' suite that has not completed, so
+// it holds such a head too; NoPullRequest alone it drops at its next write, and it would settle the
+// head green. A record written before the listener stopped taking a suite before
 // it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
 // this release no longer reads and the next write of the record drops.
 type Suite struct {
@@ -212,8 +212,8 @@ type State struct {
 	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
 	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
 	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
-	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener of #6376's
-	// release that predates the field writes the mark without it and drops it at each write;
+	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener that marks records
+	// but predates the field writes the mark without it and drops it at each write;
 	// such a record's mark is as old as its last event (LastEventAt), and the next read
 	// Dispatch writes into it keeps that time here before the write moves the last event. The
 	// snapshot (Hash) leaves it out.
@@ -759,8 +759,8 @@ type Carriage struct {
 // it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
 // change.
 //
-// Only a listener of #6376's release or later ever writes the mark, so a reader tells by the marks
-// the bucket's records hold (ReadMarks) whether such a listener runs.
+// Only a listener that marks records ever writes the mark, so a reader tells by the marks the
+// bucket's records hold (ReadMarks) whether such a listener runs.
 //
 // It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
 // rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
@@ -1219,15 +1219,15 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 //
 // A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
 // written with the status waiting (approvalWaitStatus), its conclusion action_required and
-// NoPullRequest kept. A listener of the release before keeps a suite's status and holds GitHub
+// NoPullRequest kept. A listener that writes no mark keeps a suite's status and holds GitHub
 // Actions' suite that has not completed, so it holds such a head, where NoPullRequest alone it
 // drops at its next write and settles the head green. An observation is ordered against the stored
 // suite by the status GitHub reported for it (reportedStatus), so the same observation of the
-// suite, written completed at the same updated_at by a writer of the release before or of #6376's
-// release, is replaced by this form, which re-arms the record as any new state of a suite does;
-// and GitHub's approved suite, at a newer updated_at, replaces this form. A record the listener of
-// the release before wrote again holds the form without NoPullRequest, and the next read writes
-// it back as a change of the listing alone.
+// suite, written completed at the same updated_at by a writer that knows no waiting status, is
+// replaced by this form, which re-arms the record as any new state of a suite does; and GitHub's
+// approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
+// mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
+// change of the listing alone.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
@@ -1613,9 +1613,9 @@ const githubActionsAppID = "15368"
 // (awaitsApproval) is written with (recordSuite): GitHub's own status word for a check that waits
 // on a person or a rule before it runs. GitHub reports that suite completed, with the conclusion
 // action_required; the record keeps that conclusion and NoPullRequest beside this status. A
-// listener of the release before #6376 keeps a suite's status and holds GitHub Actions' suite that
-// has not completed (suiteHolds as it was then), so it holds such a head too; with NoPullRequest
-// alone, which it drops at its next write, it settles the head green on CI GitHub has not run.
+// listener that writes no mark keeps a suite's status and holds GitHub Actions' suite that has not
+// completed, so it holds such a head too; with NoPullRequest alone, which it drops at its next
+// write, it settles the head green on CI GitHub has not run.
 const approvalWaitStatus = "waiting"
 
 // awaitsApproval reports whether suite, as GitHub reports it, is a workflow run waiting for a
@@ -1677,15 +1677,16 @@ func settlementReady(st State) bool {
 // as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull
 // request on a fork's suite. Such a suite has no check run yet, and the workflows that need no
 // approval run beside it, so a record of their finished runs would settle green on CI GitHub has
-// not run. This release writes such a suite with the status waiting (approvalWaitStatus,
-// recordSuite), its conclusion and NoPullRequest kept, so it holds by the first case: a listener of
-// the release before #6376 keeps the status and holds GitHub Actions' suite that has not
-// completed, so it holds such a head too, where NoPullRequest alone it drops at its next write and
-// settles the head green. This case governs a suite a writer of #6376's release wrote completed
-// with NoPullRequest. Held either way, the record waits on that end (waitsOnAnEnd), so the
-// listener asks Dispatch to read the head on its doubling wait (read requests) until the person
-// approves the run -- GitHub then runs the suite, whose runs hold the head until they finish and
-// whose new status and conclusion replace these -- or the pull request moves on.
+// not run. Dispatch and the listener write such a suite with the status waiting
+// (approvalWaitStatus, recordSuite), its conclusion and NoPullRequest kept, so it holds by the
+// first case: a listener that writes no mark keeps the status and holds GitHub Actions' suite that
+// has not completed, so it holds such a head too, where NoPullRequest alone it drops at its next
+// write and settles the head green. This case governs a suite a writer that knows no waiting status
+// wrote completed with NoPullRequest. Held either way, the record waits on that end
+// (waitsOnAnEnd), so the listener asks Dispatch to read the head on its doubling wait (read
+// requests) until the person approves the run -- GitHub then runs the suite, whose runs hold the
+// head until they finish and whose new status and conclusion replace these -- or the pull request
+// moves on.
 //
 // A suite of the same kind that lists its pull request holds nothing: on a head in the pull
 // request's own repository GitHub waits for approval of a run a bot started, such as a workflow

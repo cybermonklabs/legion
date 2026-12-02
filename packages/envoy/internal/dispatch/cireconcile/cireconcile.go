@@ -20,17 +20,16 @@
 //     webhook of the head marks it -- is read again while its pull request is open at that commit
 //     (waits.go), on a schedule set by the listener the pass runs beside, which it tells by the
 //     newest webhook mark the CI bucket's records hold, with no setting (besideMarks). Beside a
-//     listener of #6376's release or later, which marks every record it writes and asks for reads
-//     of the heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
-//     listener of the release before, which marks no record and asks for no read, the pass reads
-//     every open head again at each pass in turn, as the release before, legion-envoy-v35.68.1,
-//     read every open head at each pass, those it stamped beside a listener that marks records
-//     included (unstampOpenHeads): a held head whose end webhook was lost reaches its record
-//     within a round, which each pass's bound and RequestPace hold to about what the release
-//     before spent.
+//     listener that marks records, which marks every record it writes and asks for reads of the
+//     heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
+//     listener that writes no mark and asks for no read, the pass reads every open head again at
+//     each pass in turn, as the pass that listed every open pull request did, those stamped beside
+//     a listener that marks records included (unstampOpenHeads): a held head whose end webhook was
+//     lost reaches its record within a round, which each pass's bound and RequestPace hold to about
+//     what the listing pass spent.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
-//     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the listener
-//     below #6376, whatever marks that listener left in the bucket and however often Dispatch
+//     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
+//     listener, whatever marks that listener left in the bucket and however often Dispatch
 //     writes them.
 //   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
@@ -114,10 +113,10 @@ const (
 	// a pass with more ends on its bound and leaves the heads it did not reach unread for the
 	// passes after it. So the first passes of this release, which take up every open head once
 	// (migration 20261130021129) while no record written before this release carries the mark,
-	// end on their bound; and so does every pass beside a listener of the release before #6376,
-	// which marks no record, where each pass reads the open heads it has not read, the newest event
-	// first, then those read longest ago (waits.go): some 2,700 open heads take about 70 minutes,
-	// what the release before spent reading every open head.
+	// end on their bound; and so does every pass beside a listener that writes no mark, where each
+	// pass reads the open heads it has not read, the newest event first, then those read longest
+	// ago (waits.go): some 2,700 open heads take about 70 minutes, what the listing pass spent
+	// reading every open head.
 	UnreadPerPass = 500
 )
 

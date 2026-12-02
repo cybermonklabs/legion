@@ -249,7 +249,7 @@ func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testi
 	}
 }
 
-// A fork head's record as a writer of the release before #6376 left it -- a finished run, and
+// A fork head's record as a writer that knows no waiting status left it -- a finished run, and
 // GitHub Actions' suite completed with the conclusion action_required, with no no_pull_request and
 // no webhook field, since that writer's Suite and State have neither -- is ready to settle: the
 // older rule holds no completed suite, so it settles the head green on CI GitHub has not run.
@@ -262,7 +262,7 @@ func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testi
 // neither does GitHub's report of the suite in progress at the same updated_at, which ranks below
 // the completed suite the form stands for. GitHub's approved suite, completed with the conclusion
 // failure at a newer updated_at, replaces the form with the status completed. The controls are the
-// rule of #6376, which writes the hold only as no_pull_request, under which the record the older
+// earlier rule, which writes the hold only as no_pull_request, under which the record the older
 // listener reads is ready; an ordering by the status a suite is written with rather than the one
 // GitHub reported, under which the waiting write ranks below the stored completed suite and is
 // refused at the same updated_at, and the report in progress replaces the form.
@@ -318,7 +318,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 }
 
-// asTheOlderListenerReads is h's record in the bucket as a listener of the release before #6376
+// asTheOlderListenerReads is h's record in the bucket as a listener that writes no mark
 // reads it: with no webhook mark and no no_pull_request on any suite, since that listener's State
 // and Suite have neither field, and neither decode of this release reads them for another field.
 func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {

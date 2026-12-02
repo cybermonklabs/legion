@@ -16,10 +16,10 @@ import (
 )
 
 // putOlderListenerRecord writes st as the head's record, keyed and named as the head is, at
-// generation 1 and schema 1, in the form a listener of the release before #6376 writes it: st's
-// Webhook and every suite's NoPullRequest are left false, and both fields are omitempty, so the
-// record holds neither a `webhook` field nor a `no_pull_request` one. That listener's State and
-// Suite have neither.
+// generation 1 and schema 1, in the form a listener that writes no mark writes it: st's Webhook and
+// every suite's NoPullRequest are left false, and both fields are omitempty, so the record holds
+// neither a `webhook` field nor a `no_pull_request` one. That listener's State and Suite have
+// neither.
 func (h *harness) putOlderListenerRecord(st cistore.State) {
 	h.t.Helper()
 	st.Owner, st.Repo, st.Number, st.SHA = gitHubOwner, gitHubName, pullNumber, headSHA
@@ -37,16 +37,15 @@ func (h *harness) putOlderListenerRecord(st cistore.State) {
 	}
 }
 
-// rewriteAsTheOlderListener writes the head's record again as a listener of the release before
-// #6376 leaves it at its next write: with no `webhook` field and no `webhook_at`, and no
+// rewriteAsTheOlderListener writes the head's record again as a listener that writes no mark
+// leaves it at its next write: with no `webhook` field and no `webhook_at`, and no
 // `no_pull_request` on any suite. That listener decodes a record into a State that has none of
 // them, so it judges the record as if none were there, and its own next write drops them. This
 // listener's own rule on a record with none of them is the older one's -- suiteHolds and
 // settlementReady read only a suite's status, conclusion and App where it carries no
-// no_pull_request -- so the test shows the
-// record to this listener as the older listener reads it. The write is a compare-and-swap at the
-// revision it read, as that listener's writes are, and one another write overtook is made again
-// from a new read; any other failure fails the test.
+// no_pull_request -- so the test shows the record to this listener as the older listener reads it.
+// The write is a compare-and-swap at the revision it read, as that listener's writes are, and one
+// another write overtook is made again from a new read; any other failure fails the test.
 func (h *harness) rewriteAsTheOlderListener() {
 	h.t.Helper()
 	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
@@ -85,15 +84,15 @@ func (h *harness) rewriteAsTheOlderListener() {
 	})
 }
 
-// A head whose record a listener of the release before #6376 wrote -- with no webhook mark, which
-// that listener neither writes nor keeps, and no no_pull_request on any suite -- is held on a check
-// run GitHub has not finished, and the run's completion webhook is lost. That listener asks
-// Dispatch for no read of the head, so only the pass's own read brings the run's end to the record,
-// and Dispatch of the release before, legion-envoy-v35.68.1, read every open head at each pass of
-// its 5-minute Interval. The test asserts that the pass one Interval after the first reads the
-// head's check runs again, and that the head then settles green. The control is the pass of #6376,
-// which reads such a held head again only after UnrecordedRetry, so the pass one Interval on reads
-// nothing and the head stays held on a run GitHub has finished.
+// A head whose record a listener that writes no mark wrote -- with no webhook mark, which that
+// listener neither writes nor keeps, and no no_pull_request on any suite -- is held on a check run
+// GitHub has not finished, and the run's completion webhook is lost. That listener asks Dispatch
+// for no read of the head, so only the pass's own read brings the run's end to the record, and the
+// pass that listed every open pull request read every open head at each pass of its 5-minute
+// Interval. The test asserts that the pass one Interval after the first reads the head's check runs
+// again, and that the head then settles green. The control is a pass that keeps the doubling wait
+// beside every listener, which reads such a held head again only after UnrecordedRetry, so the pass
+// one Interval on reads nothing and the head stays held on a run GitHub has finished.
 func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -130,19 +129,19 @@ func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	}
 }
 
-// A fork head whose record a listener of the release before #6376 writes -- with no webhook mark,
-// and no no_pull_request on GitHub Actions' suite, a field that listener's Suite does not have --
-// waits for a person to approve its workflow run. GitHub answers the suite completed with the
-// conclusion action_required, no run and no pull request listed, beside a workflow that needed no
-// approval and passed; the pass records both, and the older listener then writes the record again
-// and drops no_pull_request. The test asserts that no settlement is published, green or otherwise:
-// a green settlement here is CI GitHub has not run, the hazard #6376's changelog names for a
-// listener of the release before. It asserts too that the pass one Interval on reads the head
-// again, as the release before read every open head at each pass of its 5-minute Interval, and that
-// once the person approves and GitHub holds the approved suite's failed run, a pass's read writes
-// it and the head, rewritten by the older listener, settles red, naming the failure. The control is
-// the pass of #6376, which writes the hold only as no_pull_request, which the older listener drops,
-// so the head settles green.
+// A fork head whose record a listener that writes no mark writes -- with no webhook mark, and no
+// no_pull_request on GitHub Actions' suite, a field that listener's Suite does not have -- waits
+// for a person to approve its workflow run. GitHub answers the suite completed with the conclusion
+// action_required, no run and no pull request listed, beside a workflow that needed no approval and
+// passed; the pass records both, and the older listener then writes the record again and drops
+// no_pull_request. The test asserts that no settlement is published, green or otherwise: a green
+// settlement here is CI GitHub has not run, the hazard of a listener that writes no mark. It
+// asserts too that the pass one Interval on reads the head again, as the pass that listed every
+// open pull request read every open head at each pass of its 5-minute Interval, and that once the
+// person approves and GitHub holds the approved suite's failed run, a pass's read writes it and the
+// head, rewritten by the older listener, settles red, naming the failure. The control is a pass
+// that writes the hold only as no_pull_request, which the older listener drops, so the head settles
+// green.
 func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -153,7 +152,7 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 		Checks: map[string]cistore.Check{
 			"lint": {Name: "lint", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-30T05:32:30Z"},
 		},
-		// The suite has no NoPullRequest: the read of the release before, legion-envoy-v35.68.1,
+		// The suite has no NoPullRequest: the pass that listed every open pull request
 		// wrote it so.
 		Suites: map[string]cistore.Suite{
 			"900": {ID: "900", AppID: strconv.Itoa(githubActionsApp), Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-30T05:32:05Z"},
@@ -203,12 +202,12 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	}
 }
 
-// besideAListenerThatMarksRecords makes this harness's passes run beside a listener of #6376's
-// release or later, as a test of #6376's own waits needs. The pass tells the listener it runs
-// beside by the newest webhook mark the bucket's records hold (readMarks, besideMarks), and a
-// bucket whose records hold no mark is what a listener of the release before leaves, so a test
-// that wants the waits of a listener that marks records has that listener write a marked record
-// first. It posts a check run webhook for a head of its own, whose record the listener's webhook
+// besideAListenerThatMarksRecords makes this harness's passes run beside a listener that marks
+// records, as a test of that listener's waits needs. The pass tells the listener it runs beside by
+// the newest webhook mark the bucket's records hold (readMarks, besideMarks), and a bucket whose
+// records hold no mark is what a listener that writes no mark leaves, so a test that wants the
+// waits of a listener that marks records has that listener write a marked record first. It posts a
+// check run webhook for a head of its own, whose record the listener's webhook
 // route marks, seeds that head's open row with its event long ago, and runs one pass, which finds
 // the mark in the bucket, finds the record carrying its head and stamps the head with no GitHub
 // read; it fails the test otherwise. A test calls it before it seeds its own heads, so that pass
@@ -231,9 +230,9 @@ func (h *harness) besideAListenerThatMarksRecords() {
 	}
 }
 
-// Beside a listener of #6376's release or later, whose webhook writes mark the records, a head
-// whose record no webhook marked -- here one a listener of the release before wrote, held on a run
-// GitHub has not finished -- keeps #6376's waits: the pass reads it once, the pass one Interval on
+// Beside a listener that marks records, whose webhook writes mark the records, a head whose record
+// no webhook marked -- here one a listener that writes no mark wrote, held on a run GitHub has not
+// finished -- keeps the marking listener's waits: the pass reads it once, the pass one Interval on
 // reads it not at all and counts it held, and the pass UnrecordedRetry after the read reads it
 // again. The pass reads GitHub for no head whose record the bucket carries on by itself (the marked
 // head), its line says it runs beside a listener that marks records, and no pass asks GitHub for a
@@ -290,7 +289,7 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 
 // The pass line says whether the pass runs beside a listener that marks records (listener_marks),
 // as it stood when the pass began: false for a pass whose bucket holds no record with the webhook
-// mark, as beside a listener of the release before; true for the pass that begins after a webhook
+// mark, as beside a listener that writes no mark; true for the pass that begins after a webhook
 // marked a record, and for the pass after it; and false again once MarkWindow has passed since the
 // webhook wrote that mark. The controls are a mode kept for good from the first mark, under which
 // the last pass reads true, and one that never leaves the older listener, under which the second
@@ -323,7 +322,7 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
 	}
 
-	// A listener of #6376's release writes the run's end, and its webhook marks the record.
+	// A listener that marks records writes the run's end, and its webhook marks the record.
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))), "d1")
 	advance(Interval)
 	h.pass()
@@ -344,7 +343,7 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 	}
 }
 
-// A process of Dispatch that starts after the listener was rolled back below #6376 remembers
+// A process of Dispatch that starts after the listener was rolled back to one that writes no mark remembers
 // nothing of the listener before it, while the heads an earlier process stamped beside the
 // listener that marked records stay stamped in Postgres. The rolled-back listener's write dropped
 // the only mark the bucket held, so its first pass runs beside the older listener and leaves every
@@ -363,7 +362,7 @@ func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t 
 		t.Fatalf("beside a listener that marks records the held head is stamped read at %q, want %q", read, headSHA)
 	}
 
-	// The listener is rolled back below #6376 and drops the mark at its next write; GitHub finishes
+	// The listener is rolled back to one that writes no mark and drops the mark at its next write; GitHub finishes
 	// the run, and the completion webhook is lost. A new process of Dispatch takes the pass over.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
@@ -389,11 +388,11 @@ func (h *harness) successorAt(at time.Time) (*Reconciler, func(time.Duration)) {
 	return successor, func(by time.Duration) { at = at.Add(by) }
 }
 
-// A new process of Dispatch beside a listener of #6376's release decides the listener it runs
-// beside from the newest webhook mark the bucket holds, not from what it has read itself (R2 of
-// dispatch://INFRA-7278). A process of Dispatch has run a pass; then the listener's webhook marks
-// the record of a head held on a run GitHub has not finished, and the process's next pass stamps
-// the head with no GitHub read. Half an hour later, with no webhook since, a new process takes the
+// A new process of Dispatch beside a listener that marks records decides the listener it runs
+// beside from the newest webhook mark the bucket holds, not from what it has read itself. A process
+// of Dispatch has run a pass; then the listener's webhook marks the record of a head held on a run
+// GitHub has not finished, and the process's next pass stamps the head with no GitHub read. Half
+// an hour later, with no webhook since, a new process takes the
 // pass over. Its first pass runs beside a listener that marks records (listener_marks true), clears
 // no stamp, and reads no head an event left read: the held head stays stamped, GitHub is asked for
 // none of its check runs, and no line says the pass reads every open head again. The control is a
@@ -434,18 +433,18 @@ func TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp(t
 }
 
 // A new process of Dispatch whose bucket's newest webhook mark is more than an hour old runs beside
-// a listener of the release before #6376 from its first pass (R1 and R2 of dispatch://INFRA-7278).
-// A listener of #6376's release marked the record of one head held on a run GitHub has not
-// finished, and a pass stamped that head; beside it a listener of the release before holds another
-// head on an unfinished run, whose record has no mark. The listener is then rolled back below #6376,
-// and no webhook writes a mark after that. An hour and an Interval after that mark, a new process
-// takes the pass over. Its first pass runs beside the older listener (listener_marks false) and
-// reads both held heads' check runs, and its pass one Interval on reads each again, as Dispatch of
-// the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute
-// Interval; no settlement is published, since neither run has finished. The controls are the
-// server of main, which keeps the stamp and reads the unmarked head only on #6376's doubling wait,
-// and a window of six hours after the last mark, under which the new process runs beside a listener
-// that marks records and reads the marked head at neither pass.
+// a listener that writes no mark from its first pass. A listener that marks records marked the
+// record of one head held on a run GitHub has not finished, and a pass stamped that head; beside
+// it a listener that writes no mark holds another head on an unfinished run, whose record has no
+// mark. The listener is then rolled back to one that writes no mark, and no webhook writes a mark
+// after that. An hour and an Interval after that mark, a new process takes the pass over. Its
+// first pass runs beside the older listener (listener_marks false) and reads both held heads'
+// check runs, and its pass one Interval on reads each again, as the pass that listed every open
+// pull request read every open head at each pass of its 5-minute Interval; no settlement is
+// published, since neither run has finished. The controls are the server before this change,
+// which keeps the stamp and reads the unmarked head only on the doubling wait, and a window of six
+// hours after the last mark, under which the new process runs beside a listener that marks records
+// and reads the marked head at neither pass.
 func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -472,7 +471,7 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 		t.Fatalf("beside a listener that marks records the head whose marked record holds it is stamped read at %q, want %q", read, marked.sha)
 	}
 
-	// From here on no listener writes a mark: the listener is rolled back below #6376. A new
+	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark. A new
 	// process takes the pass over an hour and an Interval after the mark.
 	successor, advance := h.successorAt(marking.Add(time.Hour + Interval))
 	reads := func() (int, int) {

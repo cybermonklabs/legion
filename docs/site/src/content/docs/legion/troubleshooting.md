@@ -2618,7 +2618,10 @@ notice comes once per handoff commit, from whichever read finds it first.
     reads every open head again: it runs beside a listener that marks no record`). It tells the
     two listeners apart by the newest webhook mark the CI bucket holds, which no write of
     Dispatch's moves, so a restart of Dispatch beside a listener that marks records clears no
-    stamp. Approved or rerun CI reaches the record at its next read.
+    stamp. A pass whose read of those marks fails writes `ci reconcile did not read the webhook
+    marks of the CI bucket`, its line reads `marks_read=false`, and it goes on with what the
+    reads before it found; a process none of whose reads has succeeded reads every unread head in
+    turn and clears no stamp. Approved or rerun CI reaches the record at its next read.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
