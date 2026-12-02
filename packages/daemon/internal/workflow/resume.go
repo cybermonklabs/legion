@@ -132,9 +132,8 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owner is the worker of the issue's open phase (OpenRoleOf: the role that works its
-// phase, at step the role of its running step) on an issue in the workflow whose tree is
-// running — this generation of it, by the one rule every reader of that
+// The phase's owner is the worker of the issue's open phase (OpenRoleOf) on an issue in the
+// workflow whose tree is running — this generation of it, by the one rule every reader of that
 // question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the
 // workflow, its root does not linger, and its root is not itself waiting in the line for the
 // tree to be opened. A lingering tree's claims stay suspended until re-admission runs the tree

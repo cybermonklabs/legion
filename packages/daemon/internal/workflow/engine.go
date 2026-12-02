@@ -1190,9 +1190,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	//
 	// reported is the phase this completion is of (phase.Of): the issue's own, or, for a role the
 	// issue has moved on without, the phase that role has left, which pastCompletion answers. At
-	// step, a completion is current only from the role of the running step (Issue.StepIsOf): every
-	// role the deployment defines runs as step, and another's report is of a step the task does not
-	// stand at.
+	// step, a completion is current only from the role of the running step (Issue.StepIsOf).
 	reported := phase.Of(fact.Role, issue.Phase)
 	current := reported == issue.Phase && issue.StepIsOf(fact.Role)
 	var late *intake.Refusal
@@ -3096,9 +3094,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	// ended is the role whose step this move ends, read once before the task moves: the role that
-	// works the issue at its phase (record.Issue.RoleAt), which at step is the role of the running
-	// step, a role the deployment defines, and the phase's own role at every other phase.
+	// ended is the role whose step this move ends (record.Issue.RoleAt), read once on the issue
+	// before the move.
 	ended := issue.RoleAt(issue.Phase)
 	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
@@ -3187,7 +3184,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, row.ToPlace, handoff, pr, reason, held)
+		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, row.To, row.ToPlace, PhaseStatus(row.To), nil, handoff, pr, reason)
 	if err != nil {
@@ -3201,10 +3198,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// The role the move starts is the role that works the issue at the phase the move left it in
-	// (record.Issue.RoleAt), read as ended is, so the role started and its token (startAgent) come
-	// from one rule: at step the role of the step the task now stands at, which moveTask set on the
-	// issue (StepRole), and at every other phase the phase's own role, none at done.
+	// starting is the role the move starts (record.Issue.RoleAt), read after arrive, on the issue
+	// moveTask moved, as startAgent reads the role whose token it names.
 	starting := issue.RoleAt(issue.Phase)
 	if err := e.clearHandoff(ctx, tx, issue.Key, starting); err != nil {
 		return err
@@ -3376,10 +3371,11 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // trigger). The hold asks nothing of the merge forward: the retro is where the merge comes next
 // (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger.
+// again, and the move into merging asks the merger. Its notice of the move (noticeFor) names ended,
+// the role whose step the move ends, which transition reads on the issue before the move
+// (record.Issue.RoleAt).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold) error {
-	ended := issue.RoleAt(issue.Phase)
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, place, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -3438,8 +3434,7 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
 // ended is the role whose step the move ends, read on the issue before the move
-// (record.Issue.RoleAt), so a step of a role the deployment defines, which runs as step, is named
-// by its own role.
+// (record.Issue.RoleAt).
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
