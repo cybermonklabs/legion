@@ -141,3 +141,56 @@ func TestARunReadsItsQueueThroughTheMergeRule(t *testing.T) {
 		})
 	}
 }
+
+// A merge queue is the queue of one base branch, and its settings are those of that branch in
+// force at the moment: the settings of another branch of the same repository are none of its
+// own, and a version of the ruleset's history with no merge queue rule takes the settings away
+// rather than leaving the earlier ones standing.
+func TestAQueueTakesTheSettingsOfItsOwnBranchAndOfItsOwnTime(t *testing.T) {
+	t.Parallel()
+	settings := func(branch, from string, params *window.QueueParams) window.QueueSettings {
+		return window.QueueSettings{Branch: branch, From: at(t, from), Params: params, Source: "history"}
+	}
+	oneAtATime := &window.QueueParams{MaxEntriesToBuild: 2, MaxEntriesToMerge: 1, MinEntriesToMerge: 1}
+	bothAtOnce := &window.QueueParams{MaxEntriesToBuild: 2, MaxEntriesToMerge: 2, MinEntriesToMerge: 1}
+	for _, row := range []struct {
+		name     string
+		settings []window.QueueSettings
+		// together says the two pull requests merge in one group, at one moment.
+		together bool
+	}{
+		{
+			name: "the settings of another branch are no settings of this queue",
+			settings: []window.QueueSettings{
+				settings("main", "08:00", oneAtATime),
+				settings("release", "09:00", bothAtOnce),
+			},
+			together: false,
+		},
+		{
+			name: "a version of the history with no merge queue rule takes the settings away",
+			settings: []window.QueueSettings{
+				settings("main", "08:00", oneAtATime),
+				settings("main", "11:00", nil),
+			},
+			together: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := runFixture(t)
+			w.Repositories["acme/repo-1"].QueueSettings = row.settings
+			got, err := sim.Run(w, sim.Options{
+				Admission: "test-start-every-issue", Merge: "github-queue", Priority: "rank", Seed: 1,
+			})
+			if err != nil {
+				t.Fatalf("the run: %v", err)
+			}
+			first, second := got.Issues["ACME-1"].Done, got.Issues["ACME-2"].Done
+			if first.Equal(second) != row.together {
+				t.Errorf("ACME-1 merged at %s and ACME-2 at %s; want them %s",
+					clock(first), clock(second), map[bool]string{true: "merged in one group", false: "merged one at a time"}[row.together])
+			}
+		})
+	}
+}

@@ -170,17 +170,19 @@ The collection cannot read it, so it classifies each removal from the pull reque
 To measure that classifier, read the reasons once, outside the collection, and give the file to `build`:
 
 ```sh
-query='query($q:String!,$cursor:String){search(query:$q,type:ISSUE,first:50,after:$cursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
-gh api graphql -f query="$query" -F q='repo:<owner>/<repo> is:pr created:2026-11-21..2026-11-21' \
+query='query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:50,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
+gh api graphql --paginate -f query="$query" -F q='repo:<owner>/<repo> is:pr updated:2026-11-21..2026-11-21' \
   | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
       | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
   >> reasons.jsonl
 jq -s '.' reasons.jsonl > reasons.json
 ```
 
-GitHub's search answers at most 1,000 results for one query, so read one day at a time, and follow `endCursor` while `hasNextPage` is true.
-The reasons never reach a run.
-`build` keeps them apart, as the window's validation, and every run reads the classifier's own cause.
+GitHub's search answers at most 1,000 results for one query, so read one day at a time; `--paginate` follows `endCursor` through the pages of each day.
+Query by `updated:` and not by `created:`: a pull request opened before the days you query and removed from a queue inside them is one the window holds, and `created:` would leave its reason out.
+The reasons reach a run as each removal's cause.
+`build` takes GitHub's reason wherever the file gives one and the reader's classifier everywhere else, and each removal of the window names which of the two it took.
+It keeps the comparison of the two apart, as the window's validation, so that a reader can measure the classifier against GitHub's own reasons.
 
 ### 6. Run the collection
 
@@ -516,7 +518,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.
 
 - **21.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
-  Evidence: GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
+  Evidence: GitHub serves a removal's reason only over GraphQL, which is a read sent as a POST; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
   If it is wrong, every measure: A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure.
   If it is wrong, `queue`: The removals by cause are the classifier's, and the output counts how many of them it named.
   The reading that would test it: Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.

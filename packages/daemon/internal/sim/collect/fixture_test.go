@@ -85,6 +85,9 @@ type fixture struct {
 	// tokens the token the fake GitHub takes of a request for a repository of each owner.
 	others []string
 	tokens map[string]string
+	// commitsJSON, where set, is GitHub's commit listing of acme/repo-1's base branch in place
+	// of the fixture's own, which a test of a walk cut at the listing's bound gives.
+	commitsJSON string
 	// renamed is the name GitHub renamed acme/repo-1 from, which the daemon's older lines name
 	// it by, "" for a window whose inputs name it by the name it has now.
 	renamed string
@@ -446,7 +449,7 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	case path == repo+"/issues/77/timeline":
 		fmt.Fprint(w, f.timeline77())
 	case path == repo+"/commits":
-		fmt.Fprint(w, f.commits())
+		fmt.Fprint(w, cmpOr(f.commitsJSON, f.commits()))
 	case path == repo+"/commits/"+f.base3+"/pulls":
 		fmt.Fprintf(w, `[%s]`, f.pull10())
 	case path == repo+"/commits/"+f.base2+"/pulls", path == repo+"/commits/"+f.base1+"/pulls":

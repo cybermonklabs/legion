@@ -91,6 +91,29 @@ func TestTheCollectorsGitReachesNoRemote(t *testing.T) {
 	}
 }
 
+// A clone's own configuration cannot let the collector's git reach a remote, and neither can the
+// environment the collection runs in: git reads GIT_ALLOW_PROTOCOL ahead of protocol.allow, so
+// the collector's git sets it itself and leaves no transport at all. The test process allows the
+// file transport (fixtureenv.Guard), and a read of a file remote that this environment answers
+// is refused under the collector's.
+func TestTheCollectorsGitTakesNoTransportFromTheProcesssEnvironment(t *testing.T) {
+	t.Parallel()
+	if allowed := os.Getenv("GIT_ALLOW_PROTOCOL"); allowed != "file" {
+		t.Fatalf("the test process allows the transports %q, want file: this test proves nothing without one it allows", allowed)
+	}
+	clone, _, _, _, _, _ := buildRepository(t)
+	remote := "file://" + clone
+	run := fixturegit.Isolated(t, t.TempDir())
+	if out, err := run.Try(clone, "git", "ls-remote", remote); err != nil {
+		t.Fatalf("`git ls-remote %s` in the test's own environment: %v\n%s; this test proves nothing unless it answers", remote, err, out)
+	}
+	guarded := &gitClone{dir: clone, guard: &gitGuard{limit: DefaultMemoryCap}}
+	read := guarded.read(context.Background(), nil, "ls-remote", remote)
+	if read.ok() {
+		t.Errorf("the collector's git read the remote %s:\n%s", remote, read.stdout)
+	}
+}
+
 // gitSubcommand is the subcommand of one git command line: the first word after git's own -c and
 // -C options, which every command the collector runs carries.
 func gitSubcommand(argv []string) string {

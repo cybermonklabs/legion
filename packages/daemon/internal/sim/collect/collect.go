@@ -266,9 +266,10 @@ func (c *collection) read(ctx context.Context) error {
 }
 
 // check refuses a Config no collection can run: a project that is no Dispatch project key, an
-// empty span, a negative reach or run-out, no log, no Dispatch or GitHub to read, a GitHub token
-// that is empty, no collector, no tick interval, a part that names no rule, a clone named for no
-// repository, and an output directory that holds files already.
+// empty span, a negative reach or run-out, a memory cap below zero, no log, no Dispatch or
+// GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
+// names no rule, a clone named for no repository, and an output directory that holds files
+// already.
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -278,6 +279,9 @@ func (cfg Config) check() error {
 	case cfg.Before < 0 || cfg.After < 0:
 		return fmt.Errorf("collect: the reach before the span is %s and the run-out after it %s; neither may be below zero",
 			cfg.Before, cfg.After)
+	case cfg.MemoryCap < 0:
+		return fmt.Errorf("collect: the memory cap of git's processes is %d bytes; it may not be below zero, under which "+
+			"the guard kills every command it runs", cfg.MemoryCap)
 	case len(cfg.Logs) == 0:
 		return errors.New("collect: no file of the daemon's lines is named")
 	case cfg.DispatchURL == "" || cfg.DispatchToken == "":

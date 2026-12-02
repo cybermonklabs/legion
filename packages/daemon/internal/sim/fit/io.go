@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -48,8 +50,9 @@ func WriteModels(path string, m Models) (sha256Hex string, size int64, err error
 	return hex.EncodeToString(sum[:]), int64(len(data)), nil
 }
 
-// ReadModels reads a models file, refusing any format number other than Format and any field
-// it does not know.
+// ReadModels reads a models file, refusing any format number other than Format, any field it
+// does not know, and anything after the one object the file holds, as a window file's reader
+// does (window.Read).
 func ReadModels(path string) (Models, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -60,6 +63,10 @@ func ReadModels(path string) (Models, error) {
 	var m Models
 	if err := decoder.Decode(&m); err != nil {
 		return Models{}, fmt.Errorf("fit: read %s: %w", path, err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Models{}, fmt.Errorf("fit: read %s: trailing data after the models object", path)
 	}
 	if m.Format != Format {
 		return Models{}, fmt.Errorf("fit: %s is of format %d, and this build reads format %d", path, m.Format, Format)

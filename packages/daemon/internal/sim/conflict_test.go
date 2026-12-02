@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -567,6 +568,33 @@ func readChance(t *testing.T, name string) (in phase.Phase, merges int, shares, 
 		t.Fatalf("the chance %q names no number of merges: %v", name, err)
 	}
 	return phase.Phase(words[0]), count, slices.Contains(words, "shares"), slices.Contains(words, "boot")
+}
+
+// A release whose lines told red checks and a conflicting head no better apart wrote
+// `red_checks_or_conflict` for the send-back a conflict made. The window's loops and stretches
+// read such a send-back as the conflict it may name, as the run that decides a conflict again
+// does, so a window recorded under such a release is fitted on its conflicts and not on none.
+func TestARedChecksOrConflictSendBackIsOneConflict(t *testing.T) {
+	t.Parallel()
+	donor := loopDonor(t)
+	donor.Timeline.Moves[0].Trigger = string(raw.TriggerChecksRed)
+	donor.Timeline.Moves[0].Cause = raw.CauseRedChecksOrConflict
+	if loops := WindowLoops(fixtureWindow(t, 2, donor)); len(loops) != 1 || len(loops[0].Rework) != 1 {
+		t.Errorf("the window's conflict loops are %+v; want the one the send-back at 10:00 opened", loops)
+	}
+	w := stretchWindow(t, 0, "legion-v1.0.0")
+	moves := w.Issues["ACME-1"].Timeline.Moves
+	moves[0].Trigger, moves[0].Cause = string(raw.TriggerChecksRed), raw.CauseRedChecksOrConflict
+	stretches := WindowStretches(w)
+	conflicts := 0
+	for _, stretch := range stretches {
+		if stretch.Conflict {
+			conflicts++
+		}
+	}
+	if len(stretches) != 2 || conflicts != 1 {
+		t.Errorf("the window holds %d stretches, %d of them conflicts; want 2 and 1: %+v", len(stretches), conflicts, stretches)
+	}
 }
 
 // stretchWindow is a window of two recorded stretches of one issue, the first ended by a

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // fitted is the models of the two windows a forecast of the third reads.
@@ -36,6 +37,21 @@ func forecasts(got Result) map[string]float64 {
 		means[row.Measure] = row.Mean
 	}
 	return means
+}
+
+// The queue signal's rate is the mean over the repositories whose merge queue the window holds:
+// a repository the window holds no queue settings of runs no merge queue, and counting it would
+// read every queue's wait as shorter than it was.
+func TestTheQueueSignalsRateIsTheMeanOverTheQueuesAlone(t *testing.T) {
+	t.Parallel()
+	w := window.Window{Repositories: map[string]*window.Repository{
+		"acme/repo-1": {BaseBranch: "main", QueueSettings: []window.QueueSettings{{Branch: "main", Source: "history"}}},
+		"acme/repo-2": {BaseBranch: "main"},
+	}}
+	waits := map[string]float64{"acme/repo-1": 30}
+	if got := meanOverQueues(w, func(repo string) float64 { return waits[repo] }); got != 30 {
+		t.Errorf("the mean over the window's queues is %v; want 30, the one queue's own wait", got)
+	}
 }
 
 // TestAForecastRefusesModelsFittedOnItsWindow proves R5's rule that no fit of a held-out

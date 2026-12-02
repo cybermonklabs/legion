@@ -574,18 +574,22 @@ func firstOf(moments []time.Time, otherwise time.Time) time.Time {
 	return moments[0]
 }
 
-// parentAt is the parent standing above key in w at at, "" where none stands.
+// parentAt is the parent standing above key in w at at, "" where none stands. Dispatch holds one
+// parent of an issue at a moment, and the reader closes each link before it opens the next:
+// where a window's links overlap all the same, the one that came last stands, as the last value
+// in force stands of every other course the record holds.
 func parentAt(w window.Window, key string, at time.Time) string {
 	in := w.Issues[key]
 	if in == nil {
 		return ""
 	}
+	parent := ""
 	for _, link := range in.Parents {
 		if standing(link.From, link.To, at) {
-			return link.Parent
+			parent = link.Parent
 		}
 	}
-	return ""
+	return parent
 }
 
 // rootAt is the tree root standing above key in w at at: the issue at the top of the parent

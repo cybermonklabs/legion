@@ -780,9 +780,14 @@ func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string
 	if err != nil {
 		return nil, fmt.Errorf("collect: the commits of %s %s: %w", r.name, branch, err)
 	}
-	if lacking != "" {
+	// The listing is asked for from mergesMargin before the reach, so the walk of a branch older
+	// than that bound always ends at a first parent no page holds. That branch's history covers
+	// the window all the same: the walk is cut only where it ended inside the reach, with the
+	// commits before that moment unread.
+	if lacking != "" && len(walk) > 0 && walk[0].At.After(c.reach) {
 		c.cannotRead("commits", r.name+":"+branch, "cut-history",
-			fmt.Sprintf("GitHub's listing since %s lacks the first parent %s", stamp(c.reach.Add(-mergesMargin)), lacking))
+			fmt.Sprintf("GitHub's listing since %s lacks the first parent %s, and the oldest commit it holds of the branch is of %s, "+
+				"after the window's reach at %s", stamp(c.reach.Add(-mergesMargin)), lacking, stamp(walk[0].At), stamp(c.reach)))
 	}
 	merges := make([]raw.RawMerge, 0, len(walk))
 	for _, commit := range walk {
@@ -904,7 +909,10 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 
 // readHistory reads each version of the ruleset's history whole into the settings, or keeps
 // GitHub's refusal of the history as the answer an HTTP client receives: a window whose history
-// is refused takes the settings read at collection and names them as taken.
+// is refused takes the settings read at collection and names them as taken. The refusal the
+// ruleset's own file holds is what the window lists among the inputs it lacks, with the status
+// and the message the reader reads out of it (raw.Build), so the collection names it nowhere
+// else.
 func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, ruleset string, set *raw.RawRuleset) error {
 	history := c.repository(r.name).JoinPath("rulesets", ruleset, "history")
 	history.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
@@ -913,12 +921,10 @@ func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, rule
 	switch {
 	case errors.As(err, &refusal):
 		set.HistoryRefusal = refusalAnswer(refusal)
-		c.cannotRead("ruleset-history", r.name+":"+branch, fmt.Sprintf("http-%d", refusal.status), refusal.body)
 		return nil
 	case errors.Is(err, errNotFound):
 		set.HistoryRefusal = refusalAnswer(&serverRefusal{status: http.StatusNotFound,
 			body: `{"message":"Not Found"}`, header: http.Header{}})
-		c.cannotRead("ruleset-history", r.name+":"+branch, "http-404", "GitHub has no history of the ruleset")
 		return nil
 	case err != nil:
 		return fmt.Errorf("collect: the history of the ruleset %s of %s: %w", ruleset, r.name, err)

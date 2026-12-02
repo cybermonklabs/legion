@@ -39,10 +39,12 @@ type gitClone struct {
 }
 
 // command is git args in the clone, as every command of a collection is run: with no transport at
-// all (protocol.allow=never), with lazy fetching off (GIT_NO_LAZY_FETCH=1), never asking for a
-// credential on a terminal, never collecting garbage or running maintenance of its own, in the C
-// locale, and standing in the clone's own directory, so neither the process's own directory nor
-// its configuration can name another repository. The command line is told to the seam first.
+// all (protocol.allow=never on the command line and an empty GIT_ALLOW_PROTOCOL in the
+// environment, which git reads ahead of every configuration of a repository's own and of the
+// collection's parent environment), with lazy fetching off (GIT_NO_LAZY_FETCH=1), never asking
+// for a credential on a terminal, never collecting garbage or running maintenance of its own, in
+// the C locale, and standing in the clone's own directory, so neither the process's own directory
+// nor its configuration can name another repository. The command line is told to the seam first.
 func (c *gitClone) command(args ...string) *exec.Cmd {
 	argv := append([]string{
 		"git", "-c", "protocol.allow=never", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", c.dir,
@@ -52,7 +54,7 @@ func (c *gitClone) command(args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = c.dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	return cmd
 }
 

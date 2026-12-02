@@ -139,13 +139,14 @@ func fixtureWindow(t *testing.T, day string, stretch int) window.Window {
 				{SHA: "c2", At: at(t, day, "15:00"), PathSet: -1},
 			},
 			QueueSettings: []window.QueueSettings{{
+				Branch: "main",
 				From:   at(t, day, "08:00"),
 				Source: "history",
 				Params: &window.QueueParams{
 					MergeMethod: "SQUASH", MaxEntriesToBuild: 2, MinEntriesToMerge: 1, MaxEntriesToMerge: 2,
 				},
 			}},
-			MostGroupsAtOnce: &window.GroupsAtOnce{Count: 2, At: at(t, day, "12:30")},
+			MostGroupsAtOnce: []window.GroupsAtOnce{{Branch: "main", Count: 2, At: at(t, day, "12:30")}},
 			MergeGroups: []window.MergeGroup{
 				{
 					PullRequest: firstPull, Base: "main", BaseSHA: "c1", HeadBranch: "gh-readonly-queue/main/1",

@@ -24,12 +24,15 @@ const (
 	PhaseImplementing   Phase = "implementing"
 	PhaseTesting        Phase = "testing"
 	PhaseReviewing      Phase = "reviewing"
-	PhaseAccepting      Phase = "accepting"
-	PhaseRetro          Phase = "retro"
-	PhaseMerging        Phase = "merging"
-	PhaseAwaitingMerge  Phase = "awaiting_merge"
-	PhaseDone           Phase = "done"
-	PhaseHeld           Phase = "held"
+	// PhaseStep is a step of a role the deployment defines, which stands outside the forward
+	// line of the working phases and which the daemon's own rule keeps a slot in.
+	PhaseStep          Phase = "step"
+	PhaseAccepting     Phase = "accepting"
+	PhaseRetro         Phase = "retro"
+	PhaseMerging       Phase = "merging"
+	PhaseAwaitingMerge Phase = "awaiting_merge"
+	PhaseDone          Phase = "done"
+	PhaseHeld          Phase = "held"
 )
 
 // Workflow triggers as written in daemon log lines.

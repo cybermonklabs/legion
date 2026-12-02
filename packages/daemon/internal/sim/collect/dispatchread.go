@@ -417,9 +417,9 @@ func (c *collection) readAncestors(ctx context.Context) error {
 			}
 		}
 	}
+	// The window lists each of these among the inputs it lacks: the reader of the raw directory
+	// makes that entry itself, from the manifest's own list, with the issues below the ancestor
+	// that needed the priority it resolves (raw.Build).
 	c.ancestors = sortedKeys(missing)
-	for _, key := range c.ancestors {
-		c.cannotRead("ancestor", key, "not-found", "Dispatch has no such issue, so the priority it resolves is not known")
-	}
 	return nil
 }

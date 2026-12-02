@@ -253,8 +253,8 @@ func TestTheInputHoldsEveryFactThatR2Names(t *testing.T) {
 				if repo2 == nil || len(repo2.QueueSettings) != 1 || repo2.QueueSettings[0].Source != "taken" || repo2.QueueSettings[0].Params.GroupingStrategy != "HEADGREEN" {
 					t.Errorf("acme/repo-2 QueueSettings = %+v", repo2)
 				}
-				if repo2.MostGroupsAtOnce == nil || repo2.MostGroupsAtOnce.Count != 2 {
-					t.Errorf("acme/repo-2 MostGroupsAtOnce = %+v, want Count 2", repo2.MostGroupsAtOnce)
+				if len(repo2.MostGroupsAtOnce) != 1 || repo2.MostGroupsAtOnce[0].Branch != "main" || repo2.MostGroupsAtOnce[0].Count != 2 {
+					t.Errorf("acme/repo-2 MostGroupsAtOnce = %+v, want Count 2 of main", repo2.MostGroupsAtOnce)
 				}
 			},
 		},

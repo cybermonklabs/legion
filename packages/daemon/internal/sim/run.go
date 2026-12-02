@@ -740,25 +740,20 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 			continue
 		}
 		waiterWait, _ := r.waitingOn(waiter)
+		seen[link.waiter] = true
 		state.Blocking = append(state.Blocking, r.stateIn(waiter, waiterWait, depth+1, seen))
+		delete(seen, link.waiter)
 	}
 	return state
 }
 
 // rootOf is the tree root standing above key at the run's moment: the issue at the top of the
-// parent links standing then, and key itself where none stands above it. A chain that leaves
-// the window ends at the key of the parent the window holds no record of, as the record's own
-// line reads a tree root it holds no record of.
+// parent links standing then, and key itself where none stands above it (rootAt, which the
+// window's own record is read by). A chain that leaves the window ends at the key of the parent
+// the window holds no record of, as the record's own line reads a tree root it holds no record
+// of.
 func (r *run) rootOf(key string) string {
-	root := key
-	for range ancestorLevels {
-		parent := r.parentOf(root)
-		if parent == "" {
-			break
-		}
-		root = parent
-	}
-	return root
+	return rootAt(r.w, key, r.now)
 }
 
 // rankOf is the board rank key of the issue key at the run's moment, "" for an issue the
@@ -879,19 +874,10 @@ func (r *run) finished(key string) bool {
 	return inForce(iss.in.Status, r.now, func(s window.StatusAt) (time.Time, string) { return s.At, s.Status }) == "done"
 }
 
-// parentOf is the parent standing above key at the run's moment, "" where none does.
+// parentOf is the parent standing above key at the run's moment, "" where none does: the one
+// parent link the window's own record reads there (parentAt).
 func (r *run) parentOf(key string) string {
-	in := r.w.Issues[key]
-	if in == nil {
-		return ""
-	}
-	parent := ""
-	for _, link := range in.Parents {
-		if standing(link.From, link.To, r.now) {
-			parent = link.Parent
-		}
-	}
-	return parent
+	return parentAt(r.w, key, r.now)
 }
 
 // startIssue starts the next piece of an issue the rule named, passing over a key that cannot
@@ -1322,8 +1308,12 @@ func headAt(pull window.PullRequest, at time.Time) string {
 	return head
 }
 
-// queueSettings is the settings in force over a repository's queue at the run's moment, the zero
-// settings for a window that holds none.
+// queueSettings is the settings in force over a repository's merge queue at the run's moment:
+// the last version of the settings of the base branch that queue is on (Repository.BaseBranch)
+// that came into force by then. Settings that name no branch are the repository's own queue,
+// which is what a window written by hand for one queue holds. A version with no parameters is
+// the ruleset holding no merge queue rule from then on (raw's QueueSettings), which leaves the
+// queue no settings of its own rather than the earlier ones.
 func (r *run) queueSettings(name string) window.QueueParams {
 	repo := r.w.Repositories[name]
 	if repo == nil {
@@ -1331,9 +1321,10 @@ func (r *run) queueSettings(name string) window.QueueParams {
 	}
 	var settings window.QueueParams
 	for _, each := range repo.QueueSettings {
-		if each.From.After(r.now) {
-			break
+		if (each.Branch != "" && each.Branch != repo.BaseBranch) || each.From.After(r.now) {
+			continue
 		}
+		settings = window.QueueParams{}
 		if each.Params != nil {
 			settings = *each.Params
 		}

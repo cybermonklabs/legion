@@ -254,7 +254,7 @@ var Assumptions = []Assumption{
 	{
 		Number:   21,
 		Text:     "A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.",
-		Evidence: "GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (raw.ClassifyRemoval).",
+		Evidence: "GitHub serves a removal's reason only over GraphQL, which is a read sent as a POST; the reader classifies each removal from the pull request's timeline and the window's merge group runs (raw.ClassifyRemoval).",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure."},
 			{Measure: "queue", Moves: "The removals by cause are the classifier's, and the output counts how many of them it named."},

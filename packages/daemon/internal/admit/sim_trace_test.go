@@ -656,7 +656,7 @@ func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
 		})
 		if at < 0 {
 			t.Errorf("at the step %q the daemon's pass %s of %s and the simulator's rule %s:\n"+
-				"the two decide alike on this trace, and no entry of traceAllows names this step and issue",
+				"the two must decide alike on this trace, and no entry of traceAllows names this step and issue",
 				found.step, found.daemon, found.issue, found.simulator)
 			continue
 		}

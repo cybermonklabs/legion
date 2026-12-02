@@ -90,37 +90,50 @@ func (r *run) shapeWork() {
 }
 
 // moveRetro orders each retro of the stage after the work that follows it where after says so,
-// and before the first merging that follows it where it does not. It then lays the pieces from
-// the first place that changed back to back, from the moment the record gave that place: each
-// piece keeps its own length, and its recorded span, and the facts of the issue's work that
-// fall inside that span, move with it, so that a fact of the work is placed where the work
-// now runs (run.placeMarks).
+// and before the first merging that follows it where it does not. Each retro moves once, and
+// the retros keep their own order among themselves. It then lays the pieces from the first place
+// that changed back to back, from the moment the record gave that place: each piece keeps its
+// own length, and its recorded span, and the facts of the issue's work that fall inside that
+// span, move with it, so that a fact of the work is placed where the work now runs
+// (run.placeMarks).
 func moveRetro(stage *stage, after bool) {
 	was := slices.Clone(stage.pieces)
 	first := -1
-	for at := 0; at < len(stage.pieces); at++ {
-		if stage.pieces[at].phase != phase.Retro {
-			continue
+	if after {
+		// Every retro goes past the work that follows it: the work of the other phases keeps
+		// its order and the retros follow it in theirs. The first place that changes is the
+		// first retro with work of another phase after it.
+		rest := make([]piece, 0, len(stage.pieces))
+		var retros []piece
+		for at, each := range stage.pieces {
+			if each.phase == phase.Retro {
+				retros = append(retros, each)
+				continue
+			}
+			if first < 0 && len(retros) > 0 {
+				first = at - len(retros)
+			}
+			rest = append(rest, each)
 		}
-		to := at
-		if after {
-			to = len(stage.pieces) - 1
-		} else {
+		stage.pieces = append(rest, retros...)
+	} else {
+		for at := 0; at < len(stage.pieces); at++ {
+			if stage.pieces[at].phase != phase.Retro {
+				continue
+			}
+			to := at
 			for to > 0 && stage.pieces[to-1].phase != phase.Merging {
 				to--
 			}
-		}
-		if to == at {
-			continue
-		}
-		retro := stage.pieces[at]
-		stage.pieces = slices.Delete(stage.pieces, at, at+1)
-		stage.pieces = slices.Insert(stage.pieces, to, retro)
-		if first < 0 || min(at, to) < first {
-			first = min(at, to)
-		}
-		if to > at {
-			at--
+			if to == at {
+				continue
+			}
+			retro := stage.pieces[at]
+			stage.pieces = slices.Delete(stage.pieces, at, at+1)
+			stage.pieces = slices.Insert(stage.pieces, to, retro)
+			if first < 0 || to < first {
+				first = to
+			}
 		}
 	}
 	if first < 0 {

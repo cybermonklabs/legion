@@ -306,6 +306,43 @@ func TestARetroAfterCloseMovesTheMergeEarlier(t *testing.T) {
 	}
 }
 
+// A stage whose record holds two retros is ordered once: each retro goes past the work that
+// follows it, the retros keeping their own order, and the merge moves ahead of both as it does
+// for a stage of one retro.
+func TestAStageOfTwoRetrosIsOrderedOnce(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T) window.Window {
+		t.Helper()
+		iss := fixtureIssue(t, "ACME-1", "10:00",
+			work(t, phase.Implementing, "10:00", "11:00"),
+			work(t, phase.Retro, "11:00", "11:30"),
+			work(t, phase.Retro, "11:30", "12:00"),
+			work(t, phase.Merging, "12:00", "12:30"))
+		iss.Repo = conflictRepo
+		w := conflictWindow(t, 2, iss)
+		stay := window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "12:25"), Merged: true, ExitCause: "merged"}
+		return recordedBy(withPulls(w, pull(firstPull, "ACME-1", nil, stay)), recordedRule)
+	}
+	for _, each := range []struct {
+		name  string
+		rule  string
+		waits float64
+	}{
+		{name: "the rule the record was written under", rule: recordedRule, waits: 15},
+		{name: "a rule under which the close opens the retro after it", rule: "test-retro-after-close", waits: 75},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			got := runFixture(t, fixture(t), Options{
+				Admission: each.rule, Merge: "recorded", Priority: "priority-first", Seed: 1,
+			})
+			if waits := got.Scorecard.Queues[conflictRepo].ToMerge.MedianMinutes; waits != each.waits {
+				t.Errorf("the pull request waited %v minutes to merge, want %v", waits, each.waits)
+			}
+		})
+	}
+}
+
 // TestAConflictDefersForTheRoundUnderARuleThatSaysSo proves that the rule's field leaves the
 // round in testing to go on at a conflicting head, so that the loop a decision adds follows the
 // round rather than cutting it short.

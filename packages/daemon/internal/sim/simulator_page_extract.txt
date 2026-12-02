@@ -171,7 +171,7 @@ to: against the same work in the window beside it.
   The reading that would test it: Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.
 
 - **21.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
-  Evidence: GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
+  Evidence: GitHub serves a removal's reason only over GraphQL, which is a read sent as a POST; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
   If it is wrong, every measure: A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure.
   If it is wrong, `queue`: The removals by cause are the classifier's, and the output counts how many of them it named.
   The reading that would test it: Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.

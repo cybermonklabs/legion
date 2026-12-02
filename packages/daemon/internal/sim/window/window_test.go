@@ -96,9 +96,9 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 					{SHA: "0000000000000000000000000000000000000001", At: at(t, "2001-03-05T09:00:00Z"), Committed: at(t, "2001-03-05T08:59:00Z"), Branch: "main", PR: 5, Event: true, PathSet: baseSet},
 				},
 				QueueSettings: []QueueSettings{
-					{From: at(t, "2001-03-05T00:00:00Z"), Source: "history", Params: &QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, MinEntriesToMergeWaitMinutes: 5, GroupingStrategy: "ALLGREEN", CheckResponseTimeoutMinutes: 60}},
+					{Branch: "main", From: at(t, "2001-03-05T00:00:00Z"), Source: "history", Params: &QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, MinEntriesToMergeWaitMinutes: 5, GroupingStrategy: "ALLGREEN", CheckResponseTimeoutMinutes: 60}},
 				},
-				MostGroupsAtOnce: &GroupsAtOnce{Count: 2, At: at(t, "2001-03-05T13:40:00Z")},
+				MostGroupsAtOnce: []GroupsAtOnce{{Branch: "main", Count: 2, At: at(t, "2001-03-05T13:40:00Z")}},
 				MergeGroups: []MergeGroup{
 					{PullRequest: 10, Base: "main", BaseSHA: "0000000000000000000000000000000000000001", HeadBranch: "gh-readonly-queue/main/pr-10-0000000000000000000000000000000000000001", Start: at(t, "2001-03-05T13:35:00Z"), End: at(t, "2001-03-05T13:55:00Z"), Conclusion: "success",
 						Runs: []CheckRun{{ID: 500, Name: "CI", HeadSHA: "2222222222222222222222222222222222222222", Status: "completed", Conclusion: "success", Attempt: 1, Created: at(t, "2001-03-05T13:35:00Z"), Started: at(t, "2001-03-05T13:35:10Z"), Ended: at(t, "2001-03-05T13:55:00Z")}}},

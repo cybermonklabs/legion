@@ -1,0 +1,122 @@
+package sim
+
+import (
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// watcher keeps the line of each pass a run made under the rule it registers, so a test can read
+// what a rule read of an issue.
+type watcher struct {
+	mu    sync.Mutex
+	lines [][]IssueState
+}
+
+// watched registers an admission rule of its own name that starts nothing and keeps the line of
+// every pass, and answers the rule's name and what it kept.
+func watched(t *testing.T, name string) (string, *watcher) {
+	t.Helper()
+	kept := &watcher{}
+	registerOrPanic(Admission, Rule[AdmissionRule]{
+		Name: name,
+		Doc:  "a rule of one test that starts nothing and keeps the line of each pass",
+		New:  func(Params) (AdmissionRule, error) { return watchingRule{kept: kept}, nil },
+	})
+	return name, kept
+}
+
+// watchingRule starts nothing: it keeps the line of each pass it is given.
+type watchingRule struct{ kept *watcher }
+
+func (w watchingRule) Pass(p Pass) Decision {
+	w.kept.mu.Lock()
+	defer w.kept.mu.Unlock()
+	w.kept.lines = append(w.kept.lines, p.Line)
+	return Decision{}
+}
+
+func (watchingRule) WaitStopsPhase(string) bool { return false }
+
+func (watchingRule) NextDeadline(Pass) time.Time { return time.Time{} }
+
+// stateOfKey is what the rule read of the issue key at the first pass whose line holds it.
+func (w *watcher) stateOfKey(t *testing.T, key string) IssueState {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, line := range w.lines {
+		for _, state := range line {
+			if state.Key == key {
+				return state
+			}
+		}
+	}
+	t.Fatalf("no pass of the run held %s in its line", key)
+	return IssueState{}
+}
+
+// chain is the issues of a tree of blocking states, from the top down, each written as the
+// path that reaches it: a tree that reads one issue twice on a path shows that path twice.
+func chain(state IssueState, path string) []string {
+	path = strings.TrimPrefix(path+"/"+state.Key, "/")
+	out := []string{path}
+	for _, below := range state.Blocking {
+		out = append(out, chain(below, path)...)
+	}
+	return out
+}
+
+// The chain of blocked_by links a rule reads of an issue holds each issue once on a path: a
+// cycle among the issues that wait on it, which no issue of the chain's own top stands in, is
+// read once and not to the depth of Dispatch's own walk.
+func TestTheChainOfBlockedLinksReadsEachIssueOnceOnAPath(t *testing.T) {
+	t.Parallel()
+	blocked := func(iss *window.Issue, on ...string) *window.Issue {
+		for _, key := range on {
+			iss.BlockedBy = append(iss.BlockedBy, window.BlockLink{Blocker: key, From: at(t, "09:00")})
+		}
+		return iss
+	}
+	first := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "11:00"))
+	second := blocked(fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Implementing, "11:00", "12:00")), "ACME-1", "ACME-3")
+	third := blocked(fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Implementing, "11:00", "12:00")), "ACME-2")
+	w := fixtureWindow(t, 2, first, second, third)
+
+	rule, kept := watched(t, "test-keeps-the-line-of-a-cycle")
+	runFixture(t, w, Options{Admission: rule, Merge: "recorded", Priority: "priority-first", Seed: 1})
+	want := []string{"ACME-1", "ACME-1/ACME-2", "ACME-1/ACME-2/ACME-3"}
+	if got := chain(kept.stateOfKey(t, "ACME-1"), ""); !slices.Equal(got, want) {
+		t.Errorf("the rule read the chain of ACME-1 as\n  %v\nwant\n  %v", got, want)
+	}
+}
+
+// One parent link stands above an issue at a moment, as Dispatch holds one parent: where a
+// window's links overlap, the run and the window's own record take the same one, the link that
+// came last.
+func TestTheRunAndTheRecordNameOneParent(t *testing.T) {
+	t.Parallel()
+	child := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Implementing, "11:00", "12:00"))
+	child.Parents = []window.ParentLink{
+		{Parent: "ACME-1", From: at(t, "09:00")},
+		{Parent: "ACME-2", From: at(t, "09:30")},
+	}
+	w := fixtureWindow(t, 2,
+		fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Implementing, "09:00", "09:30")),
+		fixtureIssue(t, "ACME-2", "09:00", work(t, phase.Implementing, "09:00", "09:30")),
+		child)
+
+	rule, kept := watched(t, "test-keeps-the-line-of-two-parents")
+	runFixture(t, w, Options{Admission: rule, Merge: "recorded", Priority: "priority-first", Seed: 1})
+	state := kept.stateOfKey(t, "ACME-3")
+	record := rootAt(w, "ACME-3", at(t, "11:00"))
+	if state.Root != "ACME-2" || record != "ACME-2" {
+		t.Errorf("the run reads the root of ACME-3 as %q and the record as %q; want ACME-2 of both, the parent link that came last",
+			state.Root, record)
+	}
+}

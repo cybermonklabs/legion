@@ -571,7 +571,7 @@ func issueLoops(w window.Window, iss *window.Issue) []ConflictLoop {
 	var out []ConflictLoop
 	for _, move := range iss.Timeline.Moves {
 		from := phase.Phase(move.From)
-		if move.Cause != causeConflict || !phase.MovesBack(from, phase.Phase(move.To)) {
+		if !isConflict(move.Cause) || !phase.MovesBack(from, phase.Phase(move.To)) {
 			continue
 		}
 		if loop, whole := recordedLoop(w, segments, from, move.At); whole {
@@ -652,7 +652,7 @@ func stretchPhase(p phase.Phase) bool {
 func endsStretch(move window.PhaseMove) bool {
 	from, to := phase.Phase(move.From), phase.Phase(move.To)
 	switch {
-	case to == phase.Done, move.Trigger == triggerConflict, move.Cause == causeConflict:
+	case to == phase.Done, move.Trigger == triggerConflict, isConflict(move.Cause):
 		return true
 	case phase.MovesBack(from, to):
 		return true
@@ -676,7 +676,7 @@ func recordedStretch(w window.Window, iss *window.Issue, in phase.Phase, open ti
 	merges, shares, boot := conflictFeatures(w, iss.Repo, pull, head, open, move.At)
 	return ConflictStretch{
 		Phase: in, Merges: merges, Shares: shares, Boot: boot,
-		Conflict: move.Trigger == triggerConflict || move.Cause == causeConflict || mergedForward(iss, open, move.At),
+		Conflict: move.Trigger == triggerConflict || isConflict(move.Cause) || mergedForward(iss, open, move.At),
 	}, true
 }
 

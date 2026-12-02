@@ -62,11 +62,13 @@ type Distribution struct {
 	Draws int    `json:"draws"`
 }
 
-// QueueSettingsUsed is one stretch of a repository's merge queue settings a run ran under, with
-// the source the window gives them: "history", the ruleset's own history, or "taken", the
-// settings read at the collection where GitHub refused that history (assumption 22).
+// QueueSettingsUsed is one stretch of the merge queue settings of one base branch of a
+// repository a run ran under, with the source the window gives them: "history", the ruleset's
+// own history, or "taken", the settings read at the collection where GitHub refused that
+// history (assumption 22).
 type QueueSettingsUsed struct {
 	Repo             string             `json:"repo"`
+	Branch           string             `json:"branch,omitempty"`
 	From             time.Time          `json:"from,omitzero"`
 	Source           string             `json:"source"`
 	Params           window.QueueParams `json:"params"`
@@ -152,10 +154,12 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		}
 		report.Picked = append(report.Picked, used)
 	}
-	if admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission); err == nil {
-		if rule, ok := admission.(slotRule); ok {
-			report.RecordedChoices = rule.recordedChoices()
-		}
+	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
+	if err != nil {
+		return Report{}, fmt.Errorf("sim: %w", err)
+	}
+	if rule, own := admission.(slotRule); own {
+		report.RecordedChoices = rule.recordedChoices()
 	}
 
 	drawn := map[string]Distribution{}
@@ -198,21 +202,25 @@ func ruleUsed(r *Registry, kind Kind, name string) (RuleUsed, error) {
 	return used, nil
 }
 
-// queueSettingsUsed is each stretch of each repository's merge queue settings the window holds,
-// by repository in order, with the source the window gives them and, beside settings that were
-// taken rather than read from the ruleset's history, the largest number of the queue's group
-// runs in progress at once in the window.
+// queueSettingsUsed is each stretch of the merge queue settings of each base branch of each
+// repository the window holds, by repository and branch in order, with the source the window
+// gives them and, beside settings that were taken rather than read from the ruleset's history,
+// the largest number of that branch's queue's group runs in progress at once in the window.
 func queueSettingsUsed(w window.Window) []QueueSettingsUsed {
 	var used []QueueSettingsUsed
 	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 		repo := w.Repositories[name]
 		for _, settings := range repo.QueueSettings {
-			each := QueueSettingsUsed{Repo: name, From: settings.From, Source: settings.Source, ReadAt: settings.ReadAt}
+			each := QueueSettingsUsed{Repo: name, Branch: settings.Branch, From: settings.From,
+				Source: settings.Source, ReadAt: settings.ReadAt}
 			if settings.Params != nil {
 				each.Params = *settings.Params
 			}
-			if repo.MostGroupsAtOnce != nil {
-				each.MostGroupsAtOnce = repo.MostGroupsAtOnce.Count
+			at := slices.IndexFunc(repo.MostGroupsAtOnce, func(most window.GroupsAtOnce) bool {
+				return most.Branch == settings.Branch
+			})
+			if at >= 0 {
+				each.MostGroupsAtOnce = repo.MostGroupsAtOnce[at].Count
 			}
 			used = append(used, each)
 		}

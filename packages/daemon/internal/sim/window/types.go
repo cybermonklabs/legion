@@ -406,12 +406,14 @@ type FreshRetry struct {
 
 // Repository holds all GitHub, merge-queue and git facts for one owner/repo.
 type Repository struct {
-	BaseBranch       string          `json:"baseBranch,omitempty"`
-	BaseCommits      []BaseCommit    `json:"baseCommits,omitempty"`
-	QueueSettings    []QueueSettings `json:"queueSettings,omitempty"`
-	MostGroupsAtOnce *GroupsAtOnce   `json:"mostGroupsAtOnce,omitempty"`
-	MergeGroups      []MergeGroup    `json:"mergeGroups,omitempty"`
-	PullRequests     []PullRequest   `json:"pullRequests,omitempty"`
+	BaseBranch    string          `json:"baseBranch,omitempty"`
+	BaseCommits   []BaseCommit    `json:"baseCommits,omitempty"`
+	QueueSettings []QueueSettings `json:"queueSettings,omitempty"`
+	// MostGroupsAtOnce is the evidence of the build limit that ran, one entry for each base
+	// branch whose queue the window holds settings of.
+	MostGroupsAtOnce []GroupsAtOnce `json:"mostGroupsAtOnce,omitempty"`
+	MergeGroups      []MergeGroup   `json:"mergeGroups,omitempty"`
+	PullRequests     []PullRequest  `json:"pullRequests,omitempty"`
 	// HeadSHAs interns the commit SHAs referenced by PairVerdicts by index.
 	HeadSHAs     []string      `json:"headShas,omitempty"`
 	PairVerdicts []PairVerdict `json:"pairVerdicts,omitempty"`
@@ -440,8 +442,12 @@ type QueueParams struct {
 	CheckResponseTimeoutMinutes  int    `json:"checkResponseTimeoutMinutes"`
 }
 
-// QueueSettings is a merge queue's settings from From on, with their source ("history" or "taken").
+// QueueSettings is one base branch's merge queue settings from From on, with their source
+// ("history" or "taken"). A repository holds the settings of each base branch its pull requests
+// and its merge groups name, and a queue is the queue of one branch: the settings of another
+// branch's queue are no settings of this one.
 type QueueSettings struct {
+	Branch         string       `json:"branch,omitempty"`
 	From           time.Time    `json:"from,omitzero"`
 	Params         *QueueParams `json:"params,omitempty"`
 	Source         string       `json:"source"`
@@ -449,11 +455,12 @@ type QueueSettings struct {
 	UnchangedSince time.Time    `json:"unchangedSince,omitzero"`
 }
 
-// GroupsAtOnce is the maximum number of merge groups whose runs overlapped, as evidence beside
-// taken settings.
+// GroupsAtOnce is the maximum number of merge groups of one base branch whose runs overlapped,
+// as evidence beside taken settings.
 type GroupsAtOnce struct {
-	Count int       `json:"count"`
-	At    time.Time `json:"at,omitzero"`
+	Branch string    `json:"branch,omitempty"`
+	Count  int       `json:"count"`
+	At     time.Time `json:"at,omitzero"`
 }
 
 // MergeGroup is one merge queue group built on a gh-readonly-queue/ branch.

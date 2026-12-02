@@ -278,7 +278,9 @@ func readRawDir(dir string) (*rawDirData, error) {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(manifest.Files)) {
-		if name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Contains(name, "\\") {
+		// A name the manifest gives is one file under the raw directory: a path that leads out of
+		// it, names a volume or is rooted is no input of the window, and is read nowhere.
+		if !filepath.IsLocal(name) || path.Clean(name) != name || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("raw.json names invalid path %q", name)
 		}
 		filePath := filepath.Join(dir, filepath.FromSlash(name))

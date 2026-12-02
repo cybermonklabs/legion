@@ -41,6 +41,10 @@ type ruleSpec struct {
 	childrenWaitGivesBack bool
 }
 
+// ruleSpecFor is the slot-keeping properties of the release rule name. Each named release is as
+// its own tag ran; every other name, `main` among them, is the daemon's own rule, whose phases
+// are record.MainRule.KeepsSlotIn: admitted, awaiting_person, the worker phases through
+// reviewing, step, and held.
 func ruleSpecFor(name string) ruleSpec {
 	if name == "legion-v19.57.3" {
 		return ruleSpec{
@@ -63,7 +67,8 @@ func (r ruleSpec) phaseKeepsSlot(p Phase) bool {
 		return p != PhaseDone && p != PhaseAwaitingChildren
 	}
 	switch p {
-	case PhaseAdmitted, PhasePlanning, PhaseImplementing, PhaseTesting, PhaseReviewing, PhaseAwaitingPerson, PhaseHeld:
+	case PhaseAdmitted, PhasePlanning, PhaseImplementing, PhaseTesting, PhaseReviewing, PhaseStep,
+		PhaseAwaitingPerson, PhaseHeld:
 		return true
 	default:
 		return false

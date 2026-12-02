@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -114,7 +115,8 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	}
 
 	// Unreadable inputs: the trace's unplaced lines, each repository the collector read nothing
-	// of, each other input it could not read, and the ancestors whose history is missing.
+	// of, the ancestors whose history is missing, and, once the repositories are built, each
+	// other input the collection could not read that the reader has not listed itself.
 	w.Unreadable = append(w.Unreadable, trace.unplaced...)
 	for _, skipped := range manifest.Skipped {
 		entry := window.UnreadableInput{Kind: "repository", Subject: skipped.Repo, Reason: "skipped"}
@@ -123,7 +125,6 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		}
 		w.Unreadable = append(w.Unreadable, entry)
 	}
-	w.Unreadable = append(w.Unreadable, manifest.Unread...)
 	w.Unreadable = append(w.Unreadable, renameInputs(manifest.Renamed, folds)...)
 	missingSet := make(map[string]bool)
 	for _, k := range manifest.MissingAncestors {
@@ -217,8 +218,28 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	w.Paths = intern.Paths
 	w.PathSets = intern.PathSets
 
-	// Signals series.
-	w.Signals = buildSignals(manifest.Signals, data.provider, killMatch, signalAsks, data.launcher != nil)
+	// Each input the collection could not read that the reader has not listed itself. One input
+	// is one entry: where the reader reads the same input and says more of why it could not be
+	// read — an ancestor whose events are missing, a ruleset history GitHub refused — its own
+	// entry stands and the collection's is dropped, as is a cut history the directory's own
+	// merges disprove.
+	listed := make(map[string]bool, len(w.Unreadable))
+	for _, entry := range w.Unreadable {
+		listed[entry.Kind+"\x00"+entry.Subject] = true
+	}
+	reach := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
+	for _, entry := range manifest.Unread {
+		if listed[entry.Kind+"\x00"+entry.Subject] || historyCoversTheReach(entry, data, reach) {
+			continue
+		}
+		w.Unreadable = append(w.Unreadable, entry)
+	}
+
+	// Signals series: where the raw directory holds each signal, and the record of each.
+	w.Signals = buildSignals(
+		signalSpans(window.Span{From: reach, To: manifest.To.Add(time.Duration(manifest.After)).UTC()},
+			len(data.logLines) > 0, len(data.launcher) > 0, data.provider),
+		data.provider, killMatch, signalAsks, data.launcher != nil)
 
 	// Validation section (only when removal reasons were matched/supplied).
 	if len(validationReasons) > 0 {
@@ -629,6 +650,7 @@ func buildWindowRepo(
 				}
 			}
 			wr.QueueSettings = append(wr.QueueSettings, window.QueueSettings{
+				Branch:         branch,
 				From:           s.From,
 				Params:         params,
 				Source:         string(s.Source),
@@ -637,7 +659,7 @@ func buildWindowRepo(
 			})
 		}
 		if most := MostGroupsAtOnce(r.mergeGroupRuns, branch); most.Count > 0 {
-			wr.MostGroupsAtOnce = &window.GroupsAtOnce{Count: most.Count, At: most.At}
+			wr.MostGroupsAtOnce = append(wr.MostGroupsAtOnce, window.GroupsAtOnce{Branch: branch, Count: most.Count, At: most.At})
 		}
 	}
 
@@ -1031,6 +1053,79 @@ func mergeCommitNear(timeline []TimelineEvent, at time.Time, fallback string) st
 		}
 	}
 	return fallback
+}
+
+// signalSpans is where the raw directory holds each signal of R11, read from the inputs each
+// signal is made of: the daemon's own lines carry the share of its slot holders standing idle,
+// the wait of its merge queues and the asks of the project, which the collection gathers over
+// the window's whole reach; the launcher's lines carry the memory guard's kills over that same
+// reach; and the provider's own record carries its headroom over the minutes it holds, a minute
+// it lacks inside them reading as a minute of no record. A signal the directory holds no input
+// of is held nowhere, and a rule that admits by it reads no value there.
+func signalSpans(reach window.Span, lines, launcher bool, provider []ProviderMinute) map[string][]window.Span {
+	recorded := map[string][]window.Span{}
+	if lines {
+		for _, name := range []string{signals.Idle, signals.Queue, signals.Approvals} {
+			recorded[name] = []window.Span{reach}
+		}
+	}
+	if launcher {
+		recorded[signals.Kills] = []window.Span{reach}
+	}
+	if len(provider) > 0 {
+		first, last := provider[0].Minute.UTC(), provider[0].Minute.UTC()
+		for _, minute := range provider[1:] {
+			at := minute.Minute.UTC()
+			first, last = earliest(first, at), latest(last, at)
+		}
+		recorded[signals.Provider] = []window.Span{{From: first, To: last.Add(time.Minute)}}
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	return recorded
+}
+
+// earliest and latest are the earlier and the later of two moments.
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// historyCoversTheReach says whether entry is a cut history of a base branch whose own merges,
+// which the raw directory holds, reach back past the window's reach. A collection wrote that
+// entry whenever its walk ran to the bound of GitHub's listing, which the walk of any branch
+// older than that bound does, so such an entry names no input the window lacks.
+func historyCoversTheReach(entry window.UnreadableInput, data *rawDirData, reach time.Time) bool {
+	if entry.Reason != "cut-history" {
+		return false
+	}
+	name, branch, named := strings.Cut(entry.Subject, ":")
+	repo := data.repos[name]
+	if !named || repo == nil {
+		return false
+	}
+	return slices.ContainsFunc(repo.merges, func(merge RawMerge) bool {
+		return merge.Branch == branch && !walkedAt(merge).After(reach)
+	})
+}
+
+// walkedAt is the moment the walk of a branch's history read a commit at: its committer's time,
+// and its merge time where the directory holds no committer's time.
+func walkedAt(merge RawMerge) time.Time {
+	if merge.Committed.IsZero() {
+		return merge.At
+	}
+	return merge.Committed
 }
 
 func buildSignals(

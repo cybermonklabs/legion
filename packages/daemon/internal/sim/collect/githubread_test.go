@@ -1,11 +1,19 @@
 package collect
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -47,5 +55,56 @@ func TestEachGitHubReadCarriesTheTokenOfItsRepositorysOwner(t *testing.T) {
 		Detail: "no GitHub token of third was given"}
 	if !slices.Contains(collected.Unread, want) {
 		t.Errorf("the window lacks the inputs %+v, want %+v among them", collected.Unread, want)
+	}
+}
+
+// GitHub's quota is shared with the daemon and the other roles. Where a collection is told to
+// leave them a reserve, an answer that leaves no more of the quota than that reserve holds the
+// collection's next read until GitHub's own reset, and the collection says on its standard error
+// how long it waits and what for.
+func TestAReadWaitsWhileTheQuotaStandsAtTheReserve(t *testing.T) {
+	t.Parallel()
+	reset := time.Date(2001, 3, 5, 14, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "3")
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		fmt.Fprint(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+
+	var stderr bytes.Buffer
+	var waited []time.Duration
+	reads, mu := 0, sync.Mutex{}
+	reader, err := newGitHubReader(Config{
+		GitHubAPI:    server.URL,
+		GitHubTokens: map[string]string{"": "github-token-of-the-test"},
+		Reserve:      5,
+		Stderr:       &stderr,
+	}, &reads, &mu)
+	if err != nil {
+		t.Fatalf("newGitHubReader: %v", err)
+	}
+	now := reset.Add(-10 * time.Minute)
+	reader.now = func() time.Time { return now }
+	reader.wait = func(_ context.Context, d time.Duration) error {
+		waited = append(waited, d)
+		return nil
+	}
+	page, err := url.Parse(server.URL + "/repos/acme/repo-1/pulls/10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for read := range 2 {
+		if _, _, err := reader.read(context.Background(), "acme", page); err != nil {
+			t.Fatalf("read %d: %v", read+1, err)
+		}
+	}
+	want := reset.Add(rateLimitMargin).Sub(now)
+	if !slices.Equal(waited, []time.Duration{want}) {
+		t.Errorf("the reader waited %v, want one wait of %s: the first answer left the quota at the reserve", waited, want)
+	}
+	if !strings.Contains(stderr.String(), "at or below the reserve of 5") {
+		t.Errorf("the collection said %q of its wait; want it to name the reserve it leaves", stderr.String())
 	}
 }

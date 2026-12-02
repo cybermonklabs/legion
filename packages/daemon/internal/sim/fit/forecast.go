@@ -159,11 +159,10 @@ func Forecast(opts Options) (Result, error) {
 	if len(seeds) == 0 {
 		seeds = []uint64{1}
 	}
-	drawn := newLengths(opts.Models)
-	model := opts.Models.Conflicts
+	conflicts, loops, drawn := Drawn(opts.Models)
 	forecast, err := sim.RunSeeds(w, sim.Options{
 		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: line,
-		Seeds: seeds, Conflicts: &model, Loops: loopsOf(opts.Models), Lengths: drawn,
+		Seeds: seeds, Conflicts: &conflicts, Loops: loops, Lengths: drawn,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("fit: forecast %s: %w", opts.Window.Name, err)
@@ -450,10 +449,13 @@ func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load 
 }
 
 // meanOverQueues is the mean of a number read of each repository of the window that holds a
-// merge queue, and 0 for a window with none.
+// merge queue — one whose settings the window holds — and 0 for a window with none.
 func meanOverQueues(w window.Window, of func(repo string) float64) float64 {
 	total, queues := 0.0, 0
 	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
+		if len(w.Repositories[name].QueueSettings) == 0 {
+			continue
+		}
 		total, queues = total+of(name), queues+1
 	}
 	return share(total, float64(queues))

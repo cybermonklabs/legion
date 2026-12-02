@@ -14,16 +14,18 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/fit"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // newRunCommand is `legion-sim run --window <file> --admission <rule> --merge <rule> --priority
-// <rule> [--seed <n> | --seeds <from>-<to>] [--scenario <name>] [--slowdown <f>] [--json]`: it
-// reads one window file, runs it under one rule of each kind picked by name, once for each
-// seed, and prints what the run rested on, what became of each issue, and each measure of the
-// spec's R4 with its mean, its 95% interval and its standard error over those seeds.
+// <rule> [--models <fit>] [--seed <n> | --seeds <from>-<to>] [--scenario <name>] [--slowdown
+// <f>] [--json]`: it reads one window file, runs it under one rule of each kind picked by name,
+// once for each seed, and prints what the run rested on, what became of each issue, and each
+// measure of the spec's R4 with its mean, its 95% interval and its standard error over those
+// seeds.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
-	var windowPath, sha256, admission, merge, priority, scenario, seeds string
+	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
 	var seed uint64
 	var slowdown float64
 	var asJSON bool
@@ -51,10 +53,19 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			report, err := sim.RunSeeds(w, sim.Options{
+			options := sim.Options{
 				Rules: rules, Admission: admission, Merge: merge, Priority: priority,
 				Seeds: named, Scenario: scenario, Slowdown: slowdown,
-			})
+			}
+			if modelsPath != "" {
+				models, err := fit.ReadModels(modelsPath)
+				if err != nil {
+					return err
+				}
+				conflicts, loops, lengths := fit.Drawn(models)
+				options.Conflicts, options.Loops, options.Lengths = &conflicts, loops, lengths
+			}
+			report, err := sim.RunSeeds(w, options)
 			if err != nil {
 				return usageError{err}
 			}
@@ -73,7 +84,10 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&merge, "merge", "recorded", "the merge rule to run under, with its parameters")
 	cmd.Flags().StringVar(&priority, "priority", "priority-first", "the priority rule to run under, with its parameters")
 	cmd.Flags().Uint64Var(&seed, "seed", 1, "the seed every draw of the run reads")
-	cmd.Flags().StringVar(&seeds, "seeds", "", "the seeds to run, as 1-100, 7 or 1,4,9; one run a seed")
+	cmd.Flags().StringVar(&seeds, "seeds", "",
+		"the seeds to run, as 1-100, 7 or 1,4,9; one run a seed, each seed once, 10000 seeds at most")
+	cmd.Flags().StringVar(&modelsPath, "models", "",
+		"a models file of `legion-sim fit`: every length and outcome of the work is drawn from it")
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
@@ -82,13 +96,23 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	return cmd
 }
 
+// seedsBound is the most seeds one run makes: a run a seed, and a hundred is what the page's
+// own example and the forecast run. A range or a list that names more is refused rather than
+// run, and the bound is read before the seeds are held, so no text names a list too large for
+// the memory of the machine.
+const seedsBound = 10000
+
 // seedsNamed is the seeds a run makes: those the text names, and the one seed otherwise. The
-// text is a whole number, a range `<from>-<to>` or a list of either separated by commas.
+// text is a whole number, a range `<from>-<to>` or a list of either separated by commas. A
+// range that ends at the largest whole number ends there, a text that names more than
+// seedsBound seeds is refused, and so is a seed named twice, which every mean would weigh
+// twice.
 func seedsNamed(text string, seed uint64) ([]uint64, error) {
 	if text == "" {
 		return []uint64{seed}, nil
 	}
 	var seeds []uint64
+	held := map[uint64]bool{}
 	for part := range strings.SplitSeq(text, ",") {
 		from, to, ranged := strings.Cut(part, "-")
 		first, err := strconv.ParseUint(strings.TrimSpace(from), 10, 64)
@@ -104,8 +128,19 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 		if last < first {
 			return nil, fmt.Errorf("--seeds %q: the range %q ends before it begins", text, part)
 		}
-		for each := first; each <= last; each++ {
+		for each := first; ; each++ {
+			if held[each] {
+				return nil, fmt.Errorf("--seeds %q: it names the seed %d twice, and a run made twice weighs twice in every mean",
+					text, each)
+			}
+			if len(seeds) == seedsBound {
+				return nil, fmt.Errorf("--seeds %q: it names more than %d seeds, the most one run makes", text, seedsBound)
+			}
+			held[each] = true
 			seeds = append(seeds, each)
+			if each == last {
+				break
+			}
 		}
 	}
 	if len(seeds) == 0 {
@@ -143,8 +178,12 @@ func printRun(stdout io.Writer, report sim.Report) {
 		fmt.Fprintf(stdout, "drawn from: %s, %d draws of %s\n", drawn.From, drawn.Draws, drawn.Name)
 	}
 	for _, settings := range report.QueueSettings {
+		queue := settings.Repo
+		if settings.Branch != "" {
+			queue += " " + settings.Branch
+		}
 		fmt.Fprintf(stdout, "queue settings %s: %s from %s, group size %d, build limit %d\n",
-			settings.Repo, settings.Source, moment(settings.From),
+			queue, settings.Source, moment(settings.From),
 			settings.Params.MaxEntriesToMerge, settings.Params.MaxEntriesToBuild)
 	}
 	for _, choice := range report.RecordedChoices {
