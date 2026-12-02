@@ -64,8 +64,9 @@ type SlotsInputs struct {
 	// judgement (Blocked, record.HeldList).
 	Blocked []record.BlockedIssue
 	Held    []record.HeldIssue
-	// Claims are the claims of the moment as a holder's state reads them (record.HolderClaim),
-	// and Stranded the claims among them nothing will wake (workflow.Stranded).
+	// Claims are the roles of the moment as a holder's state reads them (record.HolderClaim),
+	// each with what of it is on its way, and Stranded the claims among them nothing will wake
+	// (workflow.Stranded).
 	Claims   []record.HolderClaim
 	Stranded []supervise.Claim
 }
@@ -140,19 +141,20 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 }
 
 // slotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,
-// and the time it entered it (record.HolderStateOf), from the facts gathered here: its claims
+// and the time it entered it (record.HolderStateOf), from the facts gathered here: its roles
 // (claims, its issue's own, record.HolderClaimFacts, with the tokens nothing will wake in
-// stranded), the start it is owed (record.LineFacts.Owed), its hold, its root's wait on a person
+// stranded), which carry each start of them on its way, its hold, its root's wait on a person
 // that nobody has answered, and the waits it keeps its slot through (KeptWaits, over rows and
 // facts). The slots reading reads each holder by it.
+//
+// A start the issue owes (record.LineFacts.Owed) is a start row its roles' read already holds
+// (record.HolderClaim.StartQueuedAt), and is not read a second time here: that read knows the
+// role the row starts, so a start of a claim nothing will wake is none on its way.
 func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
 	rows map[string]Row, facts record.LineFacts,
 ) (record.HolderState, *time.Time) {
 	holder := record.HolderFacts{Issue: issue, AdmittedAt: slot.AdmittedAt, WaitSince: slot.WaitsSince}
 	record.HolderClaimFacts(&holder, claims, stranded)
-	if owed, owes := facts.Owed[issue.Key]; owes {
-		holder.Starting = append(holder.Starting, owed.CreatedAt)
-	}
 	if issue.Hold != nil {
 		holder.HeldSince = issue.Hold.Since
 	}
