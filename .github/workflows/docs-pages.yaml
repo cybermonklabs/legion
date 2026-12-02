@@ -274,6 +274,7 @@ on:
       - 'packages/envoy/internal/dispatch/texttreefill/**'
       - 'packages/envoy/internal/dispatch/texttrees/**'
       - 'packages/envoy/internal/dispatch/textversions/*'
+      - 'packages/envoy/internal/dispatch/upkeep/**'
       - 'packages/envoy/internal/dispatch/workflowstore/**'
       - 'packages/envoy/internal/dpopproof/*'
       - 'packages/envoy/internal/envconf/**'
