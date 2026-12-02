@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The daemon holds the take model of INFRA-2811 beside the push path, switched off: every claim
+  still gets its task pushed, as before. Contract entry `20261202160649_task-take` serves
+  `POST /legion/v1/claims/task`, `claims/take` and `claims/task-seen`, takes `task`, `providerError`
+  and `held` on `claims/turn-outcome`, answers `task` and `finished` on a registration whose claim
+  holds a numbered task, serves `unseenTaskValues` on the state, and adds the failure cause
+  `never_reconnected`, which a caller below the entry is served as `never_registered`. While the
+  daemon's take switch (`supervise.Deps.TaskTakeContract`) is 0, as this release wires it, no
+  task is numbered, the boot opens no NATS task bucket and needs no grant on it, a take is
+  answered `refused` with the hold `not-owed`, and `claims/task` answers no value. Two settings
+  bound the take's waits once the switch is on: `worker_take_timeout_seconds` (300) and
+  `worker_turn_start_timeout_seconds` (1500). Store migration `20261202105859_task_numbers` adds
+  the task numbers and their take state to `claims` and `pending_task_deliveries`, and
+  `outbox.origin`, the reason a start was queued, and fills only `turn_started` from
+  `confirmed_at`. Its way back, in `docs/rollbacks/20261202105859_task_numbers.md` and the
+  migration's header, lets the release before read the database again; take the two settings out
+  of `legion.yaml` before that release is pinned.
+time: 2026-12-02T16:48:27Z
+custom:
+    Issue: pr6827

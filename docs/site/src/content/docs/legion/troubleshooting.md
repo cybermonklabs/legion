@@ -851,11 +851,14 @@ says which budget ran out (`launch failures ran out`, `deaths with work outstand
 
 The log is no longer the only place that cause lives. The daemon keeps it on the claim itself, as
 `failure`. Its `cause` is one word out of `launch_refused`, `died`, `never_registered`,
-`stale_plugin`, `prompt_retires_exhausted`, `provider_error`, `cyber_policy` and `unrecorded`, the
-last for a claim that failed before this release. Beside it stand `detail`, the sentence the log
-line wrote, `at`, the moment it failed, and `attempts`, the four counts. A claim carries the record
-from its failure until it is given another run. The issue's architect reads it with the `legion`
-tool's `read_record`, the project's controller with `read_state`, and an operator with
+`never_reconnected`, `stale_plugin`, `prompt_retires_exhausted`, `provider_error`, `cyber_policy`
+and `unrecorded`, the last for a claim that failed before this release. `never_reconnected` is a
+claim of the take model whose shim never said hello again by its reconnect deadline; no claim is
+on the take model while the daemon's take switch is off, as it is in this release. Beside it stand
+`detail`, the sentence the log line wrote, `at`, the moment it failed, and `attempts`, the four
+counts. A claim carries the record from its failure until it is given another run. The issue's
+architect reads it with the `legion` tool's `read_record`, the project's controller with
+`read_state`, and an operator with
 `legion claims list`, which prints the cause word after the claim's state word and `-` for a claim
 the daemon holds no cause and sentence for, or with `legion claims list --json` for the whole
 record.

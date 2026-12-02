@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `src/legion-api.ts` describes daemon contract entry `20261202160649_task-take`: the requests and
+  answers of `claims/task`, `claims/take` and `claims/task-seen` (`LegionTaskRequest`,
+  `LegionTakeRequest`, `LegionTaskSeenRequest` and their answers, with either the agent's or the
+  boot form of the caller), the optional `task`, `providerError` and `held` of a turn report,
+  the optional `task` and `finished` of a registration's answer, the state's optional
+  `unseenTaskValues`, and the failure cause `never_reconnected`. Every key is optional, so a
+  reader of an earlier daemon's answers reads them as before.
+time: 2026-12-02T16:48:27Z
+custom:
+    Issue: pr6827
