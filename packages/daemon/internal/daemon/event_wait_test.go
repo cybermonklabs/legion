@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -318,7 +322,7 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // main's reviewer rules added after the plan (E21 and E22, reviewerAtRecordedHead; E23,
 // deliverHeld's hold of a reviewer in a pod below the contract floor), makes its row wait for that
 // event's key on the capped backoff, and the event makes the row due at once, at its first outbox
-// run after it; each wait whose end the daemon does not record (O1 to O5) keeps the outbox's
+// run after it; each wait whose end the daemon does not record (O1 to O6) keeps the outbox's
 // backoff (record.RetryBackoff) or the moment it names (dispatch://INFRA-4131/spec#b-r-wait-event).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
@@ -356,6 +360,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
 		{"O4 a notice waits for the moment an earlier notice is due", eventWaitNamedMoment},
 		{"O5 a row waits out another row's GitHub rate limit", eventWaitRateLimit},
+		{"O6 a task's branch waits to join again the needs of a task a later version changed during its join", eventWaitTaskChangedInTheJoin},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1313,6 +1318,65 @@ func eventWaitRateLimit(t *testing.T) {
 		t.Fatalf("the branch row deferred behind a rate limit waits for %q at step %d, due %s from its run; want it due when the limit ends, %s, waiting for nothing",
 			got.key, got.step, got.due.Sub(branch.runs[0]), until.Sub(branch.runs[0]))
 	}
+}
+
+// O6: a task_branch row of task d, which needs tasks a and c, whose join meets a later version of
+// the plan at every run: while it merges c's branch into d's on GitHub, outside any transaction of
+// its own, the owner stops d and gives a version that keeps d's needs (stopAndGive), so the join's
+// write finds the task changed (writeJoinConflicts) and the row waits to join again. That wait's
+// end is the next run's read of the plan, which no event of the daemon's makes due: it keeps the
+// outbox's backoff at each run.
+func eventWaitTaskChangedInTheJoin(t *testing.T) {
+	rig := newTaskBranchRig(t, twoNeeds...)
+	c := rig.branch(t, "c")
+	version := 1
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the merge request: %v", err)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var merge struct {
+				Head string `json:"head"`
+			}
+			if err := json.Unmarshal(body, &merge); err != nil {
+				t.Errorf("decode the merge request: %v", err)
+			}
+			if merge.Head == c {
+				version++
+				asAFact(t, rig, "give a later version that keeps d's needs", func(ctx context.Context, tx pgx.Tx) error {
+					return stopAndGive(ctx, rig, tx, version)
+				})
+			}
+		}
+		if !rig.github.Handler(w, r) {
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	conflictingNeeds(t, rig)
+	clock := microClock()
+	logs := &syncBuffer{}
+	rig.runner.now, rig.runner.log = clock.Now, slog.New(slog.NewJSONHandler(logs, nil))
+	id := queueRow(t, rig.pool, rig.records, mustOutboxRow(t, taskBranchIssue.Key,
+		record.TaskBranch{Generation: taskBranchIssue.Generation, Task: "d"}, clock.Now()))
+	row := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id}
+	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
+}
+
+// stopAndGive is the store writes of the owner's stop of task d and of version of the plan, which
+// gives the rig's tasks as they stand (laterVersionDropsC's writes, with d's needs kept).
+func stopAndGive(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, version int) error {
+	issue := taskBranchIssue
+	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: version, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+	rows, steps := plannedRows(version, twoNeeds)
+	if err := rig.records.StopTask(ctx, tx, issue.Key, issue.Generation, "d", "task d of LEGION-208 was stopped by its owner"); err != nil {
+		return err
+	}
+	if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+		return err
+	}
+	return rig.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "d", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 }
 
 // onlyRowOf is the id of the one row the outbox holds for issue.

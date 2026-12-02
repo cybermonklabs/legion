@@ -566,12 +566,13 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			}
 		case errors.Is(err, wait.ErrWaiting):
 			// A wait is not a failure (wait.ErrWaiting). The waits that reach here are those whose
-			// end the daemon does not record, every wait of an event it records being an event
-			// wait above (roleWaitRun, dispatch://INFRA-4131/spec#b-r-wait-event): a claim release
+			// end the daemon does not record, every wait of an event it records being an event wait
+			// above (roleWaitRun, dispatch://INFRA-4131/spec#b-r-wait-event): a claim release
 			// Dispatch has yet to allow, a Dispatch that does not serve a route yet, the Envoy
-			// listener's freeing of a role, and a wait that names its moment. The row runs again on
-			// its backoff, logged when it first waits and as a warning once it has waited long,
-			// unless the wait ends on its own.
+			// listener's freeing of a role, a task's branch whose task a later version changed
+			// while its needs were joined (writeJoinConflicts), and a wait that names its moment.
+			// The row runs again on its backoff, logged when it first waits and as a warning once
+			// it has waited long, unless the wait ends on its own.
 			level := slog.LevelDebug
 			switch {
 			case row.Attempts == 0:
