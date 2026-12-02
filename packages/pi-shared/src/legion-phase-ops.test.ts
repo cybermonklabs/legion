@@ -1255,6 +1255,45 @@ test("the report of a retro beside the merge posts no handoff and no commit whil
   });
 });
 
+// A parent held for its children waits before its merge and its retro, whatever its hold is from:
+// merging on the line of the retro beside the merge, retro where the run's row of run_retros holds
+// retro_beside_merge false. A rated completion from its implementer is no report of that retro on
+// either line: it takes a step's path, looks up the handoff of the phase it is held from, and is
+// posted with that record and its commit, for the daemon's phase path to judge.
+test("the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const sent = [];
+  for (const heldFrom of ["merging", "retro"] as const) {
+    const { ops, lookups, posted } = runtime(
+      implementer,
+      stateAtPhase("held", { heldFrom, holdReason: "children" }),
+      undefined,
+      REPORT
+    );
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    });
+    sent.push({ heldFrom, lookups, posted: posted.at(-1) });
+  }
+  const [fromMerging, fromRetro] = sent;
+  expect(fromRetro.lookups).toEqual(["held implementer"]);
+  expect(fromRetro.posted).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    ...REPORT,
+    planRating: 4,
+    planReason: reason,
+  });
+  expect({ lookups: fromMerging.lookups, posted: fromMerging.posted }).toEqual({
+    lookups: fromRetro.lookups,
+    posted: fromRetro.posted,
+  });
+});
+
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
 // retro report and no check report: it follows the step completion path, looking up its handoff
 // report and posting to the daemon, which refuses it PLAN_RATING_REQUIRED from the agent of an open
