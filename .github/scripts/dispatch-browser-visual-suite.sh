@@ -46,7 +46,7 @@ export TMPDIR="$RUNNER_TEMP"
 # (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:0a5333a0d0b66fd86ed28b85424b974f8826d0bbeb6526ffa817a13e88ef10ca
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:ce2f2937d00277b02e66ca799f206be30fab8a34106a492eabb06c701c5a895b
 # Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the

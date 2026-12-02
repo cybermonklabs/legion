@@ -1933,7 +1933,7 @@ for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
 done
 [ "$(stat -c %a "$run_dir/state.json")" = 600 ] || fail "state.json is not mode 600"
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:0a5333a0d0b66fd86ed28b85424b974f8826d0bbeb6526ffa817a13e88ef10ca
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:ce2f2937d00277b02e66ca799f206be30fab8a34106a492eabb06c701c5a895b
 jq -e --arg image "$pg_image" '.pg_major == "18" and .images.postgres == $image' "$run_dir/state.json" >/dev/null ||
   fail "up did not record PostgreSQL 18 and its pinned pgvector-textsearch image"
 grep -qxF "          image: $pg_image" "$fake/applied.yaml" || fail "up did not apply the pinned Postgres image"
