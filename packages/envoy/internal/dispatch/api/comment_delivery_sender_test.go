@@ -362,10 +362,6 @@ func awaitLookupsHeldAtTheirBound(t *testing.T, fake *clocktest.Fake, state *men
 // with it leaves the end of each such call to the listener's answer, never to the machine's speed.
 const pastAnyRun = 24 * time.Hour
 
-// lookupBoundPastAnyRun is a comment's lookup bound (testServerOptions.mentionLookupBound) that
-// no run reaches for any target, so every lookup the listener answers counts as answered.
-func lookupBoundPastAnyRun(string) time.Duration { return pastAnyRun }
-
 // postMentionedCommentInBackground posts the comment as postMentionedComment does, on a goroutine
 // of its own, and answers the channel its response arrives on, for a test that waits for that
 // response with testwait.Receive. The request is built here, on the test's goroutine, so the one
