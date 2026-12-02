@@ -839,18 +839,16 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// The architect's condition on the read login
-	// (dispatch://INFRA-6168/comment/376a9599-69a3-4712-86c9-8be45209fcac): the read login of
-	// Dispatch's database (the deployment repository's Dispatch read script) holds no table SELECT on
-	// people or agent_tokens, only SELECT on each of their columns but people.refresh_token and
-	// agent_tokens.token_hash, and no grant on a table a release makes until the CronJob that gives
-	// its grants runs after the deploy. A role with those grants, SELECT on every other table of
-	// schema public and none on a table a migration after this release's start makes
-	// (tablesMadeSinceThisRelease), reads a row of each other table that holds a policy, with no
-	// viewer setting, and is refused (42501) on none: no policy reads a withheld column, a whole row
-	// of either table or a table this release makes but through a function that runs as its owner.
-	// Its own read of each withheld column and of each new table is refused, so a policy that read
-	// one would fail here.
+	// The read login of Dispatch's database (the deployment repository's Dispatch read script)
+	// holds no table SELECT on people or agent_tokens, only SELECT on each of their columns but
+	// people.refresh_token and agent_tokens.token_hash, and no grant on a table a release makes
+	// until the CronJob that gives its grants runs after the deploy. A role with those grants,
+	// SELECT on every other table of schema public and none on a table a migration after this
+	// release's start makes (tablesMadeSinceThisRelease), reads a row of each other table that
+	// holds a policy, with no viewer setting, and is refused (42501) on none: no policy reads a
+	// withheld column, a whole row of either table or a table this release makes but through a
+	// function that runs as its owner. Its own read of each withheld column and of each new table
+	// is refused, so a policy that read one would fail here.
 	t.Run("a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer", func(t *testing.T) {
 		tables := policyTables(t, ctx, f.system)
 		fresh := tablesMadeSinceThisRelease(t, ctx, f.system)

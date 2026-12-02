@@ -252,7 +252,13 @@ func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name strin
 	return &SessionGroupNameTakenError{Name: taken}
 }
 
-func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string) ([]string, error) {
+// sessionsTitled is every session the population names whose title is name and that members does
+// not hold, sorted. The population and the titles are read under the request role, as the Delivery
+// page reads them, but for the title of the write's own actor where the population names its
+// session (actorTitle): session_titles' policy is that session's visibility, which hides its own
+// title from its own request while a project is private, as it hides its own membership
+// (holdsActor), and the title rule would then pass a group named that title which leaves it out.
+func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string, actor model.Actor) ([]string, error) {
 	sessionIDs, err := ListPopulationSessionIDs(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -260,6 +266,15 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 	titles, err := ResolveSessionTitles(ctx, tx, sessionIDs)
 	if err != nil {
 		return nil, err
+	}
+	if _, read := titles[actor.ID]; actor.Kind == "session" && !read && slices.Contains(sessionIDs, actor.ID) {
+		title, found, err := actorTitle(ctx, tx, actor)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			titles[actor.ID] = title
+		}
 	}
 	outside := []string{}
 	for session, title := range titles {
@@ -271,6 +286,21 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 	return outside, nil
 }
 
+// actorTitle is the stored title of the session of the write's own actor, and whether it has
+// one, read as the owner (store.AsOwner) by that session's id alone, for the reason
+// sessionsTitled gives: it reads that one row of session_titles and no other session's.
+func actorTitle(ctx context.Context, tx pgx.Tx, actor model.Actor) (title string, found bool, err error) {
+	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select title from session_titles where session_id = $1`, actor.ID).Scan(&title)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	return title, found, err
+}
+
 // refuseTitleClash holds a group's name to the title rule: a name may be a session's title only
 // while the group holds every session the population names under that title, so a Parent agent
 // label means one thing. A write that sets the name (a create or a rename) is refused for any
@@ -278,8 +308,8 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 // session it removes: a session that took the group's name as its title after the group was
 // named is already outside it, and the timeline tells the two apart by showing that session's id
 // beside its title (api/delivery.go), so it does not block edits that change nothing about it.
-func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool) error {
-	outside, err := sessionsTitled(ctx, tx, name, members)
+func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool, actor model.Actor) error {
+	outside, err := sessionsTitled(ctx, tx, name, members, actor)
 	if err != nil {
 		return err
 	}
@@ -309,7 +339,7 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)
@@ -474,7 +504,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 			return SessionGroup{}, err
 		}
 	}
-	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)

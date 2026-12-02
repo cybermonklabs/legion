@@ -423,6 +423,16 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
           // Autosave can make this document's own issue match. Keep the target first.
           await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
           expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
+        } else if (door === "[[") {
+          // Autosave can settle and index this document's own `[[` query before the picker's
+          // search reads it, so the picker may also list the host issue and its spec.md. Those two
+          // are the only other rows it may hold, and it still offers each row of the door, in order.
+          const host = ["Issues: Where a person writes", "Documents: spec.md"];
+          await expect
+            .poll(async () => (await pickerRows(list)).filter((row) => !host.includes(row)), {
+              message: `the ${door} door's rows but the host document's and its issue's`,
+            })
+            .toEqual(DOOR_ROWS[door]);
         } else {
           await expect
             .poll(() => pickerRows(list), { message: `the ${door} door's rows` })

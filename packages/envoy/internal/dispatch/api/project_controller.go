@@ -68,22 +68,12 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Read the visibility and the binding from the same fresh snapshot, under the request's viewer
-	// (store.ViewerFrom), which withViewer resolved from the caller's credential on the system
-	// store: the row security of projects hides from the request role the private projects the
-	// caller does not see, so a resolution in this transaction would read a deployment without them.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
 	if viewer, _ := store.ViewerFrom(ctx); !slices.Contains(viewer.Sees, key) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	state, err := readProjectController(ctx, tx, key)
+	state, err := readProjectController(ctx, pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
