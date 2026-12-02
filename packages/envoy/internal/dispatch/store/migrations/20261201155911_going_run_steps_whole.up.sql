@@ -4,12 +4,11 @@
 -- of its own.
 --
 --   going_run_steps.whole  the whole answer the server gave a read whose model was given only its
---                          first bytes: the member whole of the step's body, as the bytes the agent
---                          sent, which the server saves here and leaves out of body. Text, so its
---                          length is the size of the whole answer the agent sent, which a block's
---                          draw counts from the value's header without reading the value, and the
---                          draw reads the bytes the agent sent. Null on a step that keeps none, and
---                          on every row stored before this migration.
+--                          first bytes: the step request's whole, sent beside its body, as the bytes
+--                          the agent sent. Text, so its length is the size of the whole answer the
+--                          agent sent, which a block's draw counts from the value's header without
+--                          reading the value, and the draw reads the bytes the agent sent. Null on
+--                          a step that keeps none, and on every row stored before this migration.
 --
 -- body holds what the model was told of the step. A claim reads the bodies of the steps of its
 -- run's last model turns, and a web read's address check the bodies of every tool step of its run.
