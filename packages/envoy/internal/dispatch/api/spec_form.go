@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,7 +107,7 @@ func parseSpecRoots(raw string) ([]string, error) {
 	var roots []string
 	for item := range strings.SplitSeq(raw, ",") {
 		key := strings.TrimSpace(item)
-		if !issueKeyPattern.MatchString(key) {
+		if !dispatchwire.IsIssueKey(key) {
 			return nil, fmt.Errorf("invalid DISPATCH_SPEC_ROOTS %q (expected issue keys separated by commas)", raw)
 		}
 		if !slices.Contains(roots, key) {

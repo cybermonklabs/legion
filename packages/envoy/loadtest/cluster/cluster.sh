@@ -538,7 +538,9 @@ valid() {
     offset) re='^(0|[1-9][0-9]*(s|m|h))$' ;;
     step) re='^[A-Za-z0-9._-]{1,63}$' ;;
     factor) re='^[0-9]+(\.[0-9]+)?$' ;;
-    issue) re='^[A-Z][A-Z0-9]*-[0-9]+$' ;;
+    # The text of dispatchwire.IssueKeyPattern, which a shell cannot import; cluster.test.sh's
+    # units part holds it to the issue_key column of dispatchwire/testdata/cases/keys.json.
+    issue) re='^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' ;;
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;

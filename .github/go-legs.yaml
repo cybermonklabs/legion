@@ -483,6 +483,7 @@ packages/envoy:
       - fileerr
       - githubrate
       - httpoutage
+      - dispatchwire
       - natsconn
       - natsurl
       - pgdsn

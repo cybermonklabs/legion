@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1644,7 +1645,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
-	if project != "" && !projectKeyPattern.MatchString(project) {
+	if project != "" && !dispatchwire.IsProjectKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
@@ -1653,7 +1654,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	// answers every project's rows as a search carrying nothing does. It is a key or empty, as
 	// project is, and is refused under a code of its own.
 	numberProject := strings.TrimSpace(query.Get("number_project"))
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
+	if numberProject != "" && !dispatchwire.IsProjectKey(numberProject) {
 		writeError(w, r, apicode.InvalidNumberProject,
 			projectKeyProblem("number_project", numberProject))
 		return

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1209,14 +1210,16 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 
 // lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
-// there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
-// that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
-// `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
-// role tokens spell a key so. `UTF-8`, `SHA-256`, `x86-64` and `TEST-1` hold no key while no
-// project bears that name, and `kernel-6.8` holds none even where a project KERNEL exists, since a
-// number running on into a decimal part is a version. A shape alone, such as [A-Z]+-[0-9]+, would
-// drop UTF-8 and SHA-256 too, which is why the keys are the projects Dispatch holds.
+// after a character that is neither a letter nor a digit, followed by `-` and an issue's number
+// (dispatchwire.IssueNumberFragment: from 1 up, with no leading zero) that ends there: at the
+// word's end, or before a character that is neither a letter, a digit, nor a `.` that a digit
+// follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and `legion-acme-acme-12-tester` hold
+// ACME-12, and the lower case is caught because branch names and role tokens spell a key so.
+// `UTF-8`, `SHA-256`, `x86-64` and `TEST-1` hold no key while no project bears that name,
+// `kernel-6.8` holds none even where a project KERNEL exists, since a number running on into a
+// decimal part is a version, and `ACME-0` and `ACME-007` hold none, since no issue has such a
+// number. A shape alone, such as dispatchwire.IssueKeyFragment, would drop UTF-8 and SHA-256 too,
+// which is why the keys are the projects Dispatch holds.
 func lineWordsFor(keys []string, origins text.Origins) lineWords {
 	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
 	if len(keys) == 0 {
@@ -1227,7 +1230,7 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + dispatchwire.IssueNumberFragment + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 

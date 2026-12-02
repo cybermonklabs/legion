@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
@@ -524,10 +526,11 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
 }
 
-// issueNumber is the integer after the dash of a project's issue key.
+// issueNumber is the number of key, an issue key of project (dispatchwire.SplitIssueKey), so a key
+// the server would refuse, such as one with a leading zero, is refused here too.
 func issueNumber(project, key string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(key, project+"-"))
-	if err != nil || !strings.HasPrefix(key, project+"-") || n < 1 {
+	keyProject, n, ok := dispatchwire.SplitIssueKey(key)
+	if !ok || keyProject != project {
 		return 0, fmt.Errorf("issue key %q is not %s-<number>", key, project)
 	}
 	return n, nil

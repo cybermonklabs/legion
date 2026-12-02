@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // Resolver says what a bare issue key, a `#id` and a short id name for one text. Mentions asks it
@@ -46,8 +48,9 @@ type Prefix struct {
 //
 // A bare candidate stands alone (mentionStart): at the start of the text, after whitespace or a
 // numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
-// mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an uppercase project key of 2 to 10
-// characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
+// mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an issue key as
+// dispatchwire.IssueKeyPrefix reads one (an uppercase project key of 2 to 10 characters, `-` and a
+// number from 1 up with no leading zero), ending as keyEnds says. A `#id` is `#` and the longest
 // run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
 // markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
 // as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
@@ -318,22 +321,15 @@ func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 	return found, count == 1
 }
 
-// keyAt reads the issue key starting at start, `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*` as
-// issueKeyPattern spells it, and returns where it ends; ok is false when none starts there or
-// what follows it does not end it (keyEnds).
+// keyAt reads the issue key starting at start, as dispatchwire.IssueKeyPrefix reads one, and
+// returns where it ends; ok is false when none starts there or what follows it does not end it
+// (keyEnds).
 func keyAt(body string, start int) (end int, ok bool) {
-	end = start + 1
-	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || isDigitByte(body[end])) {
-		end++
-	}
-	if end-start < 2 || end-start > 10 || end+1 >= len(body) || body[end] != '-' ||
-		body[end+1] < '1' || body[end+1] > '9' {
+	length := dispatchwire.IssueKeyPrefix(body[start:])
+	if length == 0 {
 		return 0, false
 	}
-	end += 2
-	for end < len(body) && isDigitByte(body[end]) {
-		end++
-	}
+	end = start + length
 	return end, keyEnds(body, end)
 }
 

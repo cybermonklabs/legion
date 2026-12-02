@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -356,7 +357,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
+		if !dispatchwire.IsProjectKey(project) {
 			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
@@ -364,7 +365,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 		}
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
+	if numberProject != "" && !dispatchwire.IsProjectKey(numberProject) {
 		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	// The decoder holds each kind to searchIndexedKinds, the enum above, so every value is known.

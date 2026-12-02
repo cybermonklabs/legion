@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -248,11 +248,6 @@ func (r searchReading) operators() []string {
 }
 
 var (
-	// searchIssueKeyPattern is an issue key as a person writes it in the bar: the key itself
-	// (INFRA-1042), the same in any case (infra-1042), or the key with a space where the hyphen
-	// is (INFRA 1042), which is what a person typing fast writes.
-	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
-	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
 	// searchIssueNumberPattern is an issue number alone (1042), which names the issue of that
 	// number in the project the request reads it in (numberScope), or in every project at once.
 	searchIssueNumberPattern = regexp.MustCompile(`^([0-9]{1,9})$`)
@@ -261,30 +256,20 @@ var (
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
-// searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
-// number. The keyword issue arm resolves the candidates by primary key.
+// searchKeyForms reads the whole query as an issue key as a person writes one in the bar
+// (dispatchwire.WrittenIssueKey: INFRA-1042, infra-1042, INFRA 1042), a bare issue number, or the
+// keys of a key written with nothing between its project and its number
+// (dispatchwire.CompactIssueKeys: INFRA1042). The keyword issue arm resolves the candidates by
+// primary key.
 func searchKeyForms(q string) (keys []string, number int) {
-	text := strings.TrimSpace(q)
-	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
-		parsed, _ := strconv.Atoi(match[2])
-		return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
+	if key, ok := dispatchwire.WrittenIssueKey(q); ok {
+		return []string{key}, 0
 	}
-	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
+	if match := searchIssueNumberPattern.FindStringSubmatch(strings.TrimSpace(q)); match != nil {
 		parsed, _ := strconv.Atoi(match[1])
 		return nil, parsed
 	}
-	if searchCompactIssueKeyPattern.MatchString(text) {
-		for split := len(text) - 1; split >= 2 && len(text)-split <= 9; split-- {
-			if text[split] < '0' || text[split] > '9' {
-				break
-			}
-			if split <= 10 {
-				parsed, _ := strconv.Atoi(text[split:])
-				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
-			}
-		}
-	}
-	return keys, 0
+	return dispatchwire.CompactIssueKeys(q), 0
 }
 
 // searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit

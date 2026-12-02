@@ -132,7 +132,9 @@
 # or reset API server connection, never after another error, and a write is never retried; (o) the
 # heartbeat renews the lock only while a command of its run is alive, so an abandoned run's lock
 # goes stale; (p) stored_order_summary reads a summary line that ends with `unchecked=N` and one
-# without it; (q) a step whose copy-back from the runner failed is marked failed with kind
+# without it, and valid's issue kind takes an input as an issue key exactly where the issue_key
+# column of the shared key cases (dispatchwire/testdata/cases/keys.json) does; (q) a step whose
+# copy-back from the runner failed is marked failed with kind
 # copy_back, keeps no truncated file of the cut stream, and leaves its files in the runner;
 # (r) the sampler stops with its run's heartbeat, with the kubectl exec of every role loop, and
 # removes its pidfile; (s) all refuses --keep-for without --keep, cluster.sh hold holds a run
@@ -3603,6 +3605,24 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
     fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
 )
 pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
+
+# valid's issue kind is the text of dispatchwire.IssueKeyPattern, which a shell cannot import: it
+# takes an input of the shared key cases (packages/envoy/dispatchwire/testdata/cases/keys.json) as
+# an issue key exactly where their issue_key column does, so CORE-0 and INFRA-007 are no key here
+# either.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  key_cases=$here/../../dispatchwire/testdata/cases/keys.json
+  key_rows=$(jq -r '.[] | "\(.issue_key)\t\(.input)"' "$key_cases") || fail "jq could not read the key cases $key_cases"
+  [ -n "$key_rows" ] || fail "the key cases $key_cases hold no row"
+  while IFS=$'\t' read -r want input; do
+    got=false
+    if valid issue "$input"; then got=true; fi
+    [ "$got" = "$want" ] || fail "valid issue '$input' answers $got, want the key cases' issue_key $want"
+  done <<<"$key_rows"
+)
+pass "valid issue takes an input of the shared key cases as an issue key exactly where their issue_key column does"
 }
 
 part_daemons() {

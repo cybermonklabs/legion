@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -24,8 +26,6 @@ const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 // referencePattern is a reference span. The one bracket a span may hold is a bracketed IPv6 host
 // right after `http(s)://`, so a server at an IPv6 literal keeps its dashboard URLs as references.
 var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
-var issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
@@ -322,7 +322,7 @@ func parseDispatch(value string) (Ref, bool) {
 		return parseBlock(document, fragment)
 	}
 	key, tail, found := strings.Cut(value, "/")
-	if issueKeyPattern.MatchString(key) {
+	if dispatchwire.IsIssueKey(key) {
 		if !found || tail == "" || issueTabPages[tail] || issueTabReferences[tail] {
 			return Ref{Kind: "issue", IssueKey: key, ID: key}, true
 		}
@@ -367,7 +367,7 @@ func parseDispatch(value string) (Ref, bool) {
 		}
 		return Ref{Kind: "person", ID: tail}, true
 	}
-	if !projectKeyPattern.MatchString(key) || !found {
+	if !dispatchwire.IsProjectKey(key) || !found {
 		return Ref{}, false
 	}
 	if id, ok := strings.CutPrefix(tail, "component/"); ok {
@@ -684,7 +684,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 2 && parts[0] == "issues" {
 		key := parts[1]
-		if !issueKeyPattern.MatchString(key) {
+		if !dispatchwire.IsIssueKey(key) {
 			return Ref{}, false
 		}
 		switch {
@@ -722,7 +722,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		return agentArtifactPage(parts[1], parts[3], query)
 	}
 	if len(parts) != 4 || parts[0] != "projects" || parts[2] != "documents" ||
-		!projectKeyPattern.MatchString(parts[1]) {
+		!dispatchwire.IsProjectKey(parts[1]) {
 		return Ref{}, false
 	}
 	slug, err := url.PathUnescape(parts[3])

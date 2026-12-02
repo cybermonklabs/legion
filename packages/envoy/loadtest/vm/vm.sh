@@ -2052,7 +2052,9 @@ seed_proof() {
   # The issues that file names, in the template itself: the keys a step writes on are rows of
   # the database the reset makes, and a file left behind by a seeding that was dropped would
   # otherwise pass for one. Each project key is held to Dispatch's own shape before it reaches
-  # the statement (store/migrations/0001_init.up.sql projects.key).
+  # the statement: the text of dispatchwire.ProjectKeyPattern (projects.key's check in
+  # store/migrations/0001_init.up.sql), which a shell cannot import. It stands inline in this
+  # step, which no test runs alone, so no test reads keys.json through it.
   named=$(jq '.issues | length' <<<"$PRODUCTION_SEED_JSON")
   while read -r project; do
     [[ $project =~ ^[A-Z][A-Z0-9]{1,9}$ ]] ||

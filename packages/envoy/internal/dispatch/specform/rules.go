@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -89,14 +90,15 @@ var nameWord = wordRegexp(`[` + wordClass + `]+`)
 
 // The forms of a name that the reference rules read, each a whole word (newWordForm), so "#12abcd"
 // is a colour, "@types/node" a package and "xACME-12" no key. A part of a form that the rule of its
-// own system writes in ASCII is ASCII: a key of Dispatch (text.issueKeyPattern), an id (hexadecimal
-// digits), the owner and the repository of GitHub (letters, digits, ".", "_" and "-"), a number
-// and a date. So a letter of another script in such a part makes it no form. A part that a person
-// names, the key of an incident, an email address and a handle, is of wordClass.
+// own system writes in ASCII is ASCII: a key of Dispatch (dispatchwire.IssueKeyFragment), an id
+// (hexadecimal digits), the owner and the repository of GitHub (letters, digits, ".", "_" and
+// "-"), a number and a date. So a letter of another script in such a part makes it no form. A part
+// that a person names, the key of an incident, an email address and a handle, is of wordClass.
 var (
 	// bareKey is an issue key standing as a word: the server's own reference grammar finds
-	// only dispatch:// and http(s):// references, so this one is this package's.
-	bareKey  = newWordForm(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`, "", "")
+	// only dispatch:// and http(s):// references, so this one is this package's, of the key that
+	// dispatchwire.IssueKeyFragment spells.
+	bareKey  = newWordForm(dispatchwire.IssueKeyFragment, "", "")
 	recordID = newWordForm(`(?i:(?:message:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`, "", "")
 	// incident, pullRequestName and pullRequestRepo name a record only by a form that only a name
 	// has: "#" and digits, the word "number" and digits, an incident's key or date, and a pull
