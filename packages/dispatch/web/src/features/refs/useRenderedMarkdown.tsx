@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
@@ -141,7 +142,7 @@ const SLICE_MS = 50;
  * How many nodes of the built body one task puts into the page. What an engine spends on a batch
  * is the style and layout of what has just arrived, in the rendering update after that task, so
  * the batch is what one such pass costs. Measured on this pod against the dashboard's own
- * stylesheet (sjawhar/legion#2519), an 8,000-item list: put in with one `replaceChildren` the
+ * stylesheet, an 8,000-item list: put in with one `replaceChildren` the
  * thread runs no task for 918-971 ms in WebKit, 211 ms in Chromium and 173 ms in Firefox; put in
  * 500 nodes at a time, 72 ms, 124 ms and 39 ms, because each engine then lays out only the items
  * of the batch. WebKit is why the batch exists at all: it spends ~700 ms on a pass over 16,000
@@ -189,12 +190,10 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
-/** What a sliced paint tells its caller as it runs: `beforeBatch` opens each task, before the
- *  work of it reaches the element; `afterPageBatch` ends a task that stopped on a piece which
- *  reached the page; `done` runs once the last piece is in. */
+/** What a sliced paint tells its caller as it runs: `afterPageBatch` ends a task that stopped
+ *  on a piece which reached the page; `done` runs once the last piece is in. */
 interface SlicedPaintSteps {
   afterPageBatch(): void;
-  beforeBatch(): void;
   done(): void;
 }
 
@@ -212,11 +211,10 @@ interface SlicedPaintSteps {
  */
 function paintAcrossTasks(
   slices: Generator<SliceYield>,
-  { afterPageBatch, beforeBatch, done }: SlicedPaintSteps
+  { afterPageBatch, done }: SlicedPaintSteps
 ): () => void {
   let timer: number | undefined;
   const nextSlice = (): void => {
-    beforeBatch();
     const until = performance.now() + SLICE_MS;
     let last = false;
     let reachedThePage = false;
@@ -358,107 +356,6 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
 }
 
 /**
- * The first box laid out under `element`, whose foot on the screen is `foot`: walking from the
- * element up through its ancestors, the first following sibling that has a box, is in the flow
- * (neither positioned out of it nor sticky) and starts at or below that foot, or null where none
- * does. A sibling beside the element in a row starts above its foot, and the walk passes it by:
- * its top does not move as the body grows. The element's own bottom edge is no measure of where
- * the content under it starts: the bottom margin of a body's last block collapses through the
- * element's foot, so a paint that fills an empty element moves that edge against the content
- * under it. In a Conversation card the first batch of a list moves it 18.4px further than the
- * card after it, and a correction read from it carried the reader those 18.4px wherever the
- * document had end room to scroll into.
- */
-function contentUnder(element: HTMLElement, foot: number): Element | null {
-  for (
-    let node: Element | null = element;
-    node !== null && node !== document.body;
-    node = node.parentElement
-  ) {
-    for (let next = node.nextElementSibling; next !== null; next = next.nextElementSibling) {
-      const { position } = getComputedStyle(next);
-      if (position === "absolute" || position === "fixed" || position === "sticky") continue;
-      const box = next.getBoundingClientRect();
-      if ((box.width > 0 || box.height > 0) && box.top >= foot - 1) return next;
-    }
-  }
-  return null;
-}
-
-/** The reader's place across one late paint, kept while the paint grows `element` under them. */
-interface ReadersPlace {
-  /** Read before a batch of the paint goes in, so a page the reader has moved since the last
-   *  correction is held to where they moved it rather than where it was. */
-  hold(): void;
-  /** Puts the reader back for whatever the batch just added. */
-  keep(): void;
-}
-
-/**
- * Keeps the reader where they are across a paint that grows `element`, which lands after the
- * commit that drew it: nothing else measures a second time (`ViewportAnchor` measures once per
- * commit, `use-follow-latest.ts` places once).
- *
- * A body wholly above the top of the page pushes everything the reader is looking at down by
- * what its formatting added, so the page scrolls back by exactly that. A body the reader can see
- * is left alone - its top does not move, and that is where they are reading from. Whether it is
- * wholly above is read from the element's own bottom edge; how far it pushed the content under
- * it, from the top edge of the first box laid out under it (`contentUnder`), or the element's
- * own bottom edge where none is. A shift the browser's own scroll anchoring already made is in
- * that measurement, so the page is never moved twice.
- *
- * `keep` runs once per batch of a sliced paint rather than once for the whole of it, because the
- * reader is not still while 32 batches land: with one measurement taken before the first batch
- * and the correction applied after the last, a reader who scrolled by S in between was carried
- * back by exactly S (sjawhar/legion#2519). Each batch already reads the element's rectangle to
- * have its own layout done while it is all that is dirty (`useRenderedMarkdown`'s slice loop),
- * so a correction per batch costs no layout the paint was not paying anyway.
- *
- * `hold` is what keeps the reader's own scrolling: between one correction and the next batch the
- * page can move for two reasons, and the page's own scroll position tells them apart from where
- * the content under the element has got to. Where the reader scrolled, the content under the
- * element is no longer where the last correction left it, and the place to hold the rest of the
- * paint to is the one they chose. Where it was the browser's own scroll anchoring, the content
- * is exactly where the last correction left it - that is what anchoring does - so re-reading it
- * changes nothing and the page is never moved twice. Nothing is read at all while the page has
- * not moved, which is every batch of a reader sitting still.
- */
-function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
-  let above = false;
-  let under: Element | null = null;
-  let at = 0;
-  let placedAt = 0;
-  const where = () =>
-    under === null ? element.getBoundingClientRect().bottom : under.getBoundingClientRect().top;
-  const read = () => {
-    const foot = element.getBoundingClientRect().bottom;
-    above = foot <= 0;
-    // Only a body wholly above the top of the page is corrected, so only then is the content
-    // under it read.
-    under = above ? contentUnder(element, foot) : null;
-    at = under === null ? foot : under.getBoundingClientRect().top;
-    placedAt = window.scrollY;
-  };
-  read();
-  return {
-    hold() {
-      if (window.scrollY !== placedAt) {
-        read();
-      }
-    },
-    keep() {
-      if (above) {
-        const moved = where() - at;
-        if (moved !== 0) {
-          window.scrollBy(0, moved);
-        }
-      }
-      placedAt = window.scrollY;
-    },
-  };
-}
-
-/**
  * What every Markdown-bearing element does once mounted, in the layout phase of the commit
  * (`renderWithEngine`, which says why that phase): `tree`, the reading Go made of a stored
  * text, is drawn and handed to `paint`; a text Dispatch does not store, which carries no tree,
@@ -509,8 +406,11 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  *
  * A body that formats after its commit must not move the reader, and nothing else measures a
  * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
- * reader once. So the late paint keeps the reader's place itself (`keepTheReadersPlace`), once
- * per batch it lands and holding to wherever the reader has scrolled to meanwhile, and tells
+ * reader once. So the late paint keeps the reader's place itself, for as long as it is landing
+ * - the page's own keeper and no copy of it (`features/doc/readers-place.ts`'s
+ * `keepTheReadersPlace`), so a body formatting in the Inbox's reading column holds the reader
+ * by scrolling that column rather than the page it does not move. It answers every batch where
+ * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
  * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
  * where Jump to latest had placed them at the turn that just formatted.
  *
@@ -529,7 +429,7 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  * paint stops nothing and writes nothing: the paint goes on to put its whole body in, which is
  * the newest the reader can be shown until that frame's own answer lands, and the element is
  * left to it rather than taking that frame's own text, which would stand in front of the
- * batches still arriving (sjawhar/legion#2519). What does stop a paint is the paint that
+ * batches still arriving. What does stop a paint is the paint that
  * replaces it, and the unmount; a paint stopped part-built puts back the body the element held
  * before it, so the reader is never left with the prefix of one (`MarkdownBody`'s
  * `paintBlockInSlices`). Only the paint that first puts a given source here is built that way:
@@ -574,8 +474,7 @@ export function useRenderedMarkdown(
 
   /** How many renders this element has begun, and the newest of them a paint has landed from. An
    *  answer outlives the render that asked for it, so a streaming turn is shown the frame the
-   *  worker was holding; what it must never do is paint over a newer frame's paint
-   *  (sjawhar/legion#2519). */
+   *  worker was holding; what it must never do is paint over a newer frame's paint. */
   const renders = useRef(0);
   const paintedRender = useRef(0);
   /** Stops the paint filling the element across tasks, and the diagrams the paint before it
@@ -583,8 +482,7 @@ export function useRenderedMarkdown(
    *  is pending, and a diagram draws into the paint the reader is reading - so each is stopped
    *  by the paint that replaces it and by the unmount, never by a frame. `painting` is set only
    *  while that paint is filling the element: it is cleared where the paint lands, so a source
-   *  still being painted here is as much a paint as a source painted whole
-   *  (sjawhar/legion#2519). */
+   *  still being painted here is as much a paint as a source painted whole. */
   const painting = useRef<(() => void) | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
 
@@ -626,7 +524,7 @@ export function useRenderedMarkdown(
             // with it every portal mounted into it. A paint still filling the element across
             // tasks is one of those: nothing but the paint that replaces it, or the unmount,
             // stops it, so this source's text written here would stand in front of the batches
-            // that paint goes on attaching (sjawhar/legion#2519).
+            // that paint goes on attaching.
             return;
           }
           element.replaceChildren(document.createTextNode(markdown));
@@ -660,12 +558,25 @@ export function useRenderedMarkdown(
         // merely whether anything is painted: an edit of a long comment, and a streamed turn
         // that grew past a batch after a short paint, are each a different source and each
         // 16,000 elements, which one `replaceChildren` of holds WebKit's thread for about a
-        // second (`ATTACH_BATCH`) (sjawhar/legion#2519).
+        // second (`ATTACH_BATCH`).
         const first = painted.current !== markdown;
-        let place: ReadersPlace | undefined;
+        /** The reader's place, kept for as long as this paint is landing. */
+        let releaseTheirPlace: (() => void) | undefined;
+        // Let go once the correction for the batch that has just landed has been made: the
+        // keeper answers a mutation in the microtask that mutation queued, which is ahead of
+        // this one, and a `disconnect()` in the same task would drop the last batch's own
+        // correction on the floor (`features/doc/readers-place.ts`).
+        const letTheirPlaceGo = (): void => {
+          const release = releaseTheirPlace;
+          if (release === undefined) {
+            return;
+          }
+          releaseTheirPlace = undefined;
+          queueMicrotask(release);
+        };
         // Everything a surface reads from the element, once the whole body is in it.
         const finish = (): void => {
-          place?.keep();
+          letTheirPlaceGo();
           setIsPending(owed());
           let hosts = NO_ASK_HOSTS;
           if (engine !== undefined && parsed !== undefined && Card !== undefined) {
@@ -719,8 +630,14 @@ export function useRenderedMarkdown(
         // engine's cache on a fresh mount is without ever having been pending. A paint that is
         // neither - every body that reaches the page in one task - measures nothing, so a short
         // body never lays the page out in this effect.
+        //
+        // The keeper is the page's own (`features/doc/readers-place.ts`): it holds the reader
+        // against whatever scrolls this body - the Inbox's reading column, or the page - it
+        // answers each batch where the batch is seen rather than a frame later, and a scroll
+        // it did not make is the reader's place now, which is what holds a paint to wherever
+        // they scrolled to while it was still landing.
         if (replacesPending || inSlices !== undefined) {
-          place = keepTheReadersPlace(element);
+          releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (inSlices === undefined) {
           paint(element, parsed, engine.serializer);
@@ -736,25 +653,17 @@ export function useRenderedMarkdown(
         // `paintAcrossTasks` runs its first slice in this task, so a body that fits in one -
         // a long paragraph, whose whole tree is fewer nodes than a batch - is done before the
         // cancel it returns is in hand: `running` is what keeps `painting.current` from being
-        // left holding a paint that is already over (sjawhar/legion#2519).
+        // left holding a paint that is already over.
         let running = true;
         const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
           afterPageBatch() {
             // The batch that has just arrived is laid out here, while it is all of the page that
             // is dirty. Left to the engine, the layout of every batch would fall into whichever
             // task first reads the page's geometry, and in WebKit a list of 8,000 items laid out
-            // in one go is ~700 ms of that task (sjawhar/legion#2519). Laid out a batch at a
-            // time it is a few milliseconds each. The reader is put back for what this batch
-            // added from that same reading, so the correction never carries them off a place
-            // they scrolled to while the rest of the body was still landing
-            // (`keepTheReadersPlace`).
+            // in one go is ~700 ms of that task. Laid out a batch at a
+            // time it is a few milliseconds each. The keeper reads that same layout from the
+            // mutation this batch made, so the reader is put back for it without a second one.
             element.getBoundingClientRect();
-            place?.keep();
-          },
-          beforeBatch() {
-            // What the reader has done to the page since the last batch, before this one grows
-            // it under them.
-            place?.hold();
           },
           done() {
             running = false;
@@ -764,7 +673,13 @@ export function useRenderedMarkdown(
           },
         });
         if (running) {
-          painting.current = stop;
+          painting.current = () => {
+            stop();
+            // A paint thrown away part-built keeps nobody's place: the element is about to be
+            // written over by the paint that replaced it, or has left the page.
+            releaseTheirPlace?.();
+            releaseTheirPlace = undefined;
+          };
         }
       },
       // The frame the worker is holding is the newest parse a streaming turn can be shown
