@@ -549,15 +549,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	projectsAsked, err := p.projectAccess(ctx, session)
+	projects, projectsAsked, err := p.projectAccess(ctx, session)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
 
-	store := func(s *oauthstore.ExchangeSession, asked time.Time) error {
+	store := func(s *oauthstore.ExchangeSession, projects []string, asked time.Time) error {
 		request.SetSession(s)
-		return p.storeExchange(w, r, request, s, subjectTokenType, read, placeholderTrade, holder, held, asked)
+		return p.storeExchange(w, r, request, s, subjectTokenType, read, placeholderTrade, holder, held, projects, asked)
 	}
 
 	// When the answers can age, keep the validated session intact for a possible retry.
@@ -566,12 +566,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if !projectsAsked.IsZero() {
 		attempt = session.Clone().(*oauthstore.ExchangeSession)
 	}
-	err = store(attempt, projectsAsked)
+	err = store(attempt, projects, projectsAsked)
 	if err == errProjectAnswerAged {
 		// The first transaction has rolled back. Never ask Dispatch while it holds a lock.
-		projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), session)
+		projects, projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), session)
 		if err == nil {
-			err = store(session, projectsAsked)
+			err = store(session, projects, projectsAsked)
 			if err == errProjectAnswerAged {
 				err = dispatchUnreachable(err)
 			}
@@ -587,7 +587,7 @@ var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached 
 // storeExchange runs the transaction half on a validated request and writes the response only
 // after commit. errProjectAnswerAged means rollback succeeded and the caller can ask Dispatch again.
 func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request oauth2.AccessRequester, session *oauthstore.ExchangeSession,
-	subjectTokenType string, read, placeholderTrade bool, holder string, held error, projectsAsked time.Time,
+	subjectTokenType string, read, placeholderTrade bool, holder string, held error, projects []string, projectsAsked time.Time,
 ) error {
 	ctx := r.Context()
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
@@ -673,19 +673,9 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 	if err != nil {
 		return err
 	}
-	if developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool); developerBox {
-		stored, ok := session.Extra[ClaimProjects].(string)
-		if !ok {
-			return oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
-		}
-		projects, err := oauthwire.ParseProjects(stored)
-		if err != nil {
+	if developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool); developerBox && len(projects) > 0 {
+		if err := p.store.LockDeveloperBoxProjects(txCtx, projects); err != nil {
 			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-		}
-		if len(projects) > 0 {
-			if err := p.store.LockDeveloperBoxProjects(txCtx, projects); err != nil {
-				return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-			}
 		}
 	}
 	if projectaccess.Stale(p.exchange.Projects, projectsAsked) {
@@ -1333,9 +1323,10 @@ func developerBoxClosed(err *projectaccess.ClosedError) error {
 // every remaining project must be visible to the token's person and open to developer boxes
 // (projectaccess.DeveloperBoxAsOf). If Dispatch answers that a project is closing or private,
 // projectAccess refuses the trade with invalid_target and names that project. Renewal checks the
-// same rule. On success, projectAccess returns the oldest project answer's time so exchangeGrant
-// can roll back and check again outside the transaction if the answer ages out. If no such
-// answer was needed, it returns the zero time.
+// same rule. On success, projectAccess returns the projects it parsed, which storeExchange locks,
+// and the oldest project answer's time so exchangeGrant can roll back and check again outside the
+// transaction if the answer ages out. If no such answer was needed, it returns the zero time. A
+// session that names no person gets no projects back: every developer-box session has a person.
 //
 // These visibility checks make no separate request for the person's member kind. The broker
 // already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch
@@ -1376,26 +1367,26 @@ func developerBoxClosed(err *projectaccess.ClosedError) error {
 // for read names what the same trade without it would, so it is held to exactly the same rules
 // and answered exactly the same way. A job entry's token is the exception that decide refuses
 // before it comes to any of this: the broker narrows no job's token.
-func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.ExchangeSession) (time.Time, error) {
+func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.ExchangeSession) ([]string, time.Time, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	word, _ := session.Extra[ClaimProjectScope].(string)
 	scope := oauthwire.BaseProjectScope(word)
 	name, _ := session.Extra[ClaimSession].(string)
 	if person == "" {
-		return time.Time{}, nil
+		return nil, time.Time{}, nil
 	}
 	stored, ok := session.Extra[ClaimProjects].(string)
 	if !ok {
-		return time.Time{}, oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
+		return nil, time.Time{}, oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
 	}
 	projects, err := oauthwire.ParseProjects(stored)
 	if err != nil {
-		return time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
+		return nil, time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
 	if scope == oauthwire.ProjectScopeNamed || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
-			return time.Time{}, nil
+			return projects, time.Time{}, nil
 		}
 		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
 		err := projectaccess.ListAllowed(read, access, person, projects)
@@ -1403,28 +1394,28 @@ func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.Exchan
 		var unseen *projectaccess.NotVisibleError
 		switch {
 		case err == nil:
-			return time.Time{}, nil
+			return projects, time.Time{}, nil
 		case errors.As(err, &unseen):
-			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
+			return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, projectaccess.ErrListRequired):
-			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
+			return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, dispatchread.ErrBrokerRefused):
-			return time.Time{}, refusedByDispatch(err)
+			return nil, time.Time{}, refusedByDispatch(err)
 		case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-			return time.Time{}, unknownMemberKind(err)
+			return nil, time.Time{}, unknownMemberKind(err)
 		case errors.Is(err, projectaccess.ErrUnchecked):
 			slog.WarnContext(ctx, "broker: the token exchange goes on to mint an entry's token naming no project unchecked, since Dispatch could not be asked what kind of member its person is",
 				"principal", session.Principal, "session", name, "person", person, "error", err)
-			return time.Time{}, nil
+			return projects, time.Time{}, nil
 		default:
-			return time.Time{}, dispatchUnreachable(err)
+			return nil, time.Time{}, dispatchUnreachable(err)
 		}
 	}
 	if len(projects) == 0 {
-		return time.Time{}, nil
+		return projects, time.Time{}, nil
 	}
 	if access == nil {
-		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
+		return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
 	asked, err := projectaccess.DeveloperBoxAsOf(read, access, person, projects)
@@ -1433,15 +1424,15 @@ func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.Exchan
 	var closed *projectaccess.ClosedError
 	switch {
 	case err == nil:
-		return asked, nil
+		return projects, asked, nil
 	case errors.As(err, &unseen):
-		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+		return nil, time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
 	case errors.As(err, &closed):
-		return time.Time{}, developerBoxClosed(closed)
+		return nil, time.Time{}, developerBoxClosed(closed)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return time.Time{}, refusedByDispatch(err)
+		return nil, time.Time{}, refusedByDispatch(err)
 	default:
-		return time.Time{}, dispatchUnreachable(err)
+		return nil, time.Time{}, dispatchUnreachable(err)
 	}
 }
 

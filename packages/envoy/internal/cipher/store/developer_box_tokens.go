@@ -38,7 +38,7 @@ func (s *Store) LiveDeveloperBoxTokens(ctx context.Context, project string) (Dev
 		return DeveloperBoxTokens{}, fmt.Errorf("begin the developer-box token count of %s: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+oauthstore.DeveloperBoxLockKey("$1")+`)`, project); err != nil {
+	if err := oauthstore.LockDeveloperBoxCount(ctx, tx, project); err != nil {
 		return DeveloperBoxTokens{}, fmt.Errorf("lock the developer-box token count of %s: %w", project, err)
 	}
 

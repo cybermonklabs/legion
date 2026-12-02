@@ -7,9 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DeveloperBoxLockKey is the shared SQL expression for the advisory lock that orders a project's
-// developer-box token stores against its count. projectSQL is a SQL expression, not a project key.
-func DeveloperBoxLockKey(projectSQL string) string {
+// developerBoxLockKey is the shared SQL expression for the advisory lock that orders a project's
+// developer-box token stores against its count.
+func developerBoxLockKey(projectSQL string) string {
 	return `hashtextextended('developer-box/' || ` + projectSQL + `, 0)`
 }
 
@@ -18,7 +18,7 @@ func DeveloperBoxLockKey(projectSQL string) string {
 // between stores. Each lock gets its own statement: ORDER BY need not order function calls.
 func (s *Store) LockDeveloperBoxProjects(ctx context.Context, projects []string) error {
 	db := s.db(ctx)
-	rows, err := db.Query(ctx, `select distinct `+DeveloperBoxLockKey("p")+` as k from unnest($1::text[]) p order by k`, projects)
+	rows, err := db.Query(ctx, `select distinct `+developerBoxLockKey("p")+` as k from unnest($1::text[]) p order by k`, projects)
 	if err != nil {
 		return fmt.Errorf("read developer-box project lock keys: %w", err)
 	}
@@ -32,4 +32,10 @@ func (s *Store) LockDeveloperBoxProjects(ctx context.Context, projects []string)
 		}
 	}
 	return nil
+}
+
+// LockDeveloperBoxCount takes the project's exclusive lock in the caller's transaction.
+func LockDeveloperBoxCount(ctx context.Context, tx pgx.Tx, project string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+developerBoxLockKey("$1")+`)`, project)
+	return err
 }

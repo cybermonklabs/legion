@@ -1,16 +1,11 @@
 package oauth_test
 
 import (
-	"encoding/json"
 	"net/http"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,35 +20,7 @@ import (
 // wait at the lock, and commit its token after the count that answered 0.
 func TestADeveloperBoxStoreChecksItsAnswersAgeOnlyOnceItHoldsTheLock(t *testing.T) {
 	t.Parallel()
-	var closed atomic.Bool
-	now := time.Now()
-	client := compatibilityAccess(t, func(w http.ResponseWriter, r *http.Request) {
-		who := r.URL.Query().Get("person")
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/access/person":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"person": who, "member_kind": "full", "held": false, "as_of": now.UTC(),
-			})
-		case "/api/v1/access/projects/" + project:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"project": project, "visibility": "public", "owner": person, "person": who,
-				"member_kind": "full", "visible": true, "slack_channels": []string{},
-				"closed_to_developer_boxes": closed.Load(),
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	client.UseClock(func() time.Time {
-		if closed.Load() {
-			return now.Add(projectaccess.CacheTTL + time.Second)
-		}
-		return now
-	})
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = client })
-	key := newKey(t)
-	machine := f.devBoxToken(t, key, person)
+	f, key, machine, closed := newDeveloperBoxFenceFixture(t)
 	ctx := testwait.Context(t)
 	before := f.tokenRows(t)
 
@@ -63,7 +30,7 @@ func TestADeveloperBoxStoreChecksItsAnswersAgeOnlyOnceItHoldsTheLock(t *testing.
 		t.Fatal(err)
 	}
 	defer count.Rollback(t.Context())
-	if _, err := count.Exec(ctx, `select pg_advisory_xact_lock(`+oauthstore.DeveloperBoxLockKey("$1")+`)`, project); err != nil {
+	if err := oauthstore.LockDeveloperBoxCount(ctx, count, project); err != nil {
 		t.Fatalf("take the count's lock: %v", err)
 	}
 

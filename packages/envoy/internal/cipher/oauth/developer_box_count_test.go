@@ -1,18 +1,13 @@
 package oauth_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -25,35 +20,7 @@ import (
 // count that ran in between.
 func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 	t.Parallel()
-	var closed atomic.Bool
-	now := time.Now()
-	client := compatibilityAccess(t, func(w http.ResponseWriter, r *http.Request) {
-		who := r.URL.Query().Get("person")
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/access/person":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"person": who, "member_kind": "full", "held": false, "as_of": now.UTC(),
-			})
-		case "/api/v1/access/projects/" + project:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"project": project, "visibility": "public", "owner": person, "person": who,
-				"member_kind": "full", "visible": true, "slack_channels": []string{},
-				"closed_to_developer_boxes": closed.Load(),
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	client.UseClock(func() time.Time {
-		if closed.Load() {
-			return now.Add(projectaccess.CacheTTL + time.Second)
-		}
-		return now
-	})
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = client })
-	key := newKey(t)
-	machine := f.devBoxToken(t, key, person)
+	f, key, machine, closed := newDeveloperBoxFenceFixture(t)
 	machineForm := func(session string) url.Values {
 		return withProjects(exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, session), project)
 	}
@@ -75,6 +42,12 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 			t.Fatalf("connect to hold the commit gate: %v", err)
 		}
 		defer gate.Close(t.Context())
+		t.Cleanup(func() {
+			if _, err := f.pool.Exec(ctx, `drop trigger if exists hold_devbox_test_commit on oauth_access_tokens;
+				drop function if exists hold_devbox_test_commit()`); err != nil {
+				t.Errorf("drop the commit gate: %v", err)
+			}
+		})
 		for _, sql := range []string{
 			`create function hold_devbox_test_commit() returns trigger language plpgsql as $$
 			begin
@@ -109,11 +82,10 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 			got, err := broker.LiveDeveloperBoxTokens(ctx, project)
 			count <- countAnswer{got.Live, err}
 		}()
-		returnedEarly := testwait.Until(t, "the count to wait on the committing store or return early", func() (bool, bool) {
+		testwait.Until(t, "the count to wait on the committing store", func() (bool, bool) {
 			select {
 			case answer := <-count:
-				t.Errorf("count returned %d (error: %v) before the held store committed; want it to wait", answer.live, answer.err)
-				return true, true
+				t.Fatalf("count returned %d (error: %v) before the held store committed; want it to wait", answer.live, answer.err)
 			default:
 			}
 			var waiting bool
@@ -121,7 +93,7 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 				where $1 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`)`, storePID).Scan(&waiting); err != nil {
 				t.Fatalf("inspect the count's lock wait: %v", err)
 			}
-			return false, waiting
+			return waiting, waiting
 		})
 		if _, err := gate.Exec(ctx, `select pg_advisory_unlock(6182, 1)`); err != nil {
 			t.Fatalf("release the commit gate: %v", err)
@@ -131,10 +103,6 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 			t.Fatalf("post the late trade: %v", issued.err)
 		}
 		accessTokenOf(t, issued.status, issued.body)
-		if returnedEarly {
-			t.Log("the held trade then committed and returned a token")
-			return
-		}
 		if got := testwait.Receive(t, "the count after the trade commits", count); got.err != nil || got.live != 1 {
 			t.Fatalf("count after the late commit = %d, %v; want 1 with no error", got.live, got.err)
 		}
@@ -145,6 +113,10 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 	t.Run("store after the count", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		before := f.tokenRows(t)
+		baseline, err := broker.LiveDeveloperBoxTokens(ctx, project)
+		if err != nil {
+			t.Fatalf("count before the trade: %v", err)
+		}
 		holder, err := f.pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -158,8 +130,8 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 		closed.Store(true)
 
 		got, err := broker.LiveDeveloperBoxTokens(ctx, project)
-		if err != nil || got.Live != 1 {
-			t.Fatalf("count while the second trade cannot insert = %d, %v; want only the first token", got.Live, err)
+		if err != nil || got.Live != baseline.Live {
+			t.Fatalf("count while the trade cannot insert = %d, %v; want %d with no error", got.Live, err, baseline.Live)
 		}
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release oauth_access_tokens: %v", err)
