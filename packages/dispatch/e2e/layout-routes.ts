@@ -680,6 +680,7 @@ const pendingLogin: RecordResponse = {
   identifiers: [MACHINE_HOST],
   kind: "launcher_credential",
   lifetime_seconds: 900,
+  machine_account: null,
   reason: "",
   record_id: "layout-machine-login",
   requested_at: "2026-12-01T00:00:00Z",
@@ -687,6 +688,7 @@ const pendingLogin: RecordResponse = {
   service: null,
   session: { enrollment: null, request: null },
   state: "pending",
+  thumbprint: null,
 };
 
 const codeLookedUp: LayoutState = {

@@ -178,16 +178,27 @@ func inCluster(address string) identity.Account {
 // that session's own: its delivery channel and agent stream's control subject to subscribe, its
 // reply inboxes and its frames to publish, named session/<id>, expiring with the token.
 func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
-	a := newSession(t, "ses_a", 15*time.Minute)
-	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a)}, nil, a.request(t, "nonce-of-this-connection"))
-	require.NoError(t, err)
-	want, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	require.Equal(t, want, decision.Grant)
-	require.Equal(t, "session/ses_a", decision.Name)
-	require.Equal(t, time.Unix(a.answer.ExpiresAt, 0), decision.Expires)
-	require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
-	require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
+	for _, row := range []struct {
+		name  string
+		scope string
+	}{
+		{name: "person without approve"},
+		{name: "person approve", scope: "person approve"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			a := newSession(t, "ses_a", 15*time.Minute)
+			a.answer.Scope = row.scope
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a)}, nil, a.request(t, "nonce-of-this-connection"))
+			require.NoError(t, err)
+			want, err := natsgrant.Session("ses_a")
+			require.NoError(t, err)
+			require.Equal(t, want, decision.Grant)
+			require.Equal(t, "session/ses_a", decision.Name)
+			require.Equal(t, time.Unix(a.answer.ExpiresAt, 0), decision.Expires)
+			require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
+			require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
+		})
+	}
 }
 
 // A job's live token, named with its one project or public with its entry's private projects,
