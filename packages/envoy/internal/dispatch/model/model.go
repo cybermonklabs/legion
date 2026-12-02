@@ -4399,7 +4399,10 @@ type HandoffRecordedEventPayload struct {
 // write them). Experiment and Variant are the experiment a draw put the issue in and the variant it
 // drew there, each null where the record holds none (PUT
 // /api/v1/issues/{key}/steps/{id}/experiment, and PUT /api/v2/issues/{key}/steps/{id}/experiment,
-// write them).
+// write them). StartCommit and EndCommit are the commits the task's head was at when the run
+// started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
+// fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
+// /api/v1 and /api/v2 both serve, writes them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4424,6 +4427,9 @@ type StepRecord struct {
 	RatingReason *string      `json:"rating_reason"`
 	Experiment   *string      `json:"experiment"`
 	Variant      *string      `json:"variant"`
+	StartCommit  *string      `json:"start_commit"`
+	EndCommit    *string      `json:"end_commit"`
+	FixCheck     *string      `json:"fix_check"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4517,9 +4523,10 @@ type PlanRating struct {
 // ran), the rating of each of its retros in the order they ran, the earliest start and the latest
 // end of its step records and the whole seconds between them (each null where no record holds one,
 // and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, and the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none). SetModelSteps counts its
-// step records that name an agent against their set model.
+// step that failed, the experiment a draw put it in and the variant it drew there, as the step
+// records of its newest run name them (each null where they name none), and its count of fixes,
+// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
+// against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
@@ -4533,6 +4540,7 @@ type FinishedIssue struct {
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`
+	Fixes           int           `json:"fixes"`
 }
 
 // SetModelSteps counts the step records of one finished issue that name an agent, each record in

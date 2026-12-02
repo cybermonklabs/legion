@@ -1015,11 +1015,11 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 // order: none while the issue is held, whose hold holds each step it runs, and each other whose
 // role is not the architect, whose steps (the owner's acceptance) are the architect's own turn
 // rather than a worker's. An issue that stands at no step has none (record.RunningOf: admitted,
-// awaiting_person, awaiting_children and done), a stopped task's step is no running step, and a
-// held issue's steps come back only with a release of the hold. For an issue of one task it
-// answers the one step whose role works the phase it stands in, and none where no worker does.
-// It is the one statement of "the steps that take work" each path that brings a worker back to
-// its work reads.
+// awaiting_person, awaiting_children, verifying and done), a stopped task's step is no running
+// step, and a held issue's steps come back only with a release of the hold. For an issue of one
+// task it answers the one step whose role works the phase it stands in, and none where no worker
+// does. It is the one statement of "the steps that take work" each path that brings a worker back
+// to its work reads.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {

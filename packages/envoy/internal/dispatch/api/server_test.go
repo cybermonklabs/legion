@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -203,6 +204,10 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
+	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
+	// default logger, and a test that reads the service's lines passes one of its own, so it runs
+	// beside the others.
+	documentLogger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -284,6 +289,15 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// claimWalkStatement is the statement the claim's Legion-managed walk runs
+	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
+	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
+	claimWalkStatement string
+	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
+	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
+	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
+	// its stand-in never finishes inside.
+	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
 	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
@@ -410,7 +424,7 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
-		t.Fatalf("testServerOptions: documentClock and settle are both set; a server on a fake document clock runs production's settle (docs.DefaultSettle)")
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
 	settle := options.settle
 	if options.documentClock == nil && settle == 0 {
@@ -443,18 +457,13 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
+	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
+	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
+	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
 	t.Cleanup(func() {
-		var err error
-		if options.documentClock != nil {
-			// The shutdown's drain budget runs on the service's clock, which a fake that no one
-			// moves never reaches, so the shared wait's give-up is its one bound.
-			err = docstest.Shutdown(t, testwait.Context(t), documentService)
-		} else {
-			err = documentService.Shutdown(context.Background())
-		}
-		if err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -536,6 +545,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
