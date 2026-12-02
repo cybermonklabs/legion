@@ -380,17 +380,17 @@ func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) 
 	holdsTextThen(t, "refused owner-step", reason, two, merged, one)
 
 	r.textVersion(plan, two, three, 3)
-	var retold string
+	var refusedLater string
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused publish of "+r.key+"'s owner-step that holds "+three, func() bool {
 		for _, publish := range r.notices.refusedOn(topic)[refused+1:] {
 			if _, reason := decodeNotice(t, publish.Payload); strings.Contains(reason, "\n"+three+"\n") {
-				retold = reason
+				refusedLater = reason
 				return true
 			}
 		}
 		return false
 	})
-	holdsTextThen(t, "refused owner-step after version 3", retold, three, merged, one)
+	holdsTextThen(t, "refused owner-step after version 3", refusedLater, three, merged, one)
 	r.notices.refuseFirstOf(topic, summary, 0)
 	after := r.ownerStepsAfter(told, two)
 	holdsTextThen(t, "returned owner-step published after version 3", after[0].Payload, three, merged, one)

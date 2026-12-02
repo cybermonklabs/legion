@@ -2245,8 +2245,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
 	// row waits, so the Reason takes the text the plan in force gives now in its owners part
 	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
-	// carry one text. A failed read retries the row rather than publish the text the Reason was
-	// composed with.
+	// carry one text. A notice records no generation (record.Notice), so the read is held to the
+	// issue's generation as readNoticeTree read it at the start of this delivery, before
+	// ownerStepRuns' own read; a new generation ends the run, so a notice of an earlier generation
+	// is stopped by that run check. A failed read retries the row rather than publish the text the
+	// Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {

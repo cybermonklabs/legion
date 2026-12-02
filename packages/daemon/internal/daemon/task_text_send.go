@@ -66,10 +66,8 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 // a task the record holds no such text for: issue is not recorded, its generation is not
 // generation, or it has no plan at its generation.
 //
-// generation is the generation the caller holds the task to: a held task's own
-// (supervise.Delivery.Generation), and for an owner-step, which records none (record.Notice), the
-// issue's generation as the delivery read it, after ownerStepRuns found the notice's run still
-// open. A task whose issue stands at another generation now is answered as it is.
+// generation is the generation of issue the caller holds the task to, as the caller read it: the
+// text is taken only while issue still stands at it.
 //
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
