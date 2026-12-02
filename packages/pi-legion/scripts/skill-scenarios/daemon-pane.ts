@@ -1530,6 +1530,11 @@ const STEPS_ON_WALK: readonly Marker[] = [
   {
     file: LINE_GO,
     text: `\tswitch p {\n${ACT_RUNS.map(({ go, kind }) => `\tcase phase.${go}:\n\t\treturn record.TaskPlace{Kind: ${goConstant("record.Place", kind)}}, true`).join("\n")}\n\t}\n\tif at := slices.Index(w.steps(), p); at >= 0 {\n\t\treturn record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true\n\t}`,
+    // Main's #6562 moved the same mapping into record.PlaceOn, which Walk.PlaceOf returns.
+    or: {
+      file: RECORD_PLAN_GO,
+      text: `\tswitch p {\n${ACT_RUNS.map(({ go, kind }) => `\tcase phase.${go}:\n\t\treturn TaskPlace{Kind: ${goConstant("Place", kind)}}, true`).join("\n")}\n\t}\n\tif at := slices.Index(LineSteps(line), p); at >= 0 {\n\t\treturn TaskPlace{Kind: PlaceStep, Position: at + 1}, true\n\t}`,
+    },
   },
   {
     file: LINE_GO,
