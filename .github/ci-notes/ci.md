@@ -499,6 +499,29 @@ Go for it (packages/daemon/go.mod). The `legion` build of the private-name port
 harness, which put that binary's whole closure on this filter, is the
 private-names-port job's now, with the private_names_port filter.
 
+## test: The live proofs' libraries step runs after the harnesses, and how it is bounded
+
+The test job's step `Test the live proofs' libraries` (`e2e-lib-tests`) runs after setup-go,
+since held-port.test.ts builds the real envoy-listener and hands it a held socket; and after the
+harness steps before it have queued their harnesses, so they run beside it rather than after it
+(check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
+nats-image.test.ts is left out: lint's "Check every NATS server a script starts or installs
+is one the floor takes" runs that file on every run, and lint runs whenever the test job does.
+The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use
+one command (bun run hands it the --path-ignore-patterns after the script's own words):
+--timeout bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's
+default of 5 s (Bun 1.4.4 reads no [test] timeout from bunfig.toml). It is a hang guard only:
+each row's verdict is its own assertions. Measured with 8 busy loops on the two CPUs the whole
+directory ran on (2026-11-20, main d36289cb84), the slowest row that passed took 98.5 s and 58
+rows took more than 5 s; 200 s is about twice the slowest. The rows whose shells wait set
+their own bound in their file and give up 20 s inside it, so a wait that gives up still names
+what it waited for. --parallel=8 runs the files in eight worker processes
+rather than one after another. Most rows wait on a child process, a socket or a bound rather
+than compute, so eight workers on this runner's four CPUs finish sooner than four: the step
+took 50.4 s with one worker per CPU (job 137329421934) and 34.2 s with eight (job
+137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22,
+before the harnesses above ran beside it.
+
 ## test: Both keyed-write harnesses read the route answers
 
 Both keyed-write harnesses read the route answers from the generated API
@@ -4534,8 +4557,8 @@ The archive is BuildKit's docker archive (`type=docker`), whose layers are zstd'
 (`compression=zstd,compression-level=3,force-compression=true`, cached layers included), uploaded
 as it is. CI run 46242041031 found two faults of the archive before it, an OCI layout tar with
 uncompressed layers that zstd compressed whole: the runner's Docker cannot load a layout that holds
-no manifest.json (`open /var/lib/docker/tmp/docker-import-.../blobs/json: no such file or
-directory`), and the node's import of 6.27 GB of uncompressed layers took 110 s, past the 56 s the
+no manifest.json, and its `docker load` ended `open /var/lib/docker/tmp/docker-import-.../blobs/json:
+no such file or directory`; and the node's import of 6.27 GB of uncompressed layers took 110 s, past the 56 s the
 spec allows before the job exports compressed layers. The docker archive holds index.json, which
 the node's import reads, and manifest.json, which `docker load` reads, so one export serves both.
 
@@ -4596,10 +4619,11 @@ composite actions, since ci.yaml calls as many reusable workflows as
 Each leg's "Download the worker image the image job built" stays a step of this job with its own
 10-minute bound: one download in CI run 44829535701 stalled for 38 minutes. It downloads the five
 artifacts kind-image-worker-image-0 to -4 at once (`pattern: kind-image-worker-image-*` with
-`merge-multiple: true`, so the five parts and the digest land in one directory), and the next
-step, bounded to 3 minutes, appends worker-image.tar.part-0 to -4 in order to worker-image.tar,
-deleting each part once it is appended; the kind-image job's note says why five
-(#the-kind-image-job). The runtime legs take no retry (GO_TEST_RETRY=off), since a rerun of the
+`merge-multiple: true`, so the five parts, the digest and the sum land in one directory), and the
+next step, bounded to 3 minutes, runs .github/scripts/kind-image-join.sh there, which checks that
+all five parts are there, appends worker-image.tar.part-0 to -4 in order to worker-image.tar,
+deleting each part once it is appended, and checks the archive against the sum; the kind-image
+job's note says why five and what the sum holds (#the-kind-image-job). The runtime legs take no retry (GO_TEST_RETRY=off), since a rerun of the
 root test would drop the group the leg's -run selects; they keep 40 minutes against a slowest
 attempt of 23.0. The tree legs take go-test.sh's retry on a merge group, each with a
 timeout-minutes of at least its slowest set-up, its slowest test step, one run of its root test at

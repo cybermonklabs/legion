@@ -11738,7 +11738,7 @@ A repository that needs a person's approval sets that in its own branch protecti
 
 On the **tmux** runtime there is no such boundary:
 panes run under the daemon's uid and can read its 0600 credential files, and the daemon's credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of.
-Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https` (`http` for a transfer under the one-shot credential where `github_url` is `http://github.com`), no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to the GitHub base (`https://github.com` by default) with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
+Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https`, no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to `https://github.com` (the one base the tmux runtime takes) with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
 They hold the settings they name; they do not stop every program the shared clone's own git or jj configuration can name.
 One example of what they leave open: a tree-written `http.proxy` with `http.sslVerify=false` still sees the token on its way to github.com.
 

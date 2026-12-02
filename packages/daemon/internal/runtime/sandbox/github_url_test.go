@@ -129,13 +129,9 @@ func TestAKeptPodsRoleIsToldTheGitHubBaseThePodWasMadeUnder(t *testing.T) {
 			if value, told := env[workspace.GitHubURLVar]; told != !tc.made.IsZero() || (told && value != tc.made.URL()) {
 				t.Errorf("the role started in the kept pod is told %s=%q (told: %t), want the pod's base %s", workspace.GitHubURLVar, value, told, tc.made.URL())
 			}
-			pairs := GitConfigPairs(tc.made)
-			if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(pairs)) {
-				t.Errorf("the role started in the kept pod is told GIT_CONFIG_COUNT=%s, want %d, the pairs of the pod's base", env["GIT_CONFIG_COUNT"], len(pairs))
-			}
-			for i, pair := range pairs {
-				if env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] != pair[0] || env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] != pair[1] {
-					t.Errorf("the role's GIT_CONFIG pair %d is %q=%q, want %q, the pod's base's", i, env["GIT_CONFIG_KEY_"+strconv.Itoa(i)], env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)], pair)
+			for _, want := range GitConfigEnv(tc.made) {
+				if got := env[want.Name]; got != want.Value {
+					t.Errorf("the role started in the kept pod is told %s=%q, want %q, the pod's base's", want.Name, got, want.Value)
 				}
 			}
 		})

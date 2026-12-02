@@ -66,7 +66,7 @@ runs:
     # env names keep the run's event out of the metadata the action logs, as that build's comment
     # says. Its final probe runs in full, as worker-image.yaml's does. The one export is the docker
     # archive: an OCI layout tar, whose index.json names the manifest a kind node imports the image
-    # by, with the manifest.json `docker load` reads beside it. Its layers are zstd's at level 3,
+    # by, with manifest.json beside it, which `docker load` reads. Its layers are zstd's at level 3,
     # cached ones included (force-compression), which a node's import and a `docker load` read as
     # they are, so no step compresses the archive again. The tag names the image the leak-guard
     # leg's `docker load` gives it.
@@ -114,8 +114,10 @@ runs:
       shell: bash
       working-directory: ${{ runner.temp }}
       run: |
-        sha256sum worker-image.tar >worker-image.tar.sha256
+        sha256sum worker-image.tar >worker-image.tar.sha256 &
+        sum=$!
         split --number=5 --numeric-suffixes --suffix-length=1 worker-image.tar worker-image.tar.part-
+        wait "$sum"
         ls -l worker-image.tar.sha256 worker-image.tar.part-?
 
     # The layers are zstd's already, so each artifact stores its part as it is. A day is long

@@ -52,7 +52,6 @@ permissions:
   checks: write
 
 env:
-
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [

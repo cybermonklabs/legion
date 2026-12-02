@@ -21,6 +21,7 @@ KIND_ACTION = ".github/actions/kind/action.yml"
 KIND_LEG = at("kind", "./.github/actions/kind", CI)
 KIND_BUILD = at("kind", "./.github/actions/kind/build", CI)
 KIND_LEAK_GUARD = at("kind", "./.github/actions/kind/leak-guard", CI)
+KIND_JOIN = at("kind", "Join the worker image's five parts and check the archive's sum", CI)
 KIND_INSTALL = "`.github/actions/kind/action.yml#bun install --frozen-lockfile`"
 KIND_RUNTIME = "./internal/runtime/sandbox/"
 KIND_TREE = "./internal/daemon/"
@@ -90,14 +91,12 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
                   "its partition of skills/"),
     (CONTRACTS_SRC, "`packages/daemon/internal/runtime/sandbox/live_test.go#packLivePlugins`: each plugin's bundle "
                     "inlines @legion/contracts through the workspace"),
-    ("deploy/kubernetes/operator-route/*.yml", "`packages/daemon/internal/runtime/sandbox/live_test.go#newKindLiveEnv` "
-                                               "reads the operator route's models.yml, overlay.yml and pod.yml under "
-                                               "the repository root"),
     ("scripts/e2e/lib/kind-sandbox.sh", f"{KIND_BUILD}: .github/actions/kind/cluster.sh sources it for each piece of the "
                                         f"cluster's set-up, and the build step sources it for kind_retry, as {KIND_LEG}'s "
                                         "install step does"),
     (".github/scripts/test-fence.sh", f"{KIND_LEG}: its fence step runs it, its test steps run under the shell it "
                                       "installs, legion-test-shell, and its report step runs it again"),
+    (".github/scripts/kind-image-join.sh", f"{KIND_JOIN}: it joins the image's five parts and checks the archive's sum"),
     ("scripts/e2e/leak-guard-image-probe.sh", f"{KIND_LEAK_GUARD}: the leak-guard leg runs it in the image the "
                                               "kind-image job built"),
     (".github/ci-images.yaml", "the rig's node, busybox and PostgreSQL images, which scripts/e2e/lib/kind-sandbox.sh "
