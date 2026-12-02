@@ -273,6 +273,7 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 // exampleServices' own, two more, a Kubernetes account and a Google one, are each answered the
 // same grant under their own name.
 func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const (
 		second = "system:serviceaccount:example-other-ns:example-stepdown"
@@ -310,6 +311,7 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 // stepdown entry refuses the user service, each service_not_listed: the user service never reaches
 // a stepdown entry, and the user stepdown reaches no other.
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const both = "system:serviceaccount:example-ns:example-legion"
 	jsread := config.NATSService{Kind: config.NATSJSRead, Account: both, AllProjects: true}

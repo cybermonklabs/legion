@@ -123,6 +123,7 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 // entry picked by the token's account alone, whatever user the connection sent (the step-down
 // connection's /connz, which names jsread/<account>, the account's first entry).
 func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
+	t.Parallel()
 	listed, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount + " stepdown/-/*=" + stepdownAccount)
 	require.NoError(t, err)
 	keys := testnats.NewCalloutKeys(t)
@@ -136,8 +137,10 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	js, err := admin.JetStream(nats.MaxWait(answerWait))
 	require.NoError(t, err)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3})
-	_, err = js.Publish(stepdownStored, []byte("stored"))
-	require.NoError(t, err)
+	writeWhenRouted(t, "the admin's publish of "+stepdownStored, func() error {
+		_, err := js.Publish(stepdownStored, []byte("stored"))
+		return err
+	})
 	// A consumer's create, as a stream's, can land while its answer is lost, and the same create
 	// sent again is answered with the consumer it made.
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + stepdownDurable
