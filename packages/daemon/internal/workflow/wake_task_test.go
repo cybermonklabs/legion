@@ -26,6 +26,9 @@ func TestWakeTaskNamesItsWake(t *testing.T) {
 		{kind: pods.WakeAgentMessage, detail: "session-1",
 			want: texts.PodWakeRecord{TaskHead: texts.TaskHead{Kind: texts.PodWake, Issue: "LEGION-208"}, Wake: pods.WakeAgentMessage, Session: "session-1",
 				StoredReachesSession: true, StoredFor: (72 * time.Hour).String(), RefusedSenderSendsAgain: true}},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team_x",
+			want: texts.PodWakeRecord{TaskHead: texts.TaskHead{Kind: texts.PodWake, Issue: "LEGION-208"}, Wake: pods.WakeFollowedTopic, Topic: "notifications.team_x",
+				SubscriptionsKept: true, FollowedFromOwnConsumer: true, FollowedMayComeFirst: true}},
 		{kind: pods.WakeBackstop, detail: "implementer",
 			want: texts.PodWakeRecord{TaskHead: texts.TaskHead{Kind: texts.PodWake, Issue: "LEGION-208"}, Wake: pods.WakeBackstop, ArmedFor: "implementer"}},
 		{kind: "other", detail: "what it was about",
@@ -55,6 +58,7 @@ func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 	}{
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", key: "topic", want: notify.RoleTopicPrefix + "legion-LEGION-208-implementer"},
 		{kind: pods.WakeAgentMessage, detail: "session-1", key: "session", want: "session-1"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", key: "topic", want: "notifications.team.x"},
 		{kind: pods.WakeBackstop, detail: "implementer", key: "armed_for", want: "implementer"},
 		{kind: "other", detail: "what it was about", key: "detail", want: "what it was about"},
 	} {
@@ -83,6 +87,7 @@ var retoldWakes = []struct{ kind, detail string }{
 	{kind: pods.WakeChecks, detail: "head1 failed build"},
 	{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer"},
 	{kind: pods.WakeAgentMessage, detail: "session-1"},
+	{kind: pods.WakeFollowedTopic, detail: "notifications.team.x"},
 	{kind: pods.WakeBackstop, detail: "implementer"},
 	{kind: pods.WakeDelivery, detail: "a notice of LEGION-208"},
 }
@@ -211,6 +216,7 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	for _, tc := range []struct{ kind, detail string }{
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer"},
 		{kind: pods.WakeAgentMessage, detail: "session-1"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x"},
 	} {
 		for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
 			if task := WakeTask("LEGION-208", tc.kind, tc.detail, stop); CancelledWakeTask(tc.kind, tc.detail, task) != "" {

@@ -29,7 +29,7 @@ func stalledRows(t *testing.T, notice record.ControllerNotice) map[claim.Role]te
 // the sweep reads the pod's holds (store.PausePodHold.Owed, podHolds.owedLaunch).
 func owedAPauseLaunch(r *podUpdateRig, role claim.Role) bool {
 	r.t.Helper()
-	holds, err := r.st.PausePodHoldsSince(r.ctx, "LEGION", podUpdateStart, r.clock.Now())
+	holds, err := r.st.PausePodHoldsSince(r.ctx, "LEGION", podUpdateStart, r.clock.Now(), nil)
 	if err != nil {
 		r.t.Fatalf("read the pod's holds: %v", err)
 	}

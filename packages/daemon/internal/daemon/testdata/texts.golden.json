@@ -1302,6 +1302,26 @@
     },
     {
       "kind": "pod-wake",
+      "variant": "followed-topic",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1050",
+      "text": "kind: pod-wake\nissue: ALPHA-1050\nwake: followed_topic\ntopic: notifications.team-82fb2920-89d3-76ca-5332-bba1c236eaf6\nsubscriptions_kept: true\nfollowed_from_own_consumer: true\nfollowed_may_come_first: true\nstopped_by: release"
+    },
+    {
+      "kind": "pod-wake",
+      "variant": "followed-topic",
+      "sample": 2,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2050",
+      "text": "kind: pod-wake\nissue: BRAVO-2050\nwake: followed_topic\ntopic: notifications.team-51667da3-f46c-3b59-542c-a1706cf40323\nsubscriptions_kept: true\nfollowed_from_own_consumer: true\nfollowed_may_come_first: true\nstopped_by: pause"
+    },
+    {
+      "kind": "pod-wake",
       "variant": "owner-backstop",
       "sample": 1,
       "reader": "architect",
@@ -12296,6 +12316,278 @@
           ]
         },
         "holds": "operator"
+      }
+    },
+    {
+      "kind": "update-stalled",
+      "variant": "pod-kept",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1250",
+      "summary": "update-stalled on ALPHA-1250",
+      "payload": {
+        "kind": "update-stalled",
+        "issue": "ALPHA-1250",
+        "update": {
+          "round": "round-b713db50-d335-590f-51ee-3bcf182693ad",
+          "pod": "pod-8ec20b4e-2fe5-fdb9-227c-2971fb0c6771",
+          "images": [
+            "fcc5fe3c1cf6"
+          ],
+          "settings": [
+            "setting_rvbmy _00",
+            "setting_bet mr_01",
+            "setting_nxla a_02",
+            "setting_qwsdl _03",
+            "setting_splbq _04",
+            "setting_eavdb _05",
+            "setting_evc gx_06",
+            "setting_qdxtrv_07",
+            "setting_gwxvtv_08",
+            "setting_hqpqhy_09",
+            "setting_hysbvm_10",
+            "setting_hnpo o_11",
+            "setting_nki uk_12",
+            "setting_zrlfwb_13",
+            "setting_rvc eh_14",
+            "setting_rcqfre_15",
+            "setting_kgbjer_16",
+            "setting_ybkmv _17",
+            "setting_acmnng_18",
+            "setting_dyyuxs_19",
+            "setting_bcclyz_20",
+            "setting_yvzbv _21",
+            "setting_mvd ap_22",
+            "setting_glmrap_23",
+            "setting_ntfna _24",
+            "setting_dhpzc _25",
+            "setting_eskznz_26",
+            "setting_cxcvix_27",
+            "setting_gre nt_28",
+            "setting_bwolkl_29"
+          ],
+          "waiting": [
+            {
+              "claim": "legion-alpha-alpha-1250-tester",
+              "role": "tester",
+              "state": "idle"
+            }
+          ]
+        },
+        "head": "43598673c17fee679741ed2d09c49ff2e9c3da5d",
+        "holds": "pod-kept",
+        "held_by_pause": true,
+        "read_all_heads": true,
+        "changed": true,
+        "commits": 3,
+        "commit_ids": [
+          "744ecb232c5506563c95ff9f2b6b513693975a12",
+          "2cd9dcb5d771ab49560307307bae43de5f64230b"
+        ],
+        "more_commit_ids": 1
+      }
+    },
+    {
+      "kind": "update-stalled",
+      "variant": "pod-kept",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2250",
+      "summary": "update-stalled on BRAVO-2250",
+      "payload": {
+        "kind": "update-stalled",
+        "issue": "BRAVO-2250",
+        "update": {
+          "round": "round-d6a15047-b4ca-d284-a289-f93ca31dcbba",
+          "pod": "pod-f0986195-2fdc-4b75-4a46-7201142b58e6",
+          "images": [
+            "a817b86cc705"
+          ],
+          "settings": [
+            "setting_pif wl_00",
+            "setting_bjvx g_01",
+            "setting_vrkmy _02",
+            "setting_ewd fo_03",
+            "setting_dxout _04",
+            "setting_ukl lg_05",
+            "setting_emu rb_06",
+            "setting_czbxie_07",
+            "setting_zfuagt_08",
+            "setting_mxdb p_09",
+            "setting_kqnqyg_10",
+            "setting_gplqfg_11",
+            "setting_weysy _12",
+            "setting_czfxtj_13",
+            "setting_wvj od_14",
+            "setting_bknfdl_15",
+            "setting_pczurd_16",
+            "setting_rryoin_17",
+            "setting_uboadj_18",
+            "setting_gto gx_19",
+            "setting_zuto o_20",
+            "setting_euysc _21",
+            "setting_amtznk_22",
+            "setting_lkntq _23",
+            "setting_wwj rd_24",
+            "setting_omoa e_25",
+            "setting_owzvyr_26",
+            "setting_qcimou_27",
+            "setting_fzyht _28",
+            "setting_sivmq _29"
+          ],
+          "waiting": [
+            {
+              "claim": "legion-bravo-bravo-2250-tester",
+              "role": "tester",
+              "state": "idle"
+            }
+          ]
+        },
+        "head": "fce9eacb79deb4a4d2cac18643fbf375824bfc6d",
+        "holds": "pod-kept",
+        "held_by_pause": true,
+        "read_all_heads": true,
+        "changed": true,
+        "commits": 4,
+        "commit_ids": [
+          "733e4e404bd7c53d8d0448e0d0be6ad38f801f91",
+          "1943c9d23d59e566b1b5f0eabd31488531cc7dcd"
+        ],
+        "more_commit_ids": 2
+      }
+    },
+    {
+      "kind": "update-stalled",
+      "variant": "pod-kept-unread",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1250",
+      "summary": "update-stalled on ALPHA-1250",
+      "payload": {
+        "kind": "update-stalled",
+        "issue": "ALPHA-1250",
+        "update": {
+          "round": "round-b713db50-d335-590f-51ee-3bcf182693ad",
+          "pod": "pod-8ec20b4e-2fe5-fdb9-227c-2971fb0c6771",
+          "images": [
+            "fcc5fe3c1cf6"
+          ],
+          "settings": [
+            "setting_rvbmy _00",
+            "setting_bet mr_01",
+            "setting_nxla a_02",
+            "setting_qwsdl _03",
+            "setting_splbq _04",
+            "setting_eavdb _05",
+            "setting_evc gx_06",
+            "setting_qdxtrv_07",
+            "setting_gwxvtv_08",
+            "setting_hqpqhy_09",
+            "setting_hysbvm_10",
+            "setting_hnpo o_11",
+            "setting_nki uk_12",
+            "setting_zrlfwb_13",
+            "setting_rvc eh_14",
+            "setting_rcqfre_15",
+            "setting_kgbjer_16",
+            "setting_ybkmv _17",
+            "setting_acmnng_18",
+            "setting_dyyuxs_19",
+            "setting_bcclyz_20",
+            "setting_yvzbv _21",
+            "setting_mvd ap_22",
+            "setting_glmrap_23",
+            "setting_ntfna _24",
+            "setting_dhpzc _25",
+            "setting_eskznz_26",
+            "setting_cxcvix_27",
+            "setting_gre nt_28",
+            "setting_bwolkl_29"
+          ],
+          "waiting": [
+            {
+              "claim": "legion-alpha-alpha-1250-tester",
+              "role": "tester",
+              "state": "idle"
+            }
+          ]
+        },
+        "holds": "pod-kept",
+        "held_by_pause": true,
+        "read_all_heads": true,
+        "retry_after": "1h0m0s",
+        "read_error": "\"jkdgzh uiyn jssk pafroo isejz vah uphev \""
+      }
+    },
+    {
+      "kind": "update-stalled",
+      "variant": "pod-kept-unread",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2250",
+      "summary": "update-stalled on BRAVO-2250",
+      "payload": {
+        "kind": "update-stalled",
+        "issue": "BRAVO-2250",
+        "update": {
+          "round": "round-d6a15047-b4ca-d284-a289-f93ca31dcbba",
+          "pod": "pod-f0986195-2fdc-4b75-4a46-7201142b58e6",
+          "images": [
+            "a817b86cc705"
+          ],
+          "settings": [
+            "setting_pif wl_00",
+            "setting_bjvx g_01",
+            "setting_vrkmy _02",
+            "setting_ewd fo_03",
+            "setting_dxout _04",
+            "setting_ukl lg_05",
+            "setting_emu rb_06",
+            "setting_czbxie_07",
+            "setting_zfuagt_08",
+            "setting_mxdb p_09",
+            "setting_kqnqyg_10",
+            "setting_gplqfg_11",
+            "setting_weysy _12",
+            "setting_czfxtj_13",
+            "setting_wvj od_14",
+            "setting_bknfdl_15",
+            "setting_pczurd_16",
+            "setting_rryoin_17",
+            "setting_uboadj_18",
+            "setting_gto gx_19",
+            "setting_zuto o_20",
+            "setting_euysc _21",
+            "setting_amtznk_22",
+            "setting_lkntq _23",
+            "setting_wwj rd_24",
+            "setting_omoa e_25",
+            "setting_owzvyr_26",
+            "setting_qcimou_27",
+            "setting_fzyht _28",
+            "setting_sivmq _29"
+          ],
+          "waiting": [
+            {
+              "claim": "legion-bravo-bravo-2250-tester",
+              "role": "tester",
+              "state": "idle"
+            }
+          ]
+        },
+        "holds": "pod-kept",
+        "held_by_pause": true,
+        "read_all_heads": true,
+        "retry_after": "1h0m0s",
+        "read_error": "\"jeiuyi aliznlxo hipos fqmyu vdo thhfb lc\""
       }
     },
     {

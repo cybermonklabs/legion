@@ -16,7 +16,7 @@ import (
 func TestTheReleasesWakeTaskNeverSaysUnpushedWorkWasKept(t *testing.T) {
 	t.Parallel()
 	kept := []string{"any work you had not pushed are as you left them", "saved", "put back", "restored", "holds nothing that was not pushed"}
-	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakeDelivery} {
+	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakeDelivery} {
 		task := WakeTask("LEGION-208", kind, "its detail", StoppedByRelease)
 		if got := readTaskOf(t, task).fields["stopped_by"]; got != texts.StoppedByRelease {
 			t.Errorf("WakeTask(%s) after a release names stopped_by %q, want %q", kind, got, texts.StoppedByRelease)

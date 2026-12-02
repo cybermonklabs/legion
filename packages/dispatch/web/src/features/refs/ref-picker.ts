@@ -10,15 +10,15 @@ import type { TextSource } from "./text-references";
  * The reference picker's rows, their order and the text a pick inserts: one module, so the three
  * hosts that draw it - the shared text field, the document body and the agent live conversation -
  * cannot drift into three pickers. It owns no textarea and no ProseMirror: a host reads the text
- * before its caret, draws the rows this module groups, passes each key to it, and applies the
- * insertion it hands back.
+ * before its caret, draws the rows in the order this module ranks them, passes each key to it,
+ * and applies the insertion it hands back.
  *
  * `useRefPicker.ts` reads the server for the rows; `RefPickerList.tsx` draws them.
  */
 
 /** Every kind the picker reaches, which is every kind a reference can name, in every box. A block
  *  is its holder's kind in its own right: its rows come from another read (the holder's `part_of`
- *  backlinks) and sit under a heading of their own. A document of an agent's conversation is a
+ *  backlinks) and are rows of their own kind. A document of an agent's conversation is a
  *  `document` like an issue's or a project's, reached by opening the agent's row
  *  (`GET /api/v1/agents/{session_id}/artifacts`) as a block is reached by opening its holder's:
  *  the search index holds no such file. */
@@ -50,8 +50,8 @@ function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
-/** The five kinds `GET /api/v1/search` ranks, which are the kinds the picker cannot list until
- *  the reader has typed: the route refuses a query under two characters. */
+/** The kinds the search route ranks. The picker searches them once the reader has typed a query;
+ *  before that it lists only the issues and documents the reader opened lately (`readRecents`). */
 export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "issue",
   "document",
@@ -60,8 +60,8 @@ export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "message",
 ];
 
-/** The shortest query the search route takes; below it the picker lists only the kinds whose
- *  sources need no query at all (the parties and the components). */
+/** The shortest query the picker searches, which is the shortest the search route takes but for
+ *  one digit: the `#` door searches a single digit as an issue's number (`useRefPicker`). */
 export const REF_PICKER_QUERY_MIN = 2;
 
 /** How many hits one keystroke's search asks for. The picker is a list to pick from, not a
@@ -73,25 +73,9 @@ export const REF_PICKER_SEARCH_LIMIT = 8;
  *  enough that a row stays one line. */
 export const REF_PICKER_TEXT_MAX = 120;
 
-/** The heading each kind's rows sit under. */
-export const REF_PICKER_HEADINGS: Record<RefPickerKind, string> = {
-  agent: "Agents",
-  ask: "Asks",
-  "ask-part": "Ask parts",
-  comment: "Comments",
-  "comment-block": "Comment blocks",
-  component: "Components",
-  document: "Documents",
-  "document-block": "Document blocks",
-  issue: "Issues",
-  message: "Messages",
-  "message-block": "Message blocks",
-  person: "People",
-  role: "Roles",
-};
-
 /** What one row of each kind is, which is the label its icon carries for a reader who cannot
- *  see it (`RefKindIcon`). */
+ *  see it (`RefKindIcon`), and the kind a row is read as wherever its host has no words of its
+ *  own (`RefPickerWords.kinds`). */
 export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   agent: "Agent",
   ask: "Ask",
@@ -108,8 +92,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   role: "Role",
 };
 
-/** Which door the reader opened the picker by. The three differ only in the order their kinds
- *  are ranked in (`kindOrder`): every door reaches every kind. */
+/** The trigger selects the kinds a picker lists. */
 export type RefPickerDoor = "all" | "parties" | "issues";
 
 /** The characters that open each door, longest first so `[[` is read before the `[` of nothing.
@@ -123,35 +106,8 @@ export const REF_PICKER_TRIGGERS: readonly {
   { chars: "#", door: "issues" },
 ];
 
-/**
- * The order the `[[` door ranks the kinds in, and the tail of the other two doors' order. It
- * leads with the documents because `[[` is the wiki link a writer reaches for to name a page,
- * and because the other two doors are defined by what they lift above this order: `@` the
- * parties, `#` the issues. A block kind follows the kind that holds it, so an opened node's
- * parts are read next to it.
- */
-const BASE_KIND_ORDER: readonly RefPickerKind[] = [
-  "document",
-  "document-block",
-  "issue",
-  "ask",
-  "ask-part",
-  "comment",
-  "comment-block",
-  "message",
-  "message-block",
-  "component",
-  "agent",
-  "role",
-  "person",
-];
-
-/** The kinds in the order this door ranks them: the kinds it lifts, then the rest in the base
- *  order. */
-export function kindOrder(door: RefPickerDoor): readonly RefPickerKind[] {
-  const lifted: readonly RefPickerKind[] =
-    door === "parties" ? REF_PICKER_PARTY_KINDS : door === "issues" ? ["issue"] : [];
-  return [...lifted, ...BASE_KIND_ORDER.filter((kind) => !lifted.some((one) => one === kind))];
+export function matchesPickerDoor(kind: RefPickerKind, door: RefPickerDoor): boolean {
+  return door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind));
 }
 
 /** What a row opens, for a row that holds anything a reference can name on its own, by what it
@@ -188,6 +144,8 @@ export interface RefPickerRow {
   readonly detail: string;
   /** The `dispatch://` address the row names. */
   readonly reference: string;
+  /** Visible while a newer query is pending, but not selectable. */
+  readonly held?: boolean;
   readonly parts?: RefPickerParts;
   /** For a row worded with a record's own text - a hit's matched words, the head of a block - that
    *  text whole, the tree the server read it into, which the list draws as its plain words
@@ -202,29 +160,76 @@ export interface RefPickerRow {
   readonly agent?: RefPickerAgent;
 }
 
-/** One kind's rows, under that kind's heading. */
-export interface RefPickerGroup {
-  readonly kind: RefPickerKind;
-  readonly heading: string;
-  readonly rows: readonly RefPickerRow[];
+function pickerName(value: string, kind?: RefPickerKind): string {
+  const name = kind === "document" ? value.replace(/\.[a-z0-9]+$/iu, "") : value;
+  return name
+    .toLocaleLowerCase()
+    .replace(/[-_.\s]+/gu, " ")
+    .trim();
 }
 
-/** The rows grouped by kind, the groups in this door's order, each under its kind's heading of
- *  `headings`; a kind with no row has no group. */
-export function groupRows(
+/** The issue number a query is when it is a bare number, as the search route reads one
+ *  (`searchKeyForms`): one to nine digits naming a number above zero. A blank, a zero or any
+ *  other character is no number. */
+function issueNumberOf(query: string): number | undefined {
+  const text = query.trim();
+  if (!/^[0-9]{1,9}$/u.test(text)) return undefined;
+  const number = Number(text);
+  return number > 0 ? number : undefined;
+}
+
+/** Whether an issue's row is the issue the query names by key: its key in any case, compact or
+ *  with a space for the hyphen, or a bare number, which names that number's issue of
+ *  `numberProject`, or of every project when the box has none (an empty one is none, as the
+ *  route reads `number_project`). An issue row's detail is its key. */
+function keyedIssue(
+  row: RefPickerRow,
+  key: string,
+  number: number | undefined,
+  numberProject: string | undefined
+): boolean {
+  if (row.kind !== "issue") return false;
+  if (row.detail.replace(/-/gu, "").toLocaleLowerCase() === key) return true;
+  const dash = row.detail.lastIndexOf("-");
+  return (
+    number !== undefined &&
+    dash > 0 &&
+    Number(row.detail.slice(dash + 1)) === number &&
+    (numberProject === undefined ||
+      numberProject === "" ||
+      row.detail.slice(0, dash) === numberProject)
+  );
+}
+
+/** The rows in display and keyboard order. The caller supplies search hits before local
+ *  matches. `numberProject` is the project a bare number is read in, as the search request's
+ *  `number_project` names it. */
+export function rankPickerRows(
   rows: readonly RefPickerRow[],
-  door: RefPickerDoor,
-  headings: RefPickerWords["headings"] = REF_PICKER_HEADINGS
-): RefPickerGroup[] {
-  return kindOrder(door).flatMap((kind) => {
-    const ofKind = rows.filter((row) => row.kind === kind);
-    return ofKind.length === 0 ? [] : [{ heading: headings[kind], kind, rows: ofKind }];
-  });
-}
-
-/** Every row in the order the reader moves through them, which is the order they are drawn in. */
-export function orderedRows(groups: readonly RefPickerGroup[]): RefPickerRow[] {
-  return groups.flatMap((group) => [...group.rows]);
+  query: string,
+  numberProject?: string
+): RefPickerRow[] {
+  const needle = pickerName(query);
+  if (needle === "") return [...rows];
+  const key = query.replace(/[-\s]+/gu, "").toLocaleLowerCase();
+  const number = issueNumberOf(query);
+  const exactKey: RefPickerRow[] = [];
+  const exactName: RefPickerRow[] = [];
+  const prefix: RefPickerRow[] = [];
+  const other: RefPickerRow[] = [];
+  for (const row of rows) {
+    const name = pickerName(row.label, row.kind);
+    if (keyedIssue(row, key, number, numberProject)) {
+      exactKey.push(row);
+    } else if (name === needle) {
+      exactName.push(row);
+    } else if (name.startsWith(needle)) {
+      prefix.push(row);
+    } else {
+      other.push(row);
+    }
+  }
+  return [...exactKey, ...exactName, ...prefix, ...other];
 }
 
 /** Whether a row the browser filters - a party, a component, a block, all of them listed whole -
@@ -233,8 +238,10 @@ export function orderedRows(groups: readonly RefPickerGroup[]): RefPickerRow[] {
  *  hits meaning search found. */
 export function matchesQuery(row: RefPickerRow, query: string): boolean {
   if (query === "") return true;
-  const needle = query.toLocaleLowerCase();
+  const needle = query.trim().toLocaleLowerCase();
+  const name = pickerName(query);
   return (
+    (name !== "" && pickerName(row.label, row.kind).includes(name)) ||
     row.label.toLocaleLowerCase().includes(needle) ||
     row.detail.toLocaleLowerCase().includes(needle) ||
     row.reference.toLocaleLowerCase().includes(needle)
@@ -250,8 +257,7 @@ export interface RefPickerTrigger {
    *  them (`@legion/proof-editor`'s `insertReference`). */
   readonly chars: string;
   readonly start: number;
-  /** Never holds a space or a `]`: a space typed before a row is taken closes the picker, and a
-   *  `]` ends the link's words the trigger stood in. */
+  /** The words after the trigger, including spaces typed between or after words. */
   readonly query: string;
   /** Whether the trigger stands in a written link's address (`[the plan](#pl`): a pick there
    *  writes the address alone, since the link around it already has its words and a mention
@@ -331,16 +337,16 @@ export function readTrigger(
     }
     if (!atWordBoundary(before, start)) continue;
     const query = before.slice(start + chars.length);
-    if (!/[\s\]]/u.test(query)) {
+    if (!/^\s|[^\S ]|\]/u.test(query)) {
       found = { chars, door, inAddress: address !== undefined, query, start };
     }
   }
   return found;
 }
 
-/** What a pick writes into the draft, and the stretch of it the write replaces: the trigger
- *  character the reader typed through the caret. The text after the caret is untouched, which is
- *  what keeps a pick in the middle of a sentence from eating the rest of it. */
+/** What a pick writes into the draft, and the stretch of it the write replaces: the trigger the
+ *  reader typed and the query after it, through the caret. The text after the caret is untouched,
+ *  which is what keeps a pick in the middle of a sentence from eating the rest of it. */
 export interface RefPickerInsertion {
   readonly text: string;
   readonly start: number;
@@ -446,24 +452,8 @@ export const REF_PICKER_PARTS_WORDS: Record<
   documents: { control: "Documents", none: "No documents." },
 };
 
-/** What the instruction below calls one searched kind's rows. */
-const SEARCHED_KIND_WORDS: Record<SearchResultKind, string> = {
-  ask: "asks",
-  comment: "comments",
-  document: "documents",
-  issue: "issues",
-  message: "messages",
-};
-
-const SEARCHED_WORDS = REF_PICKER_SEARCHED_KINDS.map((kind) => SEARCHED_KIND_WORDS[kind]);
-
-/**
- * The one row the picker shows for the kinds it cannot list yet: the search route refuses a
- * query under two characters, so until the reader has typed two the list holds the parties and
- * the components, and this says what the next two letters will add. Every box offers every
- * kind, so every box says the same.
- */
-export const REF_PICKER_INSTRUCTION = `Type two characters to search ${SEARCHED_WORDS.slice(0, -1).join(", ")} and ${SEARCHED_WORDS.at(-1)}.`;
+/** What the picker shows while it needs a query. */
+export const REF_PICKER_INSTRUCTION = "Type to search.";
 
 /** What a role's row says after its role where no running session holds it, in the picker's own
  *  words. It is true of every box but the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`):
@@ -472,18 +462,16 @@ export const REF_PICKER_INSTRUCTION = `Type two characters to search ${SEARCHED_
 const REF_PICKER_STOPPED_ROLE = "not running, not told";
 
 /**
- * Every word the picker draws, by what draws it: the list's accessible name (`label`), the
- * heading over each kind's rows, the instruction row, each kind of parts' control and the line
- * under an opened row that holds none, the line of each listing state with no rows, the line of
- * each state of the agent and role rows' own source, and what a role's row says of a role no
- * running session holds (`stoppedRole`). A host that draws the picker in words of its own hands
- * the field a table of its own: the issue page's box, through its look (`OutlineLook.picker`),
- * and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). Every other host draws
+ * The picker's words, including the kind names a screen reader reads for its flat list.
+ * The issue page supplies its own words through `OutlineLook.picker`. The ask card's answer
+ * box uses `REF_PICKER_ASK_ANSWER_WORDS` for its stopped-role notice. Other hosts use
  * `REF_PICKER_DEFAULT_WORDS`.
  */
 export interface RefPickerWords {
   readonly label: string;
-  readonly headings: Readonly<Record<RefPickerKind, string>>;
+  /** The kind of each row, read after the row's own words, since the flat list draws no heading
+   *  over a kind's rows (`RefPickerList`). */
+  readonly kinds: Readonly<Record<RefPickerKind, string>>;
   readonly instruction: string;
   readonly parts: Readonly<
     Record<RefPickerParts["kind"], { readonly control: string; readonly none: string }>
@@ -506,8 +494,8 @@ export interface RefPickerWords {
  *  list says (`AGENT_LIST_REFILLING`). Every host draws them but the issue page's box, which has
  *  its own, and the ask card's answer box, which says its own of a stopped role. */
 export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
-  headings: REF_PICKER_HEADINGS,
   instruction: REF_PICKER_INSTRUCTION,
+  kinds: REF_PICKER_KIND_NAMES,
   label: "References",
   parties: { ...REF_PICKER_PARTY_WORDS, refilling: AGENT_LIST_REFILLING },
   parts: REF_PICKER_PARTS_WORDS,

@@ -27,11 +27,11 @@ import (
 // owns a kept volume, kept that Sandbox Suspended with its volume. A wake resumes one of those
 // claims, which relaunches its session in a fresh pod that provisions the workspace from the
 // issue's pushed branch (workspace.Provision), or mounts the kept volume as the roles left it.
-// Five things wake a pod, and this file holds four of them: the CI settlement, the role message
-// and the agent message the Envoy listener reports, and the stored backstop. The fifth — a
-// delivery the daemon already had for a role of the pod — needs nothing here, because a delivery
-// to a suspended claim already resumes it (supervise's deliverResuming) and the delivery is its
-// own account of why the pod came back.
+// Six things wake a pod, and this file holds five of them: the CI settlement, the role message,
+// agent message and followed-topic message the Envoy listener reports, and the stored backstop.
+// The sixth — a delivery the daemon already had for a role of the pod — needs nothing here,
+// because a delivery to a suspended claim already resumes it (supervise's deliverResuming) and
+// the delivery is its own account of why the pod came back.
 //
 // Every wake acts only on a claim that is still `released`, of an issue still in the workflow
 // whose tree is live, and a role comes back once while its pod is on its way: the role's one open
@@ -60,8 +60,9 @@ type Pods interface {
 	// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
 	ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error)
 	// ClaimByToken and ClaimBySession are the claim a listener's report names, by the role token a
-	// message was published to and by the session one was sent to, in whatever state it is. Every
-	// daemon reads the report and only the one holding a claim of that name acts.
+	// message was published to and by the session one was sent to, or that follows the topic one
+	// was published on, in whatever state it is. Every daemon reads the report and only the one
+	// holding a claim of that name acts.
 	ClaimByToken(ctx context.Context, tx pgx.Tx, token string) (supervise.Claim, bool, error)
 	ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error)
 	// ClaimInReleaseBySession and ClaimInReleaseByToken are the live claim a listener's report
@@ -248,10 +249,13 @@ const storedMessageKeep = 72 * time.Hour
 // and its sender sends it again. It is the session a message was sent to (pods.WakeAgentMessage),
 // named with the facts dispatch://INFRA-3360's R3 puts in this task: a message that Envoy or
 // Dispatch stored for the session reaches it in this session, and a direct Envoy message that
-// Envoy refused reaches it when its sender sends it again. It is the role a backstop was armed
-// for (pods.WakeBackstop), and what any other wake was about. R6 asks for exactly one such task
-// or message per wake, and the outbox row that carries it is written in the wake's own
-// transaction, so a wake that commits has its task and one that does not has neither.
+// Envoy refused reaches it when its sender sends it again. It is the topic a message was
+// published on that a released session follows (pods.WakeFollowedTopic), named with the facts that
+// Envoy kept the session's subscriptions and that the message and every other one on the topics it
+// follows reach the session from its own consumer, possibly before this task. It is the role a
+// backstop was armed for (pods.WakeBackstop), and what any other wake was about. R6 asks for
+// exactly one such task or message per wake, and the outbox row that carries it is written in the
+// wake's own transaction, so a wake that commits has its task and one that does not has neither.
 //
 // What stopped the session (stopped_by) is the wake's to name once it has read it
 // (wakeReleased, decision 16 of dispatch://INFRA-3759): an idle release, which took the pod, or a
@@ -279,6 +283,8 @@ func PodWake(issue, kind, detail string) texts.PodWakeRecord {
 	case pods.WakeAgentMessage:
 		wake.Session, wake.StoredReachesSession, wake.RefusedSenderSendsAgain = detail, true, true
 		wake.StoredFor = storedMessageKeep.String()
+	case pods.WakeFollowedTopic:
+		wake.Topic, wake.SubscriptionsKept, wake.FollowedFromOwnConsumer, wake.FollowedMayComeFirst = detail, true, true, true
 	case pods.WakeBackstop:
 		wake.ArmedFor = detail
 	default:
@@ -345,14 +351,15 @@ func PausedWakeTask(kind, detail, task string) string {
 }
 
 // ReleasedWakeTask is the task of a wake that a release's record retells (store.RecordPodRelease,
-// store.PodRelease.WakeTask): kind and detail are the wake's, as its start records them, and task
-// is the task its start carries. A wake of a role that a project's pause stopped, taken while a
-// release that recorded the role still stood, names the pause (StoppedByPause), which kept the
-// pod. The release's record is the moment that release takes the pod: the role comes back in a
-// new pod, with a workspace made again from what was pushed. So the answer is the same task naming
-// an idle release (StoppedByRelease). The review round's sentences that the queue appended stay.
-// A task whose record does not name the pause is answered as it is. It is the inverse of
-// PausedWakeTask.
+// store.PodRelease.WakeTask), and that the finish of a replacement that took a pod a pause held
+// retells (store.Store.FinishPodReplacement): kind and detail are the wake's, as its start records
+// them, and task is the task its start carries. A wake of a role that a project's pause stopped,
+// taken while a release that recorded the role still stood, or before such a replacement ended the
+// pause's hold, names the pause (StoppedByPause), which kept the pod. That record, or that finish,
+// is the moment the pod goes: the role comes back in a new pod, with a workspace made again from
+// what was pushed. So the answer is the same task naming an idle release (StoppedByRelease). The
+// review round's sentences that the queue appended stay. A task whose record does not name the
+// pause is answered as it is. It is the inverse of PausedWakeTask.
 func ReleasedWakeTask(kind, detail, task string) string {
 	told, _ := retellWakeTask(kind, detail, task, StoppedByPause, StoppedByRelease)
 	return told
@@ -501,9 +508,9 @@ func wakeLine(kind string) string {
 
 // listenerWake applies one wake report of the Envoy listener (intake.ListenerWake). A
 // `listener_ready` report is the positive liveness signal R7's gate reads and wakes nothing. A
-// role or agent report names a role token or a session, and this daemon acts only on one of its
-// own claims under that name: every daemon consumes the subject, because the listener does not
-// know which daemon owns a session and must not learn.
+// role report names a role token, and an agent or followed-topic report names a session. This
+// daemon acts only on one of its own claims under that name: every daemon consumes the subject,
+// because the listener does not know which daemon owns a session and must not learn.
 //
 // A live claim whose pod a release is still taking makes the report wait for the release to end
 // (listenerWakeInRelease). Any other claim of that name the report marks for the message it
@@ -527,22 +534,31 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if fact.Kind == intake.ListenerWakeReady {
 		return intake.Result{}, e.cfg.Pods.RecordListenerReady(ctx, tx, fact.At)
 	}
-	kind, detail := pods.WakeRoleMessage, fact.Role
+	kind, name, detail := pods.WakeRoleMessage, fact.Role, fact.Role
 	readInRelease, readNamed := e.cfg.Pods.ClaimInReleaseByToken, e.cfg.Pods.ClaimByToken
-	if fact.Kind == intake.ListenerWakeAgent {
-		kind, detail = pods.WakeAgentMessage, fact.Session
+	switch fact.Kind {
+	case intake.ListenerWakeAgent:
+		kind, name, detail = pods.WakeAgentMessage, fact.Session, fact.Session
 		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+	case intake.ListenerWakeFollowed:
+		kind, name, detail = pods.WakeFollowedTopic, fact.Session, fact.Topic
+		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+		if detail == "" {
+			detail = fact.Session
+		}
 	}
-	held, marked, found, err := readInRelease(ctx, tx, detail)
+	held, marked, found, err := readInRelease(ctx, tx, name)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if found {
 		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
 	}
-	named, found, err := readNamed(ctx, tx, detail)
+	named, found, err := readNamed(ctx, tx, name)
 	if err != nil || !found {
-		return intake.Result{}, err
+		// A followed-topic report can name a session this daemon never held. Leave no
+		// permanent processed mark for a report that did no work here.
+		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err

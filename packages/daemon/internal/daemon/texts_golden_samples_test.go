@@ -706,6 +706,9 @@ func (b *goldenBuild) podWakes(r goldenRendering) {
 	session := r.id("wake/session")
 	b.taskText(r, texts.PodWake, "agent-message", claim.RoleArchitect, issue, workflow.WakeTask(issue, pods.WakeAgentMessage, session, stop),
 		goldenWant("issue", issue, "wake", pods.WakeAgentMessage, "stopped_by", stoppedBy, "session", session))
+	topic := "notifications.team-" + r.id("wake/topic")
+	b.taskText(r, texts.PodWake, "followed-topic", claim.RoleTester, issue, workflow.WakeTask(issue, pods.WakeFollowedTopic, topic, stop),
+		goldenWant("issue", issue, "wake", pods.WakeFollowedTopic, "stopped_by", stoppedBy, "topic", topic))
 	role := []claim.Role{claim.RolePlanner, claim.RoleMerger}[r.n-1]
 	b.taskText(r, texts.PodWake, "backstop", role, issue, workflow.WakeTask(issue, pods.WakeBackstop, string(role), stop),
 		goldenWant("issue", issue, "wake", pods.WakeBackstop, "stopped_by", stoppedBy, "armed_for", role))

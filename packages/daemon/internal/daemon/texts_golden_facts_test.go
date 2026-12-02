@@ -117,6 +117,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"topic"}},
 	{kind: texts.PodWake, variants: []string{"agent-message"}, from: "workflow/wake.go:WakeTask (the session)",
 		keys: []string{"session"}},
+	{kind: texts.PodWake, variants: []string{"followed-topic"}, from: "workflow/wake.go:WakeTask (the topic the session follows)",
+		keys: []string{"topic"}},
 	{kind: texts.PodWake, variants: []string{"backstop"}, from: "workflow/wake.go:podBackstopDue (the role the backstop was armed for)",
 		keys: []string{"armed_for"}},
 	{kind: texts.PodWake, from: "workflow/wake.go:WakeTask (what stopped the session: an idle release or a project's pause)",
@@ -441,6 +443,12 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"refusal"}},
 	{kind: texts.UpdateStalled, variants: []string{"operator"}, from: "daemon/podupdate.go:operatorHoldReason (each claim the operator suspended, An operator suspended <role> (suspended))",
 		keys: []string{"update.waiting[1].role", "update.waiting[1].suspended_by", "update.waiting[2].suspended_by"}},
+	{kind: texts.UpdateStalled, variants: []string{"pod-kept", "pod-kept-unread"}, from: "daemon/podkeep.go:waitingLaunchKept (the pod, the launch that waits for its round)",
+		keys: []string{"update.pod", "update.waiting[0].role"}},
+	{kind: texts.UpdateStalled, variants: []string{"pod-kept"}, from: "daemon/podkeep.go:waitingLaunchKept, workSentences (the work the read of every head found)",
+		keys: []string{"changed", "head", "commits", "commit_ids", "more_commit_ids"}},
+	{kind: texts.UpdateStalled, variants: []string{"pod-kept-unread"}, from: "daemon/podkeep.go:waitingLaunchKept, readError (the error of the read)",
+		keys: []string{"read_error"}},
 	{kind: texts.ProviderErrors, from: "supervise/providererror.go:tellControllerOfProviderErrors (the run of turns)",
 		keys: []string{"issue", "role", "turns"}},
 	{kind: texts.ProviderErrors, variants: []string{"errors-unprompted"}, from: "supervise/providererror.go:unpromptedTurnEnded " +
@@ -611,6 +619,24 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"stored_reaches_session": "true", "refused_sender_sends_again": "true"}
 		}},
+	{kind: texts.PodWake, variants: []string{"followed-topic"}, what: "the facts of the followed-topic wake: Envoy kept the session's subscriptions, and the message and every other one " +
+		"published on the topics the session follows while it was away reach it from its own consumer, possibly before the task",
+		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field)",
+		keys:   []string{"subscriptions_kept", "followed_from_own_consumer", "followed_may_come_first"},
+		values: func(map[string]string) map[string]string {
+			return map[string]string{"subscriptions_kept": "true", "followed_from_own_consumer": "true", "followed_may_come_first": "true"}
+		}},
+	{kind: texts.UpdateStalled, variants: []string{"pod-kept", "pod-kept-unread"}, what: "the facts of the notice of a held pod that a round kept for the launches that wait on it: " +
+		"a project's pause held the pod, and the round read every head of the pod's disk",
+		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field)",
+		keys:   []string{"held_by_pause", "read_all_heads"},
+		values: func(map[string]string) map[string]string {
+			return map[string]string{"held_by_pause": "true", "read_all_heads": "true"}
+		}},
+	{kind: texts.UpdateStalled, variants: []string{"pod-kept-unread"}, what: "when the daemon can open another round to read the disk again, for a read that could not be made",
+		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field)",
+		keys:   []string{"retry_after"},
+		values: func(map[string]string) map[string]string { return map[string]string{"retry_after": "1h0m0s"} }},
 	{kind: texts.UpdateAsk, variants: []string{"drift"}, what: "the round's id, the push instruction, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
 		"that only the role's own push keeps its work, and what goes with the pod (the push check and its rescue branch are on no daemon at this head)",
 		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it",

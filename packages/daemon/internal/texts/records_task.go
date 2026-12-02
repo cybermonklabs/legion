@@ -607,8 +607,12 @@ type KeptDecision struct {
 // facts dispatch://INFRA-3360's R3 has the woken role's task give: a message that Envoy or
 // Dispatch stored for the session reaches it in this session (StoredReachesSession), for as long
 // as the store keeps it after it was stored (StoredFor), and a direct Envoy message that Envoy
-// refused reaches it only when its sender sends it again (RefusedSenderSendsAgain). The backstop
-// names the role it was armed for. A wake of another word gives its detail.
+// refused reaches it only when its sender sends it again (RefusedSenderSendsAgain). A message
+// published on a topic the session follows names the topic and the facts that Envoy kept the
+// session's subscriptions (SubscriptionsKept), that the message and every other one published on
+// the topics the session follows while it was away reach it from its own consumer
+// (FollowedFromOwnConsumer), possibly before this task (FollowedMayComeFirst). The backstop names
+// the role it was armed for. A wake of another word gives its detail.
 type PodWakeRecord struct {
 	TaskHead
 	Wake                    string            `json:"wake"`
@@ -634,6 +638,9 @@ type PodWakeRecord struct {
 	StoredReachesSession    bool              `json:"stored_reaches_session,omitempty"`
 	StoredFor               string            `json:"stored_for,omitempty"`
 	RefusedSenderSendsAgain bool              `json:"refused_sender_sends_again,omitempty"`
+	SubscriptionsKept       bool              `json:"subscriptions_kept,omitempty"`
+	FollowedFromOwnConsumer bool              `json:"followed_from_own_consumer,omitempty"`
+	FollowedMayComeFirst    bool              `json:"followed_may_come_first,omitempty"`
 	ArmedFor                string            `json:"armed_for,omitempty"`
 	Detail                  string            `json:"detail,omitempty"`
 	StoppedBy               string            `json:"stopped_by"`

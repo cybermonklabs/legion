@@ -137,7 +137,9 @@ type KeptDecisionRecord struct {
 // runtime cannot read (HoldsPodUnread) decides nothing, so the round waits for a read of it that
 // succeeds. An operator's suspension of an agent of the round (HoldsOperator) holds it until the
 // operator resumes; a round only the controller's own suspension holds (HoldsController) is one
-// the controller lifts itself.
+// the controller lifts itself. A round that ended with no replacement, because the read of every
+// head of a pod a pause held found work that origin lacks or could not be made, while launches wait
+// for that round's replacement (HoldsPodKept), is told when it ends, not past its bound.
 const (
 	HoldsNoProcess         = "no-process"
 	HoldsTwoPods           = "two-pods"
@@ -146,16 +148,26 @@ const (
 	HoldsReplacementFailed = "replacement-failed"
 	HoldsNoPod             = "no-pod"
 	HoldsPodUnread         = "pod-unread"
+	HoldsPodKept           = "pod-kept"
 )
 
 // UpdateStalledRecord is the notice that an update round is held past its bound (the daemon's
 // tellUpdateStalled): what holds it (a Holds word), the runtime's error from the replacement that
-// failed (Refusal; the call may have failed after its suspension landed), and the round.
+// failed (Refusal; the call may have failed after its suspension landed), and the round. A round
+// that kept a held pod for its waiting launches (HoldsPodKept, the daemon's waitingLaunchKept) says
+// that a project's pause held the pod (HeldByPause), that the round read every head of the pod's
+// disk (ReadAllHeads), what the read found or why it failed (WorkFound), and for a read that failed
+// when the daemon can open another round to read the disk again (RetryAfter). What the daemon
+// pushes and what the controller does are the controller's prompt's.
 type UpdateStalledRecord struct {
 	NoticeHead
-	Holds   string       `json:"holds"`
-	Refusal string       `json:"refusal,omitempty"`
-	Update  *UpdateRound `json:"update,omitempty"`
+	Holds        string       `json:"holds"`
+	Refusal      string       `json:"refusal,omitempty"`
+	Update       *UpdateRound `json:"update,omitempty"`
+	HeldByPause  bool         `json:"held_by_pause,omitempty"`
+	ReadAllHeads bool         `json:"read_all_heads,omitempty"`
+	WorkFound
+	RetryAfter string `json:"retry_after,omitempty"`
 }
 
 // UpdateRound is the update round an update-stalled notice names (record.UpdateStalled is this

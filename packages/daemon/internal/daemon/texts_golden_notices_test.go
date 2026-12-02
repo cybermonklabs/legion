@@ -677,6 +677,22 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		want = goldenWant("issue", stall.issue, "holds", texts.HoldsReplacementFailed, "refusal", failed.refusal(), "update.round", stall.round)
 		b.notice(r, "replacement-failed", ctl, updateStalledNotice(failed, failed.refusal()), want)
 
+		// pod-kept: a held pod that a round kept while a launch waited on the round, with the work
+		// the read of every head found and with the error that made the read fail.
+		launching := supervise.Claim{Token: r.token(b.t, stall.issue, claim.RoleTester), Issue: stall.issue, Role: claim.RoleTester,
+			Session: "ses-" + r.id("update/session/kept"), State: supervise.StateIdle, UpdateRound: stall.round}
+		found := runtime.WorkspaceWork{Head: r.sha("stalled/kept/head"), Changed: true,
+			Commits: []string{r.sha("stalled/kept/commit-a"), r.sha("stalled/kept/commit-b")}, Count: 2 + r.n}
+		kept := waitingLaunchKept(stall.issue, stall.round, stall.pod, "", stall.group, []supervise.Claim{launching}, found, nil)
+		b.notice(r, "pod-kept", ctl, kept, goldenWant("issue", stall.issue, "holds", texts.HoldsPodKept, "update.round", stall.round, "update.pod", stall.pod,
+			"update.waiting[0].role", claim.RoleTester, "held_by_pause", true, "read_all_heads", true, "changed", true, "head", found.Head,
+			"commits", 2+r.n, "commit_ids", found.Commits, "more_commit_ids", r.n))
+		unread := waitingLaunchKept(stall.issue, stall.round, stall.pod, "", stall.group, []supervise.Claim{launching}, runtime.WorkspaceWork{},
+			errors.New(r.words("stalled/kept/read-error", 40)))
+		b.notice(r, "pod-kept-unread", ctl, unread, goldenWant("issue", stall.issue, "holds", texts.HoldsPodKept, "update.round", stall.round, "update.pod", stall.pod,
+			"update.waiting[0].role", claim.RoleTester, "held_by_pause", true, "read_all_heads", true, "read_error", unread.ReadError,
+			"retry_after", time.Hour.String()))
+
 		member := func(role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
 			return supervise.Claim{Token: r.token(b.t, stall.issue, role), Issue: stall.issue, Role: role, Session: "ses-" + r.id("update/session/"+string(role)),
 				State: state, SuspendedBy: by, UpdateRound: stall.round}
