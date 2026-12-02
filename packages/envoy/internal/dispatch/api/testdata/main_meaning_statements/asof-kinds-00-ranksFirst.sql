@@ -361,7 +361,7 @@ meaning_message as (
     from meaning_message_candidates where 1 - distance >= $10
    order by meaning_message_candidates.id, r desc, window_id
 ),
-kinds as (select * from (
+kinds as (select * from (select * from (
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
@@ -422,23 +422,20 @@ kinds as (select * from (
     from text_posts c
     left join text_issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key
-   where c.kind = 'comment'
+    left join projects p on p.key = a.project_key where c.kind = 'comment'
   union all
   select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
     from text_posts k
-    left join text_issues i on i.key = k.issue_key
-   where k.kind = 'ask'
+    left join text_issues i on i.key = k.issue_key where k.kind = 'ask'
   union all
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key
-   where m.kind = 'message'
+    from text_posts m join text_issues i on i.key = m.issue_key where m.kind = 'message') kept
   union all
   select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
