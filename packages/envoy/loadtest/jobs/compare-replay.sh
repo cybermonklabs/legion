@@ -95,6 +95,13 @@ DISPATCH_AZURE_EMBED_KEY=replay-local-stub
 DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000
 SSL_CERT_FILE=$COMPARE_SCRATCH/stub.pem
 EOF
+# The prepare drains the seed's embedding backlog, which it does not measure. At 1,000,000 tokens a
+# minute the base build had embedded 52,416 texts in 37 minutes and still owed more at the drain's
+# 1,800 s bound (run infra7301-d726ee3e, 2026-12-02), so the prepare runs Dispatch with a quota
+# that does not pace it; the six steps keep the quota above.
+export LOADTEST_PREPARE_DISPATCH_ENV=$COMPARE_SCRATCH/stub-prepare.env
+sed 's/^DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=.*/DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=100000000/' \
+  "$LOADTEST_DISPATCH_ENV" >"$LOADTEST_PREPARE_DISPATCH_ENV"
 
 archive_step() {
   local name=$1 out=$LOADTEST_ROOT/runs archive=$COMPARE_SCRATCH/$1.tar.gz

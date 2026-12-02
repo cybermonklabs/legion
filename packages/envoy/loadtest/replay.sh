@@ -539,9 +539,12 @@ cmd_replay_prepare() {
   start_listener
   trap 'stop_one dispatch' EXIT
   # Dispatch migrates the copy forward before it serves /healthz; the template is not measured, so
-  # Dispatch reaches Postgres directly.
+  # Dispatch reaches Postgres directly. LOADTEST_PREPARE_DISPATCH_ENV, when set, replaces
+  # LOADTEST_DISPATCH_ENV for this start alone: the comparison gives the prepare a quota that does
+  # not pace the seed's embedding backlog, and its measured steps keep the quota both builds share.
   note "preparing $db: envoy-dispatch from $BUILD_COMMIT (migration $BUILD_MIGRATION) on the seed (migration $seed_migration); log $log"
-  LOADTEST_PG_DIRECT=1 start_dispatch "$log" "$BIN/envoy-dispatch" "$db" 1800
+  LOADTEST_PG_DIRECT=1 LOADTEST_DISPATCH_ENV=${LOADTEST_PREPARE_DISPATCH_ENV:-${LOADTEST_DISPATCH_ENV:-}} \
+    start_dispatch "$log" "$BIN/envoy-dispatch" "$db" 1800
   local comparison=false head=false
   if has_table "$db" embedding_queue; then
     comparison=true head=true
@@ -571,9 +574,10 @@ cmd_replay_prepare() {
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
   # The comparison's seed starts with no embedding backlog. Prepare it while the
-  # old shape still stands so activation can reconcile any pending seed rows.
+  # old shape still stands so activation can reconcile any pending seed rows. The
+  # template is not measured, so its drain waits up to 3 hours, past a step's 1,800 s.
   if $comparison && [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
-    replay_drain -db "$db"
+    replay_drain -db "$db" -bound 10800s
   fi
   wait_quiet "$db" "$log"
   stop_one dispatch

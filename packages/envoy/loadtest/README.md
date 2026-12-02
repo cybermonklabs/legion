@@ -1887,7 +1887,10 @@ from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, th
 Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
 empty, when they exist; at most 3,600 s, logged every 30 s). For the comparison, it also waits
-for the embedding backlog when an embedder is configured via `LOADTEST_DISPATCH_ENV`. Then
+for the embedding backlog, up to 10,800 s, when an embedder is configured via
+`LOADTEST_DISPATCH_ENV`; `LOADTEST_PREPARE_DISPATCH_ENV`, when set, replaces that file for the
+prepare's Dispatch alone, which the comparison Job uses to give the unmeasured prepare a quota
+of 100,000,000 tokens a minute while its steps keep 1,000,000. Then
 `wait_quiet` waits for no owed work and below 0.05 cores over 30 s, and Dispatch stops.
 The head (identified by `embedding_queue`) applies `internal/dispatch/store/kepttriggers/drop.sql`
 to the template only. Both comparison builds install the write and vector-store witnesses
