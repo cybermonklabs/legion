@@ -35,6 +35,18 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// roleForwardBound is the wait a role lane's forward and a kept lane's forward give the stream's
+// acknowledgement (bus.Client.StartRequestStoredTo, through listenerDeliveryHandlerConfig's
+// forwardRole): roleForwardTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives each answer of the server,
+// so a listener process a row starts does not end a forward the row needs answered at 2 s of a
+// loaded machine (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). The
+// publish route's forward waits the client's request wait instead (forwardWindow), which a test's
+// own client sets too.
+func roleForwardBound() time.Duration {
+	return storeRequestWaitOr(roleForwardTimeout)
+}
+
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
 // listener infrastructure defines, matches it exactly, so every site that logs it uses this constant.
