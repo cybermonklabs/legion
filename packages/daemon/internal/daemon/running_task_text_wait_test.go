@@ -1,5 +1,6 @@
 // A later version of an owner's plan that changes only the text of a task, given while the task's
-// next start waits: on a parent's open children in awaiting_children, or on an admission slot.
+// next start waits: on a parent's open children in awaiting_children, on an admission slot, or,
+// for an owner-step, on the outbox's retry of its publish.
 // Each test boots the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
 // owner_steps_rig_test.go), makes its issue a parent with a real Dispatch child filed under it and
 // released by its architect, and reads what the daemon delivers after the version: the prompt the

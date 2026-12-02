@@ -6,7 +6,8 @@ body: |-
     accepting from `awaiting_children` after a later text-only version of its plan told its owner
     the earlier text. The publish now puts the plan's text in force into the task's owner's part
     by the same read and rewrite that the send of a held task uses, at the issue's generation
-    that the owner-step's run check read, and keeps the daemon's line after that part as it is.
+    that the delivery's read of its tree found, and keeps the daemon's line after that part as it
+    is.
 time: 2026-12-01T18:40:45Z
 custom:
     Issue: BET-2171
