@@ -343,11 +343,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	defer tx.Rollback(r.Context())
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
+	// depth cap counts (refuseParentTooDeep). A create with advances also takes the dependency
+	// locks: the priority_members refresh trigger takes the deployment lock again, so the create
+	// must take it before any owner lock to avoid a deadlock with a reparent or another create
+	// under a parent. All three take the locks before the project's owner lock, number and rank
+	// (lockIssueDependencyWrite). The blockers and the parent may each be an issue of another
+	// project, whose dependency lock the write takes too.
+	if len(blockers) > 0 || parentKey != "" || len(advances) > 0 {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
