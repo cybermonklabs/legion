@@ -1270,10 +1270,10 @@ function resultsProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "json"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
-    : `With issue, the read takes at, brief and as_of alone, and this call also carries ${projectOnly.join(", ")}.`;
+    : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
 /** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
@@ -1443,7 +1443,11 @@ export const dispatchToolSpecs = [
       parent: z
         .string()
         .describe(
-          "Optional parent issue, in any project. A new issue with no priority of its own takes the priority its parent reads (the parent's own, else that of the nearest issue above it that has one), so a create with no priority under a parent that reads P0 needs the p0 scope unless your session is that parent's own architect."
+          "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
+            "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
+            "or the controller registered for the new issue's project uses its own broker credential. " +
+            "The controller's credential must prove the registered session. The architect's credential must prove its " +
+            "session when the parent's project requires proven sessions."
         )
         .optional(),
       blocked_by: z
@@ -1483,7 +1487,12 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). Setting 0 needs the p0 scope. Left out, the new issue takes the priority its parent reads, so under a parent that reads P0 the create needs the p0 scope unless your session is that parent's own architect; a priority from 1 to 3 needs no scope."
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+            "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
+            "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
+            "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
+            "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
+            "registered session. The architect's credential must prove its session when the parent's project requires proven sessions."
         )
         .optional(),
       assignee: z
@@ -1616,7 +1625,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. Setting 0 needs the p0 scope, unless the issue's own priority is 0 already. An issue with no priority of its own takes the priority of the nearest issue above it that has one, and passes it on to each issue under it that has none, so a clear needs the p0 scope too where it would turn the issue's own 1 to 3 into a P0 taken from an issue above it; clearing an own 0 needs none."
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+            "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
+            "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
+            "its project's registered controller uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1645,7 +1658,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does null, which sets no parent."
+          "Parent issue key, in any project. Null clears the parent. A parent in another project passes on no repository, " +
+            "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
+            "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
+            "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
@@ -3030,7 +3047,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          "Print the complete results wire answer as JSON; with project, the stored results, one in-toto statement each."
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
         )
         .optional(),
     }),

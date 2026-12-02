@@ -146,6 +146,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Command-bar plan updated";
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":
