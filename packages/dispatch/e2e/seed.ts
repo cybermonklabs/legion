@@ -285,13 +285,15 @@ export async function restoreRetiredBuilds(): Promise<void> {
 //     and `prune`);
 //   - this harness: `retireTheServedBuild`, `restoreRetiredBuilds` and the `finally` of
 //     `e2e/reset-retired-build.e2e.ts`.
-// Each of them writes only kept tables and `retiredBuildsTable`, except a publish whose row reads
-// `owner_lock_protocol` 0, an earlier build's. Its BEFORE INSERT trigger `owner_lock_legacy_arrival`
-// (migration 20261115200014) takes the owner lock gate, a transaction advisory lock that the block
+// Each of them reads and writes only kept tables and `retiredBuildsTable`, except a publish whose
+// row reads `owner_lock_protocol` 0, an earlier build's. Its BEFORE INSERT trigger
+// `dashboard_builds_owner_lock_legacy_arrival` (migration 20261115200014), which runs the function
+// `owner_lock_legacy_arrival`, takes the owner lock gate, a transaction advisory lock that the block
 // never takes, and writes `owner_lock_legacy_mark`, which is one of the tables. The trigger runs
-// before the insert takes its row lock, and after it the publish writes only the dashboard's kept
-// tables. So while the block holds the tables, such a publish waits before it holds a row lock. A
-// publish that holds a row lock already holds that table, and the block waits for it while it
+// before the insert takes its row lock, and after it the publish reads and writes only the
+// dashboard's kept tables. So while the block holds the tables, such a publish waits before it
+// holds a row lock.
+// A publish that holds a row lock already holds that table, and the block waits for it while it
 // holds none. Only this harness touches `retiredBuildsTable`, and the block first ends every other
 // backend of the harness (below). The lock loop's wait has no bound of its own (`lock_timeout` 0
 // for the block): a table that is never let go ends the row at the row's own deadline, and the line
