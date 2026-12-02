@@ -1,6 +1,9 @@
-// gen.ts — regenerate testdata/fixtures.json from testdata/corpus/*.md using the fork's headless engine.
-// Run `bun gen.ts [--check]`. With `--check`, compare the fixtures without writing them.
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+// Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
+// and schema/editor-node-names.json from the browser editor's engine.
+// With --check, compare the fixtures without writing them. With --asks, take the engine inputs
+// from the given JSONL file instead of testdata/engine-answers.json. Run `bash gen/engine-answers.sh`
+// from pmdoc to record new inputs and regenerate the answers.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { setBlockIdGenerator } from "@legion/proof-editor";
@@ -11,17 +14,21 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { createMarkdownReader, decodeUpdate, editUpdate, entityNames } from "./engine.ts";
 
-const usage = "usage: bun gen.ts [--check]";
+const usage = "usage: bun gen.ts [--check | --asks <file>]";
 let check: boolean;
+let asksPath: string | undefined;
 try {
   const { values } = parseArgs({
     args: process.argv.slice(2),
-    options: { check: { type: "boolean", default: false } },
+    options: { check: { type: "boolean", default: false }, asks: { type: "string" } },
     strict: true,
     allowPositionals: false,
   });
   check = values.check;
+  asksPath = values.asks;
+  if (check && asksPath !== undefined) throw new Error("--asks cannot be used with --check");
 } catch (error) {
   console.error(`${(error as Error).message}\n${usage}`);
   process.exit(2);
@@ -537,6 +544,55 @@ const nextEditorNames = `${JSON.stringify(
   2
 )}\n`;
 
+type EngineAsk = { kind: string; input: string };
+const answersOut = join(here, "..", "testdata", "engine-answers.json");
+const currentAnswers = existsSync(answersOut) ? readFileSync(answersOut, "utf8") : undefined;
+let asks: EngineAsk[];
+try {
+  asks =
+    asksPath === undefined
+      ? JSON.parse(currentAnswers ?? "[]")
+      : readFileSync(asksPath, "utf8")
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => JSON.parse(line));
+} catch (error) {
+  throw new Error(`could not read engine inputs from ${asksPath ?? answersOut}`, { cause: error });
+}
+
+// The splice and fence oracles are done with their shared counter. Engine answers use a
+// separate counter reset for each markdown, as differential.ts does.
+const { schema, readMarkdown } = await createMarkdownReader();
+const names = await entityNames();
+const answerers = {
+  decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
+  edit: {
+    inputs: new Set<string>(),
+    run: (input: string) => Buffer.from(editUpdate(schema, input)).toString("base64"),
+  },
+  "entity-names": { inputs: new Set([""]), run: () => names },
+  markdown: { inputs: new Set<string>(), run: readMarkdown },
+};
+for (const { kind, input } of asks) {
+  if (
+    !Object.hasOwn(answerers, kind) ||
+    typeof input !== "string" ||
+    (kind === "entity-names" && input !== "")
+  ) {
+    throw new Error(`invalid engine ask: ${JSON.stringify({ kind, input })}`);
+  }
+  answerers[kind as keyof typeof answerers].inputs.add(input);
+}
+const answers = [];
+for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()) {
+  const { inputs, run } = answerers[kind];
+  for (const input of [...inputs].sort()) {
+    answers.push(JSON.stringify({ kind, input, answer: run(input) }));
+  }
+}
+// One answer per line so an engine change that affects one input changes one line.
+const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
+
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
 if (check) {
   const current = readFileSync(out, "utf8");
@@ -550,15 +606,22 @@ if (check) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
   }
+  if (currentAnswers !== nextAnswers) {
+    console.error("engine-answers.json is stale: run `bun run gen`");
+    process.exit(1);
+  }
   console.log(
     `fixtures up to date (${fixtures.length} documents, ${replaceRangeCases.length} splice cases)`
   );
+  console.log(`engine-answers.json up to date (${answers.length} answers)`);
 } else {
   writeFileSync(out, next);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);
+  writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
+  console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
 setBlockIdGenerator(null);
 await domWindow.happyDOM.close();

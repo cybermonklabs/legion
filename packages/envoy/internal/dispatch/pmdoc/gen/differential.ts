@@ -13,12 +13,10 @@
 // (createHeadlessProof's readOnly, packages/proof-editor/src/lib-headless.ts), and each field is
 // written under a second key, "<field>_readonly", so one file never holds two readings under one
 // name. That is what the cross-reader gate holds Go's display read against.
-import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
-import { setBlockIdGenerator } from "@legion/proof-editor";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
+import { createMarkdownReader } from "./engine.ts";
 
 /**
  * Reads a file one line at a time, holding one line rather than the whole file: a census corpus
@@ -73,14 +71,7 @@ if (!input || !output || fields.length === 0) {
   console.error(usage);
   process.exit(2);
 }
-const blockSchema = JSON.parse(
-  readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
-);
-let blockNumber = 0;
-setBlockIdGenerator(() => `b-${String(++blockNumber).padStart(6, "0")}`);
-const engine = readOnly
-  ? await createHeadlessProof({ blockSchema, readOnly: true })
-  : await createHeadlessProof({ blockSchema });
+const { readMarkdown } = await createMarkdownReader(readOnly);
 const suffix = readOnly ? "_readonly" : "";
 
 const out = openSync(output, "w");
@@ -95,12 +86,7 @@ for (const line of lines(input)) {
       read[key] = null;
       continue;
     }
-    blockNumber = 0;
-    try {
-      read[key] = { pm: engine.parseMarkdown(markdown).toJSON() };
-    } catch (error) {
-      read[key] = { err: String(error) };
-    }
+    read[key] = readMarkdown(markdown);
   }
   const text = `${JSON.stringify(read)}\n`;
   const length = Buffer.byteLength(text);
