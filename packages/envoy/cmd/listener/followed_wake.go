@@ -97,7 +97,12 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 // The caller checks private overlap once per subject, not once per follower. A message in a
 // closing or private project's form, private.<P>.<S>, whose project P is project ("" for a
 // message in the public form), is owed only to a follower whose stored record sees P (entrySees),
-// as the fan-out delivers it only to one; a follower with no record sees nothing.
+// as the fan-out delivers it only to one; a follower with no record sees nothing. So a stopped
+// follower whose record is gone - a released pod's clean stop deletes it, and a session that
+// stopped otherwise keeps it only for the session bucket's age - gets no followed wake for a
+// message in a private project's form, and still gets one for a message in the public form. Its
+// stored interest row and its consumer's filter do not stand in for the record: neither says
+// whether the session still sees the project, and the wake names the project's topic.
 func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool, project string) bool {
 	if cfg.edge != nil || overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil) ||
 		cfg.followedWakes.stored(interval, key) {
@@ -115,7 +120,10 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 // message has no delivery count. At that point each failed store is logged and fan-out settles
 // the message normally. Private subjects and a session's own publishes do not wake it this way,
 // and a message in a closing or private project's form (deliveryMessage.project) wakes only a
-// follower whose stored record sees that project (followedWakeOwed).
+// follower whose stored record sees that project (followedWakeOwed). The report takes the
+// message's form (inForm), as every copy of a message does: a private project's report is stored
+// on private.<P>.notifications.legion.wake, which only that project's daemon reads, since the
+// report names the project's topic and the follower.
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
 	if cfg.edge != nil {
 		return false
@@ -166,7 +174,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return nil
 			}
 			if publish {
-				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger, bus.LegionWakeTopic,
+				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger, inForm(cfg.privateProjects, message.project, bus.LegionWakeTopic),
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval))
 				cfg.followedWakes.finish(key, pending, err)

@@ -331,7 +331,9 @@ func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 // one whose stored record sees PRIV, and one whose record lists PRIV for a person PRIV's value does
 // not name. Only the first is woken, as the fan-out delivers the message to it alone (entrySees).
 // Once that wake is stored, the durable needs the message for neither follower: it reads the memo
-// under S, the subject the report keyed it on, and owes the second follower no wake.
+// under S, the subject the report keyed it on, and owes the second follower no wake. The wake is
+// stored in the message's form, private.PRIV.notifications.legion.wake, which PRIV's daemon alone
+// reads, and nothing reaches the public wake subject, which every project's daemon reads.
 func TestAPrivateProjectsMessageWakesOnlyAFollowerThatSeesTheProject(t *testing.T) {
 	t.Parallel()
 	const (
@@ -369,7 +371,8 @@ func TestAPrivateProjectsMessageWakesOnlyAFollowerThatSeesTheProject(t *testing.
 	}
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := harness.client.Conn
-	reports := subscribeWakes(t, conn)
+	public := subscribeWakes(t, conn)
+	reports := subscribePrivateWakes(t, conn, project)
 	subject := contracts.PrivateSubject(project, event)
 	ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(event, "a-comment-of-priv")))
 	if err != nil {
@@ -377,8 +380,80 @@ func TestAPrivateProjectsMessageWakesOnlyAFollowerThatSeesTheProject(t *testing.
 	}
 	handFollowedMessage(t, harness.client, handler, ack.Sequence)
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), event, seeing)
+	if leaked := heardFollowedWakes(t, conn, public); len(leaked) != 0 {
+		t.Errorf("followed-topic wakes on %s = %+v, want none: a wake of a message of %s names its topic and its follower, and every project's daemon reads %s",
+			bus.LegionWakeTopic, leaked, project, bus.LegionWakeTopic)
+	}
 	if needed, _ := durableNeedsDelivery(cfg, subject, ack.Sequence); needed {
 		t.Errorf("durableNeedsDelivery(%s) once %s's wake is stored = true, want false: the memo holds that wake under %s, and %s, which does not see %s, is owed none",
 			subject, seeing, event, unseeing, project)
 	}
+}
+
+// TestAStoppedFollowerWithNoRecordIsWokenForAPublicFormMessageAlone stores two events of one issue
+// that a stopped session follows, a session whose record is gone, as a released pod's clean stop
+// deletes it: the first in the private form of PRIV, a private project, and the second in the
+// public form. The private-form event wakes no one, since a follower with no record sees no private
+// project (followedWakeOwed), and nothing reaches either wake subject; the public-form event wakes
+// the follower on the public wake subject.
+func TestAStoppedFollowerWithNoRecordIsWokenForAPublicFormMessageAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		project  = "PRIV"
+		follower = "ses_released_no_record"
+		followed = "notifications.dispatch.issue.PRIV-1.>"
+		event    = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	)
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	cfg.privateProjects = newPrivateProjects(cfg.logger)
+	value, err := privatebucket.Encode(privatebucket.NewProject(project, nil, []string{"member@example.com"}), 1<<20)
+	if err != nil {
+		t.Fatalf("encode %s's value: %v", project, err)
+	}
+	privateProjectsCopy{cfg.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: value, Op: kvwatch.OpPut}, kvwatch.Read{})
+	putWakeFollower(t, harness, follower, followed, true)
+	if _, err := harness.sessions.Get(follower); err == nil {
+		t.Fatalf("%s has a session record; the row needs a follower with none", follower)
+	}
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
+	conn := harness.client.Conn
+	public := subscribeWakes(t, conn)
+	private := subscribePrivateWakes(t, conn, project)
+
+	subject := contracts.PrivateSubject(project, event)
+	ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(event, "a-private-comment")))
+	if err != nil {
+		t.Fatalf("store a message of %s on %s: %v", project, subject, err)
+	}
+	handFollowedMessage(t, harness.client, handler, ack.Sequence)
+	if heard := append(heardFollowedWakes(t, conn, private), heardFollowedWakes(t, conn, public)...); len(heard) != 0 {
+		t.Errorf("followed-topic wakes for %s = %+v, want none: %s has no record, so it sees no private project", subject, heard, follower)
+	}
+
+	ack, err = harness.client.JS().Publish(event, marshalListenerEnvelope(t, listenerTestEnvelope(event, "a-public-comment")))
+	if err != nil {
+		t.Fatalf("store a message on %s: %v", event, err)
+	}
+	handFollowedMessage(t, harness.client, handler, ack.Sequence)
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, public), event, follower)
+	if heard := heardFollowedWakes(t, conn, private); len(heard) != 0 {
+		t.Errorf("followed-topic wakes on %s's private wake subject = %+v, want none for a public-form message", project, heard)
+	}
+}
+
+// subscribePrivateWakes subscribes to project's private form of the wake subject,
+// private.<project>.notifications.legion.wake, which only that project's daemon reads.
+func subscribePrivateWakes(t *testing.T, conn *natsgo.Conn, project string) *natsgo.Subscription {
+	t.Helper()
+	subject := contracts.PrivateSubject(project, bus.LegionWakeTopic)
+	wakes, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
+	}
+	t.Cleanup(func() { _ = wakes.Unsubscribe() })
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the wake subscription: %v", err)
+	}
+	return wakes
 }
