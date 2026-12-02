@@ -836,10 +836,11 @@ type RequestForgetSession struct {
 // that phase, retires it. The workflow names it; an operator's own delivery names none, is never
 // dropped for its issue's phase, and waits out a suspension to be sent on the resume.
 type RequestDeliver struct {
-	Claim claim.Token
-	Task  string
-	ID    string
-	Phase phase.Phase
+	Claim  claim.Token
+	Task   string
+	ID     string
+	Branch string
+	Phase  phase.Phase
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.
 	Generation uint64

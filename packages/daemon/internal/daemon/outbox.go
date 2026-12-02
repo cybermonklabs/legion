@@ -329,7 +329,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		// WarmCodegraphIndexInBackground runs here, never in provisionWorkspace: every outbox
 		// test injects its own `provision`, so only this production closure starts codegraph.
 		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned, err := workspace.Provision(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request)
+			provisioned, err := workspace.Provision(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 			if err != nil {
 				return workspace.Workspace{}, err
 			}
@@ -337,13 +337,13 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 			return provisioned, nil
 		},
 		remove: func(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
-			return workspace.Remove(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working, store)
+			return workspace.Remove(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working, store)
 		},
 		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
-			return workspace.CheckedOut(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working)
+			return workspace.CheckedOut(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working)
 		},
 		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request)
+			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 		},
 	}
 }
@@ -3465,6 +3465,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil || finished {
 			return err
 		}
+		if err := r.waitForTaskBranchPod(issue.Key, payload); err != nil {
+			return err
+		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
 		// the old tree's close held its suspension, which that close's row, and the stop the move
@@ -3602,7 +3605,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask}
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim

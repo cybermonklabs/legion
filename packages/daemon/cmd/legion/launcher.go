@@ -203,7 +203,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
 
 // newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
 // subcommand: the launcher's read of the issue's workspace, in a user, mount, PID and IPC
@@ -227,10 +227,11 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	// The same registration role-init and the deleter make, so the read is told the cover whole.
 	cover := launcher.RoleCoverFlags(cmd.Flags())
+	issue := cmd.Flags().String("issue", "", "the issue whose tasks' working copies, beside its workspace, the read records first")
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
 	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *dir, *issue, time.Duration(*budget)*time.Millisecond, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

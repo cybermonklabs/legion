@@ -18,9 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -500,7 +503,7 @@ func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, fil
 		tools[name] = wrapper
 	}
 	return localGitHubRunner{
-		Runner: workspace.NewRunnerIn(fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
+		Runner: workspace.NewRunnerIn(procgroup.NoReaper, fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
 		gitHub: workspace.GitHubURL(repo), remote: remote,
 	}
 }
@@ -532,4 +535,49 @@ func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 		t.Fatal(err)
 	}
 	jj("workspace", "add", "--name", filepath.Base(located.Dir), located.Dir, "-R", located.Clone)
+}
+
+// The store lock of a repository's shared clone is also the clone's lock across processes
+// (workspace.CloneLock), which a pane's shim holds while it adds a task's working copy to the
+// clone: the daemon's provisions and removals of the repository wait for it. The holder here is a
+// CloneLock of this process, which a flock excludes as another process's would; the store lock is
+// seen waiting on it in the kernel's own list of locks, and is taken once it lets go. A kernel with
+// no such list (gVisor's) cannot run the row: it skips there outside CI and fails under CI, before
+// it takes any lock (testkernel.RequireFlockList).
+func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) {
+	t.Parallel()
+	testkernel.RequireFlockList(t)
+	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
+	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := workspace.CloneLock(clone)
+	shim.Lock()
+	held := true
+	defer func() {
+		if held {
+			shim.Unlock()
+		}
+	}()
+	var locks provisionLocks
+	store, release := locks.stores.take(clone)
+	defer release()
+	taken := make(chan struct{})
+	go func() {
+		store.Lock()
+		close(taken)
+	}()
+	testwait.Eventually(t, "the store lock to wait on the clone's flock", func() bool {
+		select {
+		case <-taken:
+			store.Unlock()
+			t.Fatal("the store lock was taken while the clone's lock across processes was held")
+		default:
+		}
+		return testwait.WaitsOnAFlock(t, os.Getpid())
+	})
+	shim.Unlock()
+	held = false
+	testwait.Receive(t, "the store lock once the clone's lock was let go", taken)
+	store.Unlock()
 }

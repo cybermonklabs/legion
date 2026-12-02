@@ -1,0 +1,5 @@
+kind: Changed
+body: The register_plan tool explains that a running or held task must be stopped before changing the base branch of its pull request.
+time: 2026-12-02T01:56:37Z
+custom:
+    Issue: started-task-base

@@ -1,0 +1,13 @@
+-- Preserve the task's branch when a pending delivery is read after restart.
+-- Existing deliveries default to the issue's own working copy.
+--
+-- With the daemon stopped, run this transaction before pinning the earlier image.
+-- The earlier daemon decodes outbox payloads strictly and does not recognize `branch`.
+-- After rollback, it adopts the issue's working copy for each affected delivery.
+--
+-- begin;
+-- update outbox set payload = payload - 'branch' where kind = 'supervise' and payload ? 'branch';
+-- alter table pending_task_deliveries drop column if exists branch;
+-- delete from schema_version where version = 20261202010000;
+-- commit;
+alter table pending_task_deliveries add column branch text not null default '';

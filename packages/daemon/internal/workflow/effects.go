@@ -245,14 +245,26 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 // reason among it.
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
-	if !ok || start.Op != "start" || start.Task == "" || start.Role != claim.RoleReviewer || start.RoundNamed {
+	if !ok || start.Op != "start" || (start.Task == "" && !start.News) {
 		return record.NewOutboxRow(issue, payload, at)
 	}
-	named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
-	if err != nil {
-		return record.OutboxRow{}, err
+	return StartRow(ctx, tx, store, issue, start, at)
+}
+
+// StartRow builds a worker's start, including a start queued for news alone.
+func StartRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time) (record.OutboxRow, error) {
+	if start.Phase != "" && start.Role != claim.RoleArchitect && start.RetroRun == 0 {
+		if err := nameStartBranch(ctx, tx, store, issue, &start); err != nil {
+			return record.OutboxRow{}, err
+		}
 	}
-	start.Task, start.RoundNamed = named, true
+	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
+		named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
+		if err != nil {
+			return record.OutboxRow{}, err
+		}
+		start.Task, start.RoundNamed = named, true
+	}
 	return record.NewOutboxRow(issue, start, at)
 }
 

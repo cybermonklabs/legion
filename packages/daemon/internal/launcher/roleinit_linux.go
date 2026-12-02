@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -115,7 +116,9 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
 			}
 		}
-		run := workspace.NewRunnerEntering(workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		// Role-init reaps nothing before it starts the role's shim (runRoleShim), so each command
+		// is waited for by its own start.
+		run := workspace.NewRunnerEntering(procgroup.NoReaper, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
 		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}

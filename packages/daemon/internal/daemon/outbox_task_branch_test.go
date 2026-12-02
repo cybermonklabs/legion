@@ -34,8 +34,9 @@ type taskBranchRig struct {
 // plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
 // step.
 type plannedTask struct {
-	id    string
-	needs []string
+	id       string
+	needs    []string
+	stepType stepplan.Type
 }
 
 // plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
@@ -45,10 +46,15 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
+		role, kind := "implementer", task.stepType
+		if kind == "" {
+			kind = stepplan.TypeImplementation
+		} else if kind == stepplan.TypeReview {
+			role = "reviewer"
+		}
 		rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: version, BlockText: "Task " + task.id + ".",
 			Needs: task.needs, State: record.TaskWaiting})
-		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: "implementer",
-			Type: stepplan.TypeImplementation})
+		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: role, Type: kind})
 	}
 	return rows, steps
 }

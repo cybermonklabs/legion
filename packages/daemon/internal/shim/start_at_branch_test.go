@@ -45,8 +45,8 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 }
 
 // A start names only the issue's own branch, the one branch the issue's working copy takes: a start
-// at the branch of a task of the shim's own issue (legion/<KEY>.<slug>) or at another issue's branch
-// is refused with the reason an adoption of that branch gets, before any command runs. Each branch
+// at the branch of a task of the shim's own issue (legion/<KEY>.<slug>), which has a working copy of
+// its own, or at another issue's branch is refused before any command runs (startsAtBranch). Each branch
 // is on origin at a commit the working copy could move to, and the working copy holds a file its
 // role has not snapshotted, so any jj command the shim ran there, a read included, would snapshot
 // it and record an operation.
@@ -69,7 +69,7 @@ func TestStartAtBranchRefusesABranchThatIsNotTheIssuesOwn(t *testing.T) {
 		shimwire.StartAtBranch{ID: "start-task", Bookmark: task, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
 		shimwire.StartAtBranch{ID: "start-other", Bookmark: other, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000})
 	for i, branch := range []string{task, other} {
-		if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim adopts only its issue's own branch") {
+		if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim starts only its issue's own branch") {
 			t.Fatalf("the start at %s answered %#v, want a refusal naming it and saying the shim takes only its issue's own branch", branch, got[i])
 		}
 	}

@@ -570,7 +570,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if start.role != claim.RoleArchitect {
 				request.Phase = start.issue.Phase
 			}
-			queue, err := record.NewOutboxRow(start.issue.Key, request, now)
+			queue, err := workflow.StartRow(ctx, tx, r.records, start.issue.Key, request, now)
 			if err != nil {
 				return err
 			}

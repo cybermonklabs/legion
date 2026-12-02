@@ -1144,6 +1144,7 @@ var thisRelease = map[int]bool{
 	20261130141611:        true,
 	migrations.TaskCopies: true,
 	20261201175018:        true,
+	20261202010000:        true,
 }
 
 const idleRelease = 20261101222956

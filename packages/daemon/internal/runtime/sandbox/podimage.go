@@ -53,6 +53,28 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
+// TaskBranchPod returns the identity of a live pod that cannot take a start
+// on a task branch because it runs a different worker image.
+func (r *Runtime) TaskBranchPod(issue string) (string, bool) {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return "", false
+	}
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return "", false
+	}
+	pod := r.storedPod(name)
+	live := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
+	if !live.live || live.stuck {
+		return "", false
+	}
+	if _, drifted := imageDrift(pod, r.image); drifted {
+		return string(pod.UID), true
+	}
+	return "", false
+}
+
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and
 // whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,4 +48,52 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 		return nil
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
+}
+
+// nameStartBranch reads the task named by the start producer. A start with no
+// task ID (including a news-only start) selects the step of its worker.
+func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest) error {
+	stored, err := store.Plan(ctx, tx, key, start.Generation)
+	if err != nil || stored == nil {
+		return err
+	}
+	own := claim.IssueBranch(key)
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) != own }) {
+		return nil
+	}
+	id := start.PlanTask
+	task, found := stored.TaskOf(id)
+	if !found {
+		issue, err := store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		token := start.Claim
+		if issue != nil && token == "" {
+			project, err := claim.ProjectToken(issue.Project)
+			if err != nil {
+				return err
+			}
+			if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
+				return err
+			}
+		}
+		if _, agent, ok := token.Cut(); id == "" && ok && issue != nil {
+			for _, step := range issue.Running {
+				if step.Agent == agent && step.Role == start.Role && step.Phase == start.Phase {
+					id = step.Task
+					break
+				}
+			}
+			task, found = stored.TaskOf(id)
+		}
+		if !found {
+			return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
+				start.Role, key, start.Phase, token, id)
+		}
+	}
+	if branch := task.BranchOf(key); branch != own {
+		start.Branch = branch
+	}
+	return nil
 }

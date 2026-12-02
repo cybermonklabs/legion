@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -160,7 +161,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
 	}
-	_, err = workspace.NewRunner(time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),
+	_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),
 		workspace.Command{Argv: []string{"git", "status"}, Dir: filepath.Dir(plan.Bin), Timeout: time.Minute})
 	fmt.Println("helper plain:", err)
 	os.Exit(0)
