@@ -82,7 +82,7 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 	t.Helper()
 	budget := searchKeywordBudgetAtACut
 	searchKeywordBudgetAtACut = keyword
-	t.Cleanup(func() { searchKeywordBudgetAtACut = budget })
+	testcleanup.Add(t, func() { searchKeywordBudgetAtACut = budget })
 	endSearchStatementsAt(t, meaning+keyword)
 }
 
@@ -1429,7 +1429,7 @@ type statementTraceHold struct {
 
 func newStatementTraceHold(t *testing.T) *statementTraceHold {
 	hold := &statementTraceHold{arrived: make(chan struct{}), gate: make(chan struct{})}
-	t.Cleanup(hold.release)
+	testcleanup.Add(t, hold.release)
 	return hold
 }
 

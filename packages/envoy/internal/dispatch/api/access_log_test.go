@@ -448,7 +448,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, w.database)
 		defer release()
 		before := len(accessLines(t, logged))
