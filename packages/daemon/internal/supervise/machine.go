@@ -1240,12 +1240,12 @@ type Deps struct {
 	// The daemon answers it from the state its machines publish — a claim is StateWorking from its
 	// turn's start to its turn's end, and carries a send in flight from the moment its own prompt
 	// and that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
+	// any decision in flight (Machine.View).
 	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(issue, except) (claim.Token, bool), which reads no
-	// working copies. issueInTurn reads whichever is set, and D1 writes the type back with
-	// the last caller of the old shape.
+	// The field is held as any for the callers that still set the shape before the working
+	// copies, func(issue, except) (claim.Token, bool), which counts a claim in any copy of the
+	// issue; issueInTurn reads either shape. nil, and a nil function of either shape, which an any
+	// holds as no nil any, hold no delivery back.
 	IssueInTurn any
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
@@ -1264,12 +1264,12 @@ type Deps struct {
 	// of the phase, so it holds while its fix runs, whatever phase the issue stands in. It is asked
 	// only about a delivery that names a phase; a task an operator delivered by hand names none and
 	// is never put to it, which the machine decides rather than this answer. generation is 0 for a
-	// task of no run. nil holds every delivery.
+	// task of no run.
 	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(ctx, issue, p, generation) (bool, error), which reads no
-	// fix, and a caller of this release sets the shape above. phaseHolds reads whichever is
-	// set, and D1 writes the type back with the last caller of the old shape.
+	// The field is held as any for the callers that still set the shape before the fix,
+	// func(ctx, issue, p, generation) (bool, error), which reads no fix; phaseHolds reads either
+	// shape. nil, and a nil function of either shape, which an any holds as no nil any, hold every
+	// delivery: a daemon with no workflow sets the field from a function it leaves nil.
 	PhaseHolds any
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue

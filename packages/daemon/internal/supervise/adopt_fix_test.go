@@ -266,8 +266,10 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 	}
 }
 
-// Until D1 Deps.IssueInTurn keeps #6589's two-argument function shape beside the three-argument
-// shape so callers above X5 compile and report an issue's turn without working copies, as main does.
+// Deps.IssueInTurn keeps the two-argument shape beside the three-argument one for the callers that
+// still pass two arguments: they report an issue's turn in any of its working copies, as main does.
+// A nil function of either shape, which an any holds as no nil any, names no claim in a turn, as
+// nil does. Any other value panics naming both shapes.
 func TestIssueInTurnOldShape(t *testing.T) {
 	t.Run("old two-argument shape answers as main does", func(t *testing.T) {
 		var gotIssue string
@@ -287,6 +289,21 @@ func TestIssueInTurnOldShape(t *testing.T) {
 		if gotIssue != wantIssue || gotExcept != testToken || tok != other || !busy {
 			t.Fatalf("issueInTurn = (%q, %t) with args (%q, %q), want (%q, true) with (%q, %q)",
 				tok, busy, gotIssue, gotExcept, other, wantIssue, testToken)
+		}
+	})
+
+	t.Run("a nil function of either shape names no claim in a turn", func(t *testing.T) {
+		for _, answer := range []struct {
+			shape string
+			nil   any
+		}{
+			{"three arguments", (func(string, claim.Token, WorkingCopies) (claim.Token, bool))(nil)},
+			{"two arguments", (func(string, claim.Token) (claim.Token, bool))(nil)},
+		} {
+			m := &Machine{claim: Claim{Issue: queuedClaim().Issue, Token: testToken}, deps: Deps{IssueInTurn: answer.nil}}
+			if tok, busy := m.issueInTurn(CopyIssue); tok != "" || busy {
+				t.Errorf("issueInTurn with a nil function of %s = (%q, %t), want no claim", answer.shape, tok, busy)
+			}
 		}
 	})
 

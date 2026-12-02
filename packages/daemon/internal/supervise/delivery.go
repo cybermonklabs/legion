@@ -1741,20 +1741,26 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 // answers with record.PhaseHolds). A delivery that names no phase is nobody's to drop — an
 // operator's own, an architect's — and is never put to the answer at all, so the exemption this
 // package documents is this package's own rather than a promise every implementation has to keep.
-// A daemon with no workflow configured supplies no answer, and every delivery holds.
+// A daemon with no workflow configured supplies no answer, and every delivery holds: it leaves
+// Deps.PhaseHolds nil, or sets it from a function of its own that is nil, which the any holds as no
+// nil any, so a nil function of either shape is no answer too, as nil is.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
-	if m.deps.PhaseHolds == nil || d.Phase == "" {
+	if d.Phase == "" {
 		return true, nil
 	}
-	// Until D1 the answer is held as any (Deps.PhaseHolds): a caller of the release before gives
-	// the shape that reads no fix, and every task has none while no run is marked.
-	var holds bool
-	var err error
+	// Deps.PhaseHolds takes the shape that reads the fix and the shape before it, which reads none:
+	// a task has no fix while no task of its run takes one (record.PlanTask.FixesCI).
+	holds, err := true, error(nil)
 	switch answer := m.deps.PhaseHolds.(type) {
+	case nil:
 	case func(ctx context.Context, issue string, p phase.Phase, generation uint64, fix int) (bool, error):
-		holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
+		if answer != nil {
+			holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
+		}
 	case func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error):
-		holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation)
+		if answer != nil {
+			holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation)
+		}
 	default:
 		panic(fmt.Sprintf("supervise.Deps.PhaseHolds: want func(context.Context, string, phase.Phase, uint64, int) (bool, error) or func(context.Context, string, phase.Phase, uint64) (bool, error), got %T", m.deps.PhaseHolds))
 	}
@@ -2194,21 +2200,28 @@ func servedCopies(pending *Delivery) WorkingCopies {
 // serves) rather than a second record of who is in a turn kept beside them: the machines' own
 // state is the only account that moves with everything that ends a turn — the agent's own end of
 // it, a process found dead, a suspension, a close — where a record of turn times would have to be
-// told of each of those again.
+// told of each of those again. nil, and a nil function of either shape, which the any holds as no
+// nil any, hold no delivery back.
 func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
+	if m.claim.Issue == "" {
 		return "", false
 	}
-	// Until D1 the answer is held as any (Deps.IssueInTurn): a caller of the release before gives
-	// the shape that reads no working copies.
+	// Deps.IssueInTurn takes the shape that reads the working copies and the shape before it,
+	// which reads none and counts every claim of the issue.
 	switch answer := m.deps.IssueInTurn.(type) {
+	case nil:
 	case func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool):
-		return answer(m.claim.Issue, m.claim.Token, copies)
+		if answer != nil {
+			return answer(m.claim.Issue, m.claim.Token, copies)
+		}
 	case func(issue string, except claim.Token) (claim.Token, bool):
-		return answer(m.claim.Issue, m.claim.Token)
+		if answer != nil {
+			return answer(m.claim.Issue, m.claim.Token)
+		}
 	default:
 		panic(fmt.Sprintf("supervise.Deps.IssueInTurn: want func(string, claim.Token, WorkingCopies) (claim.Token, bool) or func(string, claim.Token) (claim.Token, bool), got %T", m.deps.IssueInTurn))
 	}
+	return "", false
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
