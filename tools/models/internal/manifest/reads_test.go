@@ -86,7 +86,7 @@ func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
 	f.write("packages/example/README.md", "")
 	target := "packages/example/new/subdir/file"
 	f.write(fixturePatch, fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+new\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-new\n+updated\n", target, target, target))
-	paths, err := patchPaths(filepath.Join(f.root, fixturePatch))
+	paths, err := PatchPaths(filepath.Join(f.root, fixturePatch))
 	if err != nil || !paths[target] {
 		t.Fatalf("created target: %v, %v", paths, err)
 	}
@@ -94,6 +94,21 @@ func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
 	found := readGlobs(t, f.root)
 	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch target"}) || slices.ContainsFunc(found, func(r validationRead) bool { return r.glob == target }) {
 		t.Fatalf("reads: %v", found)
+	}
+}
+
+func TestFamilyShardTemplateAddsNoCIRead(t *testing.T) {
+	f := newFixture(t)
+	in := familyInput()
+	in["path"] = "uncommitted/shard_{shard}.qnt"
+	in["generate"] = []string{"generators/fake", "{shard}"}
+	f.write("generators/fake", "generator")
+	f.model["inputs"] = []fields{in}
+	f.valid(1)
+	reads := readGlobs(t, f.root)
+	if slices.ContainsFunc(reads, func(r validationRead) bool { return r.glob == "**" || strings.HasPrefix(r.glob, "uncommitted") }) ||
+		!slices.Contains(reads, validationRead{"generators/fake", "fixture", "generator program"}) {
+		t.Fatalf("reads: %v", reads)
 	}
 }
 
