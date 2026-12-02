@@ -810,7 +810,7 @@ func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *t
 	})
 
 	observer.sessions.EndWatch(testwait.Context(t))
-	readStarted := stallObservedSessionRead(t, observer.sessions)
+	readStarted := stallObservedSessionRead(t, observer.consumers, observer.sessions)
 	started := fake.Now()
 	budgetEnd := started.Add(sendRequestBudget)
 	readEnd := started.Add(sendSessionReadTimeout)

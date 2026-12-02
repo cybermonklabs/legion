@@ -163,7 +163,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	if _, err := sessions.Get(sender); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the listener's session cache answers %s with %v: its entry read would not go to the bucket", sender, err)
 	}
-	readStarted := stallObservedSessionRead(t, sessions)
+	readStarted := stallObservedSessionRead(t, nil, sessions)
 	fake := clocktest.New(time.Unix(0, 0))
 	deadline := fake.Now().Add(senderStampReadTimeout)
 	answered := rig.startStamp(t, fake, sender)
@@ -318,7 +318,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 		uncachedEntry(t, titleFailed)
 		failure := errors.New("the session bucket's read failed")
 		sessions.StopWatch()
-		swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
+		swapSessionBucket(t, nil, sessions, func(kv nats.KeyValue) nats.KeyValue {
 			return bucketThatFails{KeyValue: kv, err: failure}
 		})
 		stamp := rig.stampOnStillClock(t, titleFailed)
@@ -380,14 +380,15 @@ func (kv observedStalledSessionRead) Get(key string) (nats.KeyValueEntry, error)
 
 // stallObservedSessionRead replaces only the legacy Get on a session registry whose watcher
 // has ended, and stalls every read through it (stalledReadKV.stalls). The deadline that the
-// listener passes to its read-through must end that read.
-func stallObservedSessionRead(t *testing.T, sessions *session.SessionRegistry) <-chan string {
+// listener passes to its read-through must end that read. delivery is as swapSessionHandle takes
+// it.
+func stallObservedSessionRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry) <-chan string {
 	t.Helper()
 	started := make(chan string, 1)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	stallsEvery := func(stalledRead) bool { return true }
-	swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, delivery, sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return observedStalledSessionRead{stalledReadKV{KeyValue: kv, stalls: stallsEvery, began: &testwait.Stream[stalledRead]{}, released: release}, started}
 	})
 	return started

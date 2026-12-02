@@ -28,10 +28,11 @@ import (
 // writeRouteRig is a listener's stores and /v1 routes on a bus reached through the relay
 // TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget freezes.
 type writeRouteRig struct {
-	relay    *listenerRelay
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	mux      *http.ServeMux
+	relay     *listenerRelay
+	registry  *store.Registry
+	sessions  *session.SessionRegistry
+	consumers *sessionDelivery
+	mux       *http.ServeMux
 }
 
 func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
@@ -52,7 +53,7 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
 		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,
 	}), "test-machine", logging.New("test"))
-	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, mux: mux}
+	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
 }
 
 // observedSessionLeaderRead delegates to the real bucket through the frozen relay.
@@ -75,10 +76,12 @@ func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key st
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-func observeSessionLeaderRead(t *testing.T, sessions *session.SessionRegistry, key string) <-chan context.Context {
+// observeSessionLeaderRead reports each leader read of key through sessions' bucket handle as it
+// starts. delivery is as swapSessionHandle takes it.
+func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
 	t.Helper()
 	started := make(chan context.Context, 1)
-	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
 		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
 	})
 	return started
@@ -257,7 +260,7 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				// bucket in the background after the handler answers.
 				var leaderRead <-chan context.Context
 				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
-					leaderRead = observeSessionLeaderRead(t, rig.sessions, target)
+					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
 				}
 				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
 					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
