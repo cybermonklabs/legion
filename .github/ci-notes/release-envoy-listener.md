@@ -296,12 +296,10 @@ one cannot be determined.
 
 ## What release_names checks
 
-release_names is the private-name check of the changelog entries release_build rendered, over the
-very file release_publish writes into the GitHub release's body, through
-.github/workflows/release-notes-names.yaml, whose header says why it is a job of its own and what it
-runs. It runs whenever release_build released, and checks when that release rendered entries.
-release_publish needs release_names, and its release steps run only when it succeeded, so a finding
-releases nothing; `latest` still moves, since the image carries no changelog.
+release_names uses .github/actions/private-names-release-notes on the rendered changelog
+if release_build produced one. Its own `release` Environment supplies the term list without
+putting it in the build job. release_publish needs release_names, and its release steps run
+only when it succeeds. `latest` still moves, since the image carries no changelog.
 
 ## What release_publish does, and what it runs
 

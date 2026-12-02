@@ -12,8 +12,10 @@ body: |-
     reviewer's commit, or its last repair, made: in the workspace where it stands there unchanged,
     else in a read-only `git archive` copy of that head outside the workspace. A tester that tests
     a reviewer's text commit, or the implementer's commit at its last chance, runs each check there
-    itself: a missing implementer pass there is no test failure. The pod-update message now tells
-    the reviewer to push its commits, as it tells every other role.
+    itself: a missing implementer pass there is no test failure. A reviewer pushes its text commit
+    to GitHub by name, the remote `github` in the clone of its own that a pod gives it, else
+    `origin`, and the implementer fetches before it reads that commit. The pod-update message now
+    tells the reviewer to push its commits, as it tells every other role.
 time: 2026-11-25T04:16:13Z
 custom:
     Issue: pr2827

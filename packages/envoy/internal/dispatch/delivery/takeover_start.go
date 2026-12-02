@@ -139,9 +139,6 @@ func withinStream(start uint64, ends streamEnds) startPlan {
 	return startPlan{start: min(max(ends.first, 1), ends.last+1), pastEnd: start}
 }
 
-// startsAtTheTip reports whether a take-over starts deployed after the stream's last message
-// (takeOverStart): it delivers from the stream's first message (DeliverAll), records no start
-// sequence, and deliveredNothing holds of it.
 func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
 	return deployed.Config.DeliverPolicy == natsgo.DeliverAllPolicy && deployed.Config.OptStartSeq == 0 &&
 		deliveredNothing(deployed)
@@ -154,7 +151,6 @@ func deliveredNothing(info *natsgo.ConsumerInfo) bool {
 	return info.Delivered.Consumer == 0 && info.AckFloor.Consumer == 0
 }
 
-// consumerPosition is what bus.AckFloor reads of info.
 func consumerPosition(info *natsgo.ConsumerInfo) bus.ConsumerPosition {
 	return bus.ConsumerPosition{
 		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
@@ -163,7 +159,6 @@ func consumerPosition(info *natsgo.ConsumerInfo) bus.ConsumerPosition {
 	}
 }
 
-// startingAt is config delivering from stream sequence start on.
 func startingAt(config natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
 	config.DeliverPolicy = natsgo.DeliverByStartSequencePolicy
 	config.OptStartSeq = start

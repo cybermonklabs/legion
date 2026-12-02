@@ -596,11 +596,12 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	}
 }
 
-// The leak guard's own visibility read of a call guarded whole is a `legion gh` of its own, which
-// hands its count to the call's line (ghGuardCountsVar) and writes none of its own: the call's line
-// names the guard whole, the read's source and its one REST request. A call the shared check alone
-// read makes no such read. Where the call can make no file for the hand-over (no state directory),
-// the read writes its own line, marked as the guard's read.
+// The leak guard's own visibility read of a call guarded whole runs its gh in the call's process,
+// where the wrapper is first on PATH (ghGuardRead), and counts itself as a `legion gh` of its own
+// does: it hands its count to the call's line (ghGuardCountsVar) and writes none of its own, so the
+// call's line names the guard whole, the read's source and its one REST request. A call the shared
+// check alone read makes no such read. Where the call can make no file for the hand-over (no state
+// directory), the read writes its own line, marked as the guard's read.
 func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	t.Parallel()
 	write := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "a plain comment"}

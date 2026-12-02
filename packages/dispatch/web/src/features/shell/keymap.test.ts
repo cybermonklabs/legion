@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import {
+  appKeymap,
   createKeymap,
   DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
   PAGE_KEYS_ATTRIBUTE,
   PANEL_ATTRIBUTE,
+  type ShortcutEffect,
+  useKeymap,
 } from "./keymap";
 
 interface Harness {
@@ -55,7 +59,14 @@ function harness(isMac = false): Harness {
 
 function binding(id: string, keys: KeyBinding["keys"], extra: Partial<KeyBinding> = {}) {
   let fired = 0;
-  const definition: KeyBinding = { id, keys, label: id, run: () => (fired += 1), ...extra };
+  const definition: KeyBinding = {
+    effect: "moves nothing",
+    id,
+    keys,
+    label: id,
+    run: () => (fired += 1),
+    ...extra,
+  };
   return { definition, fired: () => fired };
 }
 
@@ -168,6 +179,109 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   expect(keymap.pending()).toBe("");
   expect(press("i")).toBe(false);
   expect(inbox.fired()).toBe(1);
+});
+
+// The page's watches over the reader's place read a key the registry acts on by what its binding
+// declares, before the registry's own listener answers it (`features/doc/readers-scroll.ts`):
+// so the reading has to be the registry's own resolution - the chord, the scope, `when()`, a
+// field - and has to run nothing and move no chord on.
+test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
+  const { keymap, press } = harness();
+  const status = binding("status", "s", { effect: "moves the reader" });
+  const priority = binding("set-priority", "1");
+  const tab = binding("tab-conversation", "t c", { effect: "moves the reader" });
+  const hidden = binding("hidden", "h", { effect: "moves the reader", when: () => false });
+  keymap.register("global", [
+    status.definition,
+    priority.definition,
+    tab.definition,
+    hidden.definition,
+  ]);
+  const effectOf = (key: string, init: KeyboardEventInit & { target?: Element } = {}) => {
+    const { target = document.body, ...held } = init;
+    const event = new KeyboardEvent("keydown", { key, ...held });
+    Object.defineProperty(event, "target", { value: target });
+    return keymap.effectOf(event);
+  };
+  const field = document.createElement("textarea");
+
+  expect({
+    "a binding moving nothing": effectOf("1"),
+    "a binding moving the reader": effectOf("s"),
+    "a binding whose when() is false": effectOf("h"),
+    "a chord's first key": effectOf("t"),
+    "a key typed into a field": effectOf("s", { target: field }),
+    "a key with no binding": effectOf("q"),
+    "a modifier": effectOf("Shift"),
+  }).toEqual({
+    "a binding moving nothing": "moves nothing",
+    "a binding moving the reader": "moves the reader",
+    "a binding whose when() is false": undefined,
+    "a chord's first key": "moves nothing",
+    "a key typed into a field": undefined,
+    "a key with no binding": undefined,
+    "a modifier": undefined,
+  });
+  expect(status.fired() + priority.fired() + tab.fired()).toBe(0);
+  expect(keymap.pending()).toBe("");
+
+  // With the chord's first key pressed, the key that completes it reads as the chord's binding.
+  press("t");
+  expect(effectOf("c")).toBe("moves the reader");
+  expect(tab.fired()).toBe(0);
+  expect(keymap.pending()).toBe("t");
+});
+
+// `effectOf` passes over an input method's key as `handleKeyDown` does: an Escape that drops a
+// candidate in the row editor runs no binding, so a watch that reads the press by its binding
+// (`readers-scroll.ts`) must not read it as the row's `tree-leave-caret`, which moves the reader.
+test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
+  const { keymap } = harness();
+  const leave = binding("tree-leave-caret", "Escape", {
+    effect: "moves the reader",
+    inEditable: true,
+  });
+  keymap.register("global", [leave.definition]);
+  const field = document.createElement("textarea");
+  const effectOf = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", ...init });
+    Object.defineProperty(event, "target", { value: field });
+    return keymap.effectOf(event);
+  };
+
+  expect({
+    composing: effectOf({ isComposing: true }),
+    plain: effectOf({}),
+    safari: effectOf({ isComposing: false, keyCode: 229 }),
+  }).toEqual({ composing: undefined, plain: "moves the reader", safari: undefined });
+  expect(leave.fired()).toBe(0);
+});
+
+// A component that stays mounted may declare what its key does and what it is called by its own
+// state - the Inbox's `y` by whether it lists or reads - with the key and its id unchanged: the
+// press and `?` read the binding as the component's newest render declares it.
+test("useKeymap reads a binding's effect and label as the newest render declares them", () => {
+  const declared = (effect: ShortcutEffect, label: string): KeyBinding => ({
+    effect,
+    id: "copy-ref",
+    keys: "y",
+    label,
+    run: () => {},
+  });
+  const read = () => ({
+    effect: appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" })),
+    label: appKeymap.describe().find((entry) => entry.id === "copy-ref")?.label,
+  });
+  const view = renderHook(({ binding }) => useKeymap("global", [binding]), {
+    initialProps: { binding: declared("moves the reader", "Copy the row's reference") },
+  });
+  try {
+    expect(read()).toEqual({ effect: "moves the reader", label: "Copy the row's reference" });
+    view.rerender({ binding: declared("moves nothing", "Copy the ask's reference") });
+    expect(read()).toEqual({ effect: "moves nothing", label: "Copy the ask's reference" });
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a key that does not continue the chord is read afresh on its own", () => {
@@ -669,8 +783,15 @@ test("running an action fires its binding once with a keydown carrying its first
   const { keymap } = harness();
   const fired: string[] = [];
   keymap.register("global", [
-    { id: "snooze", keys: "s", label: "Snooze", run: (event) => fired.push(`snooze:${event.key}`) },
     {
+      effect: "moves nothing",
+      id: "snooze",
+      keys: "s",
+      label: "Snooze",
+      run: (event) => fired.push(`snooze:${event.key}`),
+    },
+    {
+      effect: "moves nothing",
       id: "close",
       keys: [],
       label: "Close issue",

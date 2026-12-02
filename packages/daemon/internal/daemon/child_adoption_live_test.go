@@ -226,6 +226,7 @@ func (r *childAdoptionLive) seedTrees() {
 		}
 		return nil
 	})
+	r.board.approve(childAdoptionGate, approved, 1)
 	for _, key := range trees {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
