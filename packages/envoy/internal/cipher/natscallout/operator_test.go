@@ -30,15 +30,25 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// startReplica runs one auth service replica against the servers at urls with keys' seeds,
-// admitting services, deciding with decide, stopped when the test ends, and returns once its
-// subscription has reached the hub.
-func startReplica(t *testing.T, urls []string, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+// startReplica runs one auth service replica against cluster's members with keys' seeds, admitting
+// services, deciding with decide, stopped when the test ends, and returns once every running
+// member holds interest in the auth subject. Ready flushes the replica's subscription to the one
+// member it is connected to, and the others hear of it over the cluster's routes a moment later:
+// an authorization request one of them sends before then reaches no replica, and the hub refuses
+// its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
+// 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
+func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
 	t.Helper()
+	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
 	settings.Services = services
-	return startServiceWith(t, settings, deps, decide)
+	service := startServiceWith(t, settings, deps, decide)
+	testwait.Until(t, "every running member to hold interest in "+authSubject, func() ([]string, bool) {
+		without := cluster.WithoutInterest(authSubject)
+		return without, len(without) == 0
+	})
+	return service
 }
 
 // readUnsignedToken is a stub ServiceToken: the account, issue and expiry an unsigned platform
@@ -772,6 +782,6 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 	metrics := NewMetrics(r.registry)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
 		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
-	r.service = startReplica(t, r.cluster.URLs(), keys, holdServices, deps, r.decisions.wrap(Decide))
+	r.service = startReplica(t, r.cluster, keys, holdServices, deps, r.decisions.wrap(Decide))
 	return r
 }

@@ -131,7 +131,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	cluster := startCalloutCluster(t, keys, adminKey)
-	first := startReplica(t, cluster.URLs(), keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
+	first := startReplica(t, cluster, keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
 
 	admin, err := testnats.ConnectSeed(t, cluster.URL(), adminSeed)
 	require.NoError(t, err)
@@ -212,7 +212,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 		jsreadAlone, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount)
 		require.NoError(t, err)
 		registry := metrics.New()
-		second := startReplica(t, cluster.URLs(), keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
+		second := startReplica(t, cluster, keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
 		// Each client connects to the member the second replica is connected to, so its
 		// authorization request reaches that replica with no route between them, past any interest
 		// in the closed replica's subscription another member has yet to drop.
