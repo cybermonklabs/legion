@@ -766,6 +766,31 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail"],
     spares: ["advancesWork", "parkedWork", "priorities", "prioritySummary"],
   },
+  // No rule reads the due date: its write refreshes what every write of the issue does - its own
+  // detail and its ancestors', and its project's lists - and nothing that draws no due date.
+  "an issue.updated whose changed names only due_date refreshes the issue and its project's lists and no Inbox row":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: ["CORE-0"], changed: ["due_date"], due_date: "2026-12-03" })
+      ),
+      refreshes: ["detail", "parent", "projectList", "labelledProjectList"],
+      spares: [
+        "inbox",
+        "projectInbox",
+        "inboxThreads",
+        "replies",
+        "unrelatedDetail",
+        "otherProjectList",
+        "summary",
+        "pinned",
+        "projects",
+        "agentsPicker",
+        "priorities",
+        "advancesWork",
+        "components",
+      ],
+    },
   "a new issue refreshes its ancestors' rollups and the Agents page's issue picker, not every detail or the project counts":
     {
       event: event(
@@ -2073,6 +2098,10 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2161,6 +2190,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "project.access_changed": event(
     "project.access_changed",
     { change: "owner", project: "PROJ" },
+    { issue_key: null, project: "PROJ" }
+  ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
     { issue_key: null, project: "PROJ" }
   ),
   "project.created": event("project.created", {}, { issue_key: null }),

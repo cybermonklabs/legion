@@ -1,7 +1,3 @@
-// Pipeline-failure detection (CONTRACT.md's dataset schema section on runs[].failed_jobs and
-// runs[].root_failing_job): a failed run's root-cause job is the earliest-finishing failed job
-// that isn't a summary/guard job such as a verdict or notify step, falling back to the earliest
-// failed job overall.
 package delivery
 
 import (
@@ -19,8 +15,6 @@ func compareRunJobs(a, b DeliveryRunJob) int {
 	return compareOptionalTime(a.StartedAt, b.StartedAt, a.Name, b.Name)
 }
 
-// compareOptionalTime orders by aTime and bTime, a nil time last, then by aName and bName in byte
-// order: the one rule a run's jobs are ordered by, whether by start or by finish.
 func compareOptionalTime(aTime, bTime *time.Time, aName, bName string) int {
 	switch {
 	case aTime == nil && bTime != nil:
@@ -33,8 +27,6 @@ func compareOptionalTime(aTime, bTime *time.Time, aName, bName string) int {
 	return cmp.Compare(aName, bName)
 }
 
-// FailedJobs is every job in jobs with Conclusion == DeliveryJobConclusionFailure, in
-// compareRunJobs' order whatever order jobs holds them in.
 func FailedJobs(jobs []DeliveryRunJob) []DeliveryRunJob {
 	var failed []DeliveryRunJob
 	for _, job := range jobs {
@@ -74,8 +66,6 @@ func IsSummaryOrGuardJob(name string) bool {
 	return false
 }
 
-// earliestFinishing returns the earliest-finishing job among jobs (nil CompletedAt sorts last),
-// the first by name among jobs that finished together or never did, or nil when jobs is empty.
 func earliestFinishing(jobs []DeliveryRunJob) *DeliveryRunJob {
 	var best *DeliveryRunJob
 	for i := range jobs {
@@ -86,16 +76,10 @@ func earliestFinishing(jobs []DeliveryRunJob) *DeliveryRunJob {
 	return best
 }
 
-// finishesBefore reports whether a finished before b (nil CompletedAt last), or, finishing
-// together or neither finished, whether a's name comes first.
 func finishesBefore(a, b DeliveryRunJob) bool {
 	return compareOptionalTime(a.CompletedAt, b.CompletedAt, a.Name, b.Name) < 0
 }
 
-// RootFailingJob is the earliest-finishing (by CompletedAt; nil CompletedAt sorts last, ties by
-// name) job among FailedJobs(jobs) that is not IsSummaryOrGuardJob, or, if every failed job is a
-// guard job, the earliest-finishing failed job overall. Returns nil when jobs has no failed job at
-// all.
 func RootFailingJob(jobs []DeliveryRunJob) *DeliveryRunJob {
 	failed := FailedJobs(jobs)
 	if len(failed) == 0 {

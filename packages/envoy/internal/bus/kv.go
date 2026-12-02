@@ -87,6 +87,14 @@ const RequestTimeout = 10 * time.Second
 // gives it the run's context, so a lookup sent on a connection that then drops ends the hook at
 // the drop. An open while the bus reconnects fails as ErrReconnecting: a wait that ends first
 // (Bounded), or a lookup nats.go refused (namedJetStream).
+//
+// A lookup the server refuses under the connection's grant ends with that refusal as soon as the
+// server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
+// ErrPublishDenied and the subject, `bus: NATS denied the publish to
+// "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
+// bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
+// - the listener's task relay, which reads a bucket only some listener users may read - names the
+// subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
@@ -169,7 +177,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	}
 	var watch jetstream.KeyValue
 	if created {
-		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), bucketMissing, open)
+		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), BucketMissing, open)
 	} else {
 		watch, err = open()
 	}
@@ -416,13 +424,15 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 // ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
 // once it is over, starts no call and answers false with Bounded's ErrReconnecting or ctx's error
 // (endedUnsent). Once call has started, answered is false when ctx ended first, with ctx's error,
+// unless call's answer is ready when ctx ends, which wins as it does in Bounded (boundedBeside),
 // and the abandoned call runs on to its own end, so a write or a delete it sent may still land
 // after the caller has answered, exactly as one whose ctx ended may. A call lost with its
-// connection is not answered either: the server may have taken it before its answer was lost. A
-// call nats.go failed with nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the
-// server may have taken it too. The one difference is a ctx that can never end: Bounded runs call
-// in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it from
-// another, since the connection can still end the wait.
+// connection is not answered either, unless its answer is ready when the loss is seen: the server
+// may have taken it before its answer was lost. A call nats.go failed with
+// nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the server may have taken it
+// too. The one difference is a ctx that can never end: Bounded runs call in the caller's goroutine
+// then, with no wait for the connection, and BoundedOn waits for it from another, since the
+// connection can still end the wait.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -495,9 +505,11 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
 // goroutine of its own, watch, which reads nats.go's state, runs on another, and the wait ends at
 // the first of call's answer, ctx's end and the loss of the connection the watch follows, which
-// connWatch.bound reads on a third. ctx wins over a loss seen at the same moment, and the
-// abandoned call runs on to its own end, as Bounded's does. A watch on no connection follows
-// none, and call is then waited for as Bounded waits.
+// connWatch.bound reads on a third. An answer ready when ctx ends or the loss is seen wins over
+// both, as one ready when ctx ends wins in Bounded: a select chooses at random among the cases
+// that are ready, so the answer is read once more before either ends the wait. ctx wins over a
+// loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
+// A watch on no connection follows none, and call is then waited for as Bounded waits.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -518,11 +530,24 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	var lost <-chan struct{}
 	stop := func() {}
 	defer func() { stop() }()
+	// ready is call's answer when it is already in answers, which a select over ctx's end or the
+	// loss can choose ahead of it.
+	ready := func() (answer, bool) {
+		select {
+		case got := <-answers:
+			return got, true
+		default:
+			return answer{}, false
+		}
+	}
 	for {
 		select {
 		case got := <-answers:
 			return got.value, true, got.err
 		case <-ctx.Done():
+			if got, ok := ready(); ok {
+				return got.value, true, got.err
+			}
 			return zero, false, ctx.Err()
 		case taken := <-watches:
 			if taken.conn == nil {
@@ -532,6 +557,9 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			bounded, stop = taken.bound(ctx)
 			lost = bounded.Done()
 		case <-lost:
+			if got, ok := ready(); ok {
+				return got.value, true, got.err
+			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
 			if err := ctx.Err(); err != nil {
 				return zero, false, err
@@ -871,6 +899,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
+// A stored JetStream publish (sendStored) and a legacy JetStream read (namedRead) pass a nil conn
+// too: nats.go takes its connection lock to remove the request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was
@@ -881,6 +911,7 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // reconnecting connection fails at once as ErrReconnecting. A background loop is not such a
 // caller: the role claim reaper passes its own loop's ctx, which the listener's shutdown ends
 // under a pass in flight or a wait (store.StartRoleClaimReaper).
+// An answer ready when ctx ends wins over ctx's error.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
 	if ctx.Done() == nil {
 		value, err = call()
@@ -905,7 +936,13 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 	case got := <-answers:
 		return got.value, true, got.err
 	case <-ctx.Done():
-		return value, false, ctx.Err()
+		// The first select can choose ctx.Done even when the answer is ready.
+		select {
+		case got := <-answers:
+			return got.value, true, got.err
+		default:
+			return value, false, ctx.Err()
+		}
 	}
 }
 
