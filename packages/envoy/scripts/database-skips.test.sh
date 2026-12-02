@@ -76,6 +76,9 @@
 # record directory, so the wrapper writes each run's rows there whatever RUNNER_TEMP a control
 # hands the counter.
 #
+# Where RUNNER_TEMP is set, each case's new go test event files are also copied into
+# $RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/ for the job's artifact.
+#
 # Every test this script plants, whether in a package through an overlay or as a --report
 # report's events, is named TestPlanted...; a report's other events name real tests of the
 # package, which it needs to show a run. A planted failure that a failed control prints so says it
@@ -108,8 +111,9 @@ for flag in "${goflags[@]}"; do
     -exec=*) GOFLAGS_EXEC="$flag" ;;
   esac
 done
-if [ -n "${RUNNER_TEMP:-}" ] && [ -z "${GO_CPU_DIR:-}" ]; then
-  export GO_CPU_DIR="$RUNNER_TEMP/go-test-events/cpu"
+JOB_RUNNER_TEMP="${RUNNER_TEMP:-}"
+if [ -n "$JOB_RUNNER_TEMP" ] && [ -z "${GO_CPU_DIR:-}" ]; then
+  export GO_CPU_DIR="$JOB_RUNNER_TEMP/go-test-events/cpu"
 fi
 
 WORK="$(mktemp -d)"
@@ -155,6 +159,14 @@ for name in BROKER_TEST_DATABASE_URL DISPATCH_TEST_DATABASE_URL; do
   fi
 done
 
+cpu_file_count() {
+  if [ -d "$GO_CPU_DIR" ]; then
+    find "$GO_CPU_DIR" -type f -printf . | wc -c
+  else
+    echo 0
+  fi
+}
+
 # count NAME COMMAND...: runs COMMAND, keeping its stdout, stderr and exit status as NAME. It also
 # adds both to runs.log, which keeps every run's output for control 8, though a later run of the
 # same NAME replaces NAME's own files; each ends with a line break there, so that a last line
@@ -163,9 +175,36 @@ count() {
   local name="$1"
   shift
   local code=0
+  local file before_cpu kept=0
+  local -A before_events=()
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    before_cpu="$(cpu_file_count)"
+    for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do
+      [ ! -f "$file" ] || before_events["$file"]=1
+    done
+  fi
   RUNNER_TEMP="$WORK/runner" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err" || code=$?
   echo "$code" >"$WORK/$name.exit"
   { cat "$WORK/$name.out"; echo; cat "$WORK/$name.err"; echo; } >>"$WORK/runs.log"
+
+  if [ -z "$JOB_RUNNER_TEMP" ]; then
+    return
+  fi
+  # INFRA-6315 compares these controls' tests between commits. Both go-test-events-check and
+  # go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
+  local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
+  for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do
+    if [ -f "$file" ] && [ -z "${before_events[$file]:-}" ]; then
+      mkdir -p "$dest"
+      cp "$file" "$dest/"
+      kept=1
+    fi
+  done
+  if [ "$kept" = 0 ] && [ "$(cpu_file_count)" -gt "$before_cpu" ]; then
+    echo "database-skips.test.sh: $name ran a test binary but kept no go test events" >&2
+    echo "database-skips.test.sh: failed (UNKNOWN: $name kept no go test events)"
+    exit 1
+  fi
 }
 out() { cat "$WORK/$1.out"; }
 code() { cat "$WORK/$1.exit"; }
