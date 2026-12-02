@@ -2015,8 +2015,10 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // validateOutboxPayload holds them to a pull request and a head and to one kind of message, and
 // where a reader of the outbox reads each without parsing the sentence. Every other role message
 // carries none of them. A release before these fields decodes a role message strictly
-// (DisallowUnknownFields) and fails at every attempt a queued row that carries one, so a rollback
-// to it takes them off each queued role message first.
+// (DisallowUnknownFields) and fails at every attempt a queued row that carries one, so the way
+// back of 20261130205630_fix_beside_steps, which a rollback to a release before that migration
+// runs (docs/kubernetes.md, "Rolling back the release that starts a fix beside the other steps"),
+// takes them off each queued role message of the project that rolls back.
 type RoleMessage struct {
 	Role        string            `json:"role"`
 	Body        string            `json:"body"`
