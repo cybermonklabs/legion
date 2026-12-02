@@ -404,12 +404,12 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	return root, ghconfig.Dir(root, dflt)
 }
 
-// forkReadFixture is the absolute path of testdata/fork-read/<name>: one of GitHub's own answers
-// to `GET /repos/<owner>/<name>`, as `curl --include` prints it, with the outside names replaced
-// (that directory's README names each capture).
+// forkReadFixture is the absolute path of ../../internal/leakguard/testdata/fork-read/<name>.
+// The directory's README describes each capture of GitHub's `GET /repos/<owner>/<name>` answer
+// as `curl --include` prints it, with the outside names replaced.
 func forkReadFixture(t *testing.T, name string) string {
 	t.Helper()
-	path, err := filepath.Abs(filepath.Join("testdata", "fork-read", name))
+	path, err := filepath.Abs(filepath.Join("..", "..", "internal", "leakguard", "testdata", "fork-read", name))
 	if err != nil {
 		t.Fatal(err)
 	}

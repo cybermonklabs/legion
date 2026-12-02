@@ -205,7 +205,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 // Volumes the operator may not claim. agentSecretsExchangeVolume is reserved only when exchange is
 // set so deployments without an exchange audience keep that name for the operator; the other
 // optional features' volumes stay reserved unconditionally.
-func legionVolumeNames(exchange bool) []string {
+func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
@@ -213,7 +213,7 @@ func legionVolumeNames(exchange bool) []string {
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range roles {
 		for _, prefix := range slotVolumePrefixes {
 			names = append(names, roleVolume(prefix, role))
 		}
@@ -597,7 +597,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	case named != l.kind:
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
-	l.roles = named.roles()
+	l.roles = named.roles(r.issueRoles)
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return launch{}, refuse("%w", err)
@@ -656,11 +656,6 @@ func SessionFromVolume(file, root string) (string, error) {
 // `enabledModels` still bounds the session's model. The two plugins are roots the worker image
 // leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named by
 // --extension twice.
-//
-// `--model @default` rides every launch, not the resuming one alone: the operator's current role
-// is resolved per launch, and a resumed session without the flag runs the session file's recorded
-// model. A profile with no `default` role is not refused here: Oh My Pi launches silently on a
-// built-in model instead.
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -669,7 +664,7 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.spec.Plugins != nil {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", "@default")
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -692,8 +687,8 @@ func (l launch) agentArgv(agent []string) []string {
 func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, generationDir(l.spec.Generation)+"/"+claudeMCPFile, l.claude.session, l.claude.resume,
-		systemPromptPath(l.spec.Generation))
+	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }
@@ -1266,8 +1261,9 @@ const (
 	// hash, and the roles of one issue may fill them at once: of the build cache `go help cache`
 	// says "The cache is safe for concurrent invocations of the go command", and what reaches the
 	// module cache is a module zip or go.mod the go command has verified against a known hash in a
-	// directory it then makes read-only. The six roles of an issue pod with a pair each would hold
-	// five redundant copies, about 5.5 GiB of the issue's volume spent on nothing.
+	// directory it then makes read-only. With a pair each, the roles would hold a redundant copy for
+	// each role but one, five for Legion's six roles, about 5.5 GiB of the issue's volume spent on
+	// nothing.
 	goBuildCache = TreeRoot + "/go/build"
 	goModCache   = TreeRoot + "/go/mod"
 )

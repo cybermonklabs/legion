@@ -530,15 +530,20 @@ granted at once reaches nobody and needs none.
 
 ```sh
 agent-secrets DEMO_API_KEY --reason "Deploy the example service" -- ./deploy.sh
+agent-secrets METADATA_READ=GCLOUD_READER_TOKEN --reason "Read project metadata" -- ./read.sh
 agent-secrets request DEMO_API_KEY --reason "Deploy" --ttl 1h
 agent-secrets status <request_id>
 agent-secrets self
 agent-secrets revoke <grant_id>
 ```
 
-In order: get a secret and run a command with it in its environment; ask without running
+In order: get a secret and run a command with it in its environment; put a value (or a placeholder
+of a kind that declares at most one variable) in another variable alone; ask without running
 anything; show a request's state; show this session's enrollment and live grants; end one of this
-session's grants.
+session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
+declares and in the variable of its own name where that name is a shell name. An AWS key pair
+fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
+from its slots and takes no `=VARIABLE`.
 
 From your own shell (outside every agent session), under this machine's login:
 
