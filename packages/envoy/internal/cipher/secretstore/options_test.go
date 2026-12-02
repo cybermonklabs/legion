@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// alphaOptions and betaOptions stand for two stores' own options types.
 type alphaOptions struct{ dial string }
 
 func (alphaOptions) StoreID() string { return "alpha" }
@@ -16,14 +15,10 @@ type betaOptions struct{}
 
 func (betaOptions) StoreID() string { return "beta" }
 
-// impostor claims alpha's ID with a type of its own.
 type impostor struct{}
 
 func (impostor) StoreID() string { return "alpha" }
 
-// TestOptionsForAnswersAStoresOwnOptionsAndRefusesWhatItCannotUse: a store reads its own options
-// by the ID its options type names, and the zero value, its production defaults, where none are given; options under its
-// ID of another type, or two entries for it, are refused naming what was given, never ignored.
 func TestOptionsForAnswersAStoresOwnOptionsAndRefusesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	got, err := secretstore.OptionsFor[alphaOptions](secretstore.WriterOptions{Stores: []secretstore.StoreOptions{betaOptions{}, alphaOptions{dial: "fake"}}})

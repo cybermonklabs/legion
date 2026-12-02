@@ -136,6 +136,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -143,6 +147,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {
@@ -3604,6 +3612,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -3611,6 +3623,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {
@@ -6961,12 +6977,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -7147,17 +7160,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {
@@ -8405,12 +8415,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -8593,17 +8600,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {
@@ -10721,12 +10725,9 @@
             ],
             "name": "example-nats",
             "object": {
-              "chart": "nats",
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
-              "repositoryOpts": {
-                "repo": "https://nats-io.github.io/k8s/helm/charts/"
-              },
               "values": {
                 "config": {
                   "cluster": {
@@ -10909,17 +10910,14 @@
                     }
                   }
                 }
-              },
-              "version": "2.15.1"
+              }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "chart": {},
               "name": {},
               "namespace": {},
-              "repositoryOpts": {},
-              "values": {},
-              "version": {}
+              "values": {}
             },
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "providers": {
@@ -11547,6 +11545,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -11554,6 +11556,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {

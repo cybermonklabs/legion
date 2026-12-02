@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/children_linux_test.go
-//
-// The child tracker holds for any child a store starts, not gcloud alone: an `op` stand-in
-// started through runChild, whose child holds its output, is killed with its group when a signal
-// ends agent-secrets.
 package main
 
 import (
@@ -19,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// childSignalHelper names the pid file of TestChildSignalHelper's stand-in's child; set, the test
-// runs as the helper.
 const childSignalHelper = "AGENT_SECRETS_CHILD_SIGNAL_HELPER"
 
 // TestChildSignalHelper is the process TestASignalKillsAnyRunningChildsGroup signals: it runs an

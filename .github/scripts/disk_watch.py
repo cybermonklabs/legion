@@ -160,8 +160,6 @@ def one_minute_load() -> str | None:
 
 
 def mount_point(directory: str) -> str:
-    """Where the file system holding `directory` is mounted: the highest directory above it that
-    is still on the same device."""
     here = os.path.realpath(directory)
     while not os.path.ismount(here):
         here = os.path.dirname(here)
@@ -169,10 +167,6 @@ def mount_point(directory: str) -> str:
 
 
 def tool_says(argv: list[str]) -> str | None:
-    """One line of output from a tool that may not be there: None when the program is not on
-    PATH, when it fails, when it takes too long or when it says nothing, with a line saying
-    which. A runner without Go, or with no Docker daemon answering, is not a failure here: the
-    directories that tool would have named go unmeasured and the rest are measured."""
     spelled = " ".join(argv)
     if shutil.which(argv[0]) is None:
         print(f"disk: no {argv[0]} on PATH, so `{spelled}` names no directory")
@@ -229,7 +223,6 @@ def print_space(directories: list[str]) -> None:
 
 
 def read_state(state_path: str) -> dict | None:
-    """The state the sampler and the report share, or None when it is not there or not JSON."""
     try:
         with open(state_path, encoding="utf-8") as handle:
             state = json.load(handle)
@@ -249,8 +242,6 @@ def write_state(state_path: str, state: dict) -> None:
 
 
 def start(path: str, state_path: str) -> int:
-    """Print what the job's file systems hold, write the "before" number, and leave a sampler
-    watching `path`."""
     try:
         before = free_kb(path)
     except OSError as problem:
@@ -302,7 +293,6 @@ def written(reading: int | str | None) -> str:
 
 
 def series_line(when: str, free: int | None, memory: int | None, load: str | None) -> str:
-    """One second of the machine, as the sampler writes it into the series."""
     return (
         f"machine: {when} free {written(free)} kB, "
         f"available memory {written(memory)} kB, load {written(load)}"
@@ -322,15 +312,11 @@ def append_series(state_path: str, line: str) -> None:
 
 
 def keep_worst(state: dict, name: str, value: int | str, when: str, *, greater: bool) -> bool:
-    """Put `value` into the state under `name`, with the time it was read beside it as
-    `<name>_at`, when it is worse than what is held there: the greatest for the load, the least
-    for the two readings that run out. True when the state changed, which is what decides whether
-    the state is written at all."""
     try:
         held = float(state[name])
         worse = float(value) > held if greater else float(value) < held
     except (KeyError, TypeError, ValueError):
-        worse = True  # nothing readable is held, so this reading is the worst there has been
+        worse = True
     if not worse:
         return False
     state[name] = value
@@ -339,9 +325,6 @@ def keep_worst(state: dict, name: str, value: int | str, when: str, *, greater: 
 
 
 def sample(path: str, state_path: str) -> int:
-    """The detached sampler: write the machine to the series once in each second it is given,
-    and keep the worst each reading has reached in the state, until the report stops this
-    process or the deadline above passes."""
     deadline = time.monotonic() + SAMPLE_SECONDS + SAMPLER_MAX_SECONDS
     # The second the first tick is stamped from, and a floor under every stamp after it: every
     # pass reads the clock again once its readings are in, so a pass that ran long names the
@@ -480,8 +463,6 @@ def print_worst(state: dict) -> None:
 
 
 def report(state_path: str) -> int:
-    """Stop the sampler and print what the job ran on: every tick of the series, the worst each
-    reading reached, and the one line this script began as. Always exits 0."""
     state = read_state(state_path)
     if state is None:
         print(f"disk: no state file to read at {state_path}, nothing measured")

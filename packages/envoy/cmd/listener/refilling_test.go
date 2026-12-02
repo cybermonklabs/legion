@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -365,10 +366,11 @@ func (rig *listRig) assertBothListsRefilling(t *testing.T) {
 	assertListRefilling(t, rig.get("/v1/interests/"))
 	rig.assertNoSample(t, "envoy_active_sessions")
 	rig.assertNoSample(t, "envoy_active_interests")
+	rig.assertNoSample(t, "envoy_stopped_interests")
 }
 
-// assertLists fails the test unless both lists answer 200 listing exactly ids, and both gauges
-// count them.
+// assertLists fails the test unless both lists answer 200 listing exactly ids, the active gauges
+// count them, and the stopped gauge counts zero.
 func (rig *listRig) assertLists(t *testing.T, ids []string) {
 	t.Helper()
 	if got := rig.sessionIDs(t); !slices.Equal(got, ids) {
@@ -379,6 +381,7 @@ func (rig *listRig) assertLists(t *testing.T, ids []string) {
 	}
 	rig.assertSample(t, "envoy_active_sessions", len(ids))
 	rig.assertSample(t, "envoy_active_interests", len(ids))
+	rig.assertSample(t, "envoy_stopped_interests", 0)
 }
 
 // awaitServed waits until both lists answer 200.
@@ -459,6 +462,7 @@ func TestListsRefuseUntilTheirCopiesCompleteAFirstRead(t *testing.T) {
 		t.Fatalf("GET /v1/interests/ lists %v, want %v", got, ids)
 	}
 	rig.assertSample(t, "envoy_active_interests", len(ids))
+	rig.assertSample(t, "envoy_stopped_interests", 0)
 	assertListRefilling(t, rig.get("/v1/sessions"))
 	rig.assertNoSample(t, "envoy_active_sessions")
 
@@ -495,9 +499,11 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 					t.Fatalf("GET /v1/interests/ beside a stale session copy lists %v, want %v", got, ids)
 				}
 				rig.assertSample(t, "envoy_active_interests", len(ids))
+				rig.assertSample(t, "envoy_stopped_interests", 0)
 			} else {
 				assertListRefilling(t, rig.get("/v1/interests/"))
 				rig.assertNoSample(t, "envoy_active_interests")
+				rig.assertNoSample(t, "envoy_stopped_interests")
 			}
 
 			if err := cache.Rewatch(context.Background(), rig.client.Conn); err != nil {
@@ -507,6 +513,45 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 			rig.assertLists(t, ids)
 		})
 	}
+}
+
+// rawInterestBucket opens the bucket for tests that seed a stopped row directly, without a
+// registration or a reaper pass.
+func rawInterestBucket(t testing.TB, client *bus.Client) natsgo.KeyValue {
+	t.Helper()
+	kv, err := client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	return kv
+}
+
+// TestTheInterestGaugesCountLiveAndStoppedRowsApart seeds one live row and one stopped row.
+// Each gauge must count one row, even though neither row has a live session entry.
+func TestTheInterestGaugesCountLiveAndStoppedRowsApart(t *testing.T) {
+	t.Parallel()
+	rig := newListRig(t, listRigOptions{})
+	rig.awaitServed(t, "the lists before storing interests")
+	kv := rawInterestBucket(t, rig.client)
+	for _, row := range []struct {
+		id, machine string
+		stopped     bool
+	}{
+		{"ses_gauge_stopped", "", true},
+		{"ses_gauge_live", "test-machine", false},
+	} {
+		raw := fmt.Appendf(nil, `{"session_id":%q,"machine_id":%q,"stopped":%t,"topics":["notifications.team.gauges"],"updated_at":%d}`, row.id, row.machine, row.stopped, time.Now().UnixMilli())
+		if _, err := kv.Put(row.id, raw); err != nil {
+			t.Fatalf("store %s: %v", row.id, err)
+		}
+	}
+	// The watcher sees the second write only after processing the first.
+	waitFor(t, "the live gauge fixture to reach the copy", func() bool {
+		_, ok := rig.registry.Cached("ses_gauge_live")
+		return ok
+	})
+	rig.assertSample(t, "envoy_active_interests", 1)
+	rig.assertSample(t, "envoy_stopped_interests", 1)
 }
 
 // A complete read of an empty bucket is a complete empty list: 200 [] from both routes, and gauges
@@ -563,6 +608,7 @@ func TestTheListsMakeNoNATSReadWhileNATSStalls(t *testing.T) {
 	}
 	rig.assertSample(t, "envoy_active_sessions", 2)
 	rig.assertSample(t, "envoy_active_interests", 1)
+	rig.assertSample(t, "envoy_stopped_interests", 0)
 	if elapsed := time.Since(started); elapsed > bound {
 		t.Fatalf("the list reads and the scrape while NATS stalls took %s, want under %s", elapsed, bound)
 	}
@@ -642,7 +688,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		}
 		rig.assertBothListsRefilling(t)
 
-		monitorUntilRecovered(t, "the copies the reconnect left unread", 10*time.Second, 10*time.Millisecond,
+		monitorUntilRecovered(t, "the copies the reconnect left unread",
 			func() error { return checkSelfHealth(rig.caches, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,

@@ -1040,30 +1040,42 @@ type Config struct {
 	ExchangeWorkflows []exchange.WorkflowEntry
 	// BROKER_EXCHANGE_RESULT_WORKFLOWS: the GitHub workflows whose runs exchange their token for
 	// a proxy placeholder through which they write only the results of their project's spec
-	// checks, whitespace-separated <repository>=<workflow path>=<ref pattern>=<project>=<person>
-	// entries, such as
-	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com.
-	// The repository and the path are compared exactly, and the ref pattern is matched as
-	// path.Match reads one, a "*" standing for one segment of the ref and never a "/", so
-	// refs/heads/* takes every branch with no "/" in its name and refs/heads/*/* every branch with
-	// one. Its first two segments are literal: refs/ and a kind of ref, such as refs/heads/. Such a
-	// run asks for requested_token_type urn:envoy:params:oauth:token-type:proxy-placeholder and is
-	// granted a placeholder and a result grant, never an access token: the grant holds only the
-	// OAuth scope results and the project scope results, acts for that person, writes under the
-	// session ci-results:<repository>/<workflow path>, and carries the run its GitHub token names:
-	// its commit, its event, its run and attempt, its runner, and the check run of its job, which
-	// every such grant must carry. The airlock proxy puts a results token the broker mints from the
-	// grant, and a DPoP proof of the broker's own key, into each write the proxy block of the
-	// profile DISPATCH_RESULTS_TOKEN allows, so no process of the job holds a Dispatch credential.
+	// checks, whitespace-separated
+	// <repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person> entries, such as
+	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com.
+	// The workflow ref is the ref the entry takes the workflow file at, a branch's ref spelled out
+	// whole with no wildcard and no "@refs/heads/" in the branch's name, since a reader of a run
+	// takes the workflow's path out of its job_workflow_ref as what lies before the last one
+	// (oauthwire.JobWorkflowPath), and must be the repository's default branch: a run is the
+	// entry's only where its job is written in that copy, its job_workflow_ref exactly
+	// <repository>/<workflow path>@<workflow ref>, so the copy on the run's own branch, which a
+	// push to that branch changes, is never the entry's workflow. A workflow on the branch calls it
+	// as a reusable workflow at the default branch. The repository and the path are compared
+	// exactly, and the ref pattern is matched against the run's ref as path.Match reads one, a "*"
+	// standing for one segment of the ref and never a "/", so refs/heads/* takes every branch with
+	// no "/" in its name and refs/heads/*/* every branch with one. Its first two segments are
+	// literal: refs/ and a kind of ref, such as refs/heads/. An entry of the old form, with no
+	// workflow ref, is refused. Such a run asks for requested_token_type
+	// urn:envoy:params:oauth:token-type:proxy-placeholder and is granted a placeholder and a
+	// result grant, never an access token: the grant holds only the OAuth scope results and the
+	// project scope results, acts for that person, writes under the session
+	// ci-results:<repository>/<workflow path>, and carries the run its GitHub token names: the
+	// workflow file its job ran, that copy (job_workflow_ref), and the commit of that file the job
+	// ran (job_workflow_sha), its commit, its event, its run and attempt, its runner, and the check
+	// run of its job, which every such grant must carry. The airlock proxy puts a results token the
+	// broker mints from the grant, and a DPoP proof of the broker's own key, into each write the
+	// proxy block of the profile DISPATCH_RESULTS_TOKEN allows, so no process of the job holds a
+	// Dispatch credential.
 	// Dispatch serves that token on the routes its results list names, and every other service
 	// that reads the broker's tokens, the Envoy listener among them, refuses it. One workflow may
 	// be listed under several patterns, and a run whose ref two of them match is refused; a
-	// workflow listed twice under one pattern, and one BROKER_EXCHANGE_WORKFLOWS lists too, are
-	// refused. Needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens
-	// its runs present, and BROKER_PROFILES_FILE, whose profile DISPATCH_RESULTS_TOKEN the start
-	// needs (ResultsEntryRules) and holds as it holds every dpop block (ProxyMintedRules): one
-	// exact host, a BROKER_PROXY_PRIVATE_UPSTREAM entry's. That its proxy block is of kind dpop is
-	// the profiles parser's rule (policy.ParseProfiles). Unset, no run is granted a placeholder.
+	// workflow listed twice under one pattern, one taken at two refs, and one
+	// BROKER_EXCHANGE_WORKFLOWS lists too, are refused. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
+	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present, and BROKER_PROFILES_FILE,
+	// whose profile DISPATCH_RESULTS_TOKEN the start needs (ResultsEntryRules) and holds as it
+	// holds every dpop block (ProxyMintedRules): one exact host, a BROKER_PROXY_PRIVATE_UPSTREAM
+	// entry's. That its proxy block is of kind dpop is the profiles parser's rule
+	// (policy.ParseProfiles). Unset, no run is granted a placeholder.
 	ExchangeResultWorkflows []exchange.ResultWorkflowEntry
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
@@ -1122,15 +1134,21 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure or jsread; webhook-listener is
-	// the listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's
-	// lane; jsread is the JetStream reader, whose grant reads every stream's and consumer's names
-	// and infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -,
-	// and a deployment lists one for each account its Legion pods run under; operator, the
-	// deployment's one operator identity, whose grant is the writer hold's phase's and whose token
-	// alone writes the hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's
-	// whole grant, - for the projects the account's exchange entry lists, which operator and probe
-	// refuse, as they refuse a machine id and a second entry of their kind), each account written as
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread or stepdown;
+	// webhook-listener is the listener that receives GitHub's webhook, the one listener whose
+	// grant publishes GitHub's lane; jsread is the JetStream reader, whose grant reads every
+	// stream's and consumer's names and infos and no message (natsgrant.JSRead): its entry takes
+	// no machine id and refuses -, and a deployment lists one for each account its Legion pods run
+	// under; stepdown is the leader step-down service, whose grant only publishes the leader
+	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
+	// more than one, each its own account, and a client asks for one with the CONNECT user
+	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
+	// so its account may also hold one entry of another kind; operator, the deployment's one
+	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
+	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for
+	// the projects the account's exchange entry lists, which operator and probe refuse, as they
+	// refuse a machine id and a second entry of their kind), each account written as
 	// BROKER_API_ACCOUNTS writes one, every entry read once at load (ParseNATSServices). An edge
 	// listener's entry, edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists in place of * or
 	// - the projects its grant is built for and GET /v1/project-repositories answers that account
@@ -1189,6 +1207,12 @@ type Config struct {
 	// sweep of 1 or 5 seconds, 105 s at 10, 225 s at 30 and 360 s at 60. The broker refuses a
 	// shorter pair at boot and names the shortest lease that survives that sweep.
 	LeaseSeconds int
+	// BROKER_LEASE_TEST_SECONDS: an enrollment's lease, 1 to 3600 seconds, in place of
+	// BROKER_LEASE_SECONDS and not held to its floor, so a local stack can run a broker outage
+	// longer than a lease in seconds rather than minutes. Unset, it is 0 and BROKER_LEASE_SECONDS
+	// holds. For the broker's local stack alone: a production start, one whose store
+	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	LeaseTestSeconds int
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -1978,9 +2002,12 @@ func mappedAccountRefusal(cfg *Config) error {
 	for _, entry := range cfg.ExchangeAccounts {
 		exchangePeople[entry.Account] = entry.Person
 	}
-	natsEntries := make(map[string]string)
+	// Each account's BROKER_NATS_SERVICES entries, quoted, in the setting's order: one account may
+	// hold an entry for each CONNECT user (NATSService.User), and the refusal names every one, so
+	// one change of the setting clears it.
+	natsEntries := make(map[string][]string)
 	for _, entry := range cfg.NATS.Services {
-		natsEntries[entry.Account] = entry.Text
+		natsEntries[entry.Account] = append(natsEntries[entry.Account], strconv.Quote(entry.Text))
 	}
 	pairs := make(map[string]string)
 	for _, pair := range cfg.SessionAccountPairs {
@@ -2039,8 +2066,12 @@ func mappedAccountRefusal(cfg *Config) error {
 		if caller, calls := cfg.APIAccounts[account]; calls {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
 		}
-		if entry, names := natsEntries[account]; names {
-			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_NATS_SERVICES entry %q names it; the person's pod would be answered as that service, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, entry, setting)
+		if entries, names := natsEntries[account]; names {
+			named := "the BROKER_NATS_SERVICES entry " + entries[0] + " names it; the person's pod would be answered as that service"
+			if last := len(entries) - 1; last > 0 {
+				named = "the BROKER_NATS_SERVICES entries " + strings.Join(entries[:last], ", ") + " and " + entries[last] + " name it; the person's pod would be answered as each of those services"
+			}
+			return fmt.Errorf("%s maps the service account %s to %s, and %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, named, setting)
 		}
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
@@ -2906,33 +2937,44 @@ func parseExchangeWorkflows(setting, value string) ([]exchange.WorkflowEntry, er
 	return entries, nil
 }
 
-// parseExchangeResultWorkflows reads setting's whitespace-separated
-// <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, the result entries
-// BROKER_EXCHANGE_RESULT_WORKFLOWS lists, in order. Every field is required and none may carry
-// "=", since a result entry fixes no session of its own. It refuses, naming the setting and the
-// entry: one not of that form or with a blank field, a ref pattern exchange.CheckRefPattern
-// refuses, and a repository, workflow and ref pattern listed twice, since one workflow run writes
-// as one identity. A workflow BROKER_EXCHANGE_WORKFLOWS lists too is exchange.NewSet's to refuse,
-// naming both entries, and the repository's own form is its to refuse as well.
+// resultWorkflowsForm is the form of each entry BROKER_EXCHANGE_RESULT_WORKFLOWS lists.
+const resultWorkflowsForm = "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"
+
+// parseExchangeResultWorkflows reads setting's whitespace-separated resultWorkflowsForm entries,
+// the result entries BROKER_EXCHANGE_RESULT_WORKFLOWS lists, in order. Every field is required and
+// none may carry "=", since a result entry fixes no session of its own. It refuses, naming the
+// setting and the entry: one of the old form with no workflow ref, naming the new form, since that
+// form took the branch's own copy of the workflow; one not of the form or with a blank field; a
+// workflow ref exchange.CheckWorkflowRef refuses; a ref pattern exchange.CheckRefPattern refuses;
+// and a repository, workflow and ref pattern listed twice, since one workflow run writes as one
+// identity. A workflow BROKER_EXCHANGE_WORKFLOWS lists too, and one workflow taken at two refs,
+// are exchange.NewSet's to refuse, naming both entries, and the repository's own form is its to
+// refuse as well.
 func parseExchangeResultWorkflows(setting, value string) ([]exchange.ResultWorkflowEntry, error) {
 	var entries []exchange.ResultWorkflowEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
 		fields := strings.Split(text, "=")
-		if len(fields) != 5 || slices.Contains(fields, "") {
-			return nil, fmt.Errorf("%s must be <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, every field required, got %q", setting, text)
+		if len(fields) == 5 {
+			return nil, fmt.Errorf("%s entries are %s, got %q, of the old form <repository>=<workflow path>=<ref pattern>=<project>=<person>: an entry now names the ref it takes its workflow at, the repository's default branch, since the old form took each branch's own copy of the workflow, which a push to the branch changes", setting, resultWorkflowsForm, text)
 		}
-		if err := exchange.CheckRefPattern(fields[2]); err != nil {
+		if len(fields) != 6 || slices.Contains(fields, "") {
+			return nil, fmt.Errorf("%s must be %s entries, every field required, got %q", setting, resultWorkflowsForm, text)
+		}
+		if err := exchange.CheckWorkflowRef(fields[2]); err != nil {
 			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
 		}
-		key := strings.Join(fields[:3], "=")
+		if err := exchange.CheckRefPattern(fields[3]); err != nil {
+			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
+		}
+		key := fields[0] + "=" + fields[1] + "=" + fields[3]
 		if seen[key] {
 			return nil, fmt.Errorf("%s names the workflow and ref pattern %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
 		}
 		seen[key] = true
 		entries = append(entries, exchange.ResultWorkflowEntry{
-			Repository: fields[0], Workflow: fields[1], RefPattern: fields[2],
-			Project: fields[3], Person: fields[4],
+			Repository: fields[0], Workflow: fields[1], WorkflowRef: fields[2], RefPattern: fields[3],
+			Project: fields[4], Person: fields[5],
 		})
 	}
 	return entries, nil
@@ -3763,6 +3805,7 @@ func Load(getenv func(string) string) (Config, error) {
 		min, max int
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
+		{"BROKER_LEASE_TEST_SECONDS", &cfg.LeaseTestSeconds, 0, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},

@@ -2,10 +2,10 @@
 // Legion role's GitHub App tokens reach `gh` and `git` as gh's own configuration.
 //
 // The files are gh's `hosts.yml`, which holds the token for github.com, and its `config.yml`, in
-// one directory per entry of the role's bundle under its bundle root (Bundle, WriteBundle): one
-// per owner account the role's GitHub App is installed on, each holding that account's
-// installation lease at the role's own permissions, with the issue's own owner's directory the
-// one GH_CONFIG_DIR names (INFRA-2543). gh reads both files
+// one directory per entry of the role's bundle under its bundle root (Bundle, WriteBundle): at most
+// one per owner account the role's GitHub App is installed on, each holding that account's
+// installation lease at the role's own permissions cut to what it is granted, with the issue's own
+// owner's directory the one GH_CONFIG_DIR names (INFRA-2543). gh reads both files
 // on every invocation and holds nothing between invocations, so the daemon rewriting hosts.yml
 // from a fresh lease is what the next `gh` runs with. `legion gh`, the `gh` first on a pane's
 // PATH, and `legion git-credential`, the helper every shared clone's `credential.helper` names
@@ -124,6 +124,22 @@ func TokenFromHosts(data []byte) (string, error) {
 		return "", fmt.Errorf("%s names no github.com oauth_token", HostsFile)
 	}
 	return hosts.GitHub.OAuthToken, nil
+}
+
+// DirToken is the github.com token of the gh directory dir: its hosts.yml read as a regular file
+// and never through a link (ReadRegular), and the token read out of it (TokenFromHosts). A
+// hosts.yml that names no token is an error that names dir. `legion git-credential` answers with
+// it, and a launcher's start waits until it is the token the start names.
+func DirToken(dir string) (string, error) {
+	hosts, err := ReadRegular(filepath.Join(dir, HostsFile))
+	if err != nil {
+		return "", err
+	}
+	token, err := TokenFromHosts(hosts)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", dir, err)
+	}
+	return token, nil
 }
 
 // Rendered is one role's two gh files, ready to write under its GH_CONFIG_DIR, with the label of

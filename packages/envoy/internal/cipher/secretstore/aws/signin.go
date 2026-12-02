@@ -1,7 +1,3 @@
-// The AWS writer's sign-in: the credential chain the AWS SDK reads from the command's
-// environment, which source it took the sign-in from (awsSourceOf), and the check that refuses a
-// sign-in in another account than the broker's (requireAccount).
-
 package aws
 
 import (
@@ -170,9 +166,6 @@ func requireAccount(ctx context.Context, st STSAPI, settings writerSettings, ano
 	return arn, nil
 }
 
-// awsSource is a source the AWS SDK takes the sign-in from (awsSourceOf): phrase names it in the
-// using line and in a refusal, another says how to choose another (ChooseAnother), and prefix is
-// the shell assignments a printed command carries to sign in as this one did (RerunPrefix).
 type awsSource struct {
 	phrase, another, prefix string
 }
@@ -280,8 +273,6 @@ func profileFellThrough(sources []aws.CredentialSource) string {
 	return ""
 }
 
-// RequireAccount refuses a sign-in whose account does not hold the agent secrets (requireAccount),
-// and keeps the ARN it read for PersonEmail and Identity.
 func (b *writer) RequireAccount(ctx context.Context) error {
 	arn, err := requireAccount(ctx, b.st, b.settings, b.source.another)
 	b.arn = arn
@@ -300,15 +291,8 @@ func (b *writer) PersonEmail(context.Context) (string, error) {
 	return strings.ToLower(m[1]), nil
 }
 
-// Identity is where the sign-in came from and its ARN, as RequireAccount read it.
 func (b *writer) Identity() string { return b.source.phrase + ": " + b.arn }
 
-// ChooseAnother is how a refusal of the store's says to sign in with another AWS credential, by
-// the source that signed in (awsSource.another): the variable that outranks it.
 func (b *writer) ChooseAnother() string { return b.source.another }
 
-// RerunPrefix is the shell assignments a printed command carries so it signs in as this one did
-// (awsSource.prefix): the profile variable that chose the profile, or the web identity token file
-// and role; "" for access keys, which a printed command never carries, and for the rest of the
-// SDK's chain.
 func (b *writer) RerunPrefix() string { return b.source.prefix }

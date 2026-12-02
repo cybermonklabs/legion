@@ -1,4 +1,7 @@
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import {
   CancelledError,
   type DefaultError,
@@ -11,6 +14,7 @@ import {
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
+  type QueryState,
   type RefetchOptions,
   type RefetchQueryFilters,
   type Updater,
@@ -102,32 +106,48 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
 }
 
 /**
- * Whether `query`'s last answer was a search that ran past the server's bound (`503
- * SEARCH_TIMEOUT`, `isSearchTimeout`). Such a search is never sent again on its own. It gets no
- * retry (`queryRetry`). Its `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval`
- * answer `false` (`defaultQueryOptions`), so no focus, reconnect or interval fetches it.
+ * Holds an idle search after a statement timeout, whether it failed or returned marked keyword hits.
+ * TanStack retains cached hits during a fetch or after a failure. A local `setQueryData` sets
+ * success but preserves the last fetch's failure reason, so a mark is held only without that reason.
+ * A timeout error gets no retry (`queryRetry`). While held, the search also skips focus,
+ * reconnect and interval fetches (`defaultQueryOptions`).
  * `DispatchQueryClient.refetchQueries`, and through it every invalidation, passes it by whether
  * or not anything renders it, and so does every refresh of the live feed (`refreshQueries` in
  * `query-refresh.ts`), which only marks it stale. Its `staleTime` is left as it was given, and a
  * failed fetch marks a query invalidated (TanStack's `error` action), so the query is stale and
  * what the reader does still asks: the bar's Retry, the palette opened again and the words typed,
  * which bring a new observer to the query, and the same words typed again, which bring the
- * observer back to it. New words or filters are another query. The last answer is TanStack's
- * `fetchFailureReason`: a fetch's start and its success clear it, and a write of the answer the
- * query keeps leaves it, as a post's correction does, which the live feed writes into each search
- * answer that holds a copy of the post (`markCorrectedPost`), unless that write cancels a read out
- * of a query something shows (`replaceQueryData`). Such a write also marks the query fresh, so
- * where it leaves the last answer, `replaceQueryData` marks the query stale again.
+ * observer back to it. New words or filters are another query. A post correction can write
+ * a new copy of cached results without changing the last search outcome (`replaceQueryData`).
+ * The correction keeps a held query stale so that a later deliberate search can fetch again.
  */
 export function heldAfterSearchTimeout(query: {
-  readonly state: { readonly fetchFailureReason: unknown };
+  readonly state: Pick<
+    QueryState<unknown, unknown>,
+    "fetchFailureReason" | "data" | "status" | "fetchStatus"
+  >;
 }): boolean {
-  return isSearchTimeout(query.state.fetchFailureReason);
+  return (
+    isSearchTimeout(query.state.fetchFailureReason) ||
+    (query.state.status === "success" &&
+      query.state.fetchStatus === "idle" &&
+      query.state.fetchFailureReason === null &&
+      isMeaningTimeoutResult(query.state.data))
+  );
+}
+
+function isMeaningTimeoutResult(data: unknown): boolean {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "degraded" in data &&
+    data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+  );
 }
 
 /** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
- *  `defaultQueryOptions` hands it to every query, but `false` for a query whose last answer was
- *  a search that ran past the server's bound (`heldAfterSearchTimeout`). */
+ *  `defaultQueryOptions` hands it to every query, but `false` while the search is held
+ *  (`heldAfterSearchTimeout`). */
 function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
   option: V | ((query: Q) => V)
 ): (query: Q) => V | false {
@@ -451,10 +471,8 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
  * and answers both. A refetch that waited on the cancelled read - the invalidation that started
  * it - waits on the read asked again instead (`DispatchQueryClient`), so a hold through it
  * (`api/read-bound.ts`) ends on that read's answer and not at the cancel. The state the cancel
- * puts back can be a search's answer that it ran past the server's bound, which no invalidation
- * reads again (`heldAfterSearchTimeout`), though the read cancelled was asked over that answer, as
- * only the reader asks one. So where something shows the query, that answer is cleared before the
- * invalidation: the hold stands on a failure the server answered, not on one a cancel put back.
+ * puts back can be a search timeout. An automatic invalidation skips that query, so repeat the
+ * canceled read directly if the query is active. This does not clear the cached fallback notice.
  * With no read out, the query is not read again, and a search held after such an answer stays
  * held: a write by hand leaves its last answer, the timeout, but marks the query fresh for its
  * `staleTime`, so the palette opened again and the words typed, or the same words typed again,
@@ -473,13 +491,14 @@ export function replaceQueryData<T>(
   void client.cancelQueries({ exact: true, queryKey });
   const written = client.setQueryData<T>(queryKey, updater);
   const query = client.getQueryCache().find({ exact: true, queryKey });
-  if (fetchStatus !== "idle") {
-    if (query?.isActive() && heldAfterSearchTimeout(query)) {
-      query.setState({ fetchFailureReason: null });
+  if (query !== undefined && heldAfterSearchTimeout(query)) {
+    if (fetchStatus !== "idle" && query.isActive()) {
+      void query.fetch().catch(() => undefined);
+    } else {
+      query.invalidate();
     }
+  } else if (fetchStatus !== "idle") {
     void client.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
-  } else if (query !== undefined && heldAfterSearchTimeout(query)) {
-    query.invalidate();
   }
   return written;
 }

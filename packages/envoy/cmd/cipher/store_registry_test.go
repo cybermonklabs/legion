@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/store_registry_test.go
-//
-// agent-secrets reads the store registry and names no store: a settings body keeps each store's
-// own fields, whatever store they belong to, and a store this build does not register is refused
-// before any store is called.
 package main
 
 import (

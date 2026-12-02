@@ -1,18 +1,14 @@
-// The GCP writer's gcloud sources, through a stub gcloud alone on PATH: which login gcloud lends
-// the token of, what each gcloud run's environment and token command hold, the prefix a command
-// printed for running again carries, and the reads of gcloud's logins and settings that fail or
-// never answer. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the
-// CLI adds to these: its exit codes and the lines it prints; these open the writer as the CLI does
-// and check what it does.
-
 package gcp_test
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,10 +61,6 @@ func TestTheGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 	}
 }
 
-// TestACoreAccountGcloudHoldsNoLoginForIsRefused: where CLOUDSDK_CORE_ACCOUNT names a login gcloud
-// does not hold, the sign-in is refused, naming each login gcloud holds and never the account the
-// variable names, with no token lent and no Secret Manager call - never run as another login,
-// though gcloud holds only one.
 func TestACoreAccountGcloudHoldsNoLoginForIsRefused(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv, and its own).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
@@ -201,7 +194,11 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // a fake clock (gcp.Options.Clock): a read that fails lets the sign-in return with the clock
 // unmoved, and a read that hangs ends at the one bound the code arms for it, which the row moves
 // the clock to only once the stub's `gcloud config list` runs, the bound is armed and the sign-in
-// has not returned. Nothing is left armed once the sign-in has returned.
+// has not returned. In `hang` mode the row, which runs gcloud through a runner that keeps how each
+// run ended, requires that the bound killed `config list` and that the run did not end by itself.
+// The `hang` stub's `exec sleep 30` ends by itself when the read's bound does not reach the gcloud
+// run, so an armed deadline alone cannot tell that read from a correct one.
+// Nothing is left armed once the sign-in has returned.
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv).
 	// settingsDeadline is the bound of the settings read, written here and never read from the code
@@ -217,11 +214,27 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			opts.GcloudSettingsDeadline = settingsDeadline
 			clk := clocktest.New(start)
 			opts.Clock = clk
+			// runs holds, for each gcloud run, its arguments and how it ended: a nil State where it
+			// never started. Its fields are exported so that %+v prints State through its String
+			// method.
+			var mu sync.Mutex
+			type run struct {
+				Args  string
+				State *os.ProcessState
+			}
+			var runs []run
+			runner := func(cmd *exec.Cmd) error {
+				err := gcptest.Run(cmd)
+				mu.Lock()
+				runs = append(runs, run{Args: strings.Join(cmd.Args[1:], " "), State: cmd.ProcessState})
+				mu.Unlock()
+				return err
+			}
 			var w secretstore.Writer
 			var err error
 			done := make(chan struct{})
 			go func() {
-				w, err = openWriter(t, opts)
+				w, err = gcp.Backend{}.OpenWriter(context.Background(), gcptest.Settings(), secretstore.WriterOptions{Run: runner, Stores: []secretstore.StoreOptions{opts}})
 				close(done)
 			}()
 			// A row that ends before the sign-in returned moves the clock to every bound armed on
@@ -235,6 +248,9 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 					return armed[len(armed)-1], true
 				})
 				testwait.Receive(t, "the sign-in to return once its clock passed every bound armed on it", done)
+				if w != nil {
+					_ = w.Close()
+				}
 			})
 			if mode == "hang" {
 				testwait.Until(t, "the stub's `gcloud config list` to run", func() ([]string, bool) {
@@ -253,6 +269,21 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 				clk.Advance(settingsDeadline)
 			}
 			testwait.Receive(t, "the sign-in whose gcloud settings read "+mode+"s to return", done)
+			if mode == "hang" {
+				const configList = "config list --format=json"
+				mu.Lock()
+				recorded := slices.Clone(runs)
+				mu.Unlock()
+				i := slices.IndexFunc(recorded, func(r run) bool { return r.Args == configList })
+				switch {
+				case i < 0:
+					t.Fatalf("no `gcloud %s` run ended through the writer's runner after the row moved the clock to the read's %s bound; runs: %+v", configList, settingsDeadline, recorded)
+				case recorded[i].State == nil:
+					t.Fatalf("`gcloud %s` has no process state after the row moved the clock to the read's %s bound: it never started; want it started and killed by that bound (every run: %+v)", configList, settingsDeadline, recorded)
+				case recorded[i].State.Exited():
+					t.Fatalf("`gcloud %s` ended by itself (%s) after the row moved the clock to the read's %s bound; want it killed by that bound (every run: %+v)", configList, recorded[i].State, settingsDeadline, recorded)
+				}
+			}
 			if armed := clk.Armed(); len(armed) != 0 {
 				t.Fatalf("the settings read left %v armed on its clock after the sign-in returned, want none", armed)
 			}
@@ -272,10 +303,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	}
 }
 
-// TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline: `gcloud auth list`, which decides
-// whether the gcloud source is present, runs under the writer's call deadline, so a gcloud that never
-// answers stops the sign-in at that deadline, naming it, before any Secret Manager call, timed
-// against that deadline less the time this process was held up (testwait.OnTimeWithin).
 func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
@@ -294,9 +321,6 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	}
 }
 
-// TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin: with no Application
-// Default Credentials and no GOOGLE_APPLICATION_CREDENTIALS, a list and a create each run every
-// call under the active gcloud login, and gcloud lends that login's token alone.
 func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 	fake := gcptest.NewFake(map[string]gcptest.Stored{
@@ -347,8 +371,6 @@ func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
 	}
 }
 
-// requireRunUnder fails t unless every Secret Manager call fake took so far, and at least one,
-// carried the token the stub gcloud lends account, and gcloud lent tokens for account alone.
 func requireRunUnder(t *testing.T, fake *gcptest.FakeSecretManager, gcloud gcptest.GcloudStub, account string) {
 	t.Helper()
 	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+account || calls == 0 {
