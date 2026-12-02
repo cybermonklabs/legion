@@ -97,6 +97,7 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
+| `replay.test.sh` | The local replay's seed repair, prepared-template reuse and Dispatch PID check, without a running stack: `bash packages/envoy/loadtest/replay.test.sh` |
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
@@ -139,6 +140,10 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   `loadgen tables` uses `go tool pprof`.
 - `uv`. `stack.sh setup` installs Python 3.12 and the `pgserver` wheel (0.1.4) with it. The wheel
   holds Postgres 16.2 and pgvector. The harness uses no Docker.
+- For the local replay, at least 1 GiB in `/dev/shm` when Postgres uses POSIX dynamic shared
+  memory. With a smaller mount, configure Postgres' `dynamic_shared_memory_type` to use another
+  implementation (for example `mmap`), or `replay-prepare`'s `vacuum analyze` can fail with
+  `No space left on device`.
 - `gcc`, the compiler the wheel's `pg_config` names. The wheel holds no contrib extension, and
   Dispatch's migrations create `btree_gin`, so `stack.sh setup` builds it from PostgreSQL 16.2's
   source (each file checked against a pinned sha256) into the wheel's Postgres.
@@ -1881,24 +1886,33 @@ checks every file. The joined seed parts must match `dump_sha256`; the dump is r
 dump is not restored again; another one drops `dispatch_replay_seed` and every prepared template
 first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 
+After the restore, the harness repairs the seed in place. Where no issue of a project has a
+signed-in assignee and its first `project.created` event names a non-user actor with no owner,
+the repair gives that actor the email of the earliest person to sign in (ties by email).
+The default-assignee migration reads that owner when it migrates the copy.
+The repair also moves `loadtest.replay_ids` and `loadtest.replay_anchors` to
+`public.loadtest_replay_ids` and `public.loadtest_replay_anchors` when the new names are absent.
+It moves the tables with their rows and does not change the dump or its hash.
+
 **`stack.sh replay-prepare`** keys the template by the first 16 hex of `bin/envoy-dispatch.json`'s
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
 older than the seed's migration (naming both) and a seed whose check did not pass. A template
-recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, starts that build's
+recorded complete for the same seed dump and made after the repair is reused. Otherwise it repairs
+`dispatch_replay_seed` again, so a seed restored by the old harness also works, and creates
+`dispatch_replay_<key>` from it. It restarts NATS on a fresh store and the listener, starts that build's
 Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
 empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
 below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
 trigger. `replay/prepared/<key>.json` records `key`, `dispatch_commit`, `dispatch_binary_sha256`,
-`seed_dump_sha256`, `migration_before`, `migration_after`, `prepare_seconds`,
+`seed_dump_sha256`, `seed_repaired`, `migration_before`, `migration_after`, `prepare_seconds`,
 `backfill_wait_seconds`, `quiet_wait_seconds`, `created_at` and `last_used_at`. The three most
 recently used templates are kept; older ones are dropped with their records. On the pilot seed
 (20 seeded issues), the checkout's build (migration 114 to 129) took 152 s, 117 s of it the
 backfill and 31 s the quiet wait; 35efd326 (114 to 114) took 34 s.
 
 **`stack.sh reset --replay`** recreates database `dispatch` from this build's prepared template
-(refused without one: run `replay-prepare`), then, before Dispatch starts, writes
+(refused without one made after the seed repair: run `replay-prepare`), then, before Dispatch starts, writes
 `replay/last-reset.json` {`template`, `key`, `seed_dump_sha256`, `checksum` (`loadgen
 replay-checksum -db dispatch`), `migration`, `prepared` (the template's record), `backfill_empty`
 (the block index owes nothing, or its tables are absent), `reset_at`}. Two resets from one template

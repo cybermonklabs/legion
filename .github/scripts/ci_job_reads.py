@@ -2744,6 +2744,7 @@ CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch
 CI_RESULTS_REFUSAL_STEP = "A CI job's refused result prints no workflow command"
 CI_REPORT_STEP = "The fixture CI job's results through ci-report, the real broker and a real Dispatch"
 LOADTEST_RUN_STEP = "One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)"
+LOADTEST_REPLAY = "Replay seed and PID checks for loadtest/replay.sh and stack.sh (fakes Postgres and readlink; no stack)"
 LOADTEST_LOCK = "Lock test for loadtest/common.sh (inherited lock, refusals, holders in another PID namespace; no stack)"
 LOADTEST_CLUSTER = "Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl; no cluster) and compare nats.yaml with a fresh render"
 # The step of envoy-go-checks that runs the scan tests of approve-check's session, which spawn
