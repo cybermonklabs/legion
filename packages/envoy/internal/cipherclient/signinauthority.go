@@ -192,7 +192,7 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 		a.held, a.heldFor, a.heldCredential = client, name, ""
 	}
 	token, err := a.held.Token(ctx)
-	if finalRefusal(err) {
+	if IsFinalRefusal(err) {
 		// The sign-in is over: the broker refused it for good, or the issuer no longer honours
 		// the person's refresh token, which is as final as a revoke; asking again at every
 		// enrolment would fail every enrolment on this box rather than fall back to the machine.
