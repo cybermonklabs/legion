@@ -39,11 +39,12 @@ type roleForReader struct {
 }
 
 // roleForReaders is every non-test reader of phase.RoleFor in the daemon, read directly or through
-// one of its forwarders (internal/workflow's RoleFor and record.Issue.RoleAt), and the test that
-// holds each one's behaviour. A reader is a call, or the function passed as a
+// one of its forwarders (internal/workflow's RoleFor, record.Issue.RoleAt and Walk.RoleAt), and the
+// test that holds each one's behaviour. A reader is a call, or the function passed as a
 // value to a caller that calls it (internal/daemon's wiring of api.Options.RoleFor). Four of them
 // have a guard of their own for admitted, the phase RoleFor answers the architect for: noticeFor
-// writes the notice of the move out of admitted with no role (R2), Engine.leftItsPhase records no
+// writes the notice of the move out of admitted with no role (R2), whatever the role whose step
+// the move ends (Walk.endingRole) reads, Engine.leftItsPhase records no
 // worker's completion while the issue stands at admitted, the completion's entry fence
 // (intake.EntryFence, which the completion route and the workflow's handoff both ask) answers a
 // completion at admitted as one of a phase its role does not work, and the stalled-tree notice's
@@ -105,7 +106,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/awaiting_children.go", fn: "undeliveredStart"}:           {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}:  {calls: 1, test: "TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.samePhaseExempt"}:     {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
-	{file: "internal/workflow/catch_up.go", fn: "Engine.readyWorkerTask"}:              {calls: 1, test: "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"},
 	{file: "internal/workflow/design_news.go", fn: "memberWords"}:                      {calls: 1, test: "TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"},
 	{file: "internal/workflow/effects.go", fn: "HeldNotice"}:                           {calls: 1, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                              {calls: 1, test: "TestRoleForAnswersEveryPhaseOfPhaseAll"},
@@ -116,14 +116,14 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
-	{file: "internal/workflow/engine.go", fn: "noticeFor"}:                             {calls: 3, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},
+	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}:                             {calls: 3, test: "TestADeploymentRoleOfAnyTypeStartsAndReports"},
+	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}:                         {calls: 2, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                    {calls: 1, test: "TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                     {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
 	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
-	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}:           {calls: 1, test: "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"},
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
@@ -133,7 +133,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                            {calls: 1, test: "TestStrandedNamesTheClaimsNothingWillWake"},
-	{file: "internal/workflow/wake.go", fn: "OpenPhaseRole"}:                           {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
+	{file: "internal/workflow/wake.go", fn: "OpenRoleOf"}:                              {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

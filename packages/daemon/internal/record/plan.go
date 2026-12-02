@@ -258,9 +258,8 @@ type RunningStep struct {
 	Role  claim.Role
 }
 
-// BuiltinDeployment is the roles a step of this release runs as (plan.BuiltinRoles), read once:
-// the one Deployment the type of a stored step (the workflow's planSteps) and the phase it runs as
-// (Line) are read from.
+// BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
+// read once: the one Deployment the type of a stored step is read from (the workflow's planSteps).
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
@@ -287,11 +286,11 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
-// Line is the line of phases a task on steps walks (plan.Line over BuiltinDeployment): the phase
-// of each step's role in the steps' order, then the retro and the merge. A step whose role runs as
-// no phase stands in it as "".
+// Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
+// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
+// the merge.
 func Line(steps []PlanStep) []phase.Phase {
-	return plan.Line(NamedSteps(steps), BuiltinDeployment)
+	return plan.Line(NamedSteps(steps))
 }
 
 // LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge,
@@ -332,10 +331,10 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 
 // Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order
 // of p's tasks, which is the order of their ids; nil where no task runs. The role is the one that
-// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor). A running task at no
-// act, which PhaseAt reads as admitted and so as the architect's, at a step its steps do not hold,
-// or at a step whose role runs as no phase is an error: no plan this release takes writes one, and
-// no answer names a running task with no role.
+// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor), and at step the
+// role its step names, as Issue.RoleAt reads it. A running task at no act, which PhaseAt reads as
+// admitted and so as the architect's, or at a step its steps do not hold, is an error: no plan this
+// release takes writes one, and no answer names a running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {
@@ -344,7 +343,12 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		}
 		var role claim.Role
 		if task.Place.Started() {
-			role = phase.RoleFor(PhaseAt(Line(p.Steps[task.Task]), task.Place, task.State))
+			steps := p.Steps[task.Task]
+			at := PhaseAt(Line(steps), task.Place, task.State)
+			role = phase.RoleFor(at)
+			if at == phase.Step {
+				role = claim.Role(steps[task.Place.Position-1].Role)
+			}
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)

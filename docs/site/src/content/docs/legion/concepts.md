@@ -670,8 +670,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
-  task whose reviewer step comes before its tester step —
+  or any other of the 40 moves back a task's line can make, such as `testing-reviewing` on a
+  task whose reviewer step comes before its tester step, or `step-implementing` from the step of
+  a role the deployment defines, which runs as `step` —
   beside the round count. A move made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
   with its base raises its pair as any other.

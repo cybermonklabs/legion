@@ -346,7 +346,8 @@ type Issue struct {
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
 	// StepRole is the role pods.StepRoleSQL reads, read with the issue from its run's plan rows at
-	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it.
+	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it, and
+	// workflow's moveTask sets it on the issue it moves.
 	StepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -837,6 +838,16 @@ func (i Issue) RoleAt(p phase.Phase) claim.Role {
 		return i.StepRole
 	}
 	return phase.RoleFor(p)
+}
+
+// StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
+// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
+// role of the running step (StepRole) works it, and a report of another such role is of a step the
+// task does not stand at. At every other phase it answers true, and the caller's own comparison of
+// the phase decides there. It reads Issue.Phase, not StandsAt, so an issue held from step answers
+// true for every role.
+func (i Issue) StepIsOf(role claim.Role) bool {
+	return i.Phase != phase.Step || role == i.StepRole
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
