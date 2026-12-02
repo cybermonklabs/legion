@@ -992,7 +992,11 @@ type Issue struct {
 	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
 	// nearest ancestor's in its own project, else its project's default repository
 	// (Project.DefaultRepo), else nil.
-	ResolvedRepo      *string    `json:"resolved_repo"`
+	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
+	// no day is set. It is always written, null included, so a client can tell a Dispatch server
+	// that predates due dates by the member's absence.
+	DueDate           *string    `json:"due_date"`
 	CreatedBy         *Actor     `json:"created_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
@@ -1103,6 +1107,8 @@ type IssueSummary struct {
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is Issue's.
+	DueDate *string `json:"due_date"`
 	IssueRouteReach
 	CreatedBy         *Actor        `json:"created_by"`
 	CreatedAt         time.Time     `json:"created_at"`
@@ -2874,13 +2880,11 @@ type AskAnsweredEventPayload struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved (title, status, closed_at
-// for a close or a reopen, rank, priority, resolved_priority, priority_from, assignee, parent,
-// labels, route, repo, components, blocked_by, external_links; for issue.created every field the
-// new issue holds a value in), Ancestors the issue's parent chain,
-// parent first up to the root ([] for a root), and ThreadLogins, only when the status or the
-// assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for a close
-// or a reopen every login with a Replies row on one of the issue's open asks, read by the
+// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// names them (for issue.created every field the new issue holds a value in), Ancestors the
+// issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
+// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
 // one it was given to, for the two together the sorted union of both, and for any other status

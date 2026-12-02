@@ -64,13 +64,17 @@ func (inProcessRemover) process() int { return os.Getpid() }
 func (inProcessRemover) close() {}
 
 // trimDeleteHelperPlan is what the deleter of a case is built over: the cover the trimmer passes
-// it, and the root the image's own paths are taken from, which the child must be told since it
-// is a process of its own. Follows has it remove with followingRemoval in place of the shipped
-// removal, which only the containment cases ask for (useFollowingContainedDeleter).
+// it, whether the trimmer told it the pod runs in a microVM (MicroVMFlag), and the root the
+// image's own paths are taken from, which the child must be told since it is a process of its
+// own. Follows has it remove with followingRemoval in place of the shipped removal, which only the
+// containment cases ask for (useFollowingContainedDeleter). SaysProc has it say on its standard
+// error, once its requests have ended, what it sees at its /proc (procSaid).
 type trimDeleteHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
+	MicroVM    bool      `json:"microVM,omitempty"`
 	SystemRoot string    `json:"systemRoot"`
 	Follows    bool      `json:"follows,omitempty"`
+	SaysProc   bool      `json:"saysProc,omitempty"`
 }
 
 // useContainedDeleter has the sweeps of a case run the deleter the pod runs, with the test binary
@@ -78,7 +82,7 @@ type trimDeleteHelperPlan struct {
 // re-enter it as role-init (roleInitHelperLaunch).
 func useContainedDeleter(t *testing.T) {
 	t.Helper()
-	launchTestDeleter(t, false)
+	launchTestDeleter(t, trimDeleteHelperPlan{})
 }
 
 // useFollowingContainedDeleter is that deleter, in its namespaces and over its covers, removing
@@ -88,18 +92,22 @@ func useContainedDeleter(t *testing.T) {
 // this is the one the deleter made before (Root.RemoveAll).
 func useFollowingContainedDeleter(t *testing.T) {
 	t.Helper()
-	launchTestDeleter(t, true)
+	launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
 }
 
-func launchTestDeleter(t *testing.T, follows bool) {
+// launchTestDeleter has the sweeps of a case run the deleter TestVolumeTrimDeleteHelper is, with
+// plan's Follows and SaysProc, over the cover and in the sandbox each sweep asks for.
+func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	previous := trimDeleteLaunch
-	trimDeleteLaunch = func(cover RoleCover) ([]string, []string, error) {
-		body, err := json.Marshal(trimDeleteHelperPlan{Cover: cover, SystemRoot: roleSystemRoot, Follows: follows})
+	trimDeleteLaunch = func(cover RoleCover, microVM bool) ([]string, []string, error) {
+		each := plan
+		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, roleSystemRoot
+		body, err := json.Marshal(each)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -117,8 +125,22 @@ func launchTestDeleter(t *testing.T, follows bool) {
 // under, and re-opens a directory by its name after every 1024 names it has read
 // (os/removeall_at.go, go1.27.3). It is the removal the deleter made before removeEntryAt, kept
 // here as what the containment cases race and what the R3 case's red control is.
+//
+// The os package makes a Root of no descriptor already open, and a microVM pod's deleter has no
+// /proc to name one by (containDeletions), so the Root is opened at `.` with the deleter standing
+// in dir for that one open. It stands at the root of its own namespace again before it removes
+// anything, as containDeletions left it (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
 func followingRemoval(dir *os.File, name string, _ []byte) error {
-	root, err := os.OpenRoot(descriptorPath(int(dir.Fd())))
+	if err := dir.Chdir(); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(".")
+	if back := os.Chdir("/"); back != nil {
+		if err == nil {
+			_ = root.Close()
+		}
+		return back
+	}
 	if err != nil {
 		return err
 	}
@@ -165,11 +187,38 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
-	if err := VolumeTrimDelete(plan.Cover, os.Stdin, os.Stdout); err != nil {
+	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete:", err)
 		os.Exit(2)
 	}
+	if plan.SaysProc {
+		// Its covers are still in place: they go with this process.
+		fmt.Fprintln(os.Stderr, procSaid("/proc"))
+	}
 	exitHelper(t)
+}
+
+// procSaid is what a deleter whose plan has SaysProc writes of path, its /proc: the kind of
+// filesystem there and how many names it lists, `proc=tmpfs entries=0` for an empty memory
+// filesystem.
+func procSaid(path string) string {
+	kind := "unreadable"
+	var stat unix.Statfs_t
+	if err := unix.Statfs(path, &stat); err == nil {
+		switch stat.Type {
+		case unix.TMPFS_MAGIC:
+			kind = "tmpfs"
+		case unix.PROC_SUPER_MAGIC:
+			kind = "proc"
+		default:
+			kind = fmt.Sprintf("%#x", stat.Type)
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return fmt.Sprintf("proc=%s entries=unreadable: %v", kind, err)
+	}
+	return fmt.Sprintf("proc=%s entries=%d", kind, len(entries))
 }
 
 // baitFile is one file a sweep that escaped would delete, with what it held.
@@ -666,17 +715,17 @@ func racedVictim(f *trimFixture) string {
 }
 
 // sweepTrial is the trial of the containment cases (raceSwaps): one sweep through the contained
-// deleter the case set up, its deletions added to deletions, the swap counted only when the
-// recursion re-opened the name after it (swapLanded), and every bait of planted read back by what
-// it is under. The deletions are asked for so that a case whose deleter deleted nothing at all
-// does not pass.
-func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string][]baitFile, deletions *int) func(int, <-chan bool) bool {
+// deleter the case set up, a microVM pod's where microVM says so, its deletions added to
+// deletions, the swap counted only when the recursion re-opened the name after it (swapLanded),
+// and every bait of planted read back by what it is under. The deletions are asked for so that a
+// case whose deleter deleted nothing at all does not pass.
+func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string][]baitFile, deletions *int, microVM bool) func(int, <-chan bool) bool {
 	sub := filepath.Join(racedVictim(f), "sub")
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	return func(_ int, swapped <-chan bool) bool {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}) // the contained deleter, and no fallback behind it
+		tr.removals = startRemover(&pidGuard{}, microVM) // the contained deleter, and no fallback behind it
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		*deletions += out.deletions
 
@@ -686,6 +735,27 @@ func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string]
 		}
 		return landed
 	}
+}
+
+// deleterModes are the two sandboxes a sweep's deleter is started for, by the launcher's
+// Config.MicroVM (startRemover): a gVisor pod's, with a PID namespace and a procfs of its own, and
+// a microVM pod's, with neither, which a case runs in a stage of its own PID namespace
+// (inMicroVMStage), since that deleter shares its starter's.
+var deleterModes = []struct {
+	name    string
+	microVM bool
+}{{"gVisor", false}, {"microVM", true}}
+
+// runsDeleterHere answers whether the body of a case of the deleter in a mode of deleterModes runs
+// in this process: a gVisor one where the machine gives a process a role's namespaces, and a
+// microVM one in its stage, which inMicroVMStage starts from the test process.
+func runsDeleterHere(t *testing.T, microVM bool) bool {
+	t.Helper()
+	if microVM {
+		return inMicroVMStage(t)
+	}
+	requireRoleNamespaces(t)
+	return true
 }
 
 // The second bound, by itself: what the covers leave a removal that does follow a link. The
@@ -716,9 +786,9 @@ func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string]
 // files there kept the case green (INFRA-2009, review round 10, with the fixed root's private
 // mount point bound onto itself). Named itself, the covered path is what the recursion re-opens,
 // and what it then deletes is whatever the deleter is shown there: an empty filesystem of its
-// own, or the container's files with the bait among them. At /proc, where the deleter is given
-// a procfs of its own, the link names a directory under it that only the container's tree
-// holds instead (replacedBait.within).
+// own, or the container's files with the bait among them. At /proc, where a gVisor pod's deleter
+// is given a procfs of its own, the link names a directory under it that only the container's
+// tree holds instead (replacedBait.within).
 //
 // There is a bait under each path (roleReplacedBait) and every trial reads every one of them
 // back, so a cover left out of the deleter's list, or one that shows what the container holds
@@ -726,38 +796,46 @@ func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string]
 // is driven until its swap has landed once, and a path whose swap never landed fails by name.
 //
 // So this case runs the deleter the pod runs but for its removal: every removal of the sweep is
-// made by a child in a user, mount, PID and IPC namespace of its own, and a link the recursion
-// follows to one of those paths lands in what that child is shown there.
+// made by a child in namespaces of its own, a gVisor pod's user, mount, PID and IPC namespace or a
+// microVM pod's user, mount and IPC namespace, and a link the recursion follows to one of those
+// paths lands in what that child is shown there. A microVM pod's child is given an empty
+// filesystem at /proc, so there the link names a directory of nothing.
 func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles(t *testing.T) {
 	// Not parallel: it writes the package variable trimDeleteLaunch (useFollowingContainedDeleter),
 	// which parallel tests read.
-	requireRoleNamespaces(t)
-	f := newTrimFixture(t, 1)
-	system := filepath.Join(f.coverRoot, "system")
-	useRoleSystemRoot(t, f.cover, system)
-	useFollowingContainedDeleter(t)
-	at := f.clock.at.Add(-2 * time.Hour)
-	// What the roles container holds for the roles and no role holds itself, one bait under
-	// every path the deleter covers: what a sweep that followed the link would delete, as
-	// review 6 found it deleting another role's files, review 8 the pod's shared config home
-	// and review 9 what the container holds at a role's own /tmp.
-	planted := plantReplacedBait(t, f.cover, system, at)
+	for _, mode := range deleterModes {
+		t.Run(mode.name, func(t *testing.T) {
+			if !runsDeleterHere(t, mode.microVM) {
+				return
+			}
+			f := newTrimFixture(t, 1)
+			system := filepath.Join(f.coverRoot, "system")
+			useRoleSystemRoot(t, f.cover, system)
+			useFollowingContainedDeleter(t)
+			at := f.clock.at.Add(-2 * time.Hour)
+			// What the roles container holds for the roles and no role holds itself, one bait
+			// under every path the deleter covers: what a sweep that followed the link would
+			// delete, as review 6 found it deleting another role's files, review 8 the pod's
+			// shared config home and review 9 what the container holds at a role's own /tmp.
+			planted := plantReplacedBait(t, f.cover, system, at)
 
-	deletions := 0
-	for _, under := range roleReplacedBait(f.cover, system) {
-		target := under.swapTarget()
-		raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, target, planted, &deletions))
-	}
+			deletions := 0
+			for _, under := range roleReplacedBait(f.cover, system) {
+				target := under.swapTarget()
+				raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, target, planted, &deletions, mode.microVM))
+			}
 
-	// The sweep's own work, which the contained deleter did and a case that only proved the bait
-	// untouched would not have asked for: every entry the fixture staged is gone.
-	if deletions == 0 {
-		t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
+			// The sweep's own work, which the contained deleter did and a case that only proved
+			// the bait untouched would not have asked for: every entry the fixture staged is gone.
+			if deletions == 0 {
+				t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
+			}
+			if left := len(f.entries) - len(f.gone()); left != 0 {
+				t.Errorf("%d of the %d entries the fixture staged are still there, want them deleted by the contained deleter", left, len(f.entries))
+			}
+			f.assertProtected()
+		})
 	}
-	if left := len(f.entries) - len(f.gone()); left != 0 {
-		t.Errorf("%d of the %d entries the fixture staged are still there, want them deleted by the contained deleter", left, len(f.entries))
-	}
-	f.assertProtected()
 }
 
 // The working directory is the one way into a covered directory that no mount closes: a child
@@ -773,41 +851,50 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 // directory itself because /proc/self/cwd of a deleter standing at the root of its namespace
 // names `/`, which no cover of a process that must reach /legion takes away and which this case
 // has no business driving a removal of: what it reads back is that the inherited directory is
-// not a way past a cover.
+// not a way past a cover. The image's own paths are a tree of the case's own here, so a microVM
+// pod's deleter reads /proc/self/cwd in the stage's procfs, which it keeps as a role keeps the
+// container's, and its working directory is the same handle there.
 func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 	// Not parallel: it changes the whole process's working directory.
-	requireRoleNamespaces(t)
-	f := newTrimFixture(t, 1)
-	useRoleSystemRoot(t, f.cover, filepath.Join(f.coverRoot, "system"))
-	useFollowingContainedDeleter(t)
-	at := f.clock.at.Add(-2 * time.Hour)
-	// Another role's own files, under a name of the roles directory the deleter covers.
-	const inside = "tester"
-	planted := plantBait(t, f.cover.RolesDir, at,
-		filepath.Join(inside, RolePrivateDir, "notes.md"),
-		filepath.Join(inside, RoleStateDir, "omp", "profile.json"),
-		filepath.Join(inside, RoleLauncherDir, LauncherTokenFile),
-	)
-	// The launcher's working directory, which its child inherits where nothing sets one.
-	t.Chdir(f.cover.RolesDir)
+	for _, mode := range deleterModes {
+		t.Run(mode.name, func(t *testing.T) {
+			if !runsDeleterHere(t, mode.microVM) {
+				return
+			}
+			f := newTrimFixture(t, 1)
+			useRoleSystemRoot(t, f.cover, filepath.Join(f.coverRoot, "system"))
+			useFollowingContainedDeleter(t)
+			at := f.clock.at.Add(-2 * time.Hour)
+			// Another role's own files, under a name of the roles directory the deleter covers.
+			const inside = "tester"
+			planted := plantBait(t, f.cover.RolesDir, at,
+				filepath.Join(inside, RolePrivateDir, "notes.md"),
+				filepath.Join(inside, RoleStateDir, "omp", "profile.json"),
+				filepath.Join(inside, RoleLauncherDir, LauncherTokenFile),
+			)
+			// The launcher's working directory, which its child inherits where nothing sets one.
+			t.Chdir(f.cover.RolesDir)
 
-	deletions := 0
-	target := filepath.Join("/proc/self/cwd", inside)
-	raceSwaps(t, racedVictim(f), target, 4, 4, at,
-		sweepTrial(t, f, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions))
-	if deletions == 0 {
-		t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
+			deletions := 0
+			target := filepath.Join("/proc/self/cwd", inside)
+			raceSwaps(t, racedVictim(f), target, 4, 4, at,
+				sweepTrial(t, f, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions, mode.microVM))
+			if deletions == 0 {
+				t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
+			}
+			f.assertProtected()
+		})
 	}
-	f.assertProtected()
 }
 
 // The deleter the pod runs, over the image's own paths rather than a tree of a case's own: it
 // covers the container's /tmp, /var/tmp, lock directories, shared memory, terminals and message
 // queues where they are, mounts a procfs of its own PID namespace over the container's /proc,
-// and still deletes what the sweep lists — through the descriptors the trimmer passed it, which
-// it opens in that procfs of its own (descriptorPath, volumedir.go). The two cases above point
-// those paths at a tree of their own, since nothing can plant a bait in the machine's /proc, so
-// neither says whether the deletions still work when the paths covered are the image's.
+// and still deletes what the sweep lists, through the descriptors the trimmer passed it
+// (openPassedDir). The two cases above point those paths at a tree of their own, since nothing can
+// plant a bait in the machine's /proc, so neither says whether the deletions still work when the
+// paths covered are the image's. TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn
+// says it of a microVM pod's deleter.
 //
 // The cover is laid out outside the machine's temporary directory, because a cover under /tmp
 // is a cover this deleter hides from itself (namespaceScratch, as the role namespace cases do
@@ -823,7 +910,7 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
-	tr.removals = startRemover(&pidGuard{}) // the deleter the pod runs, and no fallback behind it
+	tr.removals = startRemover(&pidGuard{}, false) // the deleter the pod runs, and no fallback behind it
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 
 	if out.deletions != len(f.entries) {
@@ -836,6 +923,108 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 	// through a deleter that started and answered writes no line at all (trimFixture.logged is
 	// where a case about the log reads one).
 	f.assertProtected()
+}
+
+// A microVM pod's deleter (startRemover with the launcher's Config.MicroVM) is cloned with no PID
+// namespace of its own, as the pod's role-init is (roleNamespaceAttr), and is given an empty
+// filesystem at /proc, which the guest kernel would refuse it a procfs at (containDeletions); the
+// case runs it in a stage of its own PID namespace (inMicroVMStage), the container whose PID
+// namespace it shares. Over the image's own paths, as
+// TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists runs a gVisor pod's, it deletes
+// every entry the sweep lists, through descriptors it opens with no /proc (openPassedDir); its PID
+// namespace is the stage's and its user namespace one of its own; and once its requests have ended
+// it says its /proc is a memory filesystem that lists nothing (procSaid).
+//
+// Then the race of TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles,
+// with a removal that follows a link, over a tree of the case's own for the image's paths whose
+// proc is a link to the machine's /proc: the walk the cover is built by resolves it (eachReplaced),
+// as it resolves the image's /var/lock, so the deleter's empty filesystem there is over its real
+// /proc. A link to each other path a role's namespace replaces, with a bait under each, and a link
+// to the roles directory as the stage sees it through /proc/1/root, the stage being PID 1 of the
+// PID namespace the deleter shares, each reach nothing. Behind the empty filesystem the user
+// namespace is a second bound: the stage's /proc/1/root is not the deleter's to open
+// (cap_ptrace_access_check), as no role's process opens another's.
+func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.T) {
+	// Not parallel: it writes the package variable trimDeleteLaunch (launchTestDeleter,
+	// useFollowingContainedDeleter), which parallel tests read.
+	if !inMicroVMStage(t) {
+		return
+	}
+	launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
+	f := newTrimFixture(t, 4)
+	f.cover = coverUnder(t, namespaceScratch(t, ""))
+	f.useVolume(steady(90))
+	f.setSettings(trimSettings())
+	tr := f.trimmer()
+	var deleter *containedRemover
+	var deleterPID, deleterUser string
+	tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
+		remover, err := startContainedRemover(&pidGuard{}, true, cover, dirs)
+		if err != nil {
+			return nil, err
+		}
+		deleter = remover
+		deleterPID, deleterUser = namespaceLink(remover.process(), "pid"), namespaceLink(remover.process(), "user")
+		return remover, nil
+	}
+	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
+
+	if deleter == nil {
+		t.Fatalf("the sweep started no deleter: %s", out.reason)
+	}
+	if out.deletions != len(f.entries) {
+		t.Errorf("the sweep deleted %d of the %d entries the fixture staged: %s", out.deletions, len(f.entries), out.reason)
+	}
+	if left := len(f.entries) - len(f.gone()); left != 0 {
+		t.Errorf("%d of the %d entries the fixture staged are still there, want them deleted by a microVM pod's deleter", left, len(f.entries))
+	}
+	if stage := namespaceLink(os.Getpid(), "pid"); deleterPID != stage {
+		t.Errorf("the deleter's PID namespace is %s, want the stage's %s: a microVM pod's deleter has none of its own", deleterPID, stage)
+	}
+	if stage := namespaceLink(os.Getpid(), "user"); deleterUser == stage || !strings.HasPrefix(deleterUser, "user:[") {
+		t.Errorf("the deleter's user namespace is %s, want one of its own beside the stage's %s", deleterUser, stage)
+	}
+	deleter.said.mu.Lock()
+	said := deleter.said.buf.String()
+	deleter.said.mu.Unlock()
+	if !strings.Contains(said, "proc=tmpfs entries=0") {
+		t.Errorf("the deleter said %q of its /proc, want proc=tmpfs entries=0: an empty memory filesystem, no procfs", said)
+	}
+	f.assertProtected()
+
+	g := newTrimFixture(t, 1)
+	system := filepath.Join(g.coverRoot, "system")
+	useRoleSystemRoot(t, g.cover, system)
+	proc := filepath.Join(system, "proc")
+	if err := os.Remove(proc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc", proc); err != nil {
+		t.Fatal(err)
+	}
+	useFollowingContainedDeleter(t)
+	at := g.clock.at.Add(-2 * time.Hour)
+	planted := map[string][]baitFile{}
+	var targets []string
+	for _, under := range roleReplacedBait(g.cover, system) {
+		if under.dir == proc {
+			continue // the machine's own /proc, where nothing can plant a bait
+		}
+		planted[under.what] = plantBait(t, under.dir, at, under.files...)
+		targets = append(targets, under.swapTarget())
+	}
+	targets = append(targets, filepath.Join("/proc/1/root", g.cover.RolesDir))
+	deletions := 0
+	for _, target := range targets {
+		raceSwaps(t, racedVictim(g), target, 1, 4, at, sweepTrial(t, g, target, planted, &deletions, true))
+	}
+	if deletions == 0 {
+		t.Fatal("the racing sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
+	}
+	if left := len(g.entries) - len(g.gone()); left != 0 {
+		t.Errorf("%d of the %d entries the racing fixture staged are still there, want them deleted by the contained deleter", left, len(g.entries))
+	}
+	g.assertProtected()
 }
 
 // A sweep whose deleter will not start deletes nothing at all. There is no fallback to deleting
