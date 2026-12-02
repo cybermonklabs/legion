@@ -4176,7 +4176,10 @@ describe("A13: the branch's answer against the base commit's", () => {
     mkdirSync(dirname(workspaceGuide), { recursive: true });
     // Changing the guide alone changes what the rig runs. A private copy of curl in the rig
     // would omit this line even if it sent exactly the same requests.
-    writeFileSync(workspaceGuide, guide.replace(block, `${block}   printf 'from the rollback guide\\n'\n`));
+    writeFileSync(
+      workspaceGuide,
+      guide.replace(block, `${block}   printf 'from the rollback guide\\n'\n`)
+    );
     const a13 = join(dir, "a13-guide-evidence");
     mkdirSync(a13);
     const result = run(`${rig("a13_disable_base_answers")}
