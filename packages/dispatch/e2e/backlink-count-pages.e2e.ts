@@ -156,6 +156,9 @@ const LOG_FIELD = /(?:^|\s)([\w.]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
 interface AccessLine {
   /** `count_source` (`stored`, `live` or `none`) where the line holds one: an issue read. */
   readonly countSource: string | null;
+  /** `db_ms` and `db_calls`: the request's time in the database and the statements it sent. */
+  readonly dbCalls: number;
+  readonly dbMs: number;
   readonly elapsedMs: number;
   readonly method: string;
   /** The escaped path, without the query. */
@@ -216,7 +219,14 @@ function accessLinesSince(offset: number): AccessLine[] {
         `an access line of the server's log lacks its method, path or elapsed_ms: ${line}`
       );
     }
-    lines.push({ countSource: value("count_source") ?? null, elapsedMs, method, path });
+    lines.push({
+      countSource: value("count_source") ?? null,
+      dbCalls: Number(value("db_calls")),
+      dbMs: Number(value("db_ms")),
+      elapsedMs,
+      method,
+      path,
+    });
   }
   return lines;
 }
@@ -2082,7 +2092,10 @@ test.describe("awaited saves", () => {
               requests,
               run,
               save_ms: saveMs,
-              save_writes: taken.map((line) => `${line.method} ${line.path} ${line.elapsedMs}ms`),
+              save_writes: taken.map(
+                (line) =>
+                  `${line.method} ${line.path} ${line.elapsedMs}ms db=${line.dbMs}ms/${line.dbCalls}`
+              ),
               server: AWAITED_ON_MAIN ? "main" : "head",
               set: scheduled.set,
               turn: scheduled.turn,
