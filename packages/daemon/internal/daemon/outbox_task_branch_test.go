@@ -254,8 +254,8 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 }
 
 // A row of a task whose branch GitHub has, where an earlier start left it before a later version
-// gave the task another need, joins the need that branch lacks: the work of every need the task
-// has now is in its branch, and the branch keeps the head it had as the first parent of the join.
+// gave the task another need, joins both needs on the separate join branch, then merges that
+// branch into the task's branch, keeping the task's earlier head as the first parent.
 func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -265,9 +265,17 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 
 	rig.run(t, "d")
 
+	// A multi-need join now puts the needs' heads on .join, not directly on d.
+	join := rig.github.Head(t, rig.branch(t, "d")+".join")
+	if join == "" {
+		t.Fatal("GitHub has no join branch for task d")
+	}
+	if parents := rig.parents(t, join); !slices.Equal(parents, []string{a, c}) {
+		t.Fatalf("the parents of the join head %s = %v, want task a's head %s and task c's head %s", join, parents, a, c)
+	}
 	head := rig.github.Head(t, rig.branch(t, "d"))
-	if parents := rig.parents(t, head); !slices.Equal(parents, []string{a, c}) {
-		t.Fatalf("the parents of task d's head %s = %v, want task a's head %s and task c's head %s", head, parents, a, c)
+	if parents := rig.parents(t, head); !slices.Equal(parents, []string{a, join}) {
+		t.Fatalf("the parents of task d's head %s = %v, want its earlier head %s and its join branch's head %s", head, parents, a, join)
 	}
 	if conflicts := rig.task(t, "d").JoinConflicts; len(conflicts) != 0 {
 		t.Fatalf("task d's join conflicts = %v, want none", conflicts)

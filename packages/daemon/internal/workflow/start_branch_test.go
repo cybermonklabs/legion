@@ -35,6 +35,7 @@ func startRowOf(t *testing.T, tx pgx.Tx, issue string, start record.SuperviseReq
 }
 
 func TestAStartOfATaskNamesItsBranch(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	issue := branchStartIssue()
 	seedIssue(t, pool, issue)
@@ -68,6 +69,7 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 }
 
 func TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	issue := branchStartIssue()
 	seedIssue(t, pool, issue)
@@ -81,6 +83,7 @@ func TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch(t *testing.T) {
 }
 
 func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	issue := branchStartIssue()
 	seedIssue(t, pool, issue)
@@ -103,6 +106,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 }
 
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
+	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
 	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "resume", "relaunch", "silence repair", "claim ready", "news only"} {
 		t.Run(kind, func(t *testing.T) {

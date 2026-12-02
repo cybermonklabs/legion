@@ -152,11 +152,6 @@ func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
 			f := newWorkFixture(t)
-			f.ws = filepath.Join(f.root, "state", "workspaces", "acme", "widgets", strings.ToLower(workIssue))
-			if err := os.MkdirAll(filepath.Dir(f.ws), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", strings.ToLower(workIssue), "-r", "main@origin", f.ws)
 			name := strings.ToLower(workIssue) + "." + part
 			dir := filepath.Join(filepath.Dir(f.ws), name)
 			f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", name, "-r", "main@origin", dir)

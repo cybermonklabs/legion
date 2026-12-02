@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -116,9 +115,7 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
 			}
 		}
-		// Role-init reaps nothing before it starts the role's shim (runRoleShim), so each command
-		// is waited for by its own start.
-		run := workspace.NewRunnerEntering(procgroup.NoReaper, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
 		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
@@ -135,6 +132,12 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		return fmt.Errorf("start the role in its workspace: %w", err)
 	}
 	return nil
+}
+
+// roleSetupStarter is only for roleWorkspace: role-init's first reap is in
+// runRoleShim, after workspace setup has waited for every command it started.
+func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
+	return func() {}, cmd.Start()
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews

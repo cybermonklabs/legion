@@ -28,6 +28,7 @@ func (r *branchPodRuntime) TaskBranchPod(issue string) (string, bool) {
 }
 
 func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
+	t.Parallel()
 	t.Run("old image", func(t *testing.T) { startTaskBranchWithImage(t, true) })
 	t.Run("configured image", func(t *testing.T) { startTaskBranchWithImage(t, false) })
 }

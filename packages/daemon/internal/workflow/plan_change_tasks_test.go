@@ -128,12 +128,14 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 }
 
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
 		t.Run(string(state), func(t *testing.T) { planBaseChange(t, state) })
 	}
 }
 
 func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+	t.Parallel()
 	planBaseChange(t, record.TaskWaiting)
 	planBaseChange(t, record.TaskRunning)
 }
@@ -161,14 +163,18 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		})
 	}
 	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "Do a.", []string{"reviewer:a"}),
-		keyed(t, "b", "Do b.", []string{"tester:b"}),
-		keyed(t, "c", "Do c.", []string{"implementer:c"}, "a", "b")))
+		keyed(t, "a", "", []string{"reviewer:a"}),
+		keyed(t, "b", "", []string{"tester:b"}),
+		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
 	if state == record.TaskWaiting {
 		mustTake(t, "new base of the waiting task", result)
 		if kept {
 			t.Error("accepted plan kept removed task d")
+		}
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if base, join, err := stored.BaseOf(root, "c"); err != nil || base != "main" || join {
+			t.Errorf("base of task c = %q (join: %t, error: %v), want main", base, join, err)
 		}
 		return
 	}
@@ -179,6 +185,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 }
 
 func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Retro)
