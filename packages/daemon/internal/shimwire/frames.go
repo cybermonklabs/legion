@@ -921,8 +921,8 @@ type Shutdown struct{}
 // AdoptWorkingCopy asks the shim to run the working-copy adoption in its own workspace under the
 // given jj identity. The daemon names the identity and the budget, never a command or a path.
 // FixFrom, where set, is the commit a fix's working copy starts from: the shim makes or moves that
-// working copy, in the directory beside its own workspace (workspace.FixDir), and adopts it in
-// place of its own workspace. MoveTo, where set, is the commit the task's working copy moves to
+// working copy, in the directory beside its own workspace, and adopts it in place of its own
+// workspace. MoveTo, where set, is the commit the task's working copy moves to
 // before anything else runs. Each is a full commit id. FixBranch, where set, is the fix's own
 // branch (claim.BesideBranch), which the fix pushes its work in progress to: where the directory
 // beside the workspace holds no working copy, the shim makes it at that branch's head on origin
