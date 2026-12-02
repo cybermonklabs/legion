@@ -265,6 +265,11 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
+	// The admin interests route reads the routes' clock once, as it is mounted
+	// (registerV1Routes), and the rig mounted its routes before the hold above: the DELETE below
+	// goes through routes mounted now, so its budget is armed on the held clock too.
+	held := http.NewServeMux()
+	registerV1Routes(held, rig.deps, "test-machine", rig.harness.config.logger)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_admin_removed", []string{team})
 	registered, ok := rig.known.Get("ses_admin_removed")
@@ -277,7 +282,7 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 
 	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
 	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
+	held.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/ses_admin_removed: status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
