@@ -445,10 +445,13 @@ remember_cluster() {
 # step-rbac.sh (the operator's cluster) and read_other_cluster (each other cluster of the pool)
 # write it before the cluster's reviews, so a cluster whose reviews fail is in it too, though
 # nothing is followed there, as it has no REMEMBERED entry. pool_member (step-live-iam.sh) reads it.
+# UID_MAP_JQ is its program, which those two also run inside their one jq over the list.
 : >"$WORK/uids.tsv"
+# shellcheck disable=SC2016 # a jq program, whose $r is jq's
+UID_MAP_JQ='.items[] | .metadata | select((.uid | type) == "string" and .uid != "")
+    | [.uid, $r, (.namespace // ""), (.name // "")] | @tsv'
 uid_map() {
-  jq -r --arg r "$2" '.items[] | .metadata | select((.uid | type) == "string" and .uid != "")
-    | [.uid, $r, (.namespace // ""), (.name // "")] | @tsv' "$1" >>"$WORK/uids.tsv"
+  jq -r --arg r "$2" "$UID_MAP_JQ" "$1" >>"$WORK/uids.tsv"
 }
 # follow_members FOUND RESIDUAL: on the clusters remember_cluster kept, who can become a
 # ServiceAccount of FOUND or of RESIDUAL (each a JSON object of a member key, pool_member's, to the
@@ -570,7 +573,7 @@ named_grants() {
 # roles,clusterroles` makes one list request for each kind, so a list without either is not whole,
 # and code-rbac.jq passes over a binding whose role the list lacks.
 live_named() {
-  local what id detail kind ns name policy residual witnesses
+  local what id detail kind ns name policy residual witnesses merged_st=0 witnesses_jq
   # ROLES_OK: whether $WORK/roles.json holds this cluster's roles, for follow_becomes's named read.
   ROLES_OK=false
   [ "$BINDINGS_OK" = true ] || return 0
@@ -578,17 +581,25 @@ live_named() {
     unknown "$2" "the API server refused the roles' list (it needs list on roles and clusterroles, container.roles.list and container.clusterRoles.list on GKE), so a right a role limits by name is not read: $(first_line "$WORK/roles.err")"
     return 0
   fi
-  if ! is_list "$WORK/roles.json" "$WORK/named.rec.err"; then
-    unknown "$2" "the API server's list of roles could not be read, so a right a role limits by name is not read: $(first_line "$WORK/named.rec.err")"
-    return 0
-  fi
-  # One jq reads both witnesses (#5685): "true true" when the list holds both. Each reads false
-  # where jq cannot read an item, as each read alone did, and a jq that fails reads neither.
-  jq -r '[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
+  # One jq holds the list to is_list (IS_LIST_JQ) and reads both witnesses (#5685): "true true" when
+  # the list holds both. Each reads false where jq cannot read an item, as each read alone did, and
+  # a jq that fails reads neither. When it did not run whole, is_list and the witnesses' jq run alone.
+  witnesses_jq='[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
       and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false),
     (try any(.items[]; .kind == "Role" and .metadata.namespace == "kube-system" and .metadata.name == "extension-apiserver-authentication-reader"
-      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")' "$WORK/roles.json" >"$WORK/witnesses" 2>/dev/null &&
+      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")'
+  { jq -r -s 'if '"$IS_LIST_JQ"' then .[0] | ('"$witnesses_jq"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    "$WORK/roles.json" >"$WORK/witnesses"; } 2>"$WORK/named.rec.err" || merged_st=$?
+  if [ "$merged_st" -eq "$MERGED_OK" ]; then
     IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
+  else
+    if ! is_list "$WORK/roles.json" "$WORK/named.rec.err"; then
+      unknown "$2" "the API server's list of roles could not be read, so a right a role limits by name is not read: $(first_line "$WORK/named.rec.err")"
+      return 0
+    fi
+    jq -r "$witnesses_jq" "$WORK/roles.json" >"$WORK/witnesses" 2>/dev/null &&
+      IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
+  fi
   if [ "${witnesses% *}" != true ]; then
     unknown "$2" "the API server's list of roles holds no bootstrap ClusterRole cluster-admin (labelled kubernetes.io/bootstrapping=rbac-defaults), which every cluster has, so it is not whole and a right a role limits by name is not read"
     return 0
@@ -626,7 +637,7 @@ live_named() {
 # is not whole: without its RoleBindings, binding_rights would ask nothing outside the guarded
 # namespaces and live_named would read no RoleBinding. Its subjects are still added.
 bound_subjects() {
-  local kind ns name label admin_witness="" reader_witness=""
+  local kind ns name label admin_witness="" reader_witness="" merged_st=0 bound_jq
   # The two witnesses, as jq tests of the bindings' list.
   local admin_test='any(.items[]?; .kind == "ClusterRoleBinding" and .metadata.name == "cluster-admin" and .roleRef.kind == "ClusterRole"
       and .roleRef.name == "cluster-admin" and (.metadata.labels // {})["kubernetes.io/bootstrapping"] == "rbac-defaults")'
@@ -639,15 +650,20 @@ bound_subjects() {
     BOUND_ERROR="the API server refused the bindings' list (it needs list on clusterrolebindings and rolebindings, container.clusterRoleBindings.list and container.roleBindings.list on GKE): $(first_line "$WORK/bindings.err")"
     return 1
   fi
-  # One jq writes, first, a record of whether the list holds each witness (#5685), and then the
-  # subjects. A witness reads false where jq cannot read an item, and is read again alone below,
+  # One jq holds the list to is_list (IS_LIST_JQ) and writes, first, a record of whether the list
+  # holds each witness (#5685), and then the subjects; when it did not run whole, is_list and that
+  # jq run alone. A witness reads false where jq cannot read an item, and is read again alone below,
   # so jq's own error on that item reaches stderr.
-  if ! is_list "$WORK/bindings.json" "$WORK/bindings.err" || ! jq -r "$JQ_REC"'
+  # shellcheck disable=SC2016 # a jq program, whose $bns is jq's
+  bound_jq="$JQ_REC"'
       ([(try '"$admin_test"' catch false), (try '"$reader_test"' catch false)] | rec),
       ([.items[] | (.metadata.namespace // "") as $bns | .subjects[]?
       | select(.kind == "User" or .kind == "Group" or .kind == "ServiceAccount")
-      | [.kind, (if .kind == "ServiceAccount" then (.namespace // $bns) else "" end), .name]] | unique[] | rec)' \
-    "$WORK/bindings.json" >"$WORK/bindings.rec" 2>"$WORK/bindings.err"; then
+      | [.kind, (if .kind == "ServiceAccount" then (.namespace // $bns) else "" end), .name]] | unique[] | rec)'
+  { jq -r -s 'if '"$IS_LIST_JQ"' then .[0] | ('"$bound_jq"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    "$WORK/bindings.json" >"$WORK/bindings.rec"; } 2>"$WORK/bindings.err" || merged_st=$?
+  if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/bindings.json" "$WORK/bindings.err" ||
+    ! jq -r "$bound_jq" "$WORK/bindings.json" >"$WORK/bindings.rec" 2>"$WORK/bindings.err"; }; then
     BOUND_ERROR="the API server's list of bindings could not be read: $(first_line "$WORK/bindings.err")"
     return 1
   fi
@@ -810,6 +826,38 @@ binding_rights() {
     return 1
   fi
 }
+# IS_LIST_JQ: is_list's test, of the slurped (-s) answer. A merged jq, one process for several reads
+# of one answer, holds the answer to it first and ends with halt_error(MERGED_OK) once it ran whole:
+# any other exit, 0 for an answer it read as no value included, makes the caller run is_list and
+# each read as its own command at its place, so a failure prints what it printed before.
+IS_LIST_JQ='length == 1 and (.[0] | type) == "object" and (.[0].items | type) == "array"'
+MERGED_OK=99
+# PART_JQ: part(f) prints how many values f printed and then each, or `-` when f failed, so one
+# read that fails runs as its own command at its place while the others' parts are used. Each value
+# must print as one line (@tsv, rec, -c), as mapfile reads the parts.
+PART_JQ='def part(f): try ([f] | (length | tostring), .[]) catch "-";'
+# part_at PARTS N: whether part N (from 0) of the array PARTS, PART_JQ's lines, ran whole; sets
+# PART_AT, the index of its first line, and PART_N, its count of lines.
+part_at() {
+  local -n parts_of="$1"
+  local part=0 i=0 n="${#parts_of[@]}" count
+  while ((i < n)); do
+    count="${parts_of[i]}"
+    if [ "$part" -eq "$2" ]; then
+      [[ "$count" =~ ^[0-9]+$ ]] && ((i + 1 + count <= n)) || return 1
+      PART_AT=$((i + 1)) PART_N="$count"
+      return 0
+    fi
+    if [[ "$count" =~ ^[0-9]+$ ]]; then i=$((i + 1 + count)); else i=$((i + 1)); fi
+    part=$((part + 1))
+  done
+  return 1
+}
+# part_lines PARTS: prints the lines of the part part_at found, each as jq printed it.
+part_lines() {
+  local -n lines_of="$1"
+  ((PART_N == 0)) || printf '%s\n' "${lines_of[@]:PART_AT:PART_N}"
+}
 # is_list FILE ERR: whether FILE holds one JSON object whose items is an array, as kubectl get -o json
 # writes a list. jq reads an empty answer, which a proxy that drops a response's body sends with exit
 # 0, as no value: a program over it prints nothing and exits 0, so a read that checks only jq's exit
@@ -820,7 +868,7 @@ binding_rights() {
 # review, never a List, and review-answer.jq holds it to that. On failure ERR says why (jq's own
 # error for an answer that is not JSON), for the caller's UNKNOWN.
 is_list() {
-  jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].items | type) == "array"' "$1" >/dev/null 2>"$2" && return 0
+  jq -e -s "$IS_LIST_JQ" "$1" >/dev/null 2>"$2" && return 0
   shape_error "$1" "$2" "one object with a list of items"
 }
 # is_object FILE ERR: whether FILE holds one JSON object, as kubectl get -o json writes one object;

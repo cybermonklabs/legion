@@ -248,7 +248,7 @@ fence_declared_json() { FENCE_DECLARED_JSON=null; [ -z "$FENCE_DECLARED" ] || FE
 # reviewed one the renders declare, its pods keep the account's shape and no webhook's Service is in
 # its namespace.
 fence_live() {
-  local kube="$1" step="$2" resource missing="" held outside witness backends
+  local kube="$1" step="$2" resource missing="" held outside witness backends merged_st
   FENCE_CREDITED=""
   [ "$FENCE_GUARDED" = true ] || return 0
   FENCE_LIVE_READ=true
@@ -271,9 +271,15 @@ fence_live() {
     unknown "$step" "the API server refused the list of admission policies and their bindings (it needs list on validatingadmissionpolicies and validatingadmissionpolicybindings), so the broker's pod fence ($FENCE_POLICIES) is unread and nothing it refuses is credited: $(first_line "$WORK/fence-objects.err")"
     return 0
   fi
-  if ! is_list "$WORK/fence-objects.json" "$WORK/fence-live.err" ||
+  # One jq holds the list to is_list (IS_LIST_JQ) and reads the fence from it; when it did not run
+  # whole, is_list and the fence's read run alone, so a failure prints as before.
+  merged_st=0
+  { jq -c -s -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
+    'include "rec"; include "broker-fence"; if '"$IS_LIST_JQ"' then .[0] | ([objs] | fence_read($contract)), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    "$WORK/fence-objects.json" >"$WORK/fence-live.json"; } 2>"$WORK/fence-live.err" || merged_st=$?
+  if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-objects.json" "$WORK/fence-live.err" ||
     ! jq -c -L "$LIB" --argjson contract "$FENCE_CONTRACT" 'include "rec"; include "broker-fence"; [objs] | fence_read($contract)' \
-      "$WORK/fence-objects.json" >"$WORK/fence-live.json" 2>"$WORK/fence-live.err"; then
+      "$WORK/fence-objects.json" >"$WORK/fence-live.json" 2>"$WORK/fence-live.err"; }; then
     unknown "$step" "the API server's list of admission policies is not one JSON list, so the broker's pod fence is unread and nothing it refuses is credited: $(first_line "$WORK/fence-live.err")"
     return 0
   fi
@@ -292,10 +298,15 @@ fence_live() {
   held="$({ [ "${DB_SECRET%%/*}" != "$FENCE_NS" ] || printf '%s\n' "${DB_SECRET#*/}"
     awk -F'\t' -v ns="$FENCE_NS" '$1 == ns { print $2 }' "$WORK/token-secrets.tsv"; } | jq -R -s -c 'split("\n") | map(select(length > 0))')"
   # The pod record read as a part of the guard: an answer jq reads as nothing writes no record, and
-  # an unguarded read of none would end the run, losing why.
-  if ! is_list "$WORK/fence-pods.json" "$WORK/fence-pods.err" ||
+  # an unguarded read of none would end the run, losing why. One jq holds the list to is_list
+  # (IS_LIST_JQ) and reads the record; when it did not run whole, is_list and that read run alone.
+  merged_st=0
+  { jq -r -s -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \
+    'include "broker-fence"; if '"$IS_LIST_JQ"' then .[0] | (fence_pods($prefix; $account; $secrets)), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    "$WORK/fence-pods.json" >"$WORK/fence-pods.rec"; } 2>"$WORK/fence-pods.err" || merged_st=$?
+  if { [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-pods.json" "$WORK/fence-pods.err" ||
     ! jq -r -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \
-      'include "broker-fence"; fence_pods($prefix; $account; $secrets)' "$WORK/fence-pods.json" >"$WORK/fence-pods.rec" 2>"$WORK/fence-pods.err" ||
+      'include "broker-fence"; fence_pods($prefix; $account; $secrets)' "$WORK/fence-pods.json" >"$WORK/fence-pods.rec" 2>"$WORK/fence-pods.err"; }; } ||
     ! IFS="$US" read -r outside witness <"$WORK/fence-pods.rec"; then
     unknown "$step" "the API server's list of pods in $FENCE_NS is not one JSON list, so nothing the broker's pod fence refuses is credited: $(first_line "$WORK/fence-pods.err")"
     return 0
