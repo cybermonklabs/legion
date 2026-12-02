@@ -17,27 +17,18 @@ import (
 // This release's shim adopts its issue's own branch alone: a frame that names the branch of a task
 // of the issue's plan, a first give of a slug or a later give alike, is refused, and the refusal
 // says that the shim adopts only its issue's own branch and that a task's branch is adopted from a
-// later release on. The refusal comes before any command runs: with a file in the issue's working
-// copy that its role has not snapshotted, the repository's operation log has not moved after the
-// refused adoptions, and any jj command run there, a read included, would have snapshotted that file
-// and recorded an operation. The shim neither makes the task's working copy nor adopts the issue's
-// own in its place: nothing appears beside the issue's working copy, and that working copy keeps its
-// author.
+// later release on. The shim neither makes the task's working copy nor adopts the issue's own in
+// its place: nothing appears beside the issue's working copy, and that working copy keeps its
+// author. TestABranchRefusalRunsNoJJAndWaitsForNoWorkspaceLock proves that the refusal runs no jj
+// command and takes no workspace lock.
 //
 // The fault it catches is a shim that adopts the issue's working copy for a task's step, as a shim
 // that reads no branch does (its control: runAdoption without adoptsBranch, which answers ok and
-// authors the issue's working copy with the frame's identity), and a shim that refuses only after
-// its first jj read of the working copy (its control: adoptsBranch after describedArgs's read).
+// authors the issue's working copy with the frame's identity).
 func TestTheAdoptionRefusesATasksBranch(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newIssuePod(t)
 	p := pod.shim(t)
-	// A file the issue's role has not snapshotted yet: any jj command the shim ran in the issue's
-	// working copy, a read included, would snapshot it and record an operation.
-	if err := os.WriteFile(filepath.Join(pod.issue, "unsnapshotted.txt"), []byte("a role's edit\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	before := pod.jj(t, pod.issue, "op", "log", "-R", pod.issue, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id")
 	for _, branch := range []string{"legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
 		got := pod.adopt(t, p, branch)
 		if got.OK {
@@ -52,10 +43,92 @@ func TestTheAdoptionRefusesATasksBranch(t *testing.T) {
 	if author := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != pod.email {
 		t.Fatalf("the issue's own working copy is authored by %q after the refused adoptions of two tasks' branches, want %q as it was", author, pod.email)
 	}
-	if after := pod.jj(t, pod.issue, "op", "log", "-R", pod.issue, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id"); after != before {
-		t.Fatalf("the refused adoptions ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
-	}
 	pod.requireNoTaskCopy(t)
+}
+
+// A refusal of a foreign branch runs no jj command and neither waits for nor takes the workspace
+// lock (.jj/legion-workspace.lock), for the adoption and for the start at the branch alike. Each
+// row holds that lock on a workspace directory that has only .jj and starts the shim with a
+// recording jj that runs no real binary. A refusal before the lock answers with the branch error,
+// never mentions the lock, logs no wait for the lock, and runs no jj command.
+//
+// Its controls are adoptsBranch moved after lockWorkspace in runAdoption and in runStartAtBranch
+// (which fails all four rows) and adoptsBranch moved after describedArgs's first read in
+// runAdoption (which fails both adoption rows).
+func TestABranchRefusalRunsNoJJAndWaitsForNoWorkspaceLock(t *testing.T) {
+	rows := []struct {
+		name   string
+		start  bool
+		branch string
+	}{
+		{name: "adoption of a task of the shim's own issue", branch: "legion/INFRA-1.d"},
+		{name: "adoption of another issue's branch", branch: "legion/OTHER-2.d"},
+		{name: "start at another issue's branch", start: true, branch: "legion/OTHER-2"},
+		{name: "start at a task of the shim's own issue", start: true, branch: "legion/INFRA-1.d"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "INFRA-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := podWorkspace{t: t, home: t.TempDir(), dir: located.Dir}
+			if err := os.MkdirAll(filepath.Join(w.dir, ".jj"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(w.dir, ".jj", "legion-workspace.lock")
+			holdLock(t, lock)
+			bin, log := recordingJJ(t, "jj-is-never-run", "")
+			p, shim := w.startShim(bin)
+
+			var gotOK bool
+			var gotErr string
+			if tc.start {
+				p.send(t, shimwire.StartAtBranch{
+					ID:         "start " + tc.branch,
+					Bookmark:   tc.branch,
+					Base:       "main",
+					MergedHead: strings.Repeat("a", 40),
+					TimeoutMs:  1_500,
+				})
+				frame := p.next(t)
+				got, ok := frame.(shimwire.StartAtBranchResult)
+				if !ok {
+					t.Fatalf("the shim answered the start at %s with %#v, want StartAtBranchResult; log:\n%s", tc.branch, frame, shim.log)
+				}
+				gotOK, gotErr = got.OK, got.Error
+			} else {
+				p.send(t, shimwire.AdoptWorkingCopy{
+					ID:        "adopt " + tc.branch,
+					JJUser:    adoptUser,
+					JJEmail:   adoptEmail,
+					TimeoutMs: 1_500,
+					Branch:    tc.branch,
+				})
+				frame := p.next(t)
+				got, ok := frame.(shimwire.AdoptWorkingCopyResult)
+				if !ok {
+					t.Fatalf("the shim answered the adoption of %s with %#v, want AdoptWorkingCopyResult; log:\n%s", tc.branch, frame, shim.log)
+				}
+				gotOK, gotErr = got.OK, got.Error
+			}
+
+			if gotOK || !strings.Contains(gotErr, tc.branch) || !strings.Contains(gotErr, "this shim adopts only its issue's own branch") {
+				t.Errorf("the shim answered ok=%v error=%q for %s, want ok=false naming %q and saying %q; log:\n%s",
+					gotOK, gotErr, tc.branch, tc.branch, "this shim adopts only its issue's own branch", shim.log)
+			}
+			if strings.Contains(gotErr, "was still held") {
+				t.Errorf("the shim's refusal %q mentions %q, want a branch refusal before the workspace lock is taken; log:\n%s",
+					gotErr, "was still held", shim.log)
+			}
+			if ran, err := os.ReadFile(log); !os.IsNotExist(err) {
+				t.Errorf("jj ran (read %s: %v):\n%s\nwant no jj command to run; log:\n%s", log, err, ran, shim.log)
+			}
+			if n := shim.log.count("waits for the workspace lock"); n != 0 {
+				t.Errorf("the shim's log says %d time(s) that it waits for the workspace lock, want 0; log:\n%s", n, shim.log)
+			}
+		})
+	}
 }
 
 // The adoption of a step of the task that holds the issue's own branch — a frame with no branch,
