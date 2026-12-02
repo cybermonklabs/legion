@@ -1023,9 +1023,9 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	}
 	sets := len(searchStatementsByKinds)
 	textOf := func(set searchKinds, of reading) string {
-		statement := searchAsOfQuery(versions, of.ranksFirst, set.exclusion())
+		statement := searchAsOfQuery(versions, of.ranksFirst, set)
 		if of.meaning {
-			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set.exclusion())
+			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
 		}
 		bound, err := asof.Bind(statement, cut)
 		if err != nil {

@@ -1812,8 +1812,8 @@ const scratchRoot = TreeRoot + "/scratch"
 // the issue's, one directory every role of it is told the
 // same: the temporary directory, the cache and data homes and bun's install cache directly under
 // scratchRoot, and the two Go caches (goBuildCache, goModCache), as uv's cache already was
-// (uvCacheDir). A directory per role is what this replaces, by the human's decision of
-// 2026-10-20: the roles of an issue already share the pod, the issue's disk whole, the one
+// (uvCacheDir). A directory per role is what this replaces: the roles of an issue already
+// share the pod, the issue's disk whole, the one
 // workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and
 // write what the others write, so a cache per role bought an isolation the pod does not have and
 // cost a copy of every cache per role. Bun hardlinks out of its install cache into whatever it
