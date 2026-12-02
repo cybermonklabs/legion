@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A comment list is answered under a validator read before its body is built: the watermark three
@@ -406,7 +407,19 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 			return batch.Commit(ctx)
 		}()
 	}()
-	waitForLockWait(t, database, "%from ask_block_state where ask_id%for no key update%")
+	const atAsk2 = "%from ask_block_state where ask_id%for no key update%"
+	testwait.Until(t, "the batch to wait on a lock at ask 2's state row (the sessions waiting there)", func() (int, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the batch ended (%v) before it waited on ask 2's state row, so this test proves nothing", err)
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(ctx, database, atAsk2)
+		if err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return waiting, waiting > 0
+	})
 	if err := held.Commit(ctx); err != nil {
 		t.Fatalf("commit the held transaction: %v", err)
 	}
