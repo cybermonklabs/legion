@@ -125,6 +125,27 @@ function trackIssueReads(page: Page, key: string): string[] {
   return reads;
 }
 
+/** How many `backlink_count` frames `sockets` received from the frame at `from` on. An issue page
+ *  subscribes its issue's backlink_count view on the live socket; Dispatch answers each
+ *  subscription with a frame at once, a resubscription after a reconnect included, and sends one
+ *  each time a count of the issue is stored; and the page reads the issue again in its own count
+ *  form on each frame (`web/src/features/issue/issue-page-read.ts`). */
+function countFrames(sockets: { readonly received: readonly string[] }, from: number): number {
+  return sockets.received.slice(from).filter((type) => type === "backlink_count").length;
+}
+
+/** `reads` less one read of the issue itself (`ISSUE_PATH`) for each of `frames` count frames:
+ *  what the page read for anything but its count. Each frame must have sent its read. */
+function withoutCountReads(reads: readonly string[], frames: number): string[] {
+  const left = [...reads];
+  for (let frame = 1; frame <= frames; frame++) {
+    const at = left.indexOf(ISSUE_PATH);
+    expect(at, `the page read the issue again on its count view's frame ${frame}`).not.toBe(-1);
+    left.splice(at, 1);
+  }
+  return left;
+}
+
 /** Leaves the page in the state a counting window needs: its own first reads of the issue have
  *  gone out, and nothing it started is still in flight. */
 async function untilIssueReadsSettle(
@@ -301,6 +322,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const control = await alice.newPage();
     const controlPending = trackApiRequests(control);
     const controlReads = trackIssueReads(control, baselineIssue.key);
+    const controlSockets = watchLiveSockets(control);
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     await expect(control.getByText("Comment request control", { exact: true })).toBeVisible();
@@ -310,6 +332,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     await untilIssueReadsSettle(controlReads, controlPending);
 
     const controlWindow = controlReads.length;
+    const controlFramesAt = controlSockets.received.length;
     const controlComment = await createComment(
       baselineIssue.key,
       { body: "Control comment request count" },
@@ -321,7 +344,12 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     // A read an event invalidates goes out in the frame after that event, so a window that
     // starts once the comment's link is on screen is a settle rather than a guess.
     await control.waitForTimeout(1_500);
-    const expectedReads = controlReads.slice(controlWindow).sort();
+    // The comment's own count, once the worker stores it, is a count frame the page reads the
+    // issue for, which the rotating window counts apart as well.
+    const expectedReads = withoutCountReads(
+      controlReads.slice(controlWindow),
+      countFrames(controlSockets, controlFramesAt)
+    ).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
@@ -361,6 +389,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 
     if (held === undefined) throw new Error("the reopened live socket was not held");
     const rotationWindow = reads.length;
+    const rotationFramesAt = sockets.received.length;
     reconnectReleased.resolve();
     await expect.poll(() => sockets.received).toContain("event");
     await expect(
@@ -369,8 +398,13 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
     // The control's window, to the millisecond: the two lists are of equal quiet.
     await page.waitForTimeout(1_500);
-    // Read for read, sorted, so a failure names the read that differs rather than a count.
-    expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
+    // Read for read, sorted, so a failure names the read that differs rather than a count. The
+    // reopened socket subscribes the count view again, whose first frame the page reads the issue
+    // for, as it does for the comment's count: those reads are the count's, so each window leaves
+    // them out and counts what else the page read.
+    expect(
+      withoutCountReads(reads.slice(rotationWindow), countFrames(sockets, rotationFramesAt)).sort()
+    ).toEqual(expectedReads);
   } finally {
     await alice.close();
   }
@@ -463,7 +497,9 @@ test("a change committed while the page loads is shown without a reload @pr", as
   }
 });
 
-test("a first live socket opening without a change makes no API request", async ({ browser }) => {
+test("a first live socket opening without a change makes no API request but its count frames' issue reads", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Quiet page load" });
 
@@ -492,6 +528,7 @@ test("a first live socket opening without a change makes no API request", async 
     await expect.poll(() => held !== undefined).toBe(true);
     await waitForReads(pending);
     if (held === undefined) throw new Error("the first live socket was not held");
+    const framesAtOpen = sockets.received.length;
     countRequests = true;
     firstSocketReleased.resolve();
     // The socket opened and the feed started on it, so the quiet below is the open's own.
@@ -502,7 +539,19 @@ test("a first live socket opening without a change makes no API request", async 
     // credential poll (15 s, `features/credentials/pending.ts`), a read on a cadence of its own
     // that this row does not count.
     await page.waitForTimeout(1_000);
-    expect(requestsAfterOpen).toEqual([]);
+    // The open subscribes the issue's count view, whose first frame Dispatch sends at once, and
+    // each count the worker stores of the issue sends another: the page reads the issue again on
+    // each, in today's page's count form, and makes no other request.
+    const frames = countFrames(sockets, framesAtOpen);
+    expect(frames, "the count view's first frame").toBeGreaterThanOrEqual(1);
+    expect(
+      requestsAfterOpen.map((url) => new URL(url)).map((url) => url.pathname + url.search)
+    ).toEqual(
+      Array.from(
+        { length: frames },
+        () => `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live`
+      )
+    );
   } finally {
     await alice.close();
   }
