@@ -33,9 +33,18 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 	return paths
 }
 
+// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
+func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	tree, err := s.tree(ctx, model, opts)
+	if err != nil && limitDetail(ctx, "") != "" {
+		return "", nil
+	}
+	return tree, err
+}
+
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	copyCode := opts.lean || opts.test != nil
@@ -54,6 +63,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -117,7 +129,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}
@@ -167,8 +179,8 @@ func copyPaths(ctx context.Context, source, target string, paths []string) error
 }
 
 func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	if info.IsDir() {
 		for _, parent := range parents {

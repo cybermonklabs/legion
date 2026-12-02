@@ -993,3 +993,82 @@ func TestARefusalIsErrBrokerRefusedWhateverItsBody(t *testing.T) {
 		}
 	}
 }
+
+// TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve: ReadContext ends one read of Dispatch at
+// its own limit after now, or its reserve before the caller's deadline, whichever comes first; at
+// the reserve alone for a zero limit; at the limit alone for a caller with no deadline; and not at
+// all for a caller with no deadline and a zero limit, whose context it answers as it is. A caller
+// with no more time left than the reserve is answered a context that has already ended, and a
+// member-kind read under it, against a Dispatch that never answers, answers at once as one Dispatch
+// did not answer (Unanswered), the read that joins the person's shared call and the one asked
+// afresh (AskedNow) alike.
+//
+// Control: ReadDeadline ignoring the caller's deadline; the rows naming one fail.
+func TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve(t *testing.T) {
+	const limit, reserve = 3 * time.Second, 2 * time.Second
+	far, near := time.Now().Add(time.Hour), time.Now().Add(4*time.Second)
+	for _, c := range []struct {
+		name  string
+		route time.Time // the caller's deadline, zero for none
+		limit time.Duration
+		// atLimit is a read that ends limit after it is made; else it ends at end, zero for never.
+		atLimit bool
+		end     time.Time
+	}{
+		{name: "a caller with time to spare ends at the limit", route: far, limit: limit, atLimit: true},
+		{name: "a caller near its deadline ends at the reserve", route: near, limit: limit, end: near.Add(-reserve)},
+		{name: "a zero limit ends at the reserve alone", route: far, end: far.Add(-reserve)},
+		{name: "a caller with no deadline ends at the limit alone", limit: limit, atLimit: true},
+		{name: "a caller with no deadline and a zero limit is not ended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			if !c.route.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, c.route)
+				defer cancel()
+			}
+			before := time.Now()
+			read, cancel := projectaccess.ReadContext(ctx, c.limit, reserve)
+			defer cancel()
+			after := time.Now()
+			got, ended := read.Deadline()
+			switch {
+			case c.atLimit && (!ended || got.Before(before.Add(c.limit)) || got.After(after.Add(c.limit))):
+				t.Fatalf("ReadContext ends at %v (%t), want %v after it was made", got, ended, c.limit)
+			case !c.atLimit && c.end.IsZero() && (ended || read != ctx):
+				t.Fatalf("ReadContext ends at %v (%t), want the caller's own context, which ends never", got, ended)
+			case !c.atLimit && !c.end.IsZero() && (!ended || !got.Equal(c.end)):
+				t.Fatalf("ReadContext ends at %v (%t), want %v, the reserve before the caller's deadline", got, ended, c.end)
+			}
+			if deadline, ok := projectaccess.ReadDeadline(ctx, c.limit, reserve); ok != ended || ended && !c.atLimit && !deadline.Equal(got) {
+				t.Fatalf("ReadDeadline = %v, %t; want ReadContext's own end, %v, %t", deadline, ok, got, ended)
+			}
+		})
+	}
+
+	t.Run("a caller with no more time left than the reserve reads nothing", func(t *testing.T) {
+		ctx, cancelRoute := context.WithTimeout(t.Context(), time.Second)
+		defer cancelRoute()
+		client := projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil)
+		for _, read := range []struct {
+			name string
+			ctx  func(context.Context) context.Context
+		}{
+			{"the read that joins the person's call", func(ctx context.Context) context.Context { return ctx }},
+			{"the read asked afresh", projectaccess.AskedNow},
+		} {
+			bounded, cancel := projectaccess.ReadContext(ctx, limit, reserve)
+			if err := bounded.Err(); !errors.Is(err, context.DeadlineExceeded) {
+				cancel()
+				t.Fatalf("ReadContext with 1s left and a 2s reserve answered a context whose error is %v, want one already ended (context.DeadlineExceeded)", err)
+			}
+			start := time.Now()
+			_, err := client.MemberKind(read.ctx(bounded), "carol@example.com")
+			cancel()
+			if took := time.Since(start); !projectaccess.Unanswered(err) || took > time.Second {
+				t.Fatalf("%s under an ended ReadContext = %v after %v, want at once a failure Unanswered reads as Dispatch not answering", read.name, err, took)
+			}
+		}
+	})
+}

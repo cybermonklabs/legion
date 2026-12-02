@@ -33,6 +33,7 @@ type Property struct {
 type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
+	Postgres                         bool
 }
 type Fault struct{ Name, Patch, Violates string }
 type Input struct {
@@ -46,7 +47,7 @@ type Depth struct {
 	Simulate, Exhaustive *Search
 	Seeds                []string // Go test seeds in decimal.
 	Cases                json.Number
-	Fuzz                 string
+	Fuzz, Limit          string
 }
 
 type Search struct {
@@ -58,7 +59,11 @@ type Search struct {
 // Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
 	return objects(m.models, func(o object) Model {
-		q, l := o.obj("quint"), o.obj("lean")
+		q, l, depths := o.obj("quint"), o.obj("lean"), o.obj("depths")
+		profiles := map[string]Depth{"ci": runnerDepth(depths.obj("ci")), "deep": runnerDepth(depths.obj("deep"))}
+		if depths.has("sim") {
+			profiles["sim"] = runnerDepth(depths.obj("sim"))
+		}
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
 			Quint: Quint{q.text("main"), q.text("module"), texts(q, "tests")},
@@ -67,7 +72,7 @@ func (m Manifest) Models() []Model {
 				return Property{p.text("name"), p.text("kind"), p.text("theorem"), p.text("go_test"), p.get("temporal") == true}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
-				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags")}
+				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags"), t.get("postgres") == true}
 			}),
 			Inputs: array(o, "inputs", func(t object) Input {
 				shards, _ := strconv.Atoi(number(t, "shards").String())
@@ -81,7 +86,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault { return Fault{t.text("name"), t.text("patch"), t.text("violates")} }),
-			Depths: map[string]Depth{"ci": runnerDepth(o.obj("depths").obj("ci")), "deep": runnerDepth(o.obj("depths").obj("deep"))},
+			Depths: profiles,
 		}
 	})
 }
@@ -107,7 +112,7 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz")}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit")}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

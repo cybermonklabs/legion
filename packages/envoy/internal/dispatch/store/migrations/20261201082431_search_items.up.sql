@@ -1,5 +1,5 @@
 -- 20261201082431_search_items.up.sql — one row for every item today's five keyword arms search
--- (api/search.go, searchKeywordLegsIn and searchDocumentKeywordLegIn), and the one row that
+-- (api/search.go, buildSearchKeywordLegs and searchDocumentKeywordLegIn), and the one row that
 -- records how far the fill of them has got.
 --
 -- A later release ranks every kind of item with one bm25 index over one table, and that index has
