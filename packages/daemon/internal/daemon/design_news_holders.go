@@ -24,10 +24,18 @@ import (
 // works the step of the role the member's phase names, or, for a member in accepting, the
 // architect that owns it. issue is the issue whose role that claim holds, the member itself or the
 // issue the owning architect's token names, role is that role, and token is the claim's.
+//
+// entry is the entry role's phases row of issue names, 0 where the row names none, and entryRead
+// says whether the holder's namer read it. A phase worker is named from its member's phases rows
+// (phaseHolder), which give its entry in that same read. An architect is named from no phases rows
+// (holderOf, rootArchitect), so its entry is unread until a reader that needs it reads the rows
+// (readOwedHolders).
 type newsHolder struct {
-	issue record.Issue
-	role  claim.Role
-	token claim.Token
+	issue     record.Issue
+	role      claim.Role
+	token     claim.Token
+	entry     int64
+	entryRead bool
 }
 
 // phaseHolder is the holder of member's phase where a phase worker holds it: in the project whose
@@ -35,8 +43,10 @@ type newsHolder struct {
 // takes work, the first in task id order (workflow.FirstOpenStep: not held, not the architect's).
 // That claim is record.WorkerClaim's over the member's phases rows, read in tx through phases: the
 // claim the role's row names while that row runs a step of the plan, which can be the claim of a
-// key's agent that started on an earlier step of another role, beside the role's own claim. A
-// member none of whose steps takes work, accepting among them, which the owning architect holds
+// key's agent that started on an earlier step of another role, beside the role's own claim. The
+// holder carries the entry that role's row names, from the same rows (newsHolder.entry), so a
+// reader that needs the entry reads the member's rows no second time (readOwedHolders). A member
+// none of whose steps takes work, accepting among them, which the owning architect holds
 // (newsClaims.holderOf), and a token that cannot be built name none, and read no rows.
 func phaseHolder(ctx context.Context, tx pgx.Tx, phases record.PhaseReader, project string, member record.Issue) (newsHolder, bool, error) {
 	open, ok := workflow.FirstOpenStep(member)
@@ -55,7 +65,7 @@ func phaseHolder(ctx context.Context, tx pgx.Tx, phases record.PhaseReader, proj
 	if err != nil {
 		return newsHolder{}, false, nil
 	}
-	return newsHolder{issue: member, role: role, token: token}, true, nil
+	return newsHolder{issue: member, role: role, token: token, entry: record.PhaseRowOf(rows, role).Entry, entryRead: true}, true, nil
 }
 
 // newsClaims names the holder of each member of one tree (holderOf). project is the tree's project
@@ -218,14 +228,14 @@ func (c *newsClaims) rootArchitect() (newsHolder, bool) {
 }
 
 // owedHolder is the holder of one told row news owes (newsHolder), with what the record holds of
-// its claim: the entry its role's phases row names, 0 where the row names none, and its run
-// (record.RoleRun: its queued starts and its claim). An architect's entry is read as a phase
-// worker's is: a root's architect holds a phases row that states the work it is owed
-// (dispatch://INFRA-2614), and a child's own architect, which no start hands an entry, holds none.
+// its claim: the entry its role's phases row names (newsHolder.entry, read for every owed holder),
+// 0 where the row names none, and its run (record.RoleRun: its queued starts and its claim). An
+// architect's entry is read as a phase worker's is: a root's architect holds a phases row that
+// states the work it is owed (dispatch://INFRA-2614), and a child's own architect, which no start
+// hands an entry, holds none.
 type owedHolder struct {
 	newsHolder
-	entry int64
-	run   record.RoleRun
+	run record.RoleRun
 }
 
 // readOwedHolders is the one read of who is told each told row of keys, rows owed news: the holder
@@ -235,6 +245,11 @@ type owedHolder struct {
 // (newsClaims.member). The reconcile asks it of the rows it sends news to (settleNews), and the
 // root architect's summary of the holder row of each member owed news, to say how each is told
 // (readMemberClaims).
+//
+// A phase worker's entry is the one its naming read with its claim (phaseHolder), so a member's
+// phases rows are read once here, which the reconcile does under the fact lock (settleUnderFacts).
+// The rows are read for the entry only of a holder named from no phases rows: the root's
+// architect, and the architect that owns a member in accepting.
 func readOwedHolders(ctx context.Context, tx pgx.Tx, records record.Store, claims *newsClaims, keys []toldKey) (map[toldKey]owedHolder, error) {
 	holders := make(map[toldKey]owedHolder, len(keys))
 	for _, key := range keys {
@@ -258,12 +273,14 @@ func readOwedHolders(ctx context.Context, tx pgx.Tx, records record.Store, claim
 	}
 	runKeys := make([]record.RoleRunKey, 0, len(holders))
 	for key, holder := range holders {
-		rows, err := records.Phases(ctx, tx, holder.issue.Key)
-		if err != nil {
-			return nil, err
+		if !holder.entryRead {
+			rows, err := records.Phases(ctx, tx, holder.issue.Key)
+			if err != nil {
+				return nil, err
+			}
+			holder.entry, holder.entryRead = record.PhaseRowOf(rows, holder.role).Entry, true
+			holders[key] = holder
 		}
-		holder.entry = record.PhaseRowOf(rows, holder.role).Entry
-		holders[key] = holder
 		runKeys = append(runKeys, record.RoleRunKey{Token: holder.token, Issue: holder.issue.Key, Role: holder.role, Generation: holder.issue.Generation})
 	}
 	runs, err := records.RoleRuns(ctx, tx, runKeys)

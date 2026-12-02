@@ -103,6 +103,57 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	}
 }
 
+// phaseReadsByIssue is a record.Store that counts its reads of each issue's phases rows
+// (record.Store.Phases), by issue.
+type phaseReadsByIssue struct {
+	record.Store
+	reads map[string]int
+}
+
+func (s *phaseReadsByIssue) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
+	s.reads[issue]++
+	return s.Store.Phases(ctx, tx, issue)
+}
+
+// The read of who is told each told row owed news (readOwedHolders) runs under the fact lock in a
+// settlement (settleNews), and reads each holder's phases rows once. A phase worker is named from
+// its member's rows (phaseHolder), and its entry comes from that same read. The root's architect
+// is named from no rows (rootArchitect), so its rows are read once, for its entry. Here the
+// member's tester stands at entry 1 and the root's architect at entry 2, and the two issues' rows
+// are read once each. The two are each other's control: a read that took each holder's entry from
+// a second read of its rows reads the member's twice, and one that read no rows for the entry
+// names the architect at entry 0.
+func TestTheHoldersOfOwedNewsAreReadWithOneReadOfEachHoldersPhasesRows(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	root := r.member(reconcileRoot, "", phase.Implementing)
+	r.member(reconcileChild, reconcileRoot, phase.Testing)
+	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
+	architect := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: architect, Entry: 2,
+			EntryTask: "Coordinate the tree.", EntryRaisedAt: time.Now().UTC()})
+	})
+	member, architectRow := toldKey{reconcileChild, record.AudienceHolder}, toldKey{reconcileRoot, record.AudienceArchitect}
+
+	counted := &phaseReadsByIssue{Store: r.records, reads: map[string]int{}}
+	var holders map[toldKey]owedHolder
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		holders, err = readOwedHolders(r.ctx, tx, counted, newNewsClaims(root, nil), []toldKey{member, architectRow})
+		return err
+	})
+	if holder, held := holders[member]; !held || holder.token != tester || holder.entry != 1 {
+		t.Fatalf("the holder of %s in testing = %+v (held %t), want its tester's claim %s at entry 1", reconcileChild, holder, held, tester)
+	}
+	if holder, held := holders[architectRow]; !held || holder.token != architect || holder.entry != 2 {
+		t.Fatalf("the holder of %s's architect row = %+v (held %t), want its architect's claim %s at entry 2", reconcileRoot, holder, held, architect)
+	}
+	if want := map[string]int{reconcileChild: 1, reconcileRoot: 1}; !reflect.DeepEqual(counted.reads, want) {
+		t.Fatalf("the reads of each issue's phases rows = %v, want %v: each holder's rows are read once", counted.reads, want)
+	}
+}
+
 // The owner walk of a member in accepting reads every issue of the tree (newsClaims.owningIssue),
 // since a caller hands over the facts it read of the tree, whole, or nothing (newNewsClaims). So a
 // member in accepting whose parent's own architect holds its role is held by that architect, never
