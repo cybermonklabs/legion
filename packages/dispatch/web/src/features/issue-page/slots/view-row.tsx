@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -13,7 +13,7 @@ import { drawsOutline } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useViewRowTools } from "../view-row-tools";
-import { usePublishViewSignals, useViewSignals } from "../view-signal-head";
+import { ViewSignalsContext } from "../view-signal-head";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -22,7 +22,8 @@ import { usePublishViewSignals, useViewSignals } from "../view-signal-head";
  * Outline control stands beside the one control (`contents-frame.tsx`). The row binds the views'
  * chords (`useIssueKeymap.ts`).
  *
- * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
+ * The row draws the signals the page's `ViewSignalsProvider` reads (`view-signal-head.tsx`). The
+ * filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
  * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
  * decision `waiting` until the login answers, so the Decisions flag would omit decisions that
  * need review. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the
@@ -30,7 +31,7 @@ import { usePublishViewSignals, useViewSignals } from "../view-signal-head";
  * depend on the names.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
- * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
+ * the number of the rows of Waiting on me, which the provider reads (`useWaitingCount`) over the
  * read that Dashboard's threads and the header's count send, so the page still sends that read
  * once. So it is drawn whether or not the tree's reads hold, and never at 0 or while that read
  * has not answered.
@@ -50,9 +51,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const viewSignals = useViewSignals(issue, route);
-  usePublishViewSignals(viewSignals);
-  const { signals, threads } = viewSignals;
+  const { signals, threads } = useContext(ViewSignalsContext);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);

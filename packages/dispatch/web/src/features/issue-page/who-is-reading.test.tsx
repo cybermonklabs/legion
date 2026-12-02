@@ -197,6 +197,18 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' properti
       ref: buildDispatchReference({ key: ISSUE.key, kind: "issue" }),
     }),
   });
+  // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`), answered
+  // empty.
+  const tree = [
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      open_questions: [],
+    }),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+  ];
   const who = countWhoIsReading();
   try {
     const asked = await askedWhileDrawing(
@@ -213,6 +225,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' properti
     expect(asked, "Details asked who is reading").toBe(0);
   } finally {
     who.mockRestore();
+    for (const read of tree) read.mockRestore();
     getReferences.mockRestore();
     getIssue.mockRestore();
     reads.restore();
@@ -259,6 +272,16 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`).
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      open_questions: [],
+    }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];
   const who = countWhoIsReading();
   try {
@@ -332,6 +355,16 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`).
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      open_questions: [],
+    }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   ];
   const who = countWhoIsReading();
   const client = answeredPastStaleness();

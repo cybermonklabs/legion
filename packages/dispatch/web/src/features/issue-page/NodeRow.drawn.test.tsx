@@ -2182,6 +2182,19 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   ]) {
     queryClient.setQueryData(key, []);
   }
+  // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`), answered
+  // empty.
+  const tree = [
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      open_questions: [],
+    }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+  ];
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2202,6 +2215,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     });
   } finally {
     view.unmount();
+    for (const read of tree) read.mockRestore();
   }
 });
 

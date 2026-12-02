@@ -23,7 +23,7 @@ import { FILTER_SIGNAL_WORDS, type Preset } from "./page-words";
 import type { Filter, PresetSignal } from "./presets";
 import { ProvidersSlot } from "./slots/providers";
 import { ViewRowSlot } from "./slots/view-row";
-import { ViewSignalHead, ViewSignalsProvider } from "./view-signal-head";
+import { ViewSignalHead, ViewSignalsContext } from "./view-signal-head";
 
 const SIGNALS: Readonly<Record<Filter, PresetSignal>> = {
   decisions: { count: 6, flag: { count: 3, word: "to_review" } },
@@ -67,9 +67,9 @@ test("the open view's header draws the words its control no longer draws", () =>
 
   for (const { accent, flag, preset, text } of cases) {
     const view = render(
-      <ViewSignalsProvider value={{ signals: SIGNALS, threads: THREADS_SIGNAL }}>
+      <ViewSignalsContext.Provider value={{ signals: SIGNALS, threads: THREADS_SIGNAL }}>
         <ViewSignalHead preset={preset} />
-      </ViewSignalsProvider>
+      </ViewSignalsContext.Provider>
     );
     try {
       const head = view.container.querySelector("[data-view-signal-head]");
@@ -98,9 +98,9 @@ test("the open view's header draws the words its control no longer draws", () =>
   // them.
   for (const preset of ["dashboard", "conversation", "documents", "spec"] as const) {
     const view = render(
-      <ViewSignalsProvider value={{ signals: SIGNALS, threads: THREADS_SIGNAL }}>
+      <ViewSignalsContext.Provider value={{ signals: SIGNALS, threads: THREADS_SIGNAL }}>
         <ViewSignalHead preset={preset} />
-      </ViewSignalsProvider>
+      </ViewSignalsContext.Provider>
     );
     try {
       expect(
@@ -122,9 +122,9 @@ test("the open view's header draws the words its control no longer draws", () =>
   };
   for (const preset of ["verification", "decisions", "threads"] as const) {
     const view = render(
-      <ViewSignalsProvider value={{ signals: quietSignals, threads: undefined }}>
+      <ViewSignalsContext.Provider value={{ signals: quietSignals, threads: undefined }}>
         <ViewSignalHead preset={preset} />
-      </ViewSignalsProvider>
+      </ViewSignalsContext.Provider>
     );
     try {
       expect(

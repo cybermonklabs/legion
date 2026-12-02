@@ -1,12 +1,4 @@
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -19,6 +11,7 @@ import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
 import { FILTER_SIGNAL_WORDS, type Preset } from "./page-words";
 import { type Filter, filterSignals, isFilter, type PresetSignal } from "./presets";
+import type { SlotProps } from "./slot-props";
 import { useWaitingCount } from "./threads/ThreadList";
 import { useWhoIsReading } from "./useIssueTree";
 
@@ -34,9 +27,9 @@ export interface ViewSignals {
 
 const EMPTY_SIGNALS: ViewSignals = { signals: undefined, threads: undefined };
 
-const ViewSignalsContext = createContext<ViewSignals>(EMPTY_SIGNALS);
-
-const PublishViewSignalsContext = createContext<(next: ViewSignals) => void>(() => {});
+/** The view signals the nearest `ViewSignalsProvider` read, which the view row and the open
+ *  view's header draw; none outside one. A unit test may supply a value through its `Provider`. */
+export const ViewSignalsContext = createContext<ViewSignals>(EMPTY_SIGNALS);
 
 /** The views that draw a signal header above their own content when their signal holds words. */
 const SIGNAL_HEAD_PRESETS: Readonly<Partial<Record<Preset, true>>> = {
@@ -52,12 +45,12 @@ export function threadsSignal(count: number | undefined): PresetSignal | undefin
 }
 
 /**
- * Reads the issue's view signals once for both the view row and the open view's header: the four
- * filter signals follow `?q=` and stay undefined until the tree's reads, the reader's login and,
- * under `?q=`, the names hold; the Threads signal reads the reader's unread threads over the
- * shared query key.
+ * Reads the issue's view signals once for both the view row and the open view's header
+ * (`ViewSignalsProvider`): the four filter signals follow `?q=` and stay undefined until the
+ * tree's reads, the reader's login and, under `?q=`, the names hold; the Threads signal reads the
+ * reader's unread threads over the shared query key.
  */
-export function useViewSignals(issue: IssueDetails, route: IssueRoute): ViewSignals {
+function useViewSignals(issue: IssueDetails, route: IssueRoute): ViewSignals {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
@@ -77,43 +70,21 @@ export function useViewSignals(issue: IssueDetails, route: IssueRoute): ViewSign
   return useMemo(() => ({ signals, threads }), [signals, threads]);
 }
 
-function sameSignals(a: ViewSignals, b: ViewSignals): boolean {
-  return (
-    a.signals === b.signals &&
-    a.threads?.count === b.threads?.count &&
-    a.threads?.unit === b.threads?.unit
-  );
-}
-
 /**
- * Holds the view signals published by the view row so the open view's header reads the same
- * source without sending a second read. Mounted in `slots/providers.tsx` per issue; a unit test
- * may supply `value` directly.
+ * Reads the issue's view signals (`useViewSignals`) for the view row and the open view's header,
+ * which both read them from `ViewSignalsContext`, so the header sends no second read. Mounted in
+ * `slots/providers.tsx` per issue.
  */
 export function ViewSignalsProvider({
   children,
-  value,
-}: {
-  readonly children: ReactNode;
-  readonly value?: ViewSignals;
-}): ReactNode {
-  const [held, setHeld] = useState<ViewSignals>(EMPTY_SIGNALS);
-  const publish = useCallback((next: ViewSignals) => {
-    setHeld((was) => (sameSignals(was, next) ? was : next));
-  }, []);
+  issue,
+  route,
+}: SlotProps & { readonly children: ReactNode }): ReactNode {
   return (
-    <PublishViewSignalsContext.Provider value={publish}>
-      <ViewSignalsContext.Provider value={value ?? held}>{children}</ViewSignalsContext.Provider>
-    </PublishViewSignalsContext.Provider>
+    <ViewSignalsContext.Provider value={useViewSignals(issue, route)}>
+      {children}
+    </ViewSignalsContext.Provider>
   );
-}
-
-/** Publishes `signals` from the view row into the nearest `ViewSignalsProvider`. */
-export function usePublishViewSignals(signals: ViewSignals): void {
-  const publish = useContext(PublishViewSignalsContext);
-  useLayoutEffect(() => {
-    publish(signals);
-  }, [publish, signals]);
 }
 
 /**
@@ -123,22 +94,11 @@ export function usePublishViewSignals(signals: ViewSignals): void {
  * Plan's steps and Threads' new-replies line in 12 px quiet text. Draws nothing for Dashboard,
  * Conversation, Documents, Spec, or when the signal holds no such words.
  */
-export function ViewSignalHead({
-  preset,
-  signal,
-}: {
-  readonly preset: Preset;
-  readonly signal?: PresetSignal;
-}): ReactNode {
-  const published = useContext(ViewSignalsContext);
+export function ViewSignalHead({ preset }: { readonly preset: Preset }): ReactNode {
+  const read = useContext(ViewSignalsContext);
   if (SIGNAL_HEAD_PRESETS[preset] !== true) return null;
   const resolved =
-    signal ??
-    (preset === "threads"
-      ? published.threads
-      : isFilter(preset)
-        ? published.signals?.[preset]
-        : undefined);
+    preset === "threads" ? read.threads : isFilter(preset) ? read.signals?.[preset] : undefined;
   if (resolved === undefined) return null;
   const hasUnit = resolved.unit !== undefined;
   const hasFlag = resolved.flag !== undefined;

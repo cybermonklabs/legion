@@ -14,6 +14,7 @@ import { ViewSignalsProvider } from "../view-signal-head";
 export function ProvidersSlot({
   children,
   issue,
+  route,
 }: SlotProps & { readonly children: ReactNode }): ReactNode {
   // The row writer (`outline-writer.tsx`): what the reader's next words answer, which the
   // body's rows set and the foot's box and Details' history read, so it stands above all of
@@ -29,9 +30,11 @@ export function ProvidersSlot({
   //
   // Innermost, what each document's room last admitted the page to, which the body's row editor
   // reports and the outline's rows read, so no row of a document its room admitted read-only
-  // draws the cue that it takes typing (`document-admission.tsx`); and inside it the page's
-  // records of the follows that opened a document of the issue, which the view row and the
-  // stage's Escape read alike, from the page's one listener (`chip-return.ts`).
+  // draws the cue that it takes typing (`document-admission.tsx`); inside it the issue's view
+  // signals, read once for the view row and the open view's header (`view-signal-head.tsx`);
+  // and inside those the page's records of the follows that opened a document of the issue,
+  // which the view row and the stage's Escape read alike, from the page's one listener
+  // (`chip-return.ts`).
   return (
     <NoTooltips>
       <OutlineWriterProvider issueKey={issue.key} openAsks={issue.open_asks}>
@@ -41,7 +44,7 @@ export function ProvidersSlot({
             <DocumentToolbarsProvider>
               <DocumentAdmissionProvider>
                 {/* Each slot the root draws. */}
-                <ViewSignalsProvider>
+                <ViewSignalsProvider issue={issue} route={route}>
                   <FollowRecordProvider issueKey={issue.key}>{children}</FollowRecordProvider>
                 </ViewSignalsProvider>
               </DocumentAdmissionProvider>
