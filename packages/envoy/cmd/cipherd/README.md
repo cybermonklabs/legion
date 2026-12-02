@@ -227,8 +227,9 @@ Behind the airlock, such a secret is served by the `anthropic` kind: its `proxy`
 kind, which binds `api.anthropic.com`, the header `Authorization`, the way `mint`, a `max_grant`
 of `1h` and an `allow` of `GET`, `POST` and `DELETE` under `/v1/organizations/`, so its token
 reaches Anthropic's Admin API alone and never the token exchange or the Messages API on the same
-host. The kind also declares the variable `ANTHROPIC_ADMIN_TOKEN`, which no release applies yet: a
-command reads the placeholder in the variable named as its secret. A secret narrowed further
+host. The kind also declares the variable `ANTHROPIC_ADMIN_TOKEN`: each release names it for the
+secret, and `agent-secrets` puts the placeholder in `ANTHROPIC_ADMIN_TOKEN` and in the variable
+named as the secret. A secret narrowed further
 carries `proxy-narrowed=true` and one profile with an `allow` of its own inside the kind's. The
 local stack mints at stand-ins:
 `BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL` names the origin of the `generateIdToken` it reads the
