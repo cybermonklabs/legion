@@ -378,7 +378,8 @@ func recordList(files []string) []string {
 	return files
 }
 
-// Both missing and unreadable records are treated as unrecorded rather than failing the pod.
+// A launch reads a missing or an unreadable record as a pod with no record, not as a template it
+// cannot read, since no pod is replaced for its record.
 func recordedOverlays(annotations map[string]string, role claim.Role) (entries roleOverlayRecord, arms []string, state overlayRecordState, err error) {
 	raw, written := annotations[settingsOverlaysAnnotation]
 	if !written {
@@ -646,12 +647,13 @@ func SessionFromVolume(file, root string) (string, error) {
 // instructions grow. Were the file missing, Oh My Pi would silently take the path itself as the
 // prompt's text, which is why the launcher writes every Files entry before it starts the child.
 //
-// Extension discovery stays on: repository code runs in the agent's process, which holds the
-// role's credential grant file, the credential helper and the Envoy seed, and may register a
-// provider; the operator's overlay still outranks the repository's settings by Oh My Pi's own
-// order, and the operator route's `enabledModels` still bounds the session's model. The two
-// plugins are roots the worker image leaves unlinked from its profile: Oh My Pi loads a plugin
-// that is both installed and named by --extension twice.
+// Extension discovery stays on: a pod runs the repository's extensions as a tmux pane does.
+// Repository code runs in the agent's process, which holds the role's credential grant file, the
+// credential helper and the Envoy seed, and may register a provider; the operator's overlay still
+// outranks the repository's settings by Oh My Pi's own order, and the operator route's
+// `enabledModels` still bounds the session's model. The two plugins are roots the worker image
+// leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named by
+// --extension twice.
 //
 // `--model @default` rides every launch, not the resuming one alone: the operator's current role
 // is resolved per launch, and a resumed session without the flag runs the session file's recorded
@@ -805,8 +807,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 }
 
 // The per-generation worker-shim argv and plain environment arrive in the launcher's start
-// command, while values the kubelet must resolve (the downward API, the operator's secret refs)
-// are set on the container.
+// command; only a value the kubelet must resolve, the downward API's, is set on the container.
 func (r *Runtime) launcherContainer(l launch, providersMounts []corev1.VolumeMount) corev1.Container {
 	resolved, _ := r.launchEnvironment(l)
 	return l.kind.launcherContainer(r, l, resolved, providersMounts)
@@ -1431,11 +1432,11 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 // git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
-// GitConfigEnv is gitConfigPairs as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>,
-// which git reads after every configuration file, the repository's own `.git/config` among them,
-// as it reads `-c`. The reset drops every helper a configuration file names for github.com, the
-// image's or a repository's, and the helper it sets is the one the issue's clone already names, so
-// git in the clone asks what it asked before. Any other host is left to the configuration files.
+// GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
+// configuration file, the repository's own `.git/config` among them, as it reads `-c`. The reset
+// drops every helper a configuration file names for github.com, the image's or a repository's, and
+// the helper it sets is the one the issue's clone already names, so git in the clone asks what it
+// asked before. Any other host is left to the configuration files.
 func GitConfigEnv() []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: "GIT_CONFIG_COUNT", Value: strconv.Itoa(len(gitConfigPairs))}}
 	for i, pair := range gitConfigPairs {

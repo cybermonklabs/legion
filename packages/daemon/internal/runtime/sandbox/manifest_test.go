@@ -38,7 +38,6 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
 
-// goldenOptions are production's settings.
 func goldenOptions() Options {
 	opts := testOptions()
 	opts.BootTimeout = 120 * time.Second
@@ -232,9 +231,9 @@ type manifestCase struct {
 	controllerAccount string
 }
 
-// Tests build every case's manifest on one shared runtime, applying each case first, so every other
-// case runs unenrolled and in gVisor. configure encodes the pod shapes once from the sandbox block
-// it is built with.
+// Tests build every case's manifest on one shared runtime, applying each case first, so a case that
+// sets no enrollment and no sandbox block runs unenrolled and in gVisor. configure encodes the pod
+// shapes once from the sandbox block it is built with.
 func (c manifestCase) apply(r *Runtime) {
 	r.agentSecrets, r.sandboxConfig = c.agentSecrets, c.sandbox
 	r.pod.ControllerServiceAccount = c.controllerAccount
@@ -489,7 +488,7 @@ func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
 
 // Git answers from the role's own helper outside any clone too: a clone the setup command makes,
 // Oh My Pi's marketplace clone among them. Another scheme, host or port is left to the
-// configuration files (a planted global one here).
+// configuration files.
 func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -504,8 +503,7 @@ func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The stand-in answers as `legion git-credential` does: a token naming the owner of git's path,
-	// and nothing without a path.
+	// The stand-in answers as `legion git-credential` does.
 	legion := "#!/bin/sh\n[ \"$1 $2\" = 'git-credential get' ] || exit 0\n" +
 		"while read -r line; do case $line in path=*) p=${line#path=} ;; esac; done\n" +
 		"[ -n \"$p\" ] || exit 1\necho username=x-access-token\necho \"password=role-token-for-${p%%/*}\"\n"
@@ -718,9 +716,9 @@ func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 }
 
 // The issue's roles share one clone, and any of them can write its `.git/config` and hooks, or a
-// git configuration in any config home it reaches, so the pairs turn both off at command scope,
-// which git reads after every configuration file. The same git without the pairs runs both, so the
-// plant is live. Other settings a role can plant still run.
+// git configuration in any config home it reaches, so the pairs turn the fsmonitor and the hooks
+// off at command scope, which git reads after every configuration file. The same git without the
+// pairs runs both, so the plant is live. Other settings a role can plant still run.
 func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	t.Parallel()
 	git, err := exec.LookPath("git")
@@ -1053,8 +1051,8 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 // uv links a project's .venv to an interpreter under UV_PYTHON_INSTALL_DIR and installs into it
 // from UV_CACHE_DIR. Both are on the volume's own mount and outside the workspace, whose tree is
 // the project's, so every role of the pod runs the .venv as it is and reuses what another role of
-// the pod downloaded. The disk is the pod's own and dies with it, so two pods of one issue name the
-// same paths on disks of their own.
+// the pod downloaded. The cache is at the same path in every pod and the interpreter directory is
+// the issue's, so two pods of one issue name the same paths on disks of their own.
 func TestUvKeepsItsPythonsAndCacheOnTheIssueVolume(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1441,7 +1439,7 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 }
 
 // An address added to a launch and not to handedAddresses is one the daemon could move without any
-// role it re-adopts being relaunched. An address is a value with a scheme.
+// role it re-adopts being relaunched.
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -1987,9 +1985,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts := goldenOptions()
 	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// With every optional piece configured: the pod's own test database is one, a microVM project's
-	// metadata endpoint another, and the operator's own settings overlays, a composed name a role is
-	// told only where something names one.
+	// Every optional piece is configured. The settings overlays are a composed name a role is told
+	// only where something names one.
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
@@ -2242,9 +2239,10 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 }
 
 // An issue pod's disk is a generic ephemeral volume, which Kubernetes creates with the pod and
-// deletes with the pod, so an issue's work never outlives the pod that did it. The pinned CRD
-// declares ephemeral.volumeClaimTemplate.metadata a bare object with no properties, so a label set
-// there would be pruned by the API server without a word.
+// deletes with the pod, so an issue's work never outlives the pod that did it. The one exception is
+// a microVM pod under keep_volume, whose Sandbox owns its kept volume, so its case is left out
+// here. The pinned CRD declares ephemeral.volumeClaimTemplate.metadata a bare object with no
+// properties, so a label set there would be pruned by the API server without a word.
 func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2290,9 +2288,9 @@ func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	}
 }
 
-// The controller's Sandbox is the one this runtime has own a volume claim template, so a relaunch
-// finds the working root its last pod left on it. The daemon's restricted identity has no PVC verb,
-// so the labels the claim is created with are the labels it keeps for life.
+// The controller's Sandbox owns a volume claim template, so a relaunch finds the working root its
+// last pod left on it. The daemon's restricted identity has no PVC verb, so the labels the claim is
+// created with are the labels it keeps for life.
 func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
