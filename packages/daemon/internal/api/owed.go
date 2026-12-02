@@ -74,9 +74,9 @@ type OwedResponse struct {
 // A daemon that reads no issue record (Options.Pool) answers 500 rather than "nothing owed": the
 // answer says only what the record says, and an empty answer would give a guess as the record's
 // word. The reminder reads the 500 as a read that failed, which reminds no one and arms no
-// reminder (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent
-// its task again by the daemon's silence sweep (tellSilentPhaseWorkers in
-// internal/daemon/silence.go), not by a reminder.
+// reminder. A phase worker that owes its phase and goes quiet is sent its task again by the
+// daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not by a
+// reminder.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,

@@ -1847,6 +1847,20 @@ test("an architecture event refreshes the source lists and the project's model",
   }
 });
 
+// No page reads a project's spec sources yet, so a write of one refreshes nothing.
+test("a spec-source event refreshes nothing", () => {
+  expect(
+    eventRefreshTargets(
+      event(
+        "settings.spec_source.updated",
+        { deleted: false, source: { project: "CORE", repo: "acme/app" } },
+        { issue_key: null }
+      ),
+      "alice"
+    )
+  ).toEqual([]);
+});
+
 // A recorded result moves two reads and no more: the results of the check's issue, where the
 // event sits, and the results of the issue that recorded it, which lists what it recorded. A
 // result recorded on the check's own issue names one. Each key is the one the Verification tab
@@ -2059,6 +2073,10 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2149,6 +2167,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { change: "owner", project: "PROJ" },
     { issue_key: null, project: "PROJ" }
   ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
+    { issue_key: null, project: "PROJ" }
+  ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
   "result.recorded": event("result.recorded", {
@@ -2186,6 +2209,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null }
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
+  "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),

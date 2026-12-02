@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 // fireEvent also gives one row's press below a click with no pointer press before it, and a turn
 // of the wheel over a list below, which user-event has no form for either.
-// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, and the keys that end or move an IME composition are keys marked as the input method's; user-event has no form for either.
+// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
@@ -1365,7 +1366,7 @@ test("Escape, Tab and an outside press close a single pick with nothing picked a
 
 // An input method composes text in the list's text box from several keys and ends with Enter,
 // which commits what it composed, or Escape, which cancels it: neither is the reader's pick or
-// close. user-event has no form for a composing key, so each is fired with `isComposing`.
+// close. Chromium and Firefox mark each `isComposing`.
 test("Enter, Escape and Tab that end or move an IME composition leave a single pick open with nothing picked", async () => {
   const user = userEvent.setup();
   const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
@@ -1375,9 +1376,7 @@ test("Enter, Escape and Tab that end or move an IME composition leave a single p
     const box = screen.getByRole("combobox", { name: "Search epics" });
     await user.keyboard("{ArrowDown}");
     for (const key of ["Enter", "Escape", "Tab"]) {
-      // user-event cannot mark a key as part of an IME composition, so the key is fired with
-      // `isComposing` set.
-      fireEvent.keyDown(box, { isComposing: true, key });
+      pressInputMethodKey(box, key, COMPOSING);
       expect(screen.queryByRole("listbox"), `${key} composing`).toBeInTheDocument();
       expect(box, `${key} composing`).toHaveFocus();
     }
@@ -1403,8 +1402,7 @@ test("Enter, Escape and Tab that end an IME composition in Safari, at keyCode 22
     const box = screen.getByRole("combobox", { name: "Search epics" });
     await user.keyboard("{ArrowDown}");
     for (const key of ["Enter", "Escape", "Tab"]) {
-      // user-event cannot mark a key as an input method's, so the key is fired with keyCode 229.
-      fireEvent.keyDown(box, { isComposing: false, key, keyCode: 229 });
+      pressInputMethodKey(box, key, KEY_CODE_229);
       expect(screen.queryByRole("listbox"), `${key} at keyCode 229`).not.toBeNull();
       expect(box, `${key} at keyCode 229`).toHaveFocus();
     }
