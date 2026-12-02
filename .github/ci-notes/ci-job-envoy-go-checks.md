@@ -52,5 +52,5 @@ pool, below.
   37 + 1050 = 1087 s -> 19 min.
 
 Neither is its job's slowest retried step: setup-bun's 3416 s is, in both jobs, and the keys are
-envoy-go-checks' 1800 + 3416 = 5216 s -> 87 min and envoy-go-build's 900 + 3416 = 4316 s -> 72 min,
+envoy-go-checks' 1980 + 3416 = 5396 s -> 90 min and envoy-go-build's 900 + 3416 = 4316 s -> 72 min,
 each above its own budget for the cluster harness or the pack step.

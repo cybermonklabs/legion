@@ -7,8 +7,9 @@ in the workflow file, or, for a value the proof job's matrix carries, in the com
 
 ## The proof step's own limit
 
-`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-six of the thirty-five hosted
-scripts source `scripts/e2e/lib/live-daemon-proof.sh`, whose `live_daemon_proof` installs
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-seven of the thirty-eight hosted
+scripts source `scripts/e2e/lib/live-daemon-proof.sh`, whose `require_nats_server`, called by its
+`live_daemon_proof` and by the rig's `live_rig_proof`, installs
 nats-server with `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
 5 x 180 + 150 = 1050 s; `scripts/e2e/dispatch-session-settings.sh` retries the same install the
 same way, and is no hosted row. With no limit of its own, the step was held by the job's alone,
@@ -37,11 +38,14 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   at 25 minutes, 1500 + 1050 = 2550 s -> 43 min,
   owner-steps-client.sh and look-names-its-check.sh at 30 minutes, 1800 + 1050 = 2850 s -> 48 min,
   and phase-entry-converge.sh at 20 minutes, 1200 + 1050 = 2250 s -> 38 min.
+- Sourcing it through `lib/live-rig.sh`, and calling `live_rig_proof` once, which calls
+  `require_nats_server` once: live-rig-smoke.sh at 20 minutes, 1200 + 1050 = 2250 s -> 38 min.
 - Sourcing neither file, directly or through `lib/rig.sh`, through `lib/transcript.sh`, through
-  `lib/run-verdict.sh`, through `lib/codex-host.sh`, through `lib/model-endpoint.sh` or through the
-  libraries those source: dispatch-claimant-delivery.sh and dispatch-broker.sh, 1500 s -> 26 min;
-  refusal-fallback-omp.sh, 1800 s -> 31 min; nats-callout-sessions.sh, 2100 s -> 36 min; and
-  stage1-skeleton.sh and verification-results.sh, 1200 s -> 21 min.
+  `lib/run-verdict.sh`, through `lib/codex-host.sh`, through `lib/model-endpoint.sh`, through
+  `lib/tar-pin-verdict.sh` or through the libraries those source: dispatch-claimant-delivery.sh
+  and dispatch-broker.sh, 1500 s -> 26 min; refusal-fallback-omp.sh, 1800 s -> 31 min;
+  nats-callout-sessions.sh, 2100 s -> 36 min; stage1-skeleton.sh and verification-results.sh,
+  1200 s -> 21 min; and tar-pin.sh, 600 s -> 11 min.
 - shared-clone-kind.sh, whose scripts/e2e/lib/kind-sandbox.sh retries its three downloads at the
   60 s a release asset or archive gets (the Retries note of .github/ci-budgets.md), kind v0.33.0
   (10.5 MB) and Agent Sandbox's `sandbox.yaml` (206 kB) from github.com and gVisor's tarball
@@ -136,6 +140,23 @@ true, its `bun` false, 25 minutes and no `run_timeout_minutes`, and each a singl
 conflict-merger.sh's does. No run of either is measured yet: no e2e.yaml run has made a job of
 them, and #6192 recorded them passing outside CI. Their second sums are the smaller whenever the
 steps before install-jj take under 1466 s, where the three rows above took 42 s at most.
+
+Main's #6642 added live-rig-smoke.sh with its `jj`, `bun` and `omp` true, 20 minutes, its measured
+figure, and no `run_timeout_minutes`. Its run calls `require_nats_server` once, through
+`live_rig_proof`, so its step carries 1200 + 1050 = 2250 s -> 38 min and its job install-jj's
+1200 + 3866 = 5066 s -> 85 min. No e2e.yaml run has made a job of it yet; its second sum is the
+smaller whenever the steps before install-jj take under 1166 s, where the rows above took 42 s at
+most. Its fetches of the listener's and the grants' pinned commits from the public repository,
+where the checkout's git holds neither, are one attempt each, as issue-pod-start-kind.sh's reads
+of the repository's tip are, and dispatch://INFRA-6158 decides whether they retry.
+Main's #6697 added tar-pin.sh with its `jj`, `bun` and `omp` false, no `apt`, 10 minutes, its
+measured figure, and no `run_timeout_minutes`. It sources neither Go helper and runs no retry of
+its own, so its step carries its own 600 s -> 11 min, and its slowest retried step is the Go
+module download every row runs: its job carries 600 + 1050 = 1650 s -> 28 min. The second sum,
+the steps before that download and its 18 minutes, is the smaller. Its pulls of the three images
+.github/ci-images.yaml copies, made by its `docker run`s, are one attempt each, and its apt reads
+are apt's own retries (`-o Acquire::Retries=3`); dispatch://INFRA-6158 decides whether they retry
+through ci-retry.sh.
 
 Main's #5882 added issue-pod-start-kind.sh and issue-pod-start-small-kind.sh, each
 `dispatch_only` with its `jj` and `bun` false, at 120 minutes and with no `run_timeout_minutes`;

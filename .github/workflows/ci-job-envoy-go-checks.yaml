@@ -73,24 +73,25 @@ jobs:
     runs-on: ubuntu-24.04
     # The setup below (Bun, the workspace install, Go and the go-envoy restore) is the one these
     # tests ran under in that job, kept whole so that no test loses a tool it reads. Their steps took
-    # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22.
+    # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22; 30 minutes
+    # for them, and the CPU record's 3 (its start's 1 and its report's 2), make 33.
     #
-    # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes main gives this job, the budget
-    # the one job it was split from was written with, plus its slowest retried step alone:
-    # setup-bun's two `ci_tools_fetch` calls, 3416 s, above the ci-ok report's 2460 s,
+    # Budget (ci-budgets.md's Budgets note): 1980 s, the 33 minutes main gives this job, the 30 the
+    # one job it was split from was written with and the CPU record's 3, plus its slowest retried
+    # step alone: setup-bun's two `ci_tools_fetch` calls, 3416 s, above the ci-ok report's 2460 s,
     # install-helm's one `ci_tools_fetch` at 1708 s, the workspace install at 1050 s, and the
     # harness that runs a script outside .github/scripts/, the cluster test's part `units`, whose
     # bound in the harness pool, which the wait step waits for, is 33 minutes, the whole minute
     # above 900 + 1050 = 1950 s: the 15 minutes main's #6104 gives each part of that harness, and
     # render-nats.sh's one retried fetch, the helm install at 5 x 180 + 150 = 1050 s where the
-    # helm on PATH does not answer HELM's version. 1800 + 3416 = 5216 s -> 87 min.
+    # helm on PATH does not answer HELM's version. 1980 + 3416 = 5396 s -> 90 min.
     # The gate reads no script outside .github/scripts/, so it does not price that harness: its
     # figure is a reader's, derived in .github/ci-notes/ci-job-envoy-go-checks.md, and
     # dispatch://INFRA-2899 owns the reach that would make it the check's. The 3416 is the check's
     # own, and rule 8's job-derivation clause refused this key until it carried it.
-    timeout-minutes: 87
+    timeout-minutes: 90
     env:
-      JOB_TIMEOUT_MINUTES: 87 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,6 +122,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
 
       # The cluster suite's render of nats.yaml runs this helm, the version render-nats.sh pins,
       # instead of building helm from its module, which downloads and compiles it first: the
@@ -493,6 +499,15 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The usage line alone: this job runs no go test, and has no Postgres to read.
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          rows: "false"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".

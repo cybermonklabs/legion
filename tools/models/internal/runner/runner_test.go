@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -52,6 +54,7 @@ func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
 	root, work := t.TempDir(), t.TempDir()
 	var stdout bytes.Buffer
 	s := &session{Runner: Runner{Root: root, Stdout: &stdout, Stderr: io.Discard}, work: work, options: Options{Depth: "ci"}, env: checker.Environment()}
+	withFakeServers(t, s)
 	m := manifest.Model{ID: "fixture", Kind: "quint", Dir: "model", Code: []string{"source/logic.go"},
 		Inputs:     []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "fixed/data.json"}},
 		GoTests:    []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "TestComp", Tags: []string{"linux_model", "lean"}}},
@@ -95,13 +98,177 @@ func TestCheckTreeKeepsOnlyItsInputs(t *testing.T) {
 
 func TestGoTestCannotStart(t *testing.T) {
 	s, m, _ := fixture(t)
-	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
-		return nil, errors.New("go not found")
+	s.Capture = func(context.Context, checker.Command) checker.Output {
+		return checker.Output{Code: -1, Problem: "go not found"}
 	}
+	s.Packages = (&selection.Packages{Root: s.Root, Run: s.Capture}).List
 	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
 	rows := s.results.Rows
 	if len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, "go not found") || rows[0].Elapsed != nil {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestInterruptDuringGoScratchTreeSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cancelOnList int
+	}{
+		{"baseline tree", 1},
+		{"fault tree", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.GoTests[0].Run = "^TestComparison$"
+			f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "faulty")
+			f.Violates = "agrees"
+			m.Faults = []manifest.Fault{f}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			list := s.Packages
+			var listings int
+			s.Packages = func(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
+				listings++
+				if listings == tc.cancelOnList {
+					cancel()
+				}
+				return list(ctx, test)
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if ctx.Err() != nil {
+					t.Errorf("started a command after cancellation: %v", c.Args)
+					return checker.Output{Code: 1}
+				}
+				switch c.Args[1] {
+				case "list":
+					return checker.Output{Text: goPackage + "\n"}
+				case "test":
+					return checker.Output{Text: goEvents("TestComparison", "pass")}
+				default:
+					t.Errorf("unexpected command %v", c.Args)
+					return checker.Output{Code: 1}
+				}
+			}
+			s.model(ctx, selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if listings != tc.cancelOnList || len(rows) == 0 || strings.Contains(stdout.String(), "context canceled") {
+				t.Fatalf("package listings: %d, output:\n%s", listings, stdout)
+			}
+			last := rows[len(rows)-1]
+			if last.Stage != "selection" || last.Verdict.Status != verdict.NoResult || last.Verdict.Detail != "interrupted" {
+				t.Fatalf("missing final interrupted selection row: %v", rows)
+			}
+			if tc.cancelOnList == 1 {
+				if len(rows) != 1 {
+					t.Fatalf("expected only the selection row: %v", rows)
+				}
+				return
+			}
+			if len(rows) != 2 || rows[0].Stage != "go-tests" || rows[0].Fault != "" || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("expected baseline PASS and only one interruption row: %v", rows)
+			}
+		})
+	}
+}
+
+// An interrupt during one Go test records no row for it and starts no later Go
+// test, although the tests run in parallel groups: the model's one row is its
+// interrupted selection row.
+func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.GoTests[0].Run = "^TestComparison$"
+	second := m.GoTests[0]
+	second.Name, second.Package = "second", "./library"
+	m.GoTests = append(m.GoTests, second)
+	m.Properties = append(m.Properties, manifest.Property{Name: "second", Kind: "hold", GoTest: "second"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var commands int
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		commands++
+		if ctx.Err() != nil {
+			t.Errorf("started a command after the interrupt: %v", c.Args)
+		}
+		cancel() // The first command, the import-path listing, is interrupted.
+		return checker.Output{Code: -1, Problem: "interrupted"}
+	}
+	s.model(ctx, selected(m, "go-tests"), nil)
+	rows := s.results.Rows
+	if commands != 1 || len(rows) != 1 || rows[0].Stage != "selection" || rows[0].Verdict.Detail != "interrupted" {
+		t.Fatalf("after %d commands, rows %+v, want only the interrupted selection row", commands, rows)
+	}
+}
+
+// A Go test that finished keeps its row although the interrupt cut short a
+// test before it in manifest order: the run leaves out only the unfinished
+// checks, and reports the interrupt after them.
+func TestInterruptKeepsRowsOfFinishedGoTests(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.options.Jobs = 2
+	m.GoTests[0].Name, m.GoTests[0].Run = "first", "^TestFirst$"
+	second := m.GoTests[0]
+	second.Name, second.Run, second.Package = "second", "^TestSecond$", "./library"
+	m.GoTests = append(m.GoTests, second)
+	m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
+	// The bubble makes the order exact: the first test is interrupted only
+	// after the second test's worker has returned its row.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		finished := make(chan struct{})
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			if c.Args[1] == "list" {
+				return checker.Output{Text: goPackage + "\n"}
+			}
+			if name := strings.Trim(c.Args[slices.Index(c.Args, "-run")+1], "^$"); name == "TestSecond" {
+				defer close(finished)
+				return checker.Output{Text: goEvents(name, "pass")}
+			}
+			<-finished // The second test, later in manifest order, finishes first.
+			synctest.Wait()
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		}
+		s.model(ctx, selected(m, "go-tests"), nil)
+	})
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Property != "secondAgrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.Pass ||
+		rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
+		t.Fatalf("rows %+v, want the finished second test's row and then the interrupted selection row", rows)
+	}
+}
+
+// A go test that exited on its own keeps its outcome when the interrupt lands
+// after its exit and before the runner reads the outcome: the run decides from
+// the process, which the interrupt did not stop, not from the context.
+func TestInterruptAfterAGoTestExitsKeepsItsRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		out    checker.Output
+		status string
+	}{
+		{"passed", checker.Output{Text: goEvents("TestComparison", "pass")}, verdict.Pass},
+		{"build failed", checker.Output{Code: 1, Stderr: "undefined: x\n"}, verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run = "^TestComparison$"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if c.Args[1] == "list" {
+					return checker.Output{Text: goPackage + "\n"}
+				}
+				cancel() // The process has exited; the interrupt lands now.
+				return tc.out
+			}
+			s.model(ctx, selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(rows) != 2 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != tc.status ||
+				rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
+				t.Fatalf("rows %+v, want the exited test's %s row and then the interrupted selection row", rows, tc.status)
+			}
+		})
 	}
 }
 
@@ -119,7 +286,7 @@ func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 func TestFaultRowDoesNotHideMissingDecidingRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	s.results.Rows = []report.Row{{Model: m.ID, Property: "agrees", Stage: "go-tests", Fault: "break-agreement"}}
-	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "")
+	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "", "")
 	rows := s.results.Rows
 	if len(rows) != 2 || rows[1].Property != "agrees" || rows[1].Stage != "go-tests" || rows[1].Fault != "" ||
 		rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "selected check did not produce a result" {
@@ -186,17 +353,18 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 
 func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 	for _, tc := range []struct {
-		name, depth string
-		stages      []string
-		detail      string
+		name, depth    string
+		stages         []string
+		status, detail string
+		exit           int
 	}{
-		{"simulate-stage", "ci", []string{"simulate"}, "temporal properties require exhaustive"},
-		{"sim-depth", "sim", nil, "temporal properties require exhaustive"},
-		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, "search stage is not available"},
+		{"simulate-stage", "ci", []string{"simulate"}, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"sim-depth", "sim", nil, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, verdict.Pass, "no violation of live found", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, m, stdout := fixture(t)
-			m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}, Exhaustive: &manifest.Search{}}
+			s, m := searchFixture(t)
+			stdout := s.Stdout.(*bytes.Buffer)
 			m.Properties = []manifest.Property{
 				{Name: "live", Kind: "hold", Temporal: true},
 				{Name: "filtered", Kind: "hold", Temporal: true},
@@ -205,38 +373,53 @@ func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 				Models: []string{m.ID}, Properties: []string{"live"}, Depth: tc.depth, Stages: tc.stages, Jobs: 1,
 			}
 			if tc.depth == "sim" {
-				options.Seed, options.Samples = new("1"), new(10)
+				s.options.Seed, s.options.Samples = "1", 10
+				options.Seed, options.Samples = &s.options.Seed, &s.options.Samples
 			}
-			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{m}, options, nil, io.Discard)
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, options, nil, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantVerify := slices.Contains(tc.stages, "exhaustive")
+			verified := false
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-				t.Fatalf("search stand-ins ran %v", c.Args)
-				return checker.Output{}
+				if wantVerify && isTranspile(c) {
+					return checker.Output{Text: transpiled}
+				}
+				if !wantVerify || verified || !isTLC(c) || tlcCheckOf(t, c) != "q_temporalProps == live" {
+					t.Fatalf("unexpected search: %v", c.Args)
+				}
+				verified = true
+				return checker.Output{Text: tlcOK}
 			}
 			s.options.Depth = tc.depth
 			s.model(t.Context(), models[0], nil)
-			want := report.Row{Model: m.ID, Property: "live", Stage: "exhaustive", Backend: report.Pipeline,
-				Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: tc.detail}}
-			if s.results.ExitCode() != 3 || !slices.Equal(s.results.Rows, []report.Row{want}) || stdout.String() != want.Line()+"\n" {
-				t.Fatalf("exit=%d, rows=%+v, stdout:\n%s", s.results.ExitCode(), s.results.Rows, stdout)
+			rows := s.results.Rows
+			if verified != wantVerify || s.results.ExitCode() != tc.exit || len(rows) != 1 ||
+				rows[0].Model != m.ID || rows[0].Property != "live" || rows[0].Stage != "exhaustive" || rows[0].Fault != "" ||
+				rows[0].Verdict.Status != tc.status || rows[0].Verdict.Detail != tc.detail ||
+				(!wantVerify && rows[0].Backend != report.Pipeline) || stdout.String() != rows[0].Line()+"\n" {
+				t.Fatalf("verified=%t, exit=%d, rows=%+v, stdout:\n%s", verified, s.results.ExitCode(), rows, stdout)
 			}
 		})
 	}
 }
 
-func TestSelectedPlantedFaultsAreNotRun(t *testing.T) {
+func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s, m, stdout := fixture(t)
-	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}}
 	m.GoTests[0].Run = "^TestComparison$"
+	f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "planted")
+	f.Violates = "agrees"
 	m.Faults = []manifest.Fault{
-		{Name: "break-agreement", Violates: "agrees"},
+		f,
 		{Name: "break-mutex", Violates: "mutex"},
 		{Name: "break-filtered-property", Violates: "filtered"},
 	}
 	m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
-	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
 		if c.Args[1] == "list" {
 			return checker.Output{Text: goPackage + "\n"}
 		}
@@ -246,19 +429,20 @@ func TestSelectedPlantedFaultsAreNotRun(t *testing.T) {
 	s.results.Models = []selection.Model{model}
 	s.model(t.Context(), model, nil)
 	rows := s.results.Rows
-	if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
-		rows[1].Verdict.Status != verdict.NotRun || s.results.ExitCode() != 3 {
+	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
+	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
+		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {
 		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
 	}
-	const line = "NOTRUN fixture agrees fault break-agreement go-tests: planted faults run in the next pull request"
-	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "- `fixture` / `agrees` / fault `break-agreement` (go-tests): **NOTRUN**") {
+	const line = "FAIL fixture agrees fault break-agreement go-tests: fault escaped:"
+	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "- `fixture` / `agrees` / fault `break-agreement` (go-tests): **FAIL** — fault escaped:") {
 		t.Fatalf("stdout:\n%s\nsummary:\n%s", stdout, s.results.Summary())
 	}
 }
 
 func TestWitnessAndTemporalFaultsRequireExhaustive(t *testing.T) {
-	s, m, _ := fixture(t)
-	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}}
+	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{
 		{Name: "reach", Kind: "witness"},
 		{Name: "liveness", Kind: "hold", Temporal: true},
@@ -268,10 +452,13 @@ func TestWitnessAndTemporalFaultsRequireExhaustive(t *testing.T) {
 		{Name: "break-reach", Violates: "reach"},
 	}
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		t.Fatalf("simulate-only stand-ins ran %v", c.Args)
-		return checker.Output{}
+		if c.Args[1] == "run" && slices.Contains(c.Args, "--witnesses") && slices.Contains(c.Args, "reach") {
+			return checker.Output{Text: "[observed] Observed reach (1ms).\n"}
+		}
+		t.Errorf("unexpected check with only simulate selected: %v", c.Args)
+		return checker.Output{Code: 1}
 	}
-	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"simulate"}}, nil)
+	s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}}, nil)
 	var got []report.Row
 	for _, row := range s.results.Rows {
 		if row.Fault != "" {
@@ -300,7 +487,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 		var out checker.Output
 		base = append(base, "list", "-tags", "linux_model,lean")
 		if calls == 1 {
-			if !slices.Equal(c.Args[:5], append(base, "-deps")) {
+			if !slices.Equal(c.Args[:5], append(base, "-deps")) || c.Timeout != 5*time.Minute || !c.SplitStderr {
 				t.Fatalf("deps: %v", c.Args)
 			}
 			return checker.Output{Text: filepath.Join(s.Root, "mod/checks") + "\n" + filepath.Join(s.Root, "mod/library") + "\n"}
@@ -314,11 +501,11 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 			out = checker.Output{Text: goPackage + "\n", Elapsed: new(500 * time.Millisecond)}
 		case 3:
 			base[1] = "test"
-			args = append(base, "-list", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-count=1", "-list", "TestComp", "./checks")
 			out = checker.Output{Text: "TestComparison\n", Elapsed: new(time.Second)}
 		case 4:
 			base[1] = "test"
-			args = append(base, "-json", "-count=1", "-run", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-count=1", "-json", "-run", "TestComp", "./checks")
 			out = checker.Output{Text: text, Elapsed: new(2 * time.Second)}
 		default:
 			t.Fatalf("unplanned command: %v", c.Args)
@@ -331,7 +518,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 	packages := &selection.Packages{Root: s.Root, Run: s.Capture}
 	s.Packages = packages.List
 	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
-	if got := selection.Changed(t.Context(), []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
+	if got := selection.Changed(t.Context(), s.Root, []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
 		t.Fatal(got)
 	}
 	s.model(t.Context(), model, nil)
@@ -371,6 +558,98 @@ func TestGoTestsGetOnlyTheSeedsAndCasesFromTheDepth(t *testing.T) {
 				t.Fatal("kept Go events without a report")
 			}
 		})
+	}
+}
+
+// The simulate, exhaustive and go-tests stages run side by side. An interrupt during simulation
+// stops the TLC run and the Go test running beside it, records neither, starts nothing after it,
+// and leaves the model's one interrupted row after the check that had finished.
+func TestInterruptDuringSimulateStopsEveryStageAndStartsNothingAfterIt(t *testing.T) {
+	s, m := searchFixture(t)
+	t.Setenv("MODELS_JAVA", "1")
+	s.env["APALACHE_VERSION"] = "0.62.4"
+	m.Depths["deep"] = m.Depths["ci"]
+	m.Properties = append(m.Properties,
+		manifest.Property{Name: "expected", Kind: "violate"},
+		manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	)
+	m.Inputs = append(m.Inputs, manifest.Input{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	})
+	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	var interrupted atomic.Bool
+	tlcStarted, goStarted, holds := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var tlcOnce, goOnce sync.Once
+	blocked := func(ctx context.Context, started chan struct{}, once *sync.Once) checker.Output {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return checker.Output{Code: -1, Problem: "interrupted"}
+	}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		calls.Add(1)
+		if interrupted.Load() {
+			t.Errorf("checker started after the interrupt: %v", c.Args)
+		}
+		switch {
+		case isTranspile(c):
+			return checker.Output{Text: transpiled}
+		case isTLC(c):
+			return blocked(ctx, tlcStarted, &tlcOnce)
+		case c.Args[0] == "go" && c.Args[1] == "list":
+			return checker.Output{Text: goPackage + "\n"}
+		case c.Args[0] == "go" && slices.Contains(c.Args, "-list"):
+			return checker.Output{Text: "TestComp\n"}
+		case c.Args[0] == "go":
+			return blocked(ctx, goStarted, &goOnce)
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariants"):
+			defer close(holds)
+			return checker.Output{Text: simOK}
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariant=expected"):
+			// The interrupt lands once the hold batch has finished and the other stages have started.
+			for _, started := range []chan struct{}{holds, tlcStarted, goStarted} {
+				select {
+				case <-started:
+				case <-time.After(10 * time.Second):
+					t.Error("the exhaustive and go-tests stages did not run beside simulation")
+				}
+			}
+			interrupted.Store(true)
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		}
+		t.Errorf("unexpected checker: %v", c.Args)
+		return checker.Output{}
+	}
+	path := filepath.Join(s.work, "report.jsonl")
+	model := selected(*m, "simulate", "exhaustive", "go-tests")
+	// The simulation holds a slot while it waits for TLC and go test, so the pool is the test's own,
+	// not one slot per CPU of the machine running it.
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path, Jobs: 4})
+	// The simulations, the transpile, TLC's combined hold run, and go list, go test -list and go test.
+	if status != 1 || err != nil || calls.Load() != 7 {
+		t.Fatalf("status=%d, calls=%d, err=%v", status, calls.Load(), err)
+	}
+	lines := func(text string) []string {
+		var rows []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(line, " [backend=") {
+				rows = append(rows, strings.SplitN(line, " [backend=", 2)[0])
+			}
+		}
+		return rows
+	}
+	var output strings.Builder
+	for _, e := range reportEvents(t, path) {
+		output.WriteString(e.Output)
+	}
+	want := []string{"PASS fixture mutex simulate: no violation of mutex found", "NORESULT fixture selection: interrupted"}
+	for _, text := range []string{s.Stdout.(*bytes.Buffer).String(), output.String()} {
+		if got := lines(text); !slices.Equal(got, want) {
+			t.Errorf("rows %q, want %q", got, want)
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 # The run a whole-daemon live proof makes around its driver: every entry script that sources
 # this file differs from the others only in what its driver proves, so each is this run;
 # merged-root-waits.sh and no-required-checks.sh have gone with the daemon's merge and its read of
@@ -19,17 +19,18 @@
 # `FAIL <check>: <why>` and ends the run non-zero. Exit 2 is an input of the caller's the run
 # refuses. Exit 1 is every other failure.
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
-# nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads, and a
-# nats-server: LEGION_E2E_NATS_BIN's, or the pinned one installed with `go install`. It refuses
-# two inputs with exit 2, before the driver is built and before the broker starts: a
-# LEGION_TEST_PG_DSN that is unset, and one whose host is not loopback, which
-# lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the host as well:
-# lib/loopback-dsn.py refuses every DSN where this machine has no libpq, the parser it asks which
-# host a DSN names, and this file answers that refusal as it answers the other two. The refusal
-# line tells that case apart, and names libpq and the package to install. The status does not:
-# the helper answers every refusal with one status, so a status of its own here would need this
-# file to read the helper's wording, or to ask for libpq a second time. broker starts that
-# nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
+# nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
+# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or the pinned
+# one installed with `go install` (require_nats_server); lib/live-rig.sh's run makes those two
+# checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
+# before the broker starts: a LEGION_TEST_PG_DSN that is unset, and one whose host is not
+# loopback, which lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the
+# host as well: lib/loopback-dsn.py refuses every DSN where this machine has no libpq, the parser
+# it asks which host a DSN names, and this file answers that refusal as it answers the other two.
+# The refusal line tells that case apart, and names libpq and the package to install. The status
+# does not: the helper answers every refusal with one status, so a status of its own here would
+# need this file to read the helper's wording, or to ask for libpq a second time. broker starts
+# that nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
 # `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed: the driver exits 0 and prints its own
@@ -128,35 +129,17 @@ build_daemon_driver() {
   go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
-cleanup() {
-  local status=$?
-  if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
-    kill -TERM "$nats_pid" 2>/dev/null || true
-    wait "$nats_pid" 2>/dev/null || true
-  fi
-  rm -rf "$work"
-  run_verdict "$status" \
-    "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
-}
-
-live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} tool nats_bin db_host missing
-  proof_label=$1
-  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
-  mkdir -p "$evidence"
-  transcript_to "$evidence/transcript.log"
-
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
-  driver=${handed:-$work/$slug.test}
-  started=$SECONDS
-  check_started=$SECONDS
-  trap cleanup EXIT
-
-  begin prerequisites
+# require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
+# live_daemon_proof's and lib/live-rig.sh's live_rig_proof, in the order both made it: it refuses,
+# through refuse (exit 2), a LEGION_TEST_PG_DSN that is unset; fails (exit 1) for each TOOL, the
+# caller's own list, that is not on PATH; and then refuses a LEGION_TEST_PG_DSN whose host is not
+# loopback (lib/loopback-dsn.sh's require_loopback_env). The loopback guard runs
+# lib/loopback-dsn.py, so each caller's TOOLs name python3.
+require_test_pg_dsn() {
+  local db_host tool
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
     refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-  for tool in go awk python3; do
+  for tool in "$@"; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
@@ -165,7 +148,13 @@ live_daemon_proof() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
-  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+}
+
+# require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
+# caller's nats_bin to LEGION_E2E_NATS_BIN, or to nats_version installed with `go install` into
+# the run's own GOBIN ($work/bin) when that names none, fails (exit 1) when it can install none or
+# nats_bin names no executable, and notes the server's version.
+require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
   if [ -z "$nats_bin" ]; then
     note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into this run's own GOBIN"
@@ -179,14 +168,45 @@ live_daemon_proof() {
     # (dispatch://INFRA-1545, review round 18).
     # shellcheck source=.github/scripts/ci-retry.sh
     . "$root/.github/scripts/ci-retry.sh"
-    goroot=$(go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT=$goroot retry_fetch "nats-server $nats_version" 180 -- \
-        "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
+    goroot=$(go env GOROOT) || fail "go env GOROOT failed"
+    GOBIN="$work/bin" GOROOT=$goroot retry_fetch "nats-server $nats_version" 180 -- \
+      "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
       fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
     nats_bin=$work/bin/nats-server
   fi
   [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
   note "nats-server $("$nats_bin" --version)"
+}
+
+cleanup() {
+  local status=$?
+  if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
+    kill -TERM "$nats_pid" 2>/dev/null || true
+    wait "$nats_pid" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+  run_verdict "$status" \
+    "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
+    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+}
+
+live_daemon_proof() {
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  proof_label=$1
+  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
+  mkdir -p "$evidence"
+  transcript_to "$evidence/transcript.log"
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  driver=${handed:-$work/$slug.test}
+  started=$SECONDS
+  check_started=$SECONDS
+  trap cleanup EXIT
+
+  begin prerequisites
+  require_test_pg_dsn go awk python3
+  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  require_nats_server
   pass
 
   begin broker
