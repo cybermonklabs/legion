@@ -726,7 +726,9 @@ export interface StickyReading {
   readonly shadow: string;
   /** The properties line, by its box on the screen. */
   readonly properties: { readonly bottom: number; readonly top: number };
-  /** The height the page publishes for whatever stays (`--issue-identity-height`), in px. */
+  /** The height the page publishes for the identity band where it stays
+   *  (`--issue-identity-block-height`), in px: what stays is that band with the view row under it
+   *  (`--issue-identity-height`, INFRA-6968's design part 3). */
   readonly published: number;
   /** How far the page has scrolled. */
   readonly scrolled: number;
@@ -769,7 +771,7 @@ export function stickyReading(page: Page): Promise<StickyReading | null> {
       condensed: header.getAttribute("data-condensed") === "true",
       properties: box(properties),
       published: Number.parseFloat(
-        getComputedStyle(document.documentElement).getPropertyValue("--issue-identity-height")
+        getComputedStyle(document.documentElement).getPropertyValue("--issue-identity-block-height")
       ),
       scrolled: window.scrollY,
       shadow: getComputedStyle(block).boxShadow,
