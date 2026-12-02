@@ -683,7 +683,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database main migrated to its newest migration, claim_start_work (20261130114611), holds
+// A database main migrated to its newest migration, observed_step_role (20261130141611), holds
 // the rows main's daemon left: a queued outbox row of each kind main's kind check admits, read off
 // that check (20261129041016's list, retro_bound and the three state kinds among its thirty-six,
 // which no later migration of main writes again), and a claim whose retry forgot the session
@@ -708,8 +708,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at d85a26a35fa5",
-		newest: claimStartWorkVersion,
+		name:   "main at e4cb76f8041b",
+		newest: observedStepRoleVersion,
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)
 			for _, kind := range seeded {

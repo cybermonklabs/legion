@@ -51,8 +51,9 @@ type Tmux struct {
 	// is set, every claim whose session file is found nowhere on this host starts a fresh agent,
 	// this host's own claims among them, since nothing tells the two apart. Without it, the tmux
 	// runtime refuses such a claim, and boot fails naming it and this key, and a missing session
-	// is a refusal again. The operator stops every process
-	// of the other runtime first: nothing else keeps two daemons from driving one store.
+	// is a refusal again. The store's hold makes a second daemon of the project on the same
+	// database wait for the first and then stop (store.ProjectLock), but an issue pod outlives its
+	// daemon outside that hold, so the operator still stops every process of the other runtime first.
 	TakeOver string
 	// SessionDSNFile is `runtime.tmux.session_dsn_file` kept as an absolute path: an absolute one
 	// as written, and a relative one resolved against the file's directory, and against the
