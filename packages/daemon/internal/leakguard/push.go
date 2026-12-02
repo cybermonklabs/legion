@@ -17,14 +17,20 @@ import (
 
 // gitPins is the configuration every git this package starts reads last: no hook and no
 // file-system monitor runs, whatever the repository's own configuration names; no replacement
-// object stands in for a commit, so the records read are the commits the push would send; and a
-// path is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules
-// read is the path the destination would hold.
+// object stands in for a commit, so the records read are the commits the push would send; a path
+// is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules read
+// is the path the destination would hold; and git show writes UTF-8, whatever
+// i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls back to where
+// i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on the push
+// (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each letter would
+// hold a zero byte, and the fields Guard.commitRecords splits git show's answer into at zero bytes
+// would be single letters, a merge's parents read as one.
 var gitPins = []string{
 	"--no-replace-objects",
 	"-c", "core.quotePath=false",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
+	"-c", "i18n.logOutputEncoding=UTF-8",
 }
 
 // gitArgv is one git command with the pins in front of it, which is how every git of this
@@ -216,6 +222,47 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, em
 		}
 	}
 	return nil
+}
+
+// pushConfiguration is the configuration of the push in dir as the push reads it: `git config -z
+// --list`, with the package's pins (gitArgv), under the guard's environment with no GIT_CONFIG
+// (withoutConfigFile), its standard error read apart and quoted where it fails, as Guard.git's
+// is. It holds every scope down to the command line's (GIT_CONFIG_PARAMETERS, which `git -c` hands
+// the hook, and a GIT_CONFIG_COUNT block). Of the gits a push and the guard run, only `git config`
+// reads GIT_CONFIG, as the one file it reads in place of every scope, the command line's too:
+// measured with git 2.47.3 on 2026-11-28, `GIT_CONFIG=/dev/null git -c a.b=c config -z --list`
+// printed nothing, while under it `git remote get-url --all origin` printed origin's URL and a push
+// by origin ran the remote.origin.receivepack the repository's own file set, which wrote to
+// another repository. A read under it would see none of the settings the push runs by, which the
+// review of cybermonklabs/legion#5914 reproduced through the hook: GIT_CONFIG=/dev/null over a
+// remote.origin.receivepack had such a push cleared, and its receive-pack wrote the refused commit
+// to another repository. Guard.StaysLocal reads it once (writesOnlyToItsURL), and R1 (e) keeps a
+// push under GIT_CONFIG guarded all the same (knownGitNames).
+func (g *Guard) pushConfiguration(ctx context.Context, dir string) (string, error) {
+	var stderr strings.Builder
+	status, out, err := g.run(ctx, child{
+		argv:    gitArgv("config", "-z", "--list"),
+		dir:     dir,
+		inherit: withoutConfigFile,
+		stderr:  &stderr,
+	})
+	if err != nil {
+		return "", procgroup.Said(err, gitSaid(stderr.String()))
+	}
+	if status != 0 {
+		return "", gitExited("git config", status, stderr.String())
+	}
+	return out, nil
+}
+
+// configFileVar is the variable `git config` reads the one file it reads from in place of every
+// scope, and which no other git reads (Guard.pushConfiguration).
+const configFileVar = "GIT_CONFIG"
+
+// withoutConfigFile is the inherit of pushConfiguration's child: every entry of the base but
+// GIT_CONFIG, so that `git config` reads every scope the push reads.
+func withoutConfigFile([]string) func(name, value string) bool {
+	return func(name, _ string) bool { return name != configFileVar }
 }
 
 // commits are the commits one update would add to the destination, oldest first: the commits
@@ -592,9 +639,15 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 		return "", procgroup.Said(err, gitSaid(stderr.String()))
 	}
 	if status != 0 {
-		return "", fmt.Errorf("git %s exited %d: %s", args[0], status, gitSaid(stderr.String()))
+		return "", gitExited("git "+args[0], status, stderr.String())
 	}
 	return out, nil
+}
+
+// gitExited is the failure of a git, what ("git cat-file"), that exited status, quoting stderr,
+// git's own account of the failure, as gitSaid quotes it.
+func gitExited(what string, status int, stderr string) error {
+	return fmt.Errorf("%s exited %d: %s", what, status, gitSaid(stderr))
 }
 
 // gitErrorBytes is the most of git's standard error a failure of Guard.git quotes: git says why it

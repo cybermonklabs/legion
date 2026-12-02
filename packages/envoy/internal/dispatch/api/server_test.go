@@ -156,13 +156,18 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
+	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
+	// built with; zero is production's.
+	deferBlockIndexBlocks int
 	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
-	// timer runs on beside the service's other bounds and waits; nil is the real clock. Where it is
-	// set the service runs production's settle delay (Deps.Settle stays zero, docs.DefaultSettle):
-	// a test that drives a settlement moves the fake to the timer's deadline, and a test that needs
-	// no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs during
-	// the test. Set, it is also the moment the reference excerpt reconciliation stamps and judges
-	// its retries at.
+	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
+	// query's wait, the compaction queue's checks, an issue close's settlement budget and
+	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
+	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
+	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
+	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
+	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
+	// and judges its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -435,7 +440,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	t.Cleanup(func() {
 		var err error
@@ -2567,51 +2572,6 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
-}
-
-// documentSettleReach is how far ahead awaitSettledOn reaches: it moves a fake to its earliest
-// armed deadline only when that deadline is at most this far ahead, a deadline exactly at it
-// included. The reach is production's settle delay.
-const documentSettleReach = docs.DefaultSettle
-
-// settleReading holds the last value read and the distance to every deadline armed on each fake
-// before it moved, in the order the wait was given the clocks.
-type settleReading[T any] struct {
-	Read  T
-	Ahead [][]time.Duration
-}
-
-// awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
-// After each read, it moves each fake to its earliest deadline if that deadline is within reach.
-// A move waits for each AfterFunc it fires to return, so the next read sees what settlement did.
-// The wait returns the last value read. Its only bound is testwait.Until's, which reports the
-// last reading and every armed deadline's distance on each clock.
-func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	if len(clocks) == 0 {
-		return testwait.Until(t, what, read)
-	}
-	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
-		value, holds := read()
-		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
-		moved := false
-		for index, fake := range clocks {
-			_, moves := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				if len(armed) == 0 {
-					return time.Time{}, false
-				}
-				ahead := make([]time.Duration, len(armed))
-				for i, at := range armed {
-					ahead[i] = at.Sub(now)
-				}
-				reading.Ahead[index] = ahead
-				return armed[0], ahead[0] <= documentSettleReach
-			})
-			moved = moved || moves
-		}
-		return reading, holds && !moved
-	})
-	return last.Read
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and
