@@ -1,6 +1,7 @@
+import type { Issue } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { statusText } from "../web/src/features/project/board-model";
-import { placeNotKeptMessage } from "../web/src/features/project/board-place";
+import { placeNotKeptMessage, type UnplannedWhy } from "../web/src/features/project/board-place";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import { changeIssueStatus, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
@@ -1398,15 +1399,13 @@ test("parent-status-choice: a drop between two cards of a column that the childr
   }
 });
 
-/** A lone card of the board, as `createIssue` answers it. */
-type LoneCard = Awaited<ReturnType<typeof createIssue>>;
-
-/** Seeds a parent in Todo with its child in work, its grandchild and its child in Backlog, then
- *  `count` lone cards in Backlog, each ranked after the one before and all after the tree. */
-async function seedLoneCards(name: string, count: number) {
+/** Seeds a parent in Todo with its child in Todo over a grandchild in work and its other child in
+ *  Backlog, then `count` lone cards in Backlog, each ranked after the one before and all after the
+ *  tree. */
+async function seedTreeOverBacklogCards(name: string, count: number) {
   await createProject({ key: "CORE", name: "Core" });
   const tree = await seedTree(name, "todo");
-  const lones: LoneCard[] = [];
+  const lones: Issue[] = [];
   for (let at = 1; at <= count; at += 1) {
     const lone = await createIssue({ project: "CORE", title: `${name} lone card ${at}` });
     await patchIssue(lone.key, { status: "backlog" });
@@ -1431,26 +1430,24 @@ async function seedLoneCards(name: string, count: number) {
  *  each there, while the change is still out. Answers the held change. */
 async function dropThenNeighboursLeave(
   page: Page,
-  tree: Awaited<ReturnType<typeof seedTree>>,
-  onto: LoneCard,
-  away: readonly LoneCard[]
+  parent: string,
+  onto: Issue,
+  away: readonly Issue[]
 ) {
   await page.setViewportSize({ width: 1920, height: 900 });
-  const change = await holdChosenChange(page, tree.parent.key);
+  const change = await holdChosenChange(page, parent);
   await openBoard(page, false);
   const backlog = page.getByRole("region", { name: "Backlog", exact: true });
   await dropIntoBacklogLeftOut(
     page,
-    tree.parent.key,
-    page.locator(`[data-board-card="${tree.parent.key}"]`),
+    parent,
+    page.locator(`[data-board-card="${parent}"]`),
     backlog.getByRole("article", { name: `${onto.key} ${onto.title}` })
   );
   const todo = page.getByRole("region", { name: "Todo", exact: true });
   for (const card of away) {
     await patchIssue(card.key, { status: "todo" });
-    await expect(todo.getByRole("article", { name: `${card.key} ${card.title}` })).toBeVisible({
-      timeout: 30_000,
-    });
+    await expect(todo.getByRole("article", { name: `${card.key} ${card.title}` })).toBeVisible();
   }
   return change;
 }
@@ -1471,13 +1468,13 @@ test("parent-status-choice: a drop whose card below left the column while its ch
   const {
     lones: [above, below, after],
     tree,
-  } = await seedLoneCards("One left", 3);
+  } = await seedTreeOverBacklogCards("One left", 3);
   if (above === undefined || below === undefined || after === undefined) throw new Error("seed");
   const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const change = await dropThenNeighboursLeave(page, tree, below, [below]);
+    const change = await dropThenNeighboursLeave(page, parent, below, [below]);
     change.land();
     await expect
       .poll(
@@ -1519,13 +1516,13 @@ test("parent-status-choice: a drop whose two neighbour cards both left the colum
   const {
     lones: [first, second],
     tree,
-  } = await seedLoneCards("Both left", 2);
+  } = await seedTreeOverBacklogCards("Both left", 2);
   if (first === undefined || second === undefined) throw new Error("seed");
   const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const change = await dropThenNeighboursLeave(page, tree, second, [first, second]);
+    const change = await dropThenNeighboursLeave(page, parent, second, [first, second]);
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
     await placeUnplannedSaid(
@@ -1583,12 +1580,7 @@ async function answerUnauthorizedOnce(
 /** What the shell's Pending changes says of `parent`'s place refused for want of a plan, of a list
  *  or of the cards its drop fell between (`why`): the words, Discard, and no Retry, since a Retry
  *  would be refused the same way. */
-async function placeUnplannedSaid(
-  page: Page,
-  parent: string,
-  why: "unanchored" | "unlisted",
-  missing: string
-) {
+async function placeUnplannedSaid(page: Page, parent: string, why: UnplannedWhy, missing: string) {
   const said = placeNotKeptMessage(parent, why);
   const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
   await expect(line, missing).toContainText(`Not saved: ${parent} moved on the board — ${said}`, {
