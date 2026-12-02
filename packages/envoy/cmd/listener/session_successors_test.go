@@ -331,6 +331,10 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{startGuardAtGiveUp(t)})
+	// The routes run on a clock nothing moves, as the other rows' do, so neither the successors
+	// route's budget nor the principal reads inside it can end a read the row needs answered. It is
+	// set before the row's first request: no work of the rig's reads it before then.
+	rig.deps.clock = unmovedClock()
 	const reader, priv, infra, replaced = "ses_edge_successors_reader", "ses_edge_successors_priv", "ses_edge_successors_infra", "ses_edge_successors_replaced"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
