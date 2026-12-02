@@ -328,6 +328,14 @@ export type StandinIssues = z.infer<typeof StandinIssues>;
 /** Where a manifest line is: its number from 1, and its text. */
 const manifestPlace = { line: positive, text: nonEmpty };
 
+/** A directory of a label's tree, relative to the tree's root, with no empty, `.` or `..` part: a
+ * `tree` line's directory, which the rig removes and writes again whole (label_tree_apply), so it
+ * can name no path outside the tree, and never the tree's root. */
+const treeDirectory = nonEmpty.refine(
+  (dir) => dir.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+  "a directory relative to the tree's root, with no empty, `.` or `..` part"
+);
+
 /** One line of a label manifest, with its arguments by name. */
 export const ManifestLine = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("file"), commit: nonEmpty, path: nonEmpty, ...manifestPlace }),
@@ -350,6 +358,12 @@ export const ManifestLine = z.discriminatedUnion("kind", [
     path: nonEmpty,
     oldFile: nonEmpty,
     newFile: nonEmpty,
+    ...manifestPlace,
+  }),
+  z.strictObject({
+    kind: z.literal("tree"),
+    commit: nonEmpty,
+    dir: treeDirectory,
     ...manifestPlace,
   }),
 ]);
@@ -376,13 +390,23 @@ const MANIFEST_VERBS: Record<ManifestLine["kind"], readonly (readonly [string, s
     ["oldFile", "<old file>"],
     ["newFile", "<new file>"],
   ],
+  tree: [
+    ["commit", "<commit>"],
+    ["dir", "<dir>"],
+  ],
 };
 
 /**
  * The lines of a label manifest, in order. A blank line, and a line whose first non-blank
- * character is `#`, is no line. Arguments are separated by blanks, so no argument holds one. A
- * line with another verb, or with a wrong count of arguments, is refused, and the error names the
- * line's number and text.
+ * character is `#`, is no line. Arguments are separated by blanks, so no argument holds one. The
+ * verbs, which rig.sh's label_tree_apply applies to the label's tree: `file <commit> <path>` writes
+ * the path as the commit has it; `reverse <commit> <path>` takes the commit's change of the path
+ * out; `patch <patch file>` applies the patch, and `unpatch <patch file>` applies it in reverse;
+ * `drop <path> <text file>` takes the text out of the path, and `replace <path> <old file> <new
+ * file>` puts the new text in place of the old, each found exactly once; `tree <commit> <dir>`
+ * makes the directory exactly the commit's, every file of it replaced, removed or added. A line
+ * with another verb, with a wrong count of arguments, or with a `tree` directory that is not a
+ * plain relative path, is refused, and the error names the line's number and text.
  */
 export function parseManifest(text: string): ManifestLine[] {
   return text.split("\n").flatMap((raw, index) => {
@@ -402,14 +426,14 @@ export function parseManifest(text: string): ManifestLine[] {
         `${where}: ${verb} takes ${fields.length} argument(s), ${usage}, and the line gives ${words.length}`
       );
     }
-    return [
-      ManifestLine.parse({
-        kind: verb,
-        ...Object.fromEntries(fields.map(([field], at) => [field, words[at]])),
-        line: index + 1,
-        text: line,
-      }),
-    ];
+    const parsed = ManifestLine.safeParse({
+      kind: verb,
+      ...Object.fromEntries(fields.map(([field], at) => [field, words[at]])),
+      line: index + 1,
+      text: line,
+    });
+    if (!parsed.success) throw new Error(`${where}: ${z.prettifyError(parsed.error)}`);
+    return [parsed.data];
   });
 }
 
