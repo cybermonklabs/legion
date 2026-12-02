@@ -25,11 +25,14 @@ func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
 	}
-	if of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !stands || of.ID != holds[0].ID || !of.UnusedSince.Equal(holds[0].UnusedSince) {
-		t.Fatalf("PausePodHoldOf = %+v, %t, %v; want hold %d standing, unused since %s as PausePodHoldsSince reads it",
-			of, stands, err, holds[0].ID, holds[0].UnusedSince)
+	view := idleViewOf(t, st, rootIssue)
+	if of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !stands || of.ID != holds[0].ID ||
+		!of.UnusedSince.Equal(holds[0].UnusedSince) || !of.RolesOnlySince.Equal(holds[0].RolesOnlySince) ||
+		!slices.Equal(of.RolesOnly, holds[0].RolesOnly) || !slices.Equal(view.PauseRolesOnly, holds[0].RolesOnly) {
+		t.Fatalf("PausePodHoldOf = %+v, %t, %v (view.PauseRolesOnly=%v); want hold %d standing, unused since %s, rolesOnly %v since %s as PausePodHoldsSince reads it",
+			of, stands, err, view.PauseRolesOnly, holds[0].ID, holds[0].UnusedSince, holds[0].RolesOnly, holds[0].RolesOnlySince)
 	}
-	return holds[0], idleViewOf(t, st, rootIssue)
+	return holds[0], view
 }
 
 // heldAndResumedPod is the root issue's pod as a pause left it once it ended: the pause held the

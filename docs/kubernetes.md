@@ -4847,10 +4847,11 @@ While a decline holds the round back, the sweeps open no round over the pod unti
 The sweep alone decides the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
 Where no claim records the pod, no round is open over it and no pause's hold keeps it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice):
 under no idle release, or while a decline of the pod stands, which holds it against the idle release too (`podlessWaitNotice`).
-The resume of a project's pause ends the pause's hold of the pod where a role of the pod is live, or where every role the pause still owes a launch in the pod is one the pod was built without, since no such launch can run in it (`endLiveHolds`);
-the update round or the idle release then reads the workspace before it replaces the pod.
+The resume of a project's pause ends the pause's hold of the pod only where a role of the pod is live (`endLiveHolds`).
+A hold whose pauses owe a launch only to roles the pod was built without stays standing so the unowned release or the update round still reads every head of the disk (`workspace.ReadAllWork`) before replacing or releasing the pod.
+After its pause ends, such a standing hold reads as unused from the latest pause's end wherever nothing else needs the pod — no standing pause, no held outbox row, no claim that records a process, and no claim or owed launch of a role the pod has (`PausePodHold.RolesOnly`, `pods.IdleView.PauseRolesOnly`, `podLacksAllRoles`, `podHolds.lacked`).
 A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too.
-A hold over a pod that nothing needs any more holds nothing back, for the sweep and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
+A hold over a pod that reads as unused holds nothing back, for the sweep, the unowned release and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:

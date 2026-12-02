@@ -5812,9 +5812,11 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod, and nil where nothing is told. The issue's claims are read as the walk groups them
 // (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
-// and whether that hold holds the pod is read by the walk's own rule (podHolds.held): a hold that
-// stands over a pod that nothing needs any more (the store's unusedPausePod) holds nothing, for the
-// walk as here. Where the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
+// and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
+// podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
+// unusedPausePod), or that only roles the pod was built without still need (store's
+// PausePodHold.RolesOnly), holds nothing, for the walk, the unowned release and here alike. Where
+// the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
 // is told, since the walk decides the wait. Where the walk does not own the pod, no round can
 // open: under no idle release the wait is told as one nothing ends until an operator acts
 // (podWaitWithNoReleaseWords); with the release on, a decline of the pod that stands
@@ -5836,7 +5838,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	}
 	var holds podHolds
 	if stands {
-		holds = podHolds{hold}
+		holds = podHolds{hold}.lacked(issue, r.supervisor.deps.Runtime)
 	}
 	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
 		return nil, nil

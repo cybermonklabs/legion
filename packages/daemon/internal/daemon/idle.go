@@ -47,6 +47,25 @@ type issuePods interface {
 
 // Without it, a sandbox.Runtime missing a method fails the rt.(issuePods) checks with no error.
 var _ issuePods = (*sandbox.Runtime)(nil)
+var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
+
+// podLacksAllRoles is whether rt reads issue's live pod as built without every role in roles
+// (runtime.IssuePodRoles.PodLacksRole). It answers false for no roles or a runtime that does not
+// read a pod's roles. The unowned release (releaseUnownedPod), the update round (podHolds.lacked),
+// and the start's fence (outbox.podlessWaitNotice) all read a standing hold needed only by roles
+// without a recorded process through it, so all three agree on when that hold reads as unused.
+func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
+	podRoles, ok := rt.(runtime.IssuePodRoles)
+	if !ok || len(roles) == 0 {
+		return false
+	}
+	for _, role := range roles {
+		if _, lacks := podRoles.PodLacksRole(issue, role); !lacks {
+			return false
+		}
+	}
+	return true
+}
 
 // issuePodRepository is the repository the pod of issue was built from, read through the claims
 // of the issue the daemon supervises (podRepository), for the idle rule's repository hold
@@ -388,6 +407,9 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 			// The read above, before the transaction, found the Sandbox, and the rule is asked first
 			// on that answer, as it is on the pod a decline on record is read against.
 			view.PodUID = podUID
+			if !view.PauseUnused && podLacksAllRoles(w.idleRuntime, issue, view.PauseRolesOnly) {
+				view.PauseUnused = true
+			}
 			decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, true)
 			if decision.TurnsOnKeptVolume() {
 				// Two reads of the runtime are made under the transaction's lock, and only of a pod
