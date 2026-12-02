@@ -65,8 +65,8 @@ type Deps struct {
 	// is answered its grant less any stream create, update, delete or restore
 	// (natsgrant.ForCallout), for a hub whose every program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
-	// each its grant whole, stream calls included, as before the narrowing existed, so a program
-	// that makes its own streams keeps the calls its start sends.
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps
+	// the calls its start sends.
 	StreamsOperatorMade bool
 }
 

@@ -4186,15 +4186,18 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   `envoy-infra buckets create`, which alone makes one, inside its own held workflows. Every other
   stream `check` reports missing or below its copies has its repair here.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
-  cutover row in state `done`: it lists every stream and consumer, removes a stream outside the
-  declared set and a consumer that matches no declared shape by its whole configuration, and puts a
-  declared stream's source, mirror, republish or subject transform back to the build's
-  configuration. A sealed stream, or one that allows per-message TTLs or message schedules, stops
-  it. A listing it cannot complete is `UNKNOWN`. It reads the session consumers the hold records,
-  and the recorded fresh names with the gone stores, only after the hold's barrier on their bucket,
-  so a record committed just before a restart is read. A consumer in a family's fresh form,
-  `<base>~<nuid>`, is kept only when a selection record names it: under a hold no creator runs, so
-  an unrecorded one is a crashed create's orphan, and the census removes it and names it. A
+  cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
+  removes a stream outside the declared set and a consumer that matches no declared shape by its
+  whole configuration, and updates `ENVOY_MEASURE` back to the build's configuration when it has a
+  source, mirror, republish or subject transform. It updates no protected stream: one with such a
+  setting is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
+  to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
+  message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
+  consumers the hold records, and the recorded fresh names with the gone stores, only after the
+  hold's barrier on their bucket, so a record committed just before a restart is read. A consumer
+  in a family's fresh form, `<base>~<nuid>`, is kept only when a selection record names it: under
+  a hold no creator runs, so an unrecorded one is a crashed create's orphan, and the census
+  removes it and names it. A
   consumer of a family whose store is gone (its database no longer exists), in its own name or its
   fresh form, is left as it is, whatever its configuration, and printed `LEFT` with why: the
   records that alone tell an orphan from a selected name went with the store, which is no evidence

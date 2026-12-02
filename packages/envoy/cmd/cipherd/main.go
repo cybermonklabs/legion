@@ -922,7 +922,7 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
 		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
 		// but the operator is answered without a stream create, update, delete or restore. With the
-		// switch off each is answered its kind's grant whole, as before the narrowing existed.
+		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),

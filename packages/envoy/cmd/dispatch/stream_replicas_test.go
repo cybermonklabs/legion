@@ -312,8 +312,8 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	database := storetest.Open(t)
 	// The command raises the bucket to three copies, which the member leading the JetStream meta
 	// group when the raise lands places only on members whose JetStream statistics it holds; a
-	// leader without a member's refused the raise in envoy-go job 141082697743, "no suitable peers
-	// for placement, peer offline". StartCluster returned only once every member held every
+	// leader without a member's refuses the raise, "no suitable peers for placement, peer
+	// offline". StartCluster returned only once every member held every
 	// member's (testnats.Cluster.AwaitReady, which runs AwaitStatistics), whichever of them leads,
 	// and no member has restarted since, so the command runs now.
 

@@ -118,7 +118,7 @@ func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext
 // counts the running members, for the stream names (Cluster.AwaitReady), and, for each declared
 // stream but the transient barrier and the missing ones, a leader other than not, the server_name
 // of a member the test stopped, for that stream's info (awaitLeader). check bounds each read by a
-// fixed wait (requestWait), the bound a deploy's run wants, and a read sent while an election runs
+// fixed wait (streams.RequestWait), the bound a deploy's run wants, and a read sent while an election runs
 // draws no answer within it and is UNKNOWN; so the row waits the election out first, rather than
 // leave a read to land in it.
 func (h *hub) awaitReadable(t *testing.T, settings streamset.Settings, not string, missing ...string) {

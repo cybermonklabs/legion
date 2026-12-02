@@ -58,9 +58,8 @@ func TestHoldSetsRerunAfterItsStopIsAdmitted(t *testing.T) {
 }
 
 // The independent tester's form of the same rerun: `hold set` refused after its row move by a
-// restart past its limit, then run again, is done; its control, the rerun after a crash (its intent
-// pending, the row held), was done before the fix too. Before the fix the rerun after the stop
-// exited 1 with set's latest entry still "stop".
+// restart past its limit, then run again, is done, and set's latest entry is done, not "stop"; its
+// control is the rerun after a crash (its intent pending, the row held), which is done as well.
 func TestHoldSetsRerunAfterARestartPastItsLimit(t *testing.T) {
 	for _, row := range []struct {
 		name  string

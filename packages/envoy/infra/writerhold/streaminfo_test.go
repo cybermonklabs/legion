@@ -17,10 +17,9 @@ import (
 )
 
 // StreamInfo sends a STREAM.INFO again while nothing answers it: a clustered stream's info is
-// answered by its group's leader alone, so a read sent while the group elects one draws no answer.
-// TestHoldPreflightAnInterruptedRestore's buckets-create preflight once read KV_envoy_roles once,
-// drew no answer at a load average near 800, and stopped UNKNOWN ("read KV_envoy_roles: context
-// deadline exceeded"). Scripted on a plain server: the first read unanswered, the second answered,
+// answered by its group's leader alone, so a read sent while the group elects one draws no answer,
+// and a preflight that read it once would stop UNKNOWN. Scripted on a plain server: the first read
+// unanswered, the second answered,
 // so StreamInfo returns the stream at its second read. The control is the one read
 // (streams.StreamInfo) of the same unanswered group, which fails. A group that never answers is the
 // error at the bound.

@@ -73,9 +73,8 @@ const streamNotFound = `{"type":"io.nats.jetstream.api.v1.stream_info_response",
 // After each pod's restart the hold waits for each present protected stream's group, read again
 // until its info names a leader and every copy current (awaitStreamLed): nats-server answers a
 // clustered stream's info from the group's leader alone, and a member whose JetStream started
-// under 10 s ago answers nothing while its group has no leader (isGroupLeaderless), so the held
-// command's first read after the set's last restart once drew no answer for the 10 s of
-// streams.RequestWait (TestHoldTheRestoresOneRerun at a load average near 1,100). Scripted on a
+// under 10 s ago answers nothing while its group has no leader (isGroupLeaderless), so a read
+// sent then draws no answer within streams.RequestWait. Scripted on a
 // plain server: two reads unanswered, then no leader, then a copy behind, then a copy offline,
 // then led with every copy current, where the wait returns, at the sixth read. The control is the
 // held command's one read of a stream whose group answers nothing: UNKNOWN when its wait ends. A
