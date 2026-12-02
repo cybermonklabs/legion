@@ -145,7 +145,7 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # Legs 5 and 6 run the Dispatch store's tests (the groups of
       # .github/go-legs/packages/envoy/internal/dispatch/store.yaml), whose down-file and apply-order
-      # tests (dispatch://INFRA-7446) dump each schema with the pg_dump on PATH
+      # tests dump each schema with the pg_dump on PATH
       # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`), and fail on GitHub Actions where there is
       # none. The service's own pg_dump is inside its container, not on the runner, and the runner
       # image's own client is PostgreSQL 16's (job 143508689603 of run 46894326181 printed
@@ -191,8 +191,8 @@ jobs:
             echo "::error::pg_dump on PATH ($(command -v pg_dump)) prints '$version', and the store's schema dumps need PostgreSQL 18's" >&2
             exit 1
           fi
-      # Legs 5 and 6 run the store's apply-order test (dispatch://INFRA-7446, R2,
-      # `packages/envoy/internal/dispatch/store/apply_order_test.go#TestTheAddedAndMergedMigrationsAgreeInBothOrders`),
+      # Legs 5 and 6 run the store's apply-order test
+      # (`packages/envoy/internal/dispatch/store/apply_order_test.go#TestTheAddedAndMergedMigrationsAgreeInBothOrders`),
       # which applies the migrations this run's tree adds and the base's migrations above them in
       # both orders a database can meet them. The base is the commit the run's tree lands onto, as
       # envoy-go-build's edited-migrations step and ci.yaml's changes job take it:
@@ -216,7 +216,7 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       # Leg 5 times one cold migration of Dispatch's whole migration set on an empty database,
-      # Store.Migrate alone, against its bound of 20 s (R4 of dispatch://INFRA-7446), through
+      # Store.Migrate alone, against its bound of 20 s, through
       # internal/dispatch/store/cmd/coldmigration. It runs here because the store's tests build their
       # templates from one such migration in the legs that run them, on this runner and under -race:
       # so the command is built with -race and runs on the leg's own Postgres before the tests use
@@ -226,9 +226,9 @@ jobs:
       # migration) or could not drop the database it made. It is built and then run, not run through
       # `go run`, which turns its exit 2 into an exit 1. Before the timed run it prints
       # `go version -m` of the binary, whose `build -race=true` line shows in this log that the time
-      # is a -race build's: only such a time, read in this leg, counts against the bound (R4 and
-      # check c-time of dispatch://INFRA-7446). It sets no environment variable, since a write of
-      # $GITHUB_ENV or $GITHUB_PATH would move what the race step after it compiles.
+      # is a -race build's: only such a time, read in this leg, counts against the bound. It sets no
+      # environment variable, since a write of $GITHUB_ENV or $GITHUB_PATH would move what the race
+      # step after it compiles.
       - name: Time a cold migration of Dispatch's whole set on an empty database (bound 20 s)
         if: matrix.leg == 5
         run: |

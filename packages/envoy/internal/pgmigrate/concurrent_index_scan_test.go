@@ -103,10 +103,13 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 	}
 }
 
-// Each shape concurrentIndex refuses, the scanner refuses too, before ExecNonTransactional runs
-// anything of it, with the words its callers and TestExecNonTransactionalRefusesWhatLoadRefuses
-// read: a unique index, a build without CONCURRENTLY, without IF NOT EXISTS or without a name, two
-// statements, and a statement that is not an index build.
+// Each shape below, concurrentIndex refuses and the scanner refuses too, before
+// ExecNonTransactional runs anything of it, with the words its callers and
+// TestExecNonTransactionalRefusesWhatLoadRefuses read: a unique index, a build without
+// CONCURRENTLY, without IF NOT EXISTS or without a name, two statements, a statement that is not
+// an index build, and the other rows. The scanner reads the statement's head alone, so a fault
+// after that head, such as a build with no column list, passes it, and Postgres refuses the
+// statement when it runs it.
 func TestTheScannerRefusesEachShapeConcurrentIndexRefuses(t *testing.T) {
 	t.Parallel()
 	for name, sql := range map[string]string{

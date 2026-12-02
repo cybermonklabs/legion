@@ -8,7 +8,7 @@ Dispatch's Postgres schema and database handle: ordered migrations applied at bo
 
 At a boot the runner reads a marked migration with that lexer alone (`pgmigrate.scanConcurrentIndex`, `concurrent_index_scan.go`), and `Load`, which the store's tests run, reads it with libpg_query too; a test holds the two readings equal on every marked migration of the set.
 These checks hold the set before a change merges.
-The edited-migrations step of `envoy-go-build` refuses a change of a statement or of a `-- pgmigrate:` directive line of a migration the base commit holds, also with a replaces line (`pgmigrate.StatementRule`); the broker's store keeps the replaces rule alone.
+The edited-migrations step of `envoy-go-build` refuses a change of a statement, of a byte of a `-- pgmigrate:` directive line, or of the runner's reading of a directive, of a migration the base commit holds, also with a replaces line (`pgmigrate.StatementRule`); the broker's store keeps the replaces rule alone.
 `store/apply_order_test.go` applies a change's added migrations and the base's migrations above them in both orders a database meets them, over the same seeded rows, and compares the schemas and the rows of every table.
 `store/down_files_test.go` applies each down file right after its up file and requires the schema that stood before the up file.
 Leg 5 of `envoy-go-race` times a cold migration of the whole set under `-race` (`store/cmd/coldmigration`) and fails above 20 s.

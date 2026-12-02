@@ -27,9 +27,12 @@ type indexStatement struct {
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
 // It reads the statement with libpg_query, for Load and for the census. A runner reads a marked
-// migration with scanConcurrentIndex instead (ExecNonTransactional says why), and
-// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes and
-// TestTheScannerRefusesEachShapeConcurrentIndexRefuses hold the two readings to one answer.
+// migration with scanConcurrentIndex instead (ExecNonTransactional says why).
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the two readings to one answer
+// on each marked migration of Dispatch's set, and
+// TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds both to refusing each shape it lists.
+// The scanner reads the statement's head alone, so the rest of what this refuses, Postgres refuses
+// when it runs the statement.
 func concurrentIndex(sql string) (index indexStatement, err error) {
 	defer func() {
 		if recover() != nil {
@@ -79,9 +82,11 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
 // heap to compile at its first parse in a process, and about ten times that time under -race: a
 // runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
-// migration gets at a boot. It refuses, before it touches the session, every statement that is
-// not one CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, as Load refuses it,
-// and takes the index's name and its table from that head for the leftover check below.
+// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// statement, every statement whose head is not CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON
+// [ONLY] <table>, and every second statement, and takes the index's name and its table from that
+// head for the leftover check below. The rest of what Load refuses, Postgres refuses when it runs
+// the statement, after the leftover check.
 // It takes no first lock: a concurrent index build cannot run inside a transaction that holds one.
 // Its own lock waits, and the drop's below, run under l's IndexBuildTimeout (IndexBuildLockTimeout
 // says why), which it sets for the session once the session is pinned (PinSession).

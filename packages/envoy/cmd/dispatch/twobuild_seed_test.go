@@ -5,8 +5,8 @@
 // them, as a rollout's migrations run over what production holds. Each row has the shape the
 // earlier build's own code gives it, so a migration of this tree that cannot run over such rows,
 // a column added NOT NULL with no default to a table that holds rows, fails the lane where over
-// empty tables it would pass (dispatch://INFRA-7446/spec#b-r-down-upgrade). Every row of the suite
-// runs on a clone of that database, so every row runs over the seeded rows too.
+// empty tables it would pass. Every row of the suite runs on a clone of that database, so every
+// row runs over the seeded rows too.
 
 package main
 
@@ -45,14 +45,11 @@ type seededTable struct {
 }
 
 // seededTables is every table seedThroughTheEarlierBuild fails without a row added to: each table
-// that holds what one of its writes makes, beside that write. It is read from the counts the seed
-// logged with each earlier build the suite runs as the earlier side, all of which filled these:
-// legion-envoy-v30.11.0 (0fde2dcf), the first-rollout build (edb69e0d), the previous release
-// legion-envoy-v35.92.0 (53a8a2d7), and this tree as the previous build (dispatch-two-builds-same,
-// and TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration's
-// release N). Each also filled tables of its own bookkeeping, such as the search index, the
-// related-item checks and, from the store on, graph_nodes and graph_tuples, which the seed logs
-// and does not require, since a later release may keep that bookkeeping another way.
+// that holds what one of its writes makes, beside that write, and that those writes fill on each
+// earlier build the suite runs as the earlier side. Each such build also fills tables of its own
+// bookkeeping, such as the search index, the related-item checks and, from the store on,
+// graph_nodes and graph_tuples, which the seed logs and does not require, since a later release
+// may keep that bookkeeping another way.
 var seededTables = []seededTable{
 	{"projects", "POST /api/v1/projects"},
 	{"people", "the test's person, whom the earlier build records at its first request (header identity)"},

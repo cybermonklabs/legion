@@ -3,7 +3,7 @@
 // Store.Migrate from the call to its return, prints that time against --bound, and drops the
 // database.
 //
-// Why it is measured, and where: the bound is R4 of dispatch://INFRA-7446, 20 s on CI's runner.
+// Why it is measured, and where: the bound is 20 s on CI's runner.
 // The store's tests build their templates from one cold migration (storetest's Open, and the store
 // package's own templates) in the legs of envoy-go-race that run them, on that runner and under
 // -race, so each of those runs pays the migration's time before the tests that need the schema

@@ -17,7 +17,7 @@ It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which le
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
-A difference fails the test and names the pair, its two files, and the first table and row that differ.
+A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
 A pull request that adds a table the seed cannot fill, one whose constraint or trigger refuses the seed's values, adds its entry to `applyOrderSeedValues` in `apply_order_test.go`, naming the constraint or trigger the entry meets; `TestTheApplyOrderSeedWritesRowsIntoEveryTable` names each table the seed cannot fill.
 
 An unmarked migration and its version record commit in one transaction.
@@ -36,7 +36,7 @@ A version with no file is left as it is.
 Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
-The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, and its `-- pgmigrate:` directive lines never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
+The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, its `-- pgmigrate:` directive lines, byte for byte, and the runner's own reading of each directive never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
 So the replaces line a refusal names is for an edit of a comment or of the space between tokens alone; a change of behaviour is a new migration.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
@@ -44,7 +44,6 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 
 **A cold migration of the whole set stays under 20 s.**
 Leg 5 of `envoy-go-race` builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres, prints the time and the binary's `go version -m`, and fails above 20 s; the store's tests build their templates from such a migration in the same legs.
-It took 18.48 s at 421 migrations before the runner stopped compiling libpg_query at apply time and stopped reading `information_schema.columns` before each migration, and about 7 s after (dispatch://INFRA-7446).
 Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **A table past the census limit still takes a new index.**

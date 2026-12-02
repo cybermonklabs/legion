@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// This file holds what the down-file test and the apply-order test compare two databases with
-// (dispatch://INFRA-7446): a dump of each schema and its diff, a digest of every table's rows and
-// the first row of a table that differs, and the way a down file is applied.
+// This file holds what the down-file test and the apply-order test compare two databases with: a
+// dump of each schema and its diff, a digest of every table's rows and the first row of a table
+// that differs, and the way a down file is applied.
 
 // dumpRestrictKey is the key every schema dump here is taken with. PostgreSQL 18's pg_dump opens a
 // plain dump with `\restrict <key>` and closes it with `\unrestrict <key>`, which keep psql from

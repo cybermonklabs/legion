@@ -25,12 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// This file holds the apply-order test (R2 of dispatch://INFRA-7446). The runner applies every
-// version schema_migrations lacks, in version order, so a migration a pull request adds below a
-// version its base already holds runs after that version on a deployed database, which ran the
-// base's release first, and before it on a fresh one. compareApplyOrders applies both orders to
-// clones of one seeded database and compares their schemas and rows; seedEveryTable writes the
-// rows the real set is compared over.
+// This file holds the apply-order test. The runner applies every version schema_migrations
+// lacks, in version order, so a migration a pull request adds below a version its base already
+// holds runs after that version on a deployed database, which ran the base's release first, and
+// before it on a fresh one. compareApplyOrders applies both orders to clones of one seeded
+// database and compares their schemas and rows; seedEveryTable writes the rows the real set is
+// compared over.
 
 // applyOrderPair is one reordered pair: a migration the head adds, and a migration of the base
 // with a higher version. A deployed database applied the base's migration first, and a fresh
@@ -1372,11 +1372,12 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 
 // Each order's applied_checksum is held to the text that order applied, not to the other order's.
 // The head adds 0002 below the base's 0003 and holds a prose-only edit of 0003, a changed comment
-// with its replaces line naming the base's file, as R1 allows: a deployed database applied the
-// base's text of 0003 and a fresh one applies the head's, so the two record one identity and two
-// applied checksums, each its own text's, and the comparison passes. A wrong applied_checksum
-// written into the clones of one order once they are migrated fails the comparison, naming that
-// order, the version, the file and both checksums, and not the other order.
+// with its replaces line naming the base's file, as the pre-merge check's statement rule allows: a
+// deployed database applied the base's text of 0003 and a fresh one applies the head's, so the two
+// record one identity and two applied checksums, each its own text's, and the comparison passes. A
+// wrong applied_checksum written into the clones of one order once they are migrated fails the
+// comparison, naming that order, the version, the file and both checksums, and not the other
+// order.
 func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.T) {
 	t.Parallel()
 	const baseText = "-- Adds two to each n.\nupdate t set n = n + 2"
@@ -1483,10 +1484,10 @@ func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
 }
 
 // The pairs come from the base, not from the migrations merged since the pull request's
-// divergence point. cybermonklabs/legion#6511 added 20261130120828_issues_due_date on a branch
-// whose divergence point already held 20261201075933_graph_supertags_plan_role: no migration was
-// merged after it diverged, yet every deployed database had applied the later version first. Here
-// the base is that divergence point, and the comparison finds the pair.
+// divergence point. A branch that adds 20261130120828_issues_due_date can diverge from main after
+// 20261201075933_graph_supertags_plan_role merged: no migration merges after it diverges, yet
+// every deployed database applied the later version first. Here the base is that divergence
+// point, and the comparison finds the pair.
 func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{

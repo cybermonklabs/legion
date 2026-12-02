@@ -114,13 +114,14 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // Load makes but one: it does not parse each non-transactional migration's statement with
 // libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
 // module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
-// times that time under -race: Load paid that at every start of the runner, whether or not the
-// database owed a migration. Nor does the runner parse the statement when it applies it:
+// times that time under -race, which Load would pay at every start of the runner, whether or not
+// the database owes a migration. Nor does the runner parse the statement when it applies it:
 // ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
-// compiles nothing, and refuses, before anything of it runs, each shape Load refuses
-// (TestExecNonTransactionalRefusesWhatLoadRefuses), so a migration this admits is applied only as
-// Load would admit it. The scanner reads the statement's head alone; what Postgres's grammar
-// refuses after it, Postgres refuses when it runs the statement, and
+// compiles nothing and reads the statement's head alone. Before the statement runs, the scanner
+// refuses a text that holds no statement, a statement whose head is not CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, and every second statement; the rest of
+// what Load refuses, what Postgres's grammar refuses after that head, Postgres refuses when it
+// runs the statement, after ExecNonTransactional's leftover check and before anything is built.
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
 // marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
 // the whole set before it applies anything: a bad marked migration is refused at its turn, after

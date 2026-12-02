@@ -17,13 +17,13 @@ import (
 
 // checkDownFiles applies each down file of the set fsys holds under migrations/ right after its up
 // file, on a fresh database it walks in version order, and compares the schema the down file leaves
-// with the one that stood before the up file (dispatch://INFRA-7446). For each migration with a
-// down file it migrates the database through the migration before it, dumps the schema (schemaDump),
-// migrates through the migration itself, applies the down file on a connection of its own outside
-// any transaction (applyStatements), as an operator's psql runs it, and dumps the schema again. It
-// then deletes the migration's version row, so the next migrateThrough applies the up file again and
-// the walk goes on over the schema the runner leaves. 20261125125702_after_merge_states.down.sql
-// deletes its own row, and the delete then finds none.
+// with the one that stood before the up file. For each migration with a down file it migrates the
+// database through the migration before it, dumps the schema (schemaDump), migrates through the
+// migration itself, applies the down file on a connection of its own outside any transaction
+// (applyStatements), as an operator's psql runs it, and dumps the schema again. It then deletes the
+// migration's version row, so the next migrateThrough applies the up file again and the walk goes
+// on over the schema the runner leaves. 20261125125702_after_merge_states.down.sql deletes its own
+// row, and the delete then finds none.
 //
 // ran is each down file the walk applied, in version order. Each failure names the down file and
 // its up file, with the diff of the two dumps (schemaDiff), whose lines name what the down file
