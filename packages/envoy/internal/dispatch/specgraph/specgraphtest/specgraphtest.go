@@ -2,11 +2,12 @@
 // scenarios of specgraph's testdata or write trees for git: specgraph's own tests and the
 // spec-check command's tests. It is an ordinary package rather than a _test.go file because those
 // tests are of two packages, and neither can import the other's test helpers, the reason
-// internal/cmdtest gives for itself. Only test files import it (internal/textcheck's
-// TestOnlyTestFilesImportSpecgraphtest), and besides testexec, whose WriteFile writes the
-// executable entries a test then runs under the fork lock and which does not import specgraph, it
-// imports the standard library alone, so the tests of package specgraph can import it with no
-// cycle.
+// internal/cmdtest gives for itself. Only test files, other test-support packages, testhooks
+// files, and the named test, CI and seed mains may import it (internal/textcheck's
+// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram), and besides testexec, whose
+// WriteFile writes the executable entries a test then runs under the fork lock and which does not
+// import specgraph, it imports the standard library alone, so the tests of package specgraph can
+// import it with no cycle.
 package specgraphtest
 
 import (
