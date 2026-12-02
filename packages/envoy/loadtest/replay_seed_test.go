@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestWriteCanceledByAnotherWrite: when one issue's write fails, errgroup cancels the others'
@@ -68,7 +70,7 @@ func TestResumeSkipsMappedIDs(t *testing.T) {
 	if err := s.resolve(ctx, "PRJ-1", docs, c); err != nil {
 		t.Fatal(err)
 	}
-	a := &replayAsk{ID: "a1", Kind: "question", State: "answered", Answer: &replayAskAnswer{User: "u@example.com"}}
+	a := &replayAsk{ID: "a1", Kind: "question", State: "answered", Answer: &model.AskAnswer{User: "u@example.com"}}
 	if local, err := s.ensureAsk(ctx, "PRJ-1", docs, a); err != nil || local != "local-a1" {
 		t.Fatalf("ensureAsk: %v, local %q", err, local)
 	}
@@ -127,9 +129,9 @@ func TestHistoryPadsFromStoredSizes(t *testing.T) {
 	settle := len(resolved) - len(stripAnswers(resolved, map[string]bool{resolvedID: true}))
 	real := []int{300, 340, 340 + grow, 340 + grow + settle, 200, 260, len(text) + 40}
 	is := &replayIssue{Key: "PRJ-1", Asks: []replayAsk{
-		{ID: "a1", BlockID: &blockID, BlockArtifactID: &docID, State: "answered", AnswerVersion: 3},
-		{ID: "a2", BlockID: &resolvedID, BlockArtifactID: &docID, State: "resolved", ResolveVersion: 4,
-			Resolution: &replayAskResolution{Kind: "resolved", Reason: "done", By: replayActor{Kind: "session", ID: "s1"}}},
+		{ID: "a1", BlockID: &blockID, BlockArtifact: &model.AskBlockArtifact{ID: docID}, State: "answered", AnswerVersion: 3},
+		{ID: "a2", BlockID: &resolvedID, BlockArtifact: &model.AskBlockArtifact{ID: docID}, State: "resolved", ResolveVersion: 4,
+			Resolution: &model.AskResolution{Kind: "resolved", Reason: "done", Actor: model.Actor{Kind: "session", ID: "s1"}}},
 	}}
 	a := &replayArtifact{ID: docID, Kind: "doc", Version: len(real), VersionSizes: real}
 	p, err := docPlan(is, a, text)

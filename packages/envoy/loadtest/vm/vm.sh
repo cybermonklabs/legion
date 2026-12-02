@@ -122,9 +122,10 @@
 # federated Kubernetes principal with no POSIX profile of its own, so no key of this pod's
 # authenticates anywhere. Before it reaches a machine, each subcommand mints an access token for
 # the deployment's login_service_account (which holds roles/compute.osAdminLogin on the
-# machines) with this pod's own metadata token, imports the run's public key for that account
-# with an expiry of a day, reads that account's POSIX user name from its login profile, and runs
-# every ssh as `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
+# machines) with the driver's own Google token (google_token), imports the run's public key for
+# that account with an expiry of a day, reads that account's POSIX user name from its login
+# profile, and runs every ssh as
+# `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
 # A process of this script can outlive that day -- a series of hour-long steps, a seed whose
 # embedding gate waits eight hours -- so each step and each seed phase imports the same key
 # again at its start when under two hours of its life is left, reading what is left from the
@@ -182,8 +183,8 @@
 # "<remote_root>/nats", paths.cert "<remote_root>/stub-embed.pem", paths.stateful_dir
 # "<remote_root's own last element>" (the directory under /mnt/stateful_partition that
 # remote_root is a bind mount of), paths.cgroup "/sys/fs/cgroup/system.slice/docker-%s.scope",
-# token_url, sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test
-# server), and the whole of load (below).
+# sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test server), and the
+# whole of load (below).
 #
 # The load a step sends, from R5 and R7. A step drives two populations at once, because the
 # question this issue asks is whether production Dispatch carries the spec loop's load on top of
@@ -319,9 +320,8 @@ PPROF_TUNNEL_COMMAND_DEFAULT="ssh -N -o BatchMode=yes -o ExitOnForwardFailure=ye
 # nothing under it is a device or needs a set-user-id bit.
 STATEFUL_PARTITION=/mnt/stateful_partition
 REMOTE_ROOT_MOUNT_OPTIONS=exec,nosuid,nodev
-# The Google endpoints and the metadata server's token, each overridable in the deployment file
-# so a test server can stand in for them (cloudsqlcpu.go does the same).
-TOKEN_URL_DEFAULT=http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+# The Google endpoints, each overridable in the deployment file so a test server can stand in for
+# them (cloudsqlcpu.go's -api does the same).
 SQLADMIN_DEFAULT=https://sqladmin.googleapis.com
 COMPUTE_DEFAULT=https://compute.googleapis.com
 IAMCREDENTIALS_DEFAULT=https://iamcredentials.googleapis.com
@@ -909,13 +909,13 @@ docker_on() {
 
 # ---- Google's APIs ------------------------------------------------------------------------------
 
-# google_token: an access token for this pod's Google identity, from the metadata server.
+# google_token: an access token for the driver's own Google identity, as gcloud gives it: the
+# account gcloud is signed in as, or this pod's workload identity where none is.
 google_token() {
-  local url token
-  url=$(cfg .token_url "$TOKEN_URL_DEFAULT")
-  token=$(curl -fsS --max-time 30 -H 'Metadata-Flavor: Google' "$url" | jq -r '.access_token // empty') ||
-    die "reading an access token from $url failed"
-  [ -n "$token" ] || die "the metadata server at $url answered no access_token"
+  local token
+  token=$(gcloud auth print-access-token) ||
+    die "gcloud auth print-access-token gave no access token for the driver's Google identity"
+  [ -n "$token" ] || die "gcloud auth print-access-token answered no access token"
   printf '%s\n' "$token"
 }
 
@@ -998,8 +998,8 @@ oslogin_key_left() {
 # anywhere; these four steps are what does:
 #
 #   1. an access token of the deployment's login service account, which holds
-#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the pod's own
-#      metadata token;
+#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the driver's own
+#      Google token (google_token);
 #   2. the run's public key imported for that account at oslogin, with an expiry of
 #      OSLOGIN_KEY_SECONDS, so a key this run imports does not outlive it by more than a day,
 #      and the second it was imported at recorded beside the keypair (oslogin_key_left);

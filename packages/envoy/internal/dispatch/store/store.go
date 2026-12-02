@@ -70,10 +70,12 @@ const DSNSetting = "DATABASE_URL"
 // string that names its database. Its pool is PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
 // does; each also adds each statement and each wait for a connection a request makes to that
-// request's access-log line (requestTimer), and gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
-// configuration do all four. A URL holding an "@" after its user part, where a password holding
-// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
+// request's access-log line (requestTimer), gives back a large statement's encoded arguments
+// when it returns to its pool (argumentReleaser), and times every wait for one of its connections
+// under the pool's name once ObserveAcquires is called (poolTracer, SharedPoolName). The pools
+// Pool.separate copies from its configuration do all five, each under its own name. A URL
+// holding an "@" after its user part, where a password holding an "@" or a "/" leaves part of
+// itself, is refused by DSNSetting alone before anything connects
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
@@ -95,7 +97,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		return nil, err
 	}
 	config.MaxConns = sharedPoolSize
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = namedPool(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)), SharedPoolName, &acquireTimes{})
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

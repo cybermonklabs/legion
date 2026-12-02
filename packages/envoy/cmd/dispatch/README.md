@@ -1567,10 +1567,11 @@ What the two processes share, and what each keeps to itself:
   Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
   `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
+- The delivery live hub, the event-stream relay, the events outbox and the commit stamps' listener run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`, `events/live_delivery.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  The cost is up to six Postgres connections per process outside the shared pool (`store.listenerConnections`):
+  those four, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  The commit stamps' listener (`dispatch_event_commits`, the `/metrics` section below) is held from the process's start until its final metrics lines, past the shutdown's wait for the live sockets, so it is not a registration on the listener hub, which ends with the process context.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -1749,7 +1750,7 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 31 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 122 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 31 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 6 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
@@ -1763,9 +1764,9 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
-| Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+| Listeners (`listenerConnections`) | 6 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the commit stamps' `LISTEN` on `dispatch_event_commits`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 244, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 246, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -6199,7 +6200,22 @@ Each item below names a path with its method and identity, then its purpose.
   `envoy_dispatch_file_replacements_unguarded_total`, with no label, counts the same for files and pictures: the uploads that replaced one naming no token for the version they replace, which Dispatch takes unchecked until every client, the dashboard's upload included, sends one; each also logs one INFO line naming the artifact and the file (`api.noteUnguardedFileReplacement`), and no caller.
   `envoy_dispatch_search_record_failures_total`, with no label, counts the search records that could not be stored, each of whose searches answered as it would have; each also logs one WARN line naming the record's id and its source (`api.storeSearchRecord`), and never its words, caller or client ([Search](#search)).
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
-  Nothing scrapes it yet.
+
+  Four series serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names, each latency histogram on one list of bounds, `metrics.LimitBuckets` (0.005 to 60 s, every response-time limit among them); a series exists only once what it counts has happened:
+
+  - `envoy_dispatch_http_request_duration_seconds{method,route,code}`: the server's time for each request a route's line is written for (`accesslog.Observer`, mounted around the router by `dispatchHandler`'s caller), from the route taking it to the end of its last write (the last `Write`, `ReadFrom` or `Flush`, or the `WriteHeader` of an answer with no body), observed once the handler returns, so work after the answer is not counted; a response that streams - an upgrade's `101`, a `text/event-stream`, or an attachment (`Content-Disposition: attachment`, which every file version and download sets, a file stored as JSON included) - is observed at its first byte instead, as it is sent. The response decides, not the route: `GET /api/v1/artifacts/{id}/versions/{number}` answers a document's JSON and a file's bytes under one label. `route` is the pattern the request line names, `unmatched` and `refused` included; `method` is one the router mounts (`HEAD` beside `GET`) or `other`; `code` is the status class (`1xx` to `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`.
+  - `envoy_dispatch_db_pool_acquire_seconds{pool}`: every wait for a connection of each of the store's pools, a failed one included, on any context (`store.Pool.ObserveAcquires`): `shared`, and each separate pool under the name it is opened with (`document rooms`, `document room appends`, `health probe`, `listener`, `loop leases`, `events outbox`, `document compaction`, `display tree fill`, `event horizon`). A pool opened from `store.Pool.Config`, the process registry's among them, observes none.
+  - `envoy_dispatch_outbox_oldest_unsent_seconds`: the age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included until it is published, read by the process that holds the publisher hold on its publish loop at most every 5 s, through `events_outbox_fresh` and `events_outbox_retry`, never on a scrape; `0` when it owes none, and no sample on a process that does not hold the hold, after a read that failed, or once the last read is older than 30 s.
+  - `envoy_dispatch_live_delivery_seconds{path}`: the time from an event's commit to its delivery, `path` `socket` for a fresh frame of it written to a live socket (a replayed or caught-up frame is not observed, nor is a write that failed) and `bus` for its publish acknowledged by Envoy's bus, once, after its retries. The commit time is the moment the committing process's `Commit` returned: the broker stamps it (`events.Broker.Publish`), and the process sends each write's event ids with that time in one statement, `select pg_notify('dispatch_event_commits', …)`, at most 7,000 bytes a notification. Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), keeps each stamp an hour or 262,144 events, and times a delivery made before its stamp once the stamp arrives, on its own clock less the committing process's: the pods' clocks are taken to agree. A delivery whose stamp has not come within 60 s is observed in `+Inf`, and the running total of such deliveries is logged within a second of each change and at most once a second (`dispatch: live delivery unstamped` with `total`).
+
+  Two test hooks, each set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API table does not mount, serve the load test's arms; production sets neither:
+
+  - `DISPATCH_TEST_ROUTE_DELAY=<METHOD> <pattern>=<Go duration>`: that route waits the duration before its handler, inside the time its line and its series record.
+  - `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, as a member `planted` of an object or one element more of an array, whoever asked.
+
+  With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with the four series in the log: once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need, observes each still waiting in `+Inf`, and writes one `dispatch: final metrics <line>` per line of the four series' text, then `dispatch: final metrics end` with `lines` and `complete`, `false` when the database stopped answering or the outbox missed its stop budget.
+
+  Nothing in production scrapes it yet.
 
 - `/api/v1/artifacts/_test/quiesce` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 

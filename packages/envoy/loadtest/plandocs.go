@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +29,7 @@ type docVersions struct {
 // on the seed file, -sessions, -events, -warmup, -duration, -schedule, -event-mix and -rng-seed.
 // They include planned writes even if the run loses those writes to an error.
 func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
-	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
+	st := newStep(cfg, sf, newLogger("plan-docs", io.Discard), 0)
 	// Any start gives the same plan: every arrival is start plus a sum of drawn nanoseconds, and
 	// the window is start plus the warm-up, so the in-window arrivals are the same ones.
 	st.openWindow(time.Time{})

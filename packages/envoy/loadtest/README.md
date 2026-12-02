@@ -4192,8 +4192,8 @@ identity is a federated Kubernetes principal with no POSIX profile of its own, s
 pod's authenticates anywhere. Before it reaches a machine, each subcommand:
 
 1. mints an access token for `login_service_account` — the account that holds
-   `roles/compute.osAdminLogin` on the machines — at `iamcredentials`, with the pod's own metadata
-   token;
+   `roles/compute.osAdminLogin` on the machines — at `iamcredentials`, with the driver's own Google
+   token (`gcloud auth print-access-token`);
 2. imports the run's public key for that account at `oslogin`, with an expiry of 24 hours, and
    records the second it did so in `oslogin.imported` beside the keypair, which is where the
    work that follows reads how much of that life is left;
@@ -4357,8 +4357,7 @@ script does. What the example cannot carry is why each key is there, which is be
   `"/sys/fs/cgroup/system.slice/docker-%s.scope"`, `pprof_url` (the profiling endpoint the
   sampler is given when no step tunnel stands in for it, `http://<the host of Dispatch's
   machine>:<ports.pprof>`), `embed_tokens_per_minute` `1000000`, production's own quota, and
-  `token_url`, `sqladmin`, `compute`, `iamcredentials` and `oslogin`, the Google endpoints, for a
-  test server.
+  `sqladmin`, `compute`, `iamcredentials` and `oslogin`, the Google endpoints, for a test server.
 
 ### The containers
 

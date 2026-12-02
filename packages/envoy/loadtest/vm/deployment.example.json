@@ -7,7 +7,6 @@
   "pprof_url": "http://10.138.0.21:6060",
   "pprof_tunnel_command": "ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes",
   "embed_tokens_per_minute": 1000000,
-  "token_url": "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
   "sqladmin": "https://sqladmin.googleapis.com",
   "compute": "https://compute.googleapis.com",
   "iamcredentials": "https://iamcredentials.googleapis.com",

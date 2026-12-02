@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // dbFlags are a check's flags: the stack (for its Postgres URL) and the database.
@@ -882,19 +884,12 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 	return lines, nil
 }
 
-// dumpAnchorOf masks a stored anchor; nil when there is none.
+// dumpAnchorOf masks a stored anchor (model.Anchor); nil when there is none.
 func dumpAnchorOf(raw []byte, docOrd map[string]int, scope func(string) ordinals) *dumpAnchor {
 	if len(raw) == 0 {
 		return nil
 	}
-	var a struct {
-		ArtifactID string  `json:"artifact_id"`
-		BlockID    *string `json:"block_id"`
-		MarkID     string  `json:"mark_id"`
-		Version    int     `json:"version"`
-		Quote      string  `json:"quote"`
-		Orphaned   bool    `json:"orphaned"`
-	}
+	var a model.Anchor
 	if json.Unmarshal(raw, &a) != nil {
 		return &dumpAnchor{Quote: "<undecodable>"}
 	}

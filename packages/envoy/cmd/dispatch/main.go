@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -195,6 +196,12 @@ type bootConfig struct {
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
+	// TestRouteHooks are the load test's route hooks, DISPATCH_TEST_ROUTE_DELAY and
+	// DISPATCH_TEST_PLANT_ITEM, each only under the test hooks (testRouteHooks); zero sets none.
+	TestRouteHooks api.TestRouteHooks
+	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the four load-test
+	// series written to the log (writeFinalMetrics).
+	FinalMetricsLog bool
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
@@ -836,6 +843,23 @@ func main() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
+	// The load test's four series (README, "/metrics"): every pool's waits for a connection, and
+	// every live delivery timed from its commit, which the broker stamps once each write commits
+	// and this process sends to every other on dispatch_event_commits, in one statement after each
+	// committing write. The stamp listener and the sender run on a context of their own, past the
+	// process context's end: a request answered during the drain still commits and is stamped,
+	// and a frame written then still finds its stamp, until the shutdown's final step is over.
+	database.Pool.ObserveAcquires(met)
+	liveDelivery := events.NewLiveDelivery(met, clock.Real())
+	broker.TimeDelivery(liveDelivery)
+	stamps, stopStamps := context.WithCancel(context.Background())
+	var stamping sync.WaitGroup
+	stamping.Go(func() { liveDelivery.Listen(stamps, database.Pool.Listener) })
+	stamping.Go(func() { liveDelivery.SendCommits(stamps, sendCommitStamps(database.Pool)) })
+	defer func() {
+		stopStamps()
+		stamping.Wait()
+	}()
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -1678,7 +1702,9 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	// Every route's request is timed into the request series as its line is written.
+	observed := accesslog.Observed(accesslog.NewObserver(met, mountedMethods()), routesHandler)
+	handler := dispatchHandler(observed, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -1753,7 +1779,8 @@ func main() {
 		httpDrain = boot.HTTPDrain
 	}
 	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain,
+		finalMetricsStep(boot.FinalMetricsLog, liveDelivery, met, slog.Default())); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
@@ -2056,6 +2083,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if boot.TestRouteHooks, err = testRouteHooks(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.FinalMetricsLog, err = finalMetricsLog(env); err != nil {
+		return bootConfig{}, err
 	}
 	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
 		return bootConfig{}, err
@@ -2607,6 +2640,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.TestRouteHooks = boot.TestRouteHooks
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.HorizonStallAfter = boot.HorizonStallAfter

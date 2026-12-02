@@ -157,6 +157,10 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	// unsent is the holder's read of its oldest owed event, which OldestUnsentMetric serves:
+	// read on serve's loop, at most every oldestUnsentReadEvery. A test may replace its clock
+	// before Run starts.
+	unsent *oldestUnsent
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
@@ -180,12 +184,23 @@ func New(deps Deps) *Outbox {
 		wake:        make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+		unsent:      newOldestUnsent(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.Metrics != nil {
+		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
+			"The age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			func() (int64, bool) {
+				if !o.Publishing() {
+					return 0, false
+				}
+				return o.unsent.value()
+			})
 	}
 	return o
 }
@@ -567,6 +582,12 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
+	// The oldest owed event is read on this loop alone, at once and then at most every
+	// oldestUnsentReadEvery, its ticker waking an idle holder to read it and scan nothing.
+	o.unsent.serve(true)
+	defer o.unsent.serve(false)
+	unsentReads := time.NewTicker(oldestUnsentReadEvery)
+	defer unsentReads.Stop()
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -636,6 +657,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 				continue
 			}
 		}
+		o.unsent.readIfDue(ctx, o.deps.Store.Pool)
 		if o.afterServeWait != nil {
 			o.afterServeWait()
 		}
@@ -661,6 +683,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 			due = true
 		case <-expiries.C:
 			expiriesDue = true
+		case <-unsentReads.C:
 		}
 	}
 }

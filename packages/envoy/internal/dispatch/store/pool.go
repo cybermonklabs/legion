@@ -436,15 +436,16 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 	return version, nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Six
 // connections dial through it - the delivery hub's and the event stream relay's listeners, each
-// held only while something subscribes to them, the events outbox's listener, the process's shared
-// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
-// sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
-// pool holds none between dials: what one bounds is dials in flight, not connections held. A
+// held only while something subscribes to them, the events outbox's listener, the commit stamps'
+// listener (events.LiveDelivery, on dispatch_event_commits), the process's shared listener hub
+// (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken background loops
+// are registered, one connection for all of their channels) and the document rooms' NOTIFY sender
+// - and a seventh, the test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone,
+// which production never sets. Each connection is hijacked as soon as it is opened, so it leaves
+// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
+// connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
 // then waits for notifications for the life of the process can afford, and what the sender's
 // first send after a failure can afford too.
@@ -452,8 +453,9 @@ const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
-// The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// The events outbox (outbox/lease.go) and the commit stamps' listener (events.LiveDelivery) each
+// hold one for the life of the process, as does the test hooks' fan-out
+// (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -561,12 +563,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more and the merge window reconcile one more, and that
-// is what they cost the instance: a serving process opens at most 122 (ConnectionsPerProcess),
+// is what they cost the instance: a serving process opened at most 122 (ConnectionsPerProcess),
 // where it opened 112 without them, and the default tier's 500 connections less PostgreSQL's 3
 // reserved slots still admit four app pods holding connections at once (488 of 497) and still
 // refuse five (610), exactly as they did at 112 (448 and 560), so none of them moves a replica
-// boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
-// sharedPoolSize's note says.
+// boundary. The commit stamps' listener (listenerConnections) since makes it 123, which admits
+// four (492) and refuses five (615) all the same. A deployment on another tier reads SHOW
+// max_connections against its own roll, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -699,18 +702,22 @@ const registryPoolSize = 1
 
 // listenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
-// (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
-// sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
-// opens at the first send and then stays open - each held for the life of the process, and the
-// delivery hub's and the event stream relay's, each held only while something subscribes to them.
-// A process nobody streams from and no Delivery page is open on holds three of the five; the
-// count is what it may hold at once, which is why it is no longer named for permanence. The
-// outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
-// relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
-// inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
-const listenerConnections = 5
+// (outbox/lease.go), the commit stamps' LISTEN on dispatch_event_commits (events.LiveDelivery,
+// which cmd/dispatch holds from its start until its final metrics lines, past its shutdown's
+// wait for the live sockets), and the document rooms' two (Dedicated) - the shared listener hub
+// that room sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY
+// sender, which opens at the first send and then stays open - each held for the life of the
+// process, and the delivery hub's and the event stream relay's, each held only while something
+// subscribes to them. A process nobody streams from and no Delivery page is open on holds four of
+// the six; the count is what it may hold at once, which is why it is no longer named for
+// permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the
+// delivery hub's and the relay's are: cmd/dispatch builds the outbox only with NATS, and the
+// LISTEN starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it
+// runs. The commit stamps' LISTEN is its own too, because it outlives the hub: the hub ends with
+// the process context, and the stamps a frame written during the shutdown still needs arrive
+// after that. The test hooks' fan-out (api/test_hooks_fanout.go) holds a seventh under
+// DISPATCH_TEST_HOOKS alone, which production never sets, so it is not counted here.
+const listenerConnections = 6
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
 // every pool's size - the shared, rooms, room-appends, health, lease, outbox, compaction and
@@ -830,13 +837,18 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 // copied from the shared pool's configuration. Its connections name themselves applicationName in
 // pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
 // pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser). Its caller holds mu and has checked the pool is not closed for it.
+// (argumentReleaser), with the shared pool's acquire timer replaced by one of its own under name,
+// so its waits are this pool's and observed once (namedPool). Its caller holds mu and has checked
+// the pool is not closed for it.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
 	config := p.pool.Config().Copy()
 	config.MaxConns = size
+	if shared, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
+		config.ConnConfig.Tracer = namedPool(shared, name, shared.timer.times)
+	}
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
 	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period.
@@ -889,8 +901,15 @@ func (p *Pool) Close() {
 	}
 }
 
-// Config returns a copy of the pool's configuration.
-func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+// Config returns a copy of the pool's configuration. Its tracer is the pool's but for the acquire
+// timer (unnamedPool): a pool another package opens from it - the server process registry's
+// (processes.Register), a test's - is none of this package's pools, and observes none of their
+// waits under this pool's name.
+func (p *Pool) Config() *pgxpool.Config {
+	config := p.pool.Config()
+	config.ConnConfig.Tracer = unnamedPool(config.ConnConfig.Tracer)
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }

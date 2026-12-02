@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -140,7 +139,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	jobs := make(chan job)
 	var mu sync.Mutex
 	var created atomic.Int64
-	start := time.Now()
+	start, lg := time.Now(), newLogger("seed")
 	g, gctx := errgroup.WithContext(ctx)
 	for w := range workers {
 		g.Go(func() error {
@@ -154,7 +153,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 				sf.Issues = append(sf.Issues, is)
 				mu.Unlock()
 				if n := created.Add(1); n%50 == 0 {
-					log.Printf("seeded %d issues in %s", n, time.Since(start).Round(time.Second))
+					lg.Printf("seeded %d issues in %s", n, time.Since(start).Round(time.Second))
 				}
 			}
 			return nil
@@ -176,7 +175,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	if err := g.Wait(); err != nil {
 		return sf, err
 	}
-	log.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
+	lg.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
 
 	// Second pass, in the order run maps sessions onto issues, so no step spends its warm-up on
 	// route PATCHes.
@@ -197,7 +196,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	if err := g.Wait(); err != nil {
 		return sf, err
 	}
-	log.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
+	lg.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
 	return sf, nil
 }
 

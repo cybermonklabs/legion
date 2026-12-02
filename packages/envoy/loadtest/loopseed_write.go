@@ -1027,7 +1027,7 @@ func runLoopSeedWrite(args []string) error {
 	if err != nil {
 		return err
 	}
-	lg := log.New(os.Stderr, "loadgen loop-seed-write: ", log.LstdFlags)
+	lg := newLogger("loop-seed-write")
 	w := newLoopWriter(p, newAPI(ep.dispatch, ep.token, *workers*2+2), ids, *project, lg)
 	held := ids.held()
 	resumed := 0
