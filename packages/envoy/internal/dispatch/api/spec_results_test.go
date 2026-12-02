@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -774,16 +775,6 @@ func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheSetBoundFitsTheChecksCache: notes.MaxSetSize is the bytes of the checks cache, which
-// keeps no entry larger than itself, so the judged files of a set within the bound are kept and
-// read once for each commit (notes.MaxSetSize's doc).
-func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
-	t.Parallel()
-	if notes.MaxSetSize != specChecksCacheBytes {
-		t.Fatalf("notes.MaxSetSize is %d and the checks cache holds %d bytes: change the two together", notes.MaxSetSize, specChecksCacheBytes)
-	}
-}
-
 // TestACheckOfAnotherJobIsRefused: the check names the job envoy-go, and the run's check run is
 // the job go-checks, which did not run that check.
 func TestACheckOfAnotherJobIsRefused(t *testing.T) {
@@ -946,13 +937,13 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 	}
 }
 
-// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: legOf reads the check run `build (linux) (x64)`
-// as the leg `linux) (x64` of the matrix job build, and the matrix job named `build (linux)` can
-// make that same name for its leg x64; a second matrix job named build can make `build (linux)`
-// for its own leg linux. Dispatch reads no matrix values, so in each case the name does not say
-// which job ran, and the check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying which
-// other matrix job can make the name. The control is the same name with build the one matrix job
-// that can make it: the leg writes build's check.
+// TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg: specresults' legOf reads the check run
+// `build (linux) (x64)` as the leg `linux) (x64` of the matrix job build, and the matrix job named
+// `build (linux)` can make that same name for its leg x64; a second matrix job named build can
+// make `build (linux)` for its own leg linux. Dispatch reads no matrix values, so in each case the
+// name does not say which job ran, and the check of the job build is refused 409
+// CHECK_NOT_THIS_JOBS, saying which other matrix job can make the name. The control is the same
+// name with build the one matrix job that can make it: the leg writes build's check.
 func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 	t.Parallel()
 	const at = " in " + specResultsWorkflowPath + " at " + specResultsCommit
@@ -1376,11 +1367,11 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: specResultsCheckRun,
 	}
 	for range 2 {
-		row := specCheckRow{
-			project: specResultsProject, check: probeCheck, procedureDigest: specCheckDigest(t, probeCheck),
-			job: "go-checks", run: run, verdict: "pass", session: "ci-results:" + specResultsRepository + "/" + workflow,
+		row := specresults.Row{
+			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
+			Job: "go-checks", Run: run, Verdict: "pass", Session: "ci-results:" + specResultsRepository + "/" + workflow,
 		}
-		stored, err := insertSpecCheckResult(ctx, tx, row)
+		stored, err := specresults.Insert(ctx, tx, row)
 		if err != nil {
 			t.Fatalf("insert in one transaction: %v", err)
 		}
