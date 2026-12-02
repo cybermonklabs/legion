@@ -540,9 +540,10 @@ packages/envoy:
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
     # Dispatch's delivery, in two legs, 4 and 7, a group of its tests each
-    # (.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml, modelled 850 s a group):
-    # whole in one leg, with its fresh consumer names' rows, it took 1,701 s and 1,689 s of the
-    # step's -timeout 30m (runs 46631423044 and 46646378675).
+    # (.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml, modelled 1,328 s a group,
+    # dealt from run 46884777909's legs 4 and 7, 1,385 s and 1,294 s): whole in one leg, with its
+    # fresh consumer names' rows, it took 1,701 s and 1,689 s of the step's -timeout 30m (runs
+    # 46631423044 and 46646378675).
     4:
       - internal/dispatch/delivery: 1
     # The Dispatch store, in two legs, a group of its tests each
