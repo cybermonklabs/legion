@@ -2989,7 +2989,11 @@ describe("cmd_batch", () => {
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
-      `run_askgate() { printf '%s\\n' "$SKILL_SCENARIOS_ASKGATE_CASE" >"$R/ran"; echo exit=0 >"$R/out.txt"; }`,
+      `run_askgate() {
+        printf '%s\\n' "$SKILL_SCENARIOS_ASKGATE_CASE" >"$R/ran"
+        printf 'dispatch logged checkout /c/head\\n' >"$evidence/logs/dispatch.log"
+        echo exit=0 >"$R/out.txt"
+      }`,
       "work=$1 maps=$1/maps here=$3 services_env=$1/services/env SKILL_SCENARIOS_ASKGATE_CASE=$2",
       "cmd_run askgate head 1 3 1700000000",
     ].join("\n");
@@ -3004,10 +3008,17 @@ describe("cmd_batch", () => {
     expect(
       readFileSync(path.join(rigWork, "maps", "built-from", "askgate-facts-head-1"), "utf8")
     ).toBe("checkout /c/head\n");
-    // A second run of the name replaces the first: its directory and its link.
+    const logs = (runDir: string) => path.join(rigWork, "run-logs", path.basename(runDir));
+    expect(readFileSync(path.join(logs(first), "logs/dispatch.log"), "utf8")).toBe(
+      "dispatch logged checkout /c/head\n"
+    );
+    expect(existsSync(path.join(first, "logs"))).toBe(false);
+    // A second run of the name replaces the first: its directory, logs and map link.
     expect(bash(script, [rigWork, "facts", import.meta.dir]).code).toBe(0);
     expect(realpathSync(link)).not.toBe(first);
     expect(existsSync(first)).toBe(false);
+    expect(existsSync(logs(first))).toBe(false);
+    expect(existsSync(path.join(logs(realpathSync(link)), "logs/dispatch.log"))).toBe(true);
     const refused = bash(script, [rigWork, "frobnicate", import.meta.dir]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
@@ -4056,9 +4067,11 @@ describe("owner_launch", () => {
   // URL. Each starts as a file from an earlier run at 0644. The row runs under umask 022: the label
   // removes and recreates the answer, so a mode set before that write would prove nothing.
   test("the launch request, the launch answer and the pane are their owner's alone", () => {
-    const R = freshDir("owner-launch");
-    const co = freshDir("owner-launch-label");
     const work = freshDir("owner-launch-work");
+    const id = "0123456789abcdef";
+    const R = path.join(work, "runs", id);
+    const evidence = path.join(work, "run-logs", id);
+    const co = freshDir("owner-launch-label");
     const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
     mkdirSync(path.dirname(entry), { recursive: true });
     writeFileSync(
@@ -4079,8 +4092,9 @@ describe("owner_launch", () => {
       `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=${url}\nENVOY_TOKEN_FILE=/rig/envoy-token\n`
     );
     mkdirSync(path.join(work, "profiles/head/home"), { recursive: true });
-    for (const dir of ["texts", "logs"]) mkdirSync(path.join(R, dir));
-    writeFileSync(path.join(R, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
+    mkdirSync(path.join(R, "texts"), { recursive: true });
+    mkdirSync(path.join(evidence, "logs"), { recursive: true });
+    writeFileSync(path.join(evidence, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
     ownerWorld(path.join(R, "texts"));
     const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"];
     for (const file of files) {
@@ -4101,10 +4115,11 @@ describe("owner_launch", () => {
           "owner_launch"
         ),
         "R=$1 co=$2 work=$3 P=$3/profiles/head services_env=$4 pg_url=postgres://127.0.0.1:1/postgres profile=skills-head",
+        "evidence=$5",
         "base_env",
         "owner_launch http://127.0.0.1:1",
       ].join("\n"),
-      [R, co, work, services],
+      [R, co, work, services, evidence],
       { USER: "rig" }
     );
     expect({
@@ -4802,6 +4817,11 @@ mkdir -p "$SKILL_SCENARIOS_WORK/runs" "$SKILL_SCENARIOS_WORK/maps/runs"
 dir=$(mktemp -d "$SKILL_SCENARIOS_WORK/runs/XXXXXXXXXXXXXXXX")
 ln -s "../../runs/$(basename "$dir")" "$SKILL_SCENARIOS_WORK/maps/runs/$2-$SKILL_SCENARIOS_OWNER_WALK_CASE-$3-$4"
 mkdir -p "$dir/home/.omp" "$dir/texts" "$dir/cwd" "$dir/secrets" "$dir/state/secrets" "$dir/state/home/.local"
+logs=$SKILL_SCENARIOS_WORK/run-logs/$(basename "$dir")
+mkdir -p "$logs/logs" "$dir/logs"
+echo 'the service log' >"$logs/logs/dispatch.log"
+echo 'the untrusted copy' >"$dir/logs/dispatch.log"
+echo '{"the":"proxy ledger"}' >"$logs/dispatch-proxy.jsonl"
 printf '%s\n' "$4" >>"$SKILL_SCENARIOS_WORK/launches"
 printf '{"launch":%s}\n' "$4" >"$dir/world.json"
 echo 'NATS_URLS=nats://user:secret@nats.invalid:4222' >"$dir/pane.env"
@@ -4913,6 +4933,9 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
         `${run(1)}/cwd/`,
         `${run(1)}/cwd/a`,
         `${run(1)}/cwd/b`,
+        `${run(1)}/dispatch-proxy.jsonl`,
+        `${run(1)}/logs/`,
+        `${run(1)}/logs/dispatch.log`,
         `${run(1)}/row.json`,
         `${run(1)}/state/`,
         `${run(1)}/texts/`,
@@ -5042,6 +5065,15 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     expect(lstatSync(restored).isSymbolicLink()).toBe(true);
     expect(path.dirname(realpathSync(restored))).toBe(realpathSync(path.join(second, "runs")));
     expect(readFileSync(path.join(restored, "world.json"), "utf8")).toBe('{"launch":1}\n');
+    const restoredLogs = path.join(second, "run-logs", path.basename(realpathSync(restored)));
+    expect(readFileSync(path.join(restoredLogs, "logs/dispatch.log"), "utf8")).toBe(
+      "the service log\n"
+    );
+    expect(readFileSync(path.join(restoredLogs, "dispatch-proxy.jsonl"), "utf8")).toBe(
+      '{"the":"proxy ledger"}\n'
+    );
+    expect(existsSync(path.join(restored, "logs"))).toBe(false);
+    expect(existsSync(path.join(restored, "dispatch-proxy.jsonl"))).toBe(false);
     expect(JSON.parse(readFileSync(path.join(restored, "row.json"), "utf8"))).toEqual({
       outcome: "scored",
       run: run(1),
@@ -6074,12 +6106,12 @@ describe("the recorded plans answer", () => {
 /**
  * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt` and `get_state` as the
  * real one does, runs each turn as agent_start and agent_end, and writes to the daemon stand-in's
- * log (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity reports its plan
+ * log (`$FAKE_OMP_EVIDENCE/daemon.log`) the claim's claims/ready and the activity reports its plan
  * (FAKE_OMP_PLAN) gives, as the label's plugin does at the claim's boot and at session_stop. What it
  * saw and when goes to fake-omp.jsonl.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
-run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
+run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
 note() { jq -cn --argjson at "$(date +%s%3N)" --argjson e "$1" '{at: $at} + $e' >>"$run/fake-omp.jsonl"; }
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
@@ -6087,7 +6119,7 @@ seconds() { jq -rn --argjson ms "$1" '$ms / 1000'; }
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c ".reports[$1] // {running: false}" "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
-      body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$run/daemon.log"
+      body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$evidence/daemon.log"
   note "{\"report\": $1}"
 }
 turn() {
@@ -6107,7 +6139,7 @@ turn() {
   done
 }
 (sleep "$(seconds "$(jq '.readyAfterMs // 500' "$plan")")" &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log" &&
+  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   note '{"ready": true}') &
 self=$(jq '.selfStartAfterMs // -1' "$plan")
 if [ "$self" != -1 ]; then (sleep "$(seconds "$self")" && turn notice) & fi
@@ -6168,7 +6200,9 @@ function rpcRun(
   const bin = path.join(R, "omp-install/bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, "omp"), FAKE_OMP, { mode: 0o755 });
-  for (const dir of ["logs", "sessions", "cwd"]) mkdirSync(path.join(R, dir));
+  const evidence = freshDir("rpc-evidence");
+  mkdirSync(path.join(evidence, "logs"));
+  for (const dir of ["sessions", "cwd"]) mkdirSync(path.join(R, dir));
   if (transcript !== undefined)
     writeFileSync(
       path.join(R, "sessions/session.jsonl"),
@@ -6183,6 +6217,7 @@ function rpcRun(
       `PATH=${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
+      `FAKE_OMP_EVIDENCE=${evidence}`,
       ...(pane.lines ?? []),
       "",
     ].join("\n")
@@ -6194,7 +6229,7 @@ function rpcRun(
       return file;
     });
   const script = [
-    "root=$1 R=$2 evidence=$2 work=$2/work timeout_hook=",
+    `root=$1 R=$2 evidence=${JSON.stringify(evidence)} work=$2/work timeout_hook=`,
     defs("fail", "note"),
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
@@ -6998,10 +7033,13 @@ batch-scored)
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
   printf 'provider_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
   runs=$work/maps/runs
-  mkdir -p "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs"
+  id=0123456789abcdef
+  log_dir=$work/run-logs/$id/logs
+  mkdir -p "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$work/runs/$id" "$log_dir"
+  ln -s "../../runs/$id" "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2"
   echo '{"outcome":"scored"}' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1/row.json"
   echo '{"outcome":"rig-error"}' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
-  echo 'the planted daemon line' >"$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs/daemon.log"
+  echo 'the planted daemon line' >"$log_dir/daemon.log"
   ;;
 label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
 rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' && echo 'reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)' ;;
@@ -7081,7 +7119,7 @@ esac
       "reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)"
     );
     const tail = lines.indexOf(
-      "scored-job: rig error owner-walk-root-B-claude-head-2: the last lines of maps/runs/owner-walk-root-B-claude-head-2/logs/daemon.log"
+      "scored-job: rig error owner-walk-root-B-claude-head-2: the last lines of run-logs/0123456789abcdef/logs/daemon.log"
     );
     expect(lines[tail + 1]).toBe("  the planted daemon line");
     expect(lines.at(-1)).toBe(

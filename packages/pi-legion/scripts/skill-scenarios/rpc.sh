@@ -74,13 +74,13 @@ rpc_turn() {
 # after AFTER (epoch milliseconds) as `<running> <nextReminderAt or null> <kinds, comma-separated>`,
 # or `none`.
 rpc_activity() {
-  [ -f "$R/daemon.log" ] || { echo none && return 0; }
+  [ -f "$evidence/daemon.log" ] || { echo none && return 0; }
   jq -rRs --argjson after "$1" "$rpc_ms"'
     [split("\n")[] | select(. != "") | fromjson? | objects
      | select(.path == "/legion/v1/claims/activity" and (.body | type) == "object" and (.at | ms) >= $after)] | last
     | if . == null then "none"
       else "\(.body.backgroundWork.running) \(.body.phase.nextReminderAt // "null") \((.body.backgroundWork.kinds // []) | join(", "))" end' \
-    "$R/daemon.log"
+    "$evidence/daemon.log"
 }
 
 # rpc_settled SINCE succeeds when the session's run has ended on these facts:
@@ -102,12 +102,12 @@ rpc_settled() {
 rpc_ready() {
   local i
   for ((i = 0; i < rpc_ready_bound * 2; i++)); do
-    [ -f "$R/daemon.log" ] &&
-      jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$R/daemon.log" >/dev/null 2>&1 && return 0
+    [ -f "$evidence/daemon.log" ] &&
+      jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1 && return 0
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
     sleep 0.5
   done
-  fail "the session's claim was not ready within ${rpc_ready_bound}s: $R/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
+  fail "the session's claim was not ready within ${rpc_ready_bound}s: $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
 # rpc_prompt FILE DEADLINE sends FILE's text, unchanged, as one RPC prompt. A prompt Oh My Pi

@@ -82,6 +82,7 @@
 # agent that `launch` starts sees (owner-walk's agent, which launch_rpc starts, does: see "An
 # owner's run" below):
 #   <work>/runs/<id>                 a run's directory, <id> 16 random hex digits
+#   <work>/run-logs/<id>             the run's service logs, outside the agent's view
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,
 #                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
@@ -2689,7 +2690,7 @@ handoff_line() {
 
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
 # tester-role) once the session's claim registration names it in the daemon stand-in's log,
-# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
+# $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
 # issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
 # by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
@@ -2698,7 +2699,7 @@ handoff_line() {
 # session to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
-  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
+  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$evidence/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
     sleep 1
@@ -2723,10 +2724,10 @@ legion_session() {
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
     "$worker_repo" "$worker_base"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
+  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
   base_env
   standins
   # The pane the label's checkout's daemon would give the role, over the base every agent gets:
@@ -2906,7 +2907,7 @@ owner_launch() {
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
+    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
 }
@@ -2949,15 +2950,15 @@ scored_session() {
   # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
   # through the proxy. Its project is the project's token, lower case, as the daemon's
   # claim.ProjectToken makes it from the Dispatch project.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${owner_walk_project,,}" "$owner" architect \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "${owner_walk_project,,}" "$owner" architect \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "$phase" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
+  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer.
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
+  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --plans "$R/plans-answer.json" "$owner_walk_project"
-  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
+  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
   base_env
   standins
@@ -2970,9 +2971,9 @@ scored_session() {
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   # The model stand-in, for a label whose model line names it.
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
-    await_start model "$model_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
+    start_process model bun "$here/model-standin.ts" "$evidence/model-standin.jsonl"
+    await_start model "$model_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the model stand-in to listen" grep -q '^listening on ' "$evidence/logs/model.log"
+    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$evidence/logs/model.log")"
   fi
   # The turns: each start task the world queued for the owner, then the form's questions.
   local starts=() count
@@ -3305,19 +3306,19 @@ batch_scored_cell() {
 # URL with its credential. The scorer reads none of them.
 
 # store_scored_run NAME stores the run NAME, when RT_STORE is set: the directory the map names NAME
-# ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run), packed under NAME.
-# The map's link is resolved once, and find and tar then read the run's own directory, following no
-# link (find's default, tar with no --dereference), and tar names each member under NAME
-# (--transform). So a listed file that a process still running swaps for a link between the list
-# and the pack is packed as that link, which restore-stored refuses (pack_problem), never as what
-# it points at. A failed pack or put is noted and stops neither the batch nor the run's count in
+# ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run) and its service logs,
+# packed under NAME at their original paths. Find and tar read both directories following no
+# symbolic links. If a process swaps a listed file for a link before tar reads it, tar packs the
+# link, not what it points at. Restore-stored refuses that pack (pack_problem).
+# A failed pack or put is noted and stops neither the batch nor the run's count in
 # this pod. After a failed pack or a failed put of it, its row is not stored, so no restart counts
 # the run; at download (cmd_check_stored) a run whose object the log names and the download lacks
 # is a rig error.
 store_scored_run() {
   [ -n "${RT_STORE:-}" ] || return 0
   local name=$1 pack=$work/stored/$1.tar.gz row=$work/stored/$1.row.json list=$work/stored/$1.list
-  local hex left dir parent base
+  local hex left dir run_tree log_tree
+  local -a trees prune
   mkdir -p "$work/stored"
   rm -f -- "$pack" "$row" "$list"
   dir=$(readlink -f -- "$maps/runs/$name") || dir=
@@ -3325,16 +3326,25 @@ store_scored_run() {
     note "the map's link of $name names no directory, so the run is not stored"
     return 0
   fi
-  parent=${dir%/*} base=${dir##*/}
-  (cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \) -prune \
-    -o \( -type d -o -type f \) -print0) >"$list"
-  left=$(cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \) -prune \
-    -o ! -type d ! -type f -printf '%P\n' | LC_ALL=C sort)
+  if [[ $dir != "$work/"* ]]; then
+    note "the map's link of $name points outside $work, so the run is not stored"
+    return 0
+  fi
+  run_tree=${dir#"$work"/} log_tree=run-logs/${dir##*/}
+  trees=("$run_tree")
+  [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
+  # The run's writable tree cannot supply a file at a service log's archive path.
+  prune=( \( -type d \( -name home -o -name secrets \) -o -path "$run_tree/pane.env"
+    -o -path "$run_tree/texts/launch-request.json" -o -path "$run_tree/texts/launch-answer.json"
+    -o -path "$run_tree/logs" -o -path "$run_tree/daemon.log" -o -path "$run_tree/dispatch-proxy.jsonl"
+    -o -path "$run_tree/model-standin.jsonl" \) -prune )
+  (cd "$work" && find "${trees[@]}" "${prune[@]}" -o ! -path "$log_tree" \( -type d -o -type f \) -print0) >"$list"
+  left=$(cd "$work" && find "${trees[@]}" "${prune[@]}" -o ! -type d ! -type f -printf '%p\n' |
+    sed -e "s|^$run_tree/||" -e "s|^$log_tree/||" | LC_ALL=C sort)
   [ -z "$left" ] ||
     note "the pack of $name leaves out $(grep -c . <<<"$left") entries that are no regular file or directory: $(paste -sd' ' <<<"$left")"
-  if ! tar -czf "$pack" -C "$parent" --transform "s|^$base|$name|" --no-recursion --hard-dereference --null -T "$list"; then
+  if ! tar -czf "$pack" -C "$work" --transform "s|^$run_tree|$name|;s|^$log_tree/|$name/|" \
+    --no-recursion --hard-dereference --null -T "$list"; then
     note "the pack of $name failed, so the run is not stored"
     rm -f -- "$pack" "$list"
     return 0
@@ -3420,7 +3430,7 @@ same_row() {
 cmd_restore_stored() {
   [ $# = 1 ] || fail "usage: rig.sh restore-stored <scenario>"
   [ -n "${RT_STORE:-}" ] || fail "restore-stored reads the Job's store, and RT_STORE is unset: legion-remote-test.sh --store-key sets it"
-  local names name run listed=0 restored=0 here_dir problem want hex fresh dest
+  local names name run listed=0 restored=0 here_dir problem want hex fresh dest logs entry
   names=$("$RT_STORE" list runs/ </dev/null) || fail "the store's list of runs/ failed"
   mkdir -p "$work/stored"
   while IFS= read -r name; do
@@ -3445,6 +3455,13 @@ cmd_restore_stored() {
     same_row "$here_dir/row.json" "$fresh/$run/row.json" || fail "runs/$run.tar.gz's row.json is not the row stored beside it"
     dest=$(map_run "$run")
     rmdir -- "$dest"
+    # The pack has the logs beside the other evidence. Restore them outside the agent's tree.
+    logs=$work/run-logs/${dest##*/}
+    for entry in logs daemon.log dispatch-proxy.jsonl model-standin.jsonl; do
+      [ -e "$fresh/$run/$entry" ] || continue
+      mkdir -p -- "$logs"
+      mv -- "$fresh/$run/$entry" "$logs/"
+    done
     mv -- "$fresh/$run" "$dest"
     rm -rf -- "$here_dir"
     restored=$((restored + 1))
@@ -3883,16 +3900,16 @@ cmd_run() {
   name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
   # The run's directory has a random name and the map's link names the run (the header's map), so
   # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
-  # one: its directory and its link.
+  # one: its directory, its service logs and its link.
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
-    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old"
+    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old" "$work/run-logs/${old##*/}"
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
-  evidence=$R
+  evidence=$work/run-logs/${R##*/}
   on_exit stop_run
-  mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$R/logs" "$maps/built-from"
+  mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$evidence/logs" "$maps/built-from"
   cp "$P/built-from" "$maps/built-from/$name"
   case $scenario in
   ask-on-message) run_ask_on_message ;;

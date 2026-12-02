@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   The skill-scenarios rig can cap memory for agents it starts through `launch` in delegated cgroup v2 directories. This lets a grade Job run them without a systemd user manager. The rig still supports systemd user scopes and refuses to start a `launch` agent if it cannot set a memory cap. As root, the rig asks bubblewrap to create a user namespace as well as a PID namespace.
   When Docker is not on PATH, skill-scenario judges need `bwrap` and either a delegated cgroup v2 with memory enabled or a working systemd user manager. The rig refuses to start a judge otherwise. A judge under `bwrap` has a 4 GiB memory cap and access only to the files it needs.
+  The skill-scenarios rig keeps service logs outside the agent's view and includes them in stored run archives.
 time: 2026-12-02T03:00:00Z
 custom:
     Issue: INFRA-6538

@@ -11,7 +11,6 @@
  *   world.json            the world (OwnerWalkWorld, owner-walk.ts world)
  *   captured.json         the world's Dispatch records after the run (Captured of
  *                         scored-runs-contracts.ts, seed.ts capture-scored), with the seed's fixture
- *   dispatch-proxy.jsonl  each request of the run's agents to its Dispatch (dispatch-proxy.ts)
  *   plans-answer.json, plans-answer.source
  *                         the recorded plans answer the proxy served, and its source; rig.sh puts
  *                         both in the run's directory
@@ -23,11 +22,20 @@
  *   score.json            the run's clauses, what is reported beside them, and its reach (Score)
  *   judge-input.md        the texts the run's judged items need, naming no label and no form;
  *                         a run with no judged item gets none
+ * It also reads dispatch-proxy.jsonl from the run's service logs (runEvidenceDir): each request
+ * of the run's agents to its Dispatch (dispatch-proxy.ts).
  * cells(runsDir, scenario, counts?) reads row.json and world.json of each run directory of the
  * scenario, and caseCell the runs of one case, or for a control form every run of the form, under
  * one label.
  */
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { z } from "zod";
 import {
@@ -65,6 +73,17 @@ import {
   wholeKeys,
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, session, sessionId } from "./transcript";
+
+/** Resolve the map link to find the service logs by run id. An unpacked evidence archive
+ * (rig.sh check-stored) holds its logs inside the archived run directory. */
+export function runEvidenceDir(dir: string): string {
+  const run = realpathSync(dir);
+  const id = path.basename(run);
+  const parent = path.dirname(run);
+  return path.basename(parent) === "runs" && /^[0-9a-f]{16}$/.test(id)
+    ? path.join(path.dirname(parent), "run-logs", id)
+    : dir;
+}
 
 function readJson(dir: string, file: string): unknown {
   const full = path.join(dir, file);
@@ -402,7 +421,7 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   const evidence: OwnerWalkEvidence = {
     world,
     planned: fixture.planned,
-    proxy: jsonLines(dir, "dispatch-proxy.jsonl", DispatchProxyLine),
+    proxy: jsonLines(runEvidenceDir(dir), "dispatch-proxy.jsonl", DispatchProxyLine),
     planArtifact: planDocument?.id,
     plan: newest === undefined ? undefined : { version: newest.version, markdown: newest.markdown },
   };

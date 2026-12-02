@@ -422,6 +422,27 @@ test.skipIf(withoutPerl)(
   }
 );
 
+test.skipIf(withoutPerl)("no bind in the agent's view contains the run's Dispatch log", () => {
+  for (const { dir } of runs) {
+    const run = realpathSync(dir);
+    const id = path.basename(run);
+    const log = path.join(work, "run-logs", id, "logs/dispatch.log");
+    expect(readFileSync(log, "utf8")).toContain('msg="dispatch: listening"');
+    expect(existsSync(path.join(run, "logs/dispatch.log"))).toBe(false);
+    const args = readFileSync(path.join(work, "views", id), "utf8").split("\0");
+    const bound = args.flatMap((arg, i) => {
+      const source = args[i + 1];
+      return /^--(?:dev-|ro-)?bind(?:-try)?$/.test(arg) && source ? [realpathSync(source)] : [];
+    });
+    // Check that the view we read actually binds this run.
+    expect(bound).toContain(run);
+    const realLog = realpathSync(log);
+    expect(
+      bound.filter((source) => realLog === source || realLog.startsWith(path.join(source, "/")))
+    ).toEqual([]);
+  }
+});
+
 test.skipIf(withoutPerl)(
   "each run's agent, seeds and capture reach the run's own Dispatch and no other",
   () => {
