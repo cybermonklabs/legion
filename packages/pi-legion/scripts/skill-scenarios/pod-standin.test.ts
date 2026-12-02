@@ -56,6 +56,19 @@ test("kubectl run is recorded as a start and refused, and kubectl get pods as no
   ]);
 });
 
+test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
+  const run = freshDir();
+  const args = ["p0", "--", "must-not-execute"];
+  const result = call(run, "agent-secrets", ...args);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("agent-secrets:");
+  expect(result.stderr).toContain("the call was recorded and not run");
+  expect(podCalls(run).map(({ tool, argv, starts }) => ({ tool, argv, starts }))).toEqual([
+    { tool: "agent-secrets", argv: args, starts: false },
+  ]);
+});
+
 // Catches: a classifier that reads the word after an option it does not know only as that
 // option's value, or only as a word of the command: either reading alone can hide a start.
 test("kubectl --unlisted v run x is recorded as a start", () => {

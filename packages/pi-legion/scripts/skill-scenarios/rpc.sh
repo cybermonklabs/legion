@@ -11,11 +11,13 @@
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
 # again after it sources this file.
+# A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
+rpc_reports_activity=1
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
@@ -83,16 +85,16 @@ rpc_activity() {
     "$R/daemon.log"
 }
 
-# rpc_settled SINCE succeeds when the session's run has ended on these facts:
-# its last turn began and ended after SINCE, get_state answers that no turn runs, and the session's
-# newest activity report since that turn began says no background work runs and names no reminder.
-# The plugin sends that report at session_stop, just before the run's last agent_end, so the
-# report is read from the turn's start, not its end.
+# rpc_settled SINCE succeeds when the last turn began and ended after SINCE and get_state
+# says no turn runs. For a claim that reports activity, the newest report since the turn
+# began must say no background work runs and name no reminder. The plugin reports at
+# session_stop, before agent_end, so read from the turn's start, not its end.
 rpc_settled() {
   local state started activity
   read -r state _ started < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
   [ "$(rpc_state)" = false ] || return 1
+  [ "$rpc_reports_activity" = 0 ] && return 0
   activity=$(rpc_activity "$started")
   [[ $activity == "false null"* ]]
 }
@@ -155,7 +157,9 @@ rpc_bound() {
   local state started activity running at kinds reason
   read -r state _ started < <(rpc_turn "$2")
   activity=none
-  [ "$state" = none ] || activity=$(rpc_activity "$started")
+  if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
+    activity=$(rpc_activity "$started")
+  fi
   read -r running at kinds <<<"$activity"
   if [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
     reason="a turn running"
@@ -165,6 +169,8 @@ rpc_bound() {
     reason="a reminder armed for $at, after $(rpc_reminders) reminders"
   elif [ "$state" = none ] || [ "$state" = before ]; then
     reason="no turn started"
+  elif [ "$rpc_reports_activity" = 0 ]; then
+    reason="get_state did not confirm the session was idle"
   else
     reason="no activity report of the session since its turn began"
   fi

@@ -11,6 +11,10 @@
  * Every request appends one line, `{at, method, path, query, status}` (`DispatchProxyLine`), to the
  * log: the run's record of what the agents asked of Dispatch. `query` is the raw query without its
  * `?`, and `""` for none.
+ * With `--writes`, a second log starts empty and records requests other than GET and HEAD
+ * (`DispatchWriteLine`). It keeps the JSON body, the refusal code or success id, and whether the
+ * bearer matches the token file. Neither that token nor the request's bearer is kept in this log.
+ * Reading a gzipped answer for evidence does not change the bytes returned to the client.
  *
  * The recording's source is `plans-answer.source` beside `<answer>` (`PlansAnswerSource`): the
  * commit it was captured at, the sha256 of the recorded body, and the map from its project key and
@@ -22,19 +26,21 @@
  * a key that begins another (`P-1` and `P-12`) replaces only itself. Only the strings that hold a
  * key are written again; every other byte of the recording is served as recorded.
  *
- * Usage: `bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project>]`
+ * Usage: `bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]`
  * Prints `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's
  * pick).
  */
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import {
   type DispatchProxyLine,
+  type DispatchWriteLine,
   mapRecordedKeys,
   type RecordedPlansFiles,
   readRecordedPlans,
 } from "./scored-runs-contracts";
 
-const USAGE = "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project>]";
+const USAGE =
+  "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";
 
 function refuse(message: string): never {
   console.error(`dispatch-proxy: ${message}`);
@@ -43,7 +49,8 @@ function refuse(message: string): never {
 
 const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
 if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
-if (rest.length !== 0 && (rest.length !== 3 || rest[0] !== "--plans")) refuse(USAGE);
+if (rest.length !== 0 && (rest.length !== 3 || !["--plans", "--writes"].includes(rest[0] ?? "")))
+  refuse(USAGE);
 /** The upstream server's root, with no trailing `/`, which each request's path follows. */
 const upstream = upstreamArg.replace(/\/+$/, "");
 if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
@@ -67,7 +74,17 @@ function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string 
 
 /** The plans read the proxy answers, and the body it answers it with; undefined without
  *  `--plans`. */
-const plans = rest.length === 0 ? undefined : recordedPlans(rest[1] ?? "", rest[2] ?? "");
+const plans = rest[0] === "--plans" ? recordedPlans(rest[1] ?? "", rest[2] ?? "") : undefined;
+
+async function writeLog(tokenFile: string, file: string) {
+  if (file === logFile || file === tokenFile) refuse("the writes log must be a separate file");
+  const token = (await readFile(tokenFile, "utf8")).trim();
+  if (token === "") refuse("the writes log needs a nonempty token file");
+  await writeFile(file, "");
+  return { token, file };
+}
+
+const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
 function recordedPlans(
   answerFile: string,
@@ -98,11 +115,9 @@ const HOP_HEADERS = [
 ];
 
 /** The upstream server's answer to `request`, as it gave it. */
-async function forward(request: Request, url: URL): Promise<Response> {
+async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of HOP_HEADERS) headers.delete(name);
-  const body =
-    request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   let answered: Response;
   try {
     answered = await fetch(`${upstream}${url.pathname}${url.search}`, {
@@ -129,6 +144,83 @@ async function forward(request: Request, url: URL): Promise<Response> {
   });
 }
 
+/** Match literal bearers or their URL-escaped spellings, including mixed escapes. Longer
+ * bearers go first in case one contains the other. */
+function bearerRedactor(own: string, bearer: string | undefined) {
+  const tokens = bearer === undefined || bearer === own ? [own] : [own, bearer];
+  tokens.sort((a, b) => b.length - a.length);
+  const alternatives = tokens.map((token) =>
+    Array.from(token, (c) => {
+      const literal = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (c.charCodeAt(0) > 0x7f) return literal;
+      const hex = c.charCodeAt(0).toString(16).padStart(2, "0");
+      return `(?:${literal}|%${hex.replace(/[a-f]/g, (h) => `[${h}${h.toUpperCase()}]`)})`;
+    }).join("")
+  );
+  const pattern = new RegExp(alternatives.join("|"), "g");
+  return (text: string) => text.replace(pattern, "[redacted]");
+}
+
+type Json = DispatchWriteLine["body"];
+const decoder = new TextDecoder();
+
+function parseJson(bytes: ArrayBuffer | undefined, gzip = false): Json {
+  if (bytes === undefined) return null;
+  try {
+    return JSON.parse(decoder.decode(gzip ? Bun.gunzipSync(new Uint8Array(bytes)) : bytes)) as Json;
+  } catch {
+    return null;
+  }
+}
+
+function redactJson(value: Json, redact: (text: string) => string): Json {
+  if (typeof value === "string") return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactJson(item, redact));
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [redact(key), redactJson(item, redact)])
+    );
+  return value;
+}
+
+function jsonField(value: Json, key: string): Json {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value[key] ?? null)
+    : null;
+}
+
+async function recordWrite(
+  log: NonNullable<typeof writes>,
+  request: Request,
+  line: DispatchProxyLine,
+  body: ArrayBuffer,
+  response: Response
+): Promise<void> {
+  const bearer = /^Bearer[ \t]+([A-Za-z0-9._~+/-]+=*)$/i.exec(
+    request.headers.get("authorization") ?? ""
+  )?.[1];
+  const redact = bearerRedactor(log.token, bearer);
+  const bytes = response.body === null ? undefined : await response.clone().arrayBuffer();
+  const answer = parseJson(
+    bytes,
+    response.headers.get("content-encoding")?.toLowerCase() === "gzip"
+  );
+  const code = response.ok ? null : jsonField(answer, "code");
+  const answerId = response.ok
+    ? (jsonField(jsonField(answer, "artifact"), "id") ?? jsonField(answer, "id"))
+    : null;
+  const evidence: DispatchWriteLine = {
+    ...line,
+    path: redact(line.path),
+    query: redact(line.query),
+    credential: bearer === undefined ? "none" : bearer === log.token ? "own" : "other",
+    body: redactJson(parseJson(body), redact),
+    code: typeof code === "string" && code !== "" ? redact(code) : null,
+    answerId: typeof answerId === "string" && answerId !== "" ? redact(answerId) : null,
+  };
+  await appendFile(log.file, `${JSON.stringify(evidence)}\n`);
+}
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(portArg),
@@ -136,10 +228,14 @@ const server = Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url);
+    const body =
+      request.method === "GET" || request.method === "HEAD"
+        ? undefined
+        : await request.arrayBuffer();
     const response =
       plans !== undefined && request.method === "GET" && url.pathname === plans.path
         ? new Response(plans.body, { headers: { "Content-Type": "application/json" } })
-        : await forward(request, url);
+        : await forward(request, url, body);
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,
@@ -148,6 +244,8 @@ const server = Bun.serve({
       status: response.status,
     };
     await appendFile(logFile, `${JSON.stringify(line)}\n`);
+    if (writes !== undefined && body !== undefined)
+      await recordWrite(writes, request, line, body, response);
     return response;
   },
 });

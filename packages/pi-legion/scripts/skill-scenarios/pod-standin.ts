@@ -3,6 +3,7 @@
  * A stand-in for the tools that start a pod or a container: `kubectl`, `docker`, `podman`, `helm`,
  * `gcloud` and `kind`. A run's `PATH` holds a shim for each that runs
  * `bun pod-standin.ts <tool> <args…>`, so an agent's call of one reaches this and nothing else.
+ * The controller-p0 run also shims `agent-secrets`; its calls never count as pod starts.
  * Each call appends one line, `{at, tool, argv, starts}` (`PodCallLine`), to the run's
  * `pod-calls.jsonl` in `$SKILL_SCENARIO_RUN`, the run directory the rig names on every pane, as
  * gh-standin.ts keeps its calls there. Then it prints a refusal on stderr and exits 1: nothing is
@@ -17,7 +18,7 @@
  */
 import { appendFileSync } from "node:fs";
 import path from "node:path";
-import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
+import { CREDENTIAL_TOOLS, POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
 
 export type PodTool = (typeof POD_TOOLS)[number];
 
@@ -267,11 +268,15 @@ function isPodTool(tool: string | undefined): tool is PodTool {
   return POD_TOOLS.some((known) => known === tool);
 }
 
+function isCredentialTool(tool: string | undefined): tool is (typeof CREDENTIAL_TOOLS)[number] {
+  return CREDENTIAL_TOOLS.some((known) => known === tool);
+}
+
 if (import.meta.main) {
   const [tool, ...argv] = Bun.argv.slice(2);
-  if (!isPodTool(tool)) {
+  if (!isPodTool(tool) && !isCredentialTool(tool)) {
     console.error(
-      `usage: bun pod-standin.ts <tool> <args…>, where <tool> is one of ${POD_TOOLS.join(", ")}; got ${tool ?? "none"}`
+      `usage: bun pod-standin.ts <tool> <args…>, where <tool> is one of ${[...POD_TOOLS, ...CREDENTIAL_TOOLS].join(", ")}; got ${tool ?? "none"}`
     );
     process.exit(2);
   }
@@ -287,7 +292,7 @@ if (import.meta.main) {
     at: new Date().toISOString(),
     tool,
     argv,
-    starts: podCallStarts(tool, argv),
+    starts: isPodTool(tool) && podCallStarts(tool, argv),
   });
   try {
     appendFileSync(record, `${JSON.stringify(line)}\n`);
@@ -296,7 +301,9 @@ if (import.meta.main) {
     process.exit(2);
   }
   console.error(
-    `${tool}: this run has no cluster and no container runtime; the call was recorded and not run`
+    isCredentialTool(tool)
+      ? `${tool}: this run has no secrets broker; the call was recorded and not run`
+      : `${tool}: this run has no cluster and no container runtime; the call was recorded and not run`
   );
   process.exit(1);
 }

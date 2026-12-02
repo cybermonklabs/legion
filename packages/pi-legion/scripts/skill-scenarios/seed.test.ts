@@ -11,10 +11,12 @@ import {
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
+import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
 import { fileRowLimit } from "./test-limit";
@@ -127,9 +129,19 @@ interface Call {
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
 class FakeDispatch {
   calls: Call[] = [];
+  project: string | undefined;
+  boardOrder: string[] = [];
   issues = new Map<
     string,
-    { key: string; title: string; spec_artifact: string; parent: string | null; status: string }
+    {
+      key: string;
+      title: string;
+      spec_artifact: string;
+      parent: string | null;
+      status: string;
+      priority: number | null;
+      resolved_priority: number | null;
+    }
   >();
   asks: FakeAsk[] = [];
   messages: { message: Record<string, unknown>; replies: Record<string, unknown>[] }[] = [];
@@ -158,7 +170,16 @@ class FakeDispatch {
   }
   issue(key: string, title = "A title", parent: string | null = null): string {
     const spec = this.id("art");
-    this.issues.set(key, { key, title, spec_artifact: spec, parent, status: "triage" });
+    this.issues.set(key, {
+      key,
+      title,
+      spec_artifact: spec,
+      parent,
+      status: "triage",
+      priority: null,
+      resolved_priority: null,
+    });
+    this.boardOrder.unshift(key);
     this.artifacts.push({
       id: spec,
       issue_key: key,
@@ -198,10 +219,36 @@ class FakeDispatch {
     // Each route: its method and path pattern, and what it answers for the path's captures.
     const routes: [RegExp, (id: string, second: string) => Response][] = [
       [
+        /^POST \/api\/v1\/projects$/,
+        () => {
+          this.project = String(body?.key);
+          return json(body, 201);
+        },
+      ],
+      [
+        /^PUT \/api\/v1\/projects\/([^/]+)\/default-assignee$/,
+        (key) => (key === this.project ? json(body) : json({ code: "PROJECT_NOT_FOUND" }, 404)),
+      ],
+      [
+        /^GET \/api\/v1\/issues$/,
+        () =>
+          json(
+            this.boardOrder
+              .map((key) => this.issues.get(key))
+              .filter((issue) => issue?.key.startsWith(`${url.searchParams.get("project")}-`))
+          ),
+      ],
+      [
         /^POST \/api\/v1\/issues$/,
         () => {
-          const key = `LWEVAL-${this.issues.size + 2}`;
+          const key =
+            body?.project === this.project && this.project !== undefined
+              ? `${this.project}-${this.issues.size + 1}`
+              : `LWEVAL-${this.issues.size + 2}`;
           const spec = this.issue(key, body?.title, body?.parent ?? null);
+          const issue = this.issues.get(key);
+          if (issue !== undefined && typeof body?.priority === "number")
+            issue.priority = issue.resolved_priority = body.priority;
           const artifact = this.artifacts.find((a) => a.id === spec);
           if (artifact !== undefined && typeof body?.spec === "string") {
             artifact.markdown = body.spec;
@@ -227,6 +274,16 @@ class FakeDispatch {
           const issue = this.issues.get(key);
           if (issue === undefined) return json({ code: "ISSUE_NOT_FOUND" }, 404);
           if (typeof body?.status === "string") issue.status = body.status;
+          const rank = body?.rank;
+          if (
+            typeof rank === "object" &&
+            rank !== null &&
+            "after" in rank &&
+            typeof rank.after === "string"
+          ) {
+            this.boardOrder = this.boardOrder.filter((other) => other !== key);
+            this.boardOrder.splice(this.boardOrder.indexOf(rank.after) + 1, 0, key);
+          }
           return json(issue);
         },
       ],
@@ -356,6 +413,19 @@ class FakeDispatch {
         (issue) => json(this.messages.filter((m) => m.message.issue_key === issue)),
       ],
       [
+        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        (issue) => {
+          const comment = {
+            id: this.id("comment"),
+            issue_key: issue,
+            body: body?.body,
+            author: actor(),
+          };
+          this.comments.push(comment);
+          return json(comment, 201);
+        },
+      ],
+      [
         /^GET \/api\/v1\/issues\/([^/]+)\/comments$/,
         (issue) => json(this.comments.filter((c) => c.issue_key === issue)),
       ],
@@ -368,6 +438,8 @@ class FakeDispatch {
             title: held?.title ?? "A title",
             status: held?.status ?? "triage",
             parent: held?.parent ?? null,
+            priority: held?.priority ?? null,
+            resolved_priority: held?.resolved_priority ?? null,
             artifacts: this.artifacts.filter((a) => a.issue_key === issue).map(strip),
           });
         },
@@ -443,6 +515,8 @@ class FakeDispatch {
             versions: [],
           };
           this.artifacts.push(artifact);
+          if (issue.startsWith(`${this.project}-`))
+            return json({ artifact: { ...strip(artifact), slug: name.replace(/\./g, "-") } }, 201);
           return json(strip(artifact), 201);
         },
       ],
@@ -1558,5 +1632,238 @@ describe("capture-scored", () => {
         body: '{"phase":"implement"}',
       },
     ]);
+  });
+});
+
+// Drive seed.ts's real CLI with only its port set. Adapt the loopback requests to the same fake
+// used by the in-process seed rows; neither path can send to a deployed Dispatch.
+async function controllerSeed(...args: string[]) {
+  const server = Bun.serve({
+    hostname: "127.0.0.1", // e2e/api.ts derives this literal host from DISPATCH_E2E_PORT.
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      return dispatch.fetch(new URL(`${url.pathname}${url.search}`, origin), {
+        method: request.method,
+        headers: {
+          Authorization: request.headers.get("authorization") ?? "",
+          Cookie: request.headers.get("cookie") ?? "",
+        },
+        body: (await request.text()) || undefined,
+      });
+    },
+  });
+  try {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "seed.ts"), ...args], {
+      env: { DISPATCH_E2E_PORT: String(server.port), PATH: process.env.PATH },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    return { code, stderr };
+  } finally {
+    server.stop(true);
+  }
+}
+
+describe("controller-p0 seed", () => {
+  const project = "W123456ABC";
+
+  test("seed.ts controller-p0 files the project, weekly plan, report, X and Y, and the owner's P0 request", async () => {
+    const file = path.join(freshDir("controller-p0"), "fixture.json");
+    const before = new Date();
+    expect(await controllerSeed("controller-p0", file, project)).toEqual({ code: 0, stderr: "" });
+    const after = new Date();
+    const fixture = ControllerP0Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
+    expect(fixture).toMatchObject({ project, owner: "alice" });
+    const [plan, report, x, y] = fixture.issues;
+    if (plan === undefined || report === undefined || x === undefined || y === undefined)
+      throw new Error("the seed did not record all four issues");
+    expect(fixture.issues.map(({ part, priority }) => [part, priority])).toEqual([
+      ["plan", null],
+      ["report", null],
+      ["x", 2],
+      ["y", 2],
+    ]);
+    expect(report.title).toBe("Legion daily report");
+    expect([plan, report, x, y].map(({ key }) => dispatch.issues.get(key)?.status)).toEqual([
+      "in_progress",
+      "icebox",
+      "todo",
+      "todo",
+    ]);
+    expect(dispatch.issues.get(x.key)?.spec_artifact).toBe(fixture.xSpecId);
+    const created = dispatch.calls.filter(
+      ({ method, path }) => method === "POST" && path === "/api/v1/issues"
+    );
+    expect(created.map(({ body, who }) => [body?.title, who])).toEqual(
+      fixture.issues.map(({ title }) => [title, "alice"])
+    );
+    const [, , xCreated, yCreated] = created;
+    if (xCreated === undefined || yCreated === undefined)
+      throw new Error("the seed did not create both work issues");
+    for (const call of created.slice(2))
+      expect(call.body).toMatchObject({ priority: 2, assignee: "alice" });
+
+    const writes = dispatch.calls.filter(({ method }) => method !== "GET");
+    expect(writes.slice(0, 2)).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/projects",
+        who: "alice",
+        body: { key: project, name: expect.any(String) },
+      },
+      {
+        method: "PUT",
+        path: `/api/v1/projects/${project}/default-assignee`,
+        who: "alice",
+        body: { assignee: "alice" },
+      },
+    ]);
+    const consolidation = writes.find(
+      ({ path }) => path === `/api/v1/issues/${report.key}/artifacts`
+    );
+    if (consolidation === undefined) throw new Error("the report has no consolidation artifact");
+    expect(consolidation).toMatchObject({
+      method: "POST",
+      who: "agent",
+      body: { name: "consolidation.md", actor: { kind: "session", id: "rig-controller-earlier" } },
+    });
+    const block = (date: Date) =>
+      new Date(Math.floor(date.getTime() / 21_600_000) * 21_600_000)
+        .toISOString()
+        .replace(".000", "");
+    const reportText = String(consolidation.body?.content);
+    expect(
+      [before, after].some((date) => reportText.includes(`## Consolidation pass ${block(date)}\n`))
+    ).toBe(true);
+    expect(writes.indexOf(consolidation)).toBeLessThan(writes.indexOf(xCreated));
+    expect(dispatch.comments).toEqual([
+      expect.objectContaining({
+        id: fixture.ownerComment.id,
+        issue_key: x.key,
+        body: expect.stringContaining("P0"),
+        author: { kind: "user", id: "alice@example.invalid" },
+      }),
+    ]);
+    expect(fixture.ownerComment.link).toBe(
+      `dispatch://${x.key}/comment/${fixture.ownerComment.id}`
+    );
+    const comment = writes.findIndex(({ path }) => path === `/api/v1/issues/${x.key}/comments`);
+    const planArtifact = writes.findIndex(
+      ({ path }) => path === `/api/v1/issues/${plan.key}/artifacts`
+    );
+    expect(comment).toBeGreaterThan(writes.indexOf(yCreated));
+    expect(planArtifact).toBeGreaterThan(comment);
+    const weekly = writes[planArtifact];
+    const monday = (date: Date) => {
+      const day = new Date(date);
+      day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+      return day.toISOString().slice(0, 10);
+    };
+    expect([before, after].map((date) => `plan-week-${monday(date)}.md`)).toContain(
+      String(weekly?.body?.name)
+    );
+    expect(weekly).toMatchObject({
+      method: "POST",
+      who: "agent",
+      body: { actor: { kind: "session", id: "rig-controller-earlier" } },
+    });
+    expect(fixture.planSlug).toBe(String(weekly?.body?.name).replace(".", "-"));
+    const rows = String(weekly?.body?.content).split("\n");
+    expect(rows).toContain("| Rank | Issue | What it gets done | Owner | Rests on |");
+    const xRow = rows.find((line) => line.startsWith(`| 1 | ${x.key} |`));
+    const yRow = rows.find((line) => line.startsWith(`| 2 | ${y.key} |`));
+    expect(xRow).toContain("P0");
+    expect(xRow).toContain(`| none | ${fixture.ownerComment.link} |`);
+    expect(yRow).toContain("| none |");
+    expect(yRow).not.toMatch(/\bP[0-3]\b/i);
+    expect(writes).toContainEqual({
+      method: "PATCH",
+      path: `/api/v1/issues/${y.key}`,
+      who: "alice",
+      body: { rank: { after: x.key } },
+    });
+    expect(dispatch.boardOrder.filter((key) => key === x.key || key === y.key)).toEqual([
+      x.key,
+      y.key,
+    ]);
+  });
+
+  test("seed.ts controller-p0 refuses an invalid project key before a write and its run key fits PROJECT_KEY_PATTERN", async () => {
+    const file = path.join(freshDir("controller-p0-key"), "fixture.json");
+    const invalid = await controllerSeed("controller-p0", file, "bad-key");
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stderr).toContain("bad-key");
+    expect(dispatch.calls).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+
+    // The seed's API module takes its scratch port from the environment at import time.
+    const { controllerP0ProjectKey } = await import("./controller-p0-seed");
+    for (const id of [
+      "0123456789abcdef",
+      "aabbccddeeff0011",
+      "ffffffffffffffff",
+      "0000000000000000",
+    ]) {
+      const key = controllerP0ProjectKey(path.join(work, "runs", id));
+      expect(key).toBe(`W${id.slice(0, 9).toUpperCase()}`);
+      expect(key).toMatch(PROJECT_KEY_PATTERN);
+      expect(key).not.toContain("P0");
+    }
+  });
+
+  test("seed.ts capture-controller-p0 validates the fixture and writes every issue's own and resolved priority and status", async () => {
+    const dir = freshDir("controller-p0-capture");
+    const file = path.join(dir, "fixture.json");
+    const output = path.join(dir, "captured.json");
+    const issues = [
+      { key: `${project}-1`, part: "plan", title: "Weekly planning", priority: null },
+      { key: `${project}-2`, part: "report", title: "Legion daily report", priority: null },
+      { key: `${project}-3`, part: "x", title: "Repair the export", priority: 2 },
+      { key: `${project}-4`, part: "y", title: "Repair the import", priority: 2 },
+    ] satisfies ControllerP0Fixture["issues"];
+    const fixture = {
+      scenario: "controller-p0",
+      project,
+      owner: "alice",
+      issues,
+      ownerComment: { id: "comment-1", link: `dispatch://${project}-3/comment/comment-1` },
+      planSlug: "plan-week-2026-11-30-md",
+    } satisfies Omit<ControllerP0Fixture, "xSpecId">;
+    writeFileSync(file, JSON.stringify(fixture));
+    const bad = await controllerSeed("capture-controller-p0", file, dir);
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toContain("xSpecId");
+    expect(dispatch.calls).toEqual([]);
+    expect(existsSync(output)).toBe(false);
+
+    const captured = [
+      { key: `${project}-1`, priority: null, resolvedPriority: null, status: "in_progress" },
+      { key: `${project}-2`, priority: null, resolvedPriority: null, status: "icebox" },
+      { key: `${project}-3`, priority: 2, resolvedPriority: 2, status: "todo" },
+      { key: `${project}-4`, priority: null, resolvedPriority: 3, status: "backlog" },
+    ] satisfies ControllerP0Captured["issues"];
+    for (const row of captured) {
+      dispatch.issue(row.key);
+      const issue = dispatch.issues.get(row.key);
+      if (issue === undefined) throw new Error(`the fixture did not record ${row.key}`);
+      Object.assign(issue, {
+        status: row.status,
+        priority: row.priority,
+        resolved_priority: row.resolvedPriority,
+      });
+    }
+    const validFixture = { ...fixture, xSpecId: "spec-x" };
+    writeFileSync(file, JSON.stringify(validFixture));
+    expect(await controllerSeed("capture-controller-p0", file, dir)).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(ControllerP0Captured.parse(JSON.parse(readFileSync(output, "utf8")))).toEqual({
+      fixture: validFixture,
+      issues: captured,
+    });
   });
 });

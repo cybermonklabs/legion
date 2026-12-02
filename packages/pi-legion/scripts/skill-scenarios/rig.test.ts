@@ -5645,7 +5645,7 @@ turn() {
   note "{\"agentStart\": \"$1\"}"
   [ "$(jq -r '.hang // false' "$plan")" = true ] && return
   sleep "$(seconds "$(jq '.turnMs // 200' "$plan")")"
-  report 0
+  [ "$(jq -r '.skipActivity // false' "$plan")" = true ] || report 0
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
   note "{\"agentEnd\": \"$1\"}"
@@ -5658,6 +5658,12 @@ turn() {
 (sleep "$(seconds "$(jq '.readyAfterMs // 500' "$plan")")" &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log" &&
   note '{"ready": true}') &
+# Plant an ended turn before the launch clock, without sleeping or changing that clock.
+if [ "$(jq -r '.staleTurn // false' "$plan")" = true ]; then
+  printf '%s\n' \
+    '{"ms":1,"got":{"type":"agent_start"}}' \
+    '{"ms":2,"got":{"type":"agent_end"}}' >>"$run/rpc-events.jsonl"
+fi
 self=$(jq '.selfStartAfterMs // -1' "$plan")
 if [ "$self" != -1 ]; then (sleep "$(seconds "$self")" && turn notice) & fi
 turns=0
@@ -5689,6 +5695,8 @@ interface FakeOmpPlan {
   turnMs?: number;
   hang?: boolean;
   selfStartAfterMs?: number;
+  skipActivity?: boolean;
+  staleTurn?: boolean;
   reports?: { running: boolean; kinds?: string[]; next?: string | null; afterMs?: number }[];
 }
 
@@ -5709,7 +5717,7 @@ function rpcRun(
   thens: string[] = [],
   bound = 30,
   transcript?: object[],
-  pane: { bin?: string; lines?: string[] } = {}
+  pane: { bin?: string; lines?: string[]; reportsActivity?: boolean } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -5749,6 +5757,7 @@ function rpcRun(
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    ...(pane.reportsActivity === false ? ["rpc_reports_activity=0"] : []),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -5946,6 +5955,41 @@ describe("launch_rpc", () => {
     expect(run.out).toBe("exit=0\n");
     expect(run.prompts.map((event) => event.prompt)).toEqual(["Which step do you add?\n"]);
     expect(run.prompts[0]?.at).toBeGreaterThan(run.at("agentEnd", "notice") as number);
+  });
+
+  const controllerSettles: [string, FakeOmpPlan, string | undefined][] = [
+    ["no turn yet", {}, "no turn started"],
+    ["a running turn", { selfStartAfterMs: 0, hang: true }, "a turn running"],
+    ["an ended idle turn", { selfStartAfterMs: 0 }, undefined],
+    ["an ended turn before the run", { staleTurn: true }, "no turn started"],
+  ];
+  test.each(controllerSettles)("launch_rpc with no activity reports: %s", (_name, plan, held) => {
+    const run = rpcRun("rpc-controller", { ...plan, skipActivity: true }, [], [], 2, undefined, {
+      reportsActivity: false,
+    });
+    const reason = path.join(run.R, "held.txt");
+    expect({ code: run.code, stderr: run.code === 0 ? "" : run.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(readFileSync(path.join(run.R, "daemon.log"), "utf8")).not.toContain("/claims/activity");
+    if (held === undefined) {
+      expect(run.sent.some(({ type }) => type === "get_state")).toBe(true);
+      expect(existsSync(reason)).toBe(false);
+      expect(run.out).toBe("exit=0\n");
+    } else {
+      expect(run.out).toBe("exit=bound\n");
+      expect(readFileSync(reason, "utf8")).toBe(`the run did not end within 2 seconds: ${held}\n`);
+    }
+  });
+
+  test("launch_rpc still needs an activity report for an owner whose turn is ended and idle", () => {
+    const run = rpcRun("rpc-owner-no-activity", { skipActivity: true }, ["Do the work.\n"], [], 2);
+    expect(run.code).toBe(0);
+    expect(run.out).toBe("exit=bound\n");
+    expect(readFileSync(path.join(run.R, "held.txt"), "utf8")).toContain(
+      "no activity report of the session since its turn began"
+    );
   });
 
   // Catches: a bound that reads as an end, or a held run whose row cannot say what held it.

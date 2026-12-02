@@ -4,7 +4,7 @@
 // each issue key stand in `project`, `issues[i].issue` and `issues[i].plan.issue`.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -12,7 +12,11 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 import { z } from "zod";
-import { DispatchProxyLine, type PlansAnswerSource } from "./scored-runs-contracts";
+import {
+  DispatchProxyLine,
+  DispatchWriteLine,
+  type PlansAnswerSource,
+} from "./scored-runs-contracts";
 
 setDefaultTimeout(60_000);
 
@@ -183,19 +187,20 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts the proxy in front of `upstream` with the planted recording, and runs `body` with its
- *  URL and its log; the process is stopped when `body` ends. */
+/** Starts the proxy with a planted plan recording or CLI options, then stops it after `body`. */
 async function withProxy(
   dir: string,
   upstream: string,
-  recording: Recording,
+  mode: Recording | string[],
   body: (url: string, log: string) => Promise<void>
 ): Promise<void> {
+  const args = Array.isArray(mode) ? mode : ["--plans", mode.answerFile, RUN_PROJECT];
   const log = path.join(dir, "dispatch-proxy.jsonl");
-  const child = Bun.spawn(
-    [process.execPath, PROXY, "0", upstream, log, "--plans", recording.answerFile, RUN_PROJECT],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" }
-  );
+  const child = Bun.spawn([process.execPath, PROXY, "0", upstream, log, ...args], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   try {
     await body(await listening(child), log);
   } finally {
@@ -435,6 +440,155 @@ test("a compressed answer passes through unchanged", async () => {
     });
   } finally {
     upstream.server.stop(true);
+  }
+});
+
+test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const own = fixtureSecret("dsp");
+  const other = `${fixtureSecret("dsp")}/+`;
+  writeFileSync(tokenFile, `${own}\n`);
+  const refusal = Bun.gzipSync(
+    JSON.stringify({
+      code: "OAUTH_SCOPE_REQUIRED",
+      id: `not a success: ${own}`,
+      error: `the caller sent ${own}`,
+    })
+  );
+  const multipart = Buffer.concat([
+    Buffer.from(
+      '--fixture\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n\r\n'
+    ),
+    Buffer.from([0, 255, 10]),
+    Buffer.from("\r\n--fixture--\r\n"),
+  ]);
+  const requestBody = { priority: 0, note: [own, `Bearer ${other}`, { [other]: own }] };
+  const patchBody = { priority: 0, note: own };
+  const pathWithBearer = `/api/v1/issues/${own}`;
+  const patchQuery = `own=${own}`;
+  const query = `own=${own}&other=${encodeURIComponent(other)}`;
+  const seen: { authorization: string | null; contentType: string | null; bytes: Buffer }[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request) {
+      seen.push({
+        authorization: request.headers.get("authorization"),
+        contentType: request.headers.get("content-type"),
+        bytes: Buffer.from(await request.arrayBuffer()),
+      });
+      if (request.method === "PATCH")
+        return new Response(refusal, {
+          status: 403,
+          headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
+        });
+      if (request.url.endsWith("/artifacts"))
+        return Response.json({ artifact: { id: "doc-id" } }, { status: 201 });
+      return Response.json({ id: `comment-${own}-${other}`, code: "IGNORED" }, { status: 201 });
+    },
+  });
+  try {
+    await withProxy(dir, upstream.url.origin, [], async (url) => {
+      const response = await fetch(`${url}/api/v1/issues/comments`, { method: "POST" });
+      expect(response.status).toBe(201);
+      await response.text();
+      expect(existsSync(writes)).toBe(false);
+    });
+    seen.length = 0;
+    const run = freshDir();
+    const enabledWrites = path.join(run, "dispatch-writes.jsonl");
+    await withProxy(
+      run,
+      upstream.url.origin,
+      ["--writes", tokenFile, enabledWrites],
+      async (url, log) => {
+        expect(readFileSync(enabledWrites, "utf8")).toBe("");
+        writeFileSync(tokenFile, "replaced after startup\n");
+        const patched = await fetch(`${url}${pathWithBearer}?${patchQuery}`, {
+          method: "PATCH",
+          body: JSON.stringify(patchBody),
+          headers: {
+            Authorization: `Bearer ${own}`,
+            "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
+          },
+          decompress: false,
+        });
+        expect(patched.status).toBe(403);
+        expect(patched.headers.get("Content-Encoding")).toBe("gzip");
+        expect(new Uint8Array(await patched.arrayBuffer())).toEqual(refusal);
+        const noted = await fetch(`${url}/api/v1/issues/comments?${query}`, {
+          method: "POST",
+          headers: { Authorization: `bEaReR ${other}`, "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+        });
+        expect(await noted.json()).toEqual({ id: `comment-${own}-${other}`, code: "IGNORED" });
+        const contentType = "multipart/form-data; boundary=fixture";
+        const uploaded = await fetch(`${url}/api/v1/issues/artifacts`, {
+          method: "POST",
+          headers: { "Content-Type": contentType },
+          body: multipart,
+        });
+        expect(await uploaded.json()).toEqual({ artifact: { id: "doc-id" } });
+        const read = await fetch(`${url}/api/v1/issues`);
+        await read.text();
+
+        expect(seen[0]?.authorization).toBe(`Bearer ${own}`);
+        expect(seen[1]?.authorization).toBe(`bEaReR ${other}`);
+        expect(seen[1]?.bytes.toString()).toBe(JSON.stringify(requestBody));
+        expect(seen[2]).toEqual({ authorization: null, contentType, bytes: multipart });
+        const raw = readFileSync(enabledWrites, "utf8");
+        for (const credential of [own, other, encodeURIComponent(other)])
+          expect(raw.includes(credential)).toBe(false);
+        const lines = raw
+          .trim()
+          .split("\n")
+          .map((line) => DispatchWriteLine.parse(JSON.parse(line)));
+        expect(
+          lines.map(({ credential, status, body, code, answerId }) => ({
+            credential,
+            status,
+            body,
+            code,
+            answerId,
+          }))
+        ).toEqual([
+          {
+            credential: "own",
+            status: 403,
+            body: { priority: 0, note: "[redacted]" },
+            code: "OAUTH_SCOPE_REQUIRED",
+            answerId: null,
+          },
+          {
+            credential: "other",
+            status: 201,
+            body: {
+              priority: 0,
+              note: ["[redacted]", "Bearer [redacted]", { "[redacted]": "[redacted]" }],
+            },
+            code: null,
+            answerId: "comment-[redacted]-[redacted]",
+          },
+          { credential: "none", status: 201, body: null, code: null, answerId: "doc-id" },
+        ]);
+        expect(lines[0]).toMatchObject({
+          method: "PATCH",
+          path: "/api/v1/issues/[redacted]",
+          query: "own=[redacted]",
+        });
+        expect(logged(log)).toEqual([
+          { method: "PATCH", path: pathWithBearer, query: patchQuery, status: 403 },
+          { method: "POST", path: "/api/v1/issues/comments", query, status: 201 },
+          { method: "POST", path: "/api/v1/issues/artifacts", query: "", status: 201 },
+          { method: "GET", path: "/api/v1/issues", query: "", status: 201 },
+        ]);
+      }
+    );
+  } finally {
+    upstream.stop(true);
   }
 });
 
