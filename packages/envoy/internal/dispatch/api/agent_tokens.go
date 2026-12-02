@@ -12,9 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,7 +44,7 @@ const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used
 //     the time whichever process mints. 366 days to the microsecond is inside the bound. Its
 //     values are a select, whose parameters take no type from the columns, so each is cast.
 //   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (personalTokenActor).
+//     past its expiry (lookUpPersonalToken).
 const (
 	agentTokenInsert = `(owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
@@ -296,7 +298,12 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	// The token's entry goes once the change commits, so this process's next request on the token
+	// acts under the new scopes. A commit that failed may have landed all the same, and a drop
+	// costs only a read, so it goes then too.
+	err = tx.Commit(r.Context())
+	s.deps.IdentityCache.ForgetToken(token.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
@@ -411,7 +418,9 @@ func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 // revokeAgentTokenOf marks the token id names revoked, where owner holds it, and reports whether
 // owner holds it at all. A token revoked already keeps its first revoked_at and still counts as
 // held. The update runs in a transaction of the shared pool, so a keyed DELETE of /api/v2 marks its
-// key committed with it (markRequestKeyCommitted).
+// key committed with it (markRequestKeyCommitted). Once the revoke commits it drops the token's
+// entry from the process's identity cache, so this process refuses the token at its next request;
+// another process refuses it once its own entry ends.
 func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -438,72 +447,117 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 	if revoked == 0 {
 		return false, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	err = tx.Commit(ctx)
+	// A commit that failed may have landed all the same, and a drop costs only a read. The cache
+	// knows a token by its id as id::text spells it, which uuid's String spells too, and the path
+	// may spell it otherwise (upper case, braces), as uuid.Parse and Postgres both read.
+	if canonical, parseErr := uuid.Parse(id); parseErr == nil {
+		id = canonical.String()
+	}
+	s.deps.IdentityCache.ForgetToken(id)
+	if err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
 	return true, nil
 }
 
-// personalTokenActor resolves a personal token: it looks the token's hash up in agent_tokens and
-// agent_read_tokens in one query, and answers the zero actor for a token neither table holds. A
-// row of agent_read_tokens is a read-only credential (model.Credential.ReadOnly), which the
-// read-only gate holds to the read class: its scopes are the person scope where the row holds it,
-// and never read, which marks the credential and is no scope a route can require. A revoked token
-// is 401 TOKEN_REVOKED, and one at or past its expires_at 401 TOKEN_EXPIRED, naming the expiry;
-// revocation is read first, so a revoked token keeps its own answer once it has expired too. The
-// database's now() judges the expiry, so two processes on hosts whose clocks differ refuse a token
-// from the same moment. A token's use is written to its own row at most once a minute, so a busy
-// agent costs its row one write a minute rather than one a request.
+// personalTokenActor resolves a personal token, and answers the zero actor for a token neither
+// agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
+// (model.Credential.ReadOnly), which the read-only gate holds to the read class: its scopes are the
+// person scope where the row holds it, and never read, which marks the credential and is no scope a
+// route can require. A revoked token is 401 TOKEN_REVOKED, and one at or past its expires_at 401
+// TOKEN_EXPIRED, naming the expiry; revocation is read first, so a revoked token keeps its own
+// answer once it has expired too.
+//
+// The answer comes from the process's identity cache (Deps.IdentityCache) while it holds one for
+// the token, with no statement, and otherwise from one lookup (lookUpPersonalToken). Either way
+// the credential names the same token, scopes and expiry.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
-	var id, name, owner string
-	var scopes []string
-	var revokedAt *time.Time
-	var expiresAt time.Time
-	var expired, readOnly bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select id::text, name, owner, scopes, revoked_at, expires_at, expires_at <= now(), false
-		from agent_tokens
-		where token_hash = $1
-		union all
-		select id::text, name, owner, scopes, revoked_at, expires_at, expires_at <= now(), true
-		from agent_read_tokens
-		where token_hash = $1
-	`, hash[:]).Scan(&id, &name, &owner, &scopes, &revokedAt, &expiresAt, &expired, &readOnly)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Actor{}, nil
+	token, held := s.deps.IdentityCache.Token(hash)
+	if !held {
+		var found bool
+		var err error
+		if token, found, err = s.lookUpPersonalToken(ctx, hash); err != nil || !found {
+			return model.Actor{}, err
+		}
 	}
-	if err != nil {
-		return model.Actor{}, fmt.Errorf("look up agent token: %w", err)
-	}
-	if revokedAt != nil {
+	if token.Revoked {
 		return model.Actor{}, errorf(apicode.TokenRevoked, "agent token has been revoked")
 	}
-	if expired {
+	if token.Expired {
 		return model.Actor{}, errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.UTC().Format(time.RFC3339Nano))
-	}
-	// Each statement names its table in its own text (agentTokenUse).
-	recordUse := `update agent_tokens ` + agentTokenUse
-	if readOnly {
-		recordUse = `update agent_read_tokens ` + agentTokenUse
-	}
-	if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
-		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
+			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
-	// answer the request gets (nameTokenExpiry).
-	credential := &model.Credential{Scopes: scopes, TokenID: id, TokenName: name, TokenExpiresAt: expiresAt.UTC()}
-	if readOnly {
-		credential.Scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == model.ScopeRead })
-		credential.ReadOnly = true
-	}
+	// answer the request gets (nameTokenExpiry). The scopes are the cache entry's, which no reader
+	// of a credential writes to.
+	owner := token.Owner
 	return model.Actor{
-		Kind:       "session",
-		Owner:      &owner,
-		Credential: credential,
+		Kind:  "session",
+		Owner: &owner,
+		Credential: &model.Credential{
+			Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
+		},
 	}, nil
+}
+
+// lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens and
+// agent_read_tokens in one statement, and keeps the answer in the process's identity cache; found
+// is false for a token neither table holds, which is not kept, so random bearers cannot fill the
+// cache. The database judges the expiry and answers the time left to it, so two processes on hosts
+// whose clocks differ refuse a token from the same moment, and a kept answer never outlives it:
+// a live token's entry stands for that time, cut to identity.IdentityCacheTTL. A revoked or expired
+// token's stands IdentityCacheTTL, since neither changes back.
+//
+// The statement also says whether the token's use is due: none written yet, or the last more than a
+// minute ago. Only then does the process write it (agentTokenUse), before it keeps the answer, so a
+// busy agent costs its row one write a minute rather than one a request, and each refill of the
+// entry reads last_used_at again, which keeps that bound across refills.
+func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte) (identity.KeptToken, bool, error) {
+	read := s.deps.IdentityCache.Read()
+	var token identity.KeptToken
+	var left time.Duration
+	var useDue bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select id::text, name, owner, scopes, revoked_at is not null, expires_at, expires_at - now(),
+		       last_used_at is null or last_used_at < now() - interval '1 minute', false
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select id::text, name, owner, scopes, revoked_at is not null, expires_at, expires_at - now(),
+		       last_used_at is null or last_used_at < now() - interval '1 minute', true
+		from agent_read_tokens
+		where token_hash = $1
+	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Revoked, &token.ExpiresAt, &left, &useDue, &token.ReadOnly)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return identity.KeptToken{}, false, nil
+	}
+	if err != nil {
+		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
+	}
+	token.ExpiresAt = token.ExpiresAt.UTC()
+	token.Expired = left <= 0
+	if token.ReadOnly {
+		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
+	}
+	stands := identity.IdentityCacheTTL
+	if !token.Revoked && !token.Expired {
+		stands = left
+		if useDue {
+			// Each statement names its table in its own text (agentTokenUse).
+			recordUse := `update agent_tokens ` + agentTokenUse
+			if token.ReadOnly {
+				recordUse = `update agent_read_tokens ` + agentTokenUse
+			}
+			if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
+			}
+		}
+	}
+	s.deps.IdentityCache.KeepToken(hash, token, read, stands)
+	return token, true, nil
 }
 
 // tokenExpiresHeader names, on each answer to a request a personal token makes, that token's

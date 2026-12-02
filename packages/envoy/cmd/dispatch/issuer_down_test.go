@@ -12,7 +12,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// whoamiOnceTheEntryEnds is whoami on p with session, sent again until done holds of its answer,
+// which it returns: p keeps the answer a cookie resolved to for up to identity.IdentityCacheTTL
+// (identity.Cache), so a confirmation a test dates back by SQL reaches p's requests only once the
+// entry p's last request on the cookie kept has ended, as the hour that dating stands for would
+// have ended it. The wait is for p's answer to change, bounded by the test binary's deadline alone.
+func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cookie, what string, done func(answer string, status int) bool) (string, int) {
+	t.Helper()
+	type answered struct {
+		Status int
+		Answer string
+	}
+	last := testwait.Until(t, what, func() (answered, bool) {
+		answer, status := whoami(t, p, session)
+		return answered{Status: status, Answer: answer}, done(answer, status)
+	})
+	return last.Answer, last.Status
+}
 
 // issuerDownAudience is the audience the process verifies pods' service-account tokens for.
 const issuerDownAudience = "dispatch"
@@ -87,12 +106,15 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	}
 
 	// The token endpoint goes down and the person's confirmation lapses: the page route and the API
-	// answer 503 with the same cookie, which is not ended, and 200 once the issuer answers.
+	// answer 503 with the same cookie, which is not ended, and 200 once the issuer answers. The
+	// lapse reaches the process's requests once the entry its last whoami kept ends.
 	if _, err := database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, cookiePerson); err != nil {
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
 	signInIssuer.FailToken(http.StatusServiceUnavailable, "")
-	if answer, status := whoami(t, process, session); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
+	if answer, status := whoamiOnceTheEntryEnds(t, process, session, "/auth/whoami past the hour to read the lapsed confirmation", func(_ string, status int) bool {
+		return status != http.StatusOK
+	}); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
 		t.Fatalf("/auth/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
 	}
 	if answer, status := cookieGet(t, process, "/api/v1/whoami", session); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {

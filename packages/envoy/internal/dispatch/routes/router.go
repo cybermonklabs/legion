@@ -118,10 +118,14 @@ type AppContextOptions struct {
 	Sessions    auth.SessionStore
 	People      auth.PeopleStore
 	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
-	SignInRule  identity.SignInRule
-	Store       *store.Store
-	AgentTokens *auth.SharedAgentTokens
+	// IdentityCache is the process's one identity cache, the one main gives Identity too; the API
+	// keeps personal tokens in it, and the sign-out and the sign-in callback drop a login's entries
+	// from it once their writes are done. Nil has the API build one of its own (api.DepsInput).
+	IdentityCache *identity.Cache
+	SignIn        *oidc.CodeFlow
+	SignInRule    identity.SignInRule
+	Store         *store.Store
+	AgentTokens   *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -272,6 +276,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
 		Identity:               opts.Identity,
+		IdentityCache:          opts.IdentityCache,
 		AgentTokens:            opts.AgentTokens,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
@@ -538,7 +543,13 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
+	// A sign-in under another Google account than the address's row records ends every session of
+	// the address (auth.PeopleStore.SignInSubject), so this process's entries for the address go
+	// once the write is done. A write that failed may have landed all the same, and a drop costs
+	// only a read.
+	err = r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken)
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
+	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
@@ -588,6 +599,11 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 	return true
 }
 
+// authLogout ends the caller's sign-in: it advances their session generation, so every cookie
+// signed under an earlier one stops resolving, and forgets their refresh token and confirmation.
+// It then drops their entries from this process's identity cache, so this process refuses the
+// cookie at its next request; another process refuses it once its own entry ends. A write that
+// failed may have landed all the same, and a drop costs only a read, so the entries go then too.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	email, ok := r.login(w, req)
 	if !ok {
@@ -595,6 +611,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
+			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
 			return
@@ -603,6 +620,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if err := r.ctx.People.End(req.Context(), email); err != nil {
 		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
 	}
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Set("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

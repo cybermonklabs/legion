@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -514,10 +516,14 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 // TestAReadOnlyPersonalTokenRecordsItsLastUse: a read-only token's use is written to its own row
 // at most once a minute, as a token that writes has its use written. One resolution writes
 // last_used_at; another within the minute writes nothing; once the minute has passed the next
-// one writes it again. Neither writes the row of the person's token that writes.
+// one writes it again. Neither writes the row of the person's token that writes. Each resolution
+// reads the token again: the server's identity cache runs on a fake the row moves past the entry
+// the resolution before kept (identity.IdentityCacheTTL), so the minute is the database's to
+// judge at each.
 func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	entries := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{identityCache: identity.NewCache(entries)})
 	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 	reader := mintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
 	lastUsed := func() (reading, writing *time.Time) {
@@ -545,6 +551,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	if first == nil {
 		t.Fatal("one resolution of the read-only token wrote no last_used_at")
 	}
+	entries.Advance(identity.IdentityCacheTTL)
 	resolve()
 	second, _ := lastUsed()
 	if second == nil || !second.Equal(*first) {
@@ -557,6 +564,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	`, reader.ID).Scan(&aged); err != nil {
 		t.Fatalf("age the token's last use: %v", err)
 	}
+	entries.Advance(identity.IdentityCacheTTL)
 	resolve()
 	third, writingAfter := lastUsed()
 	if third == nil || !third.After(aged) {

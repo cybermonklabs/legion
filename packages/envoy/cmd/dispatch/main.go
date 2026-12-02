@@ -678,7 +678,11 @@ func main() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity (and the document service, which
+	// shares it) keeps each sign-in's answer there, and the API each personal token's, for at most
+	// identity.IdentityCacheTTL, and every writer that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -753,6 +757,7 @@ func main() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,

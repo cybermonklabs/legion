@@ -32,8 +32,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -683,11 +685,14 @@ var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+
 // UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
 // Every statement each request ran, its handler's and the work it detached, is read through a
 // tracer on the server's pool: none writes, and exactly one looks the token up, so the gate
-// resolved it once and every later layer read the refusal it carried.
+// resolved it once and every later layer read the refusal it carried. A revoked token's answer is
+// kept in the server's identity cache, so the cache runs on a fake each request moves past the
+// entry the one before kept (identity.IdentityCacheTTL): every request reads its bearer afresh.
 func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	t.Parallel()
 	marked := &markedStatements{}
-	handler, _, _ := newTestServer(t, testServerOptions{tracer: marked})
+	entries := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: marked, identityCache: identity.NewCache(entries)})
 
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -740,6 +745,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	}
 	for _, bearer := range bearers {
 		for _, row := range rows {
+			entries.Advance(identity.IdentityCacheTTL)
 			marked.take()
 			request := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true),
 				row.method, row.path, strings.NewReader(row.body))

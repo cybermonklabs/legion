@@ -30,6 +30,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -39,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -235,7 +238,9 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
 // case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
 // document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// server URL, which is shut down once t ends. The identity and the router share one identity
+// cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
@@ -243,7 +248,10 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
 	built.Sessions = currentSessions{}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -326,11 +334,20 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
 	flow := signInFlow(boot)
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -668,10 +685,12 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// The group the router's sign-in admits: a member signs in, anyone else is refused. Past
 			// the hour, the membership check main attaches to cookie identity renews the member's
 			// sign-in with the pool against the same group, and signs out a person the pool no
-			// longer puts in it.
+			// longer puts in it. The hour also ends the entry the identity cache kept of the cookie,
+			// so the router's cache runs on a clock the row moves past it (signInRouterOn).
 			t.Run("router", func(t *testing.T) {
 				people := peopleStore(t)
-				handler := signInRouter(t, boot, people)
+				entries := clocktest.New(time.Now())
+				handler := signInRouterOn(t, boot, people, identity.NewCache(entries))
 				member := poolSignIn(t, handler, pool, "other-group", "table-group")
 				if member.Code != http.StatusFound || !sessionCookieSet(member) {
 					t.Fatalf("a member of table-group: the callback answered %d %s, want a signed-in redirect", member.Code, member.Body.String())
@@ -684,6 +703,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("a member of table-group past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh", response.Code, response.Body.String(), pool.Refreshes())
 				}
 				ageConfirmation(t, people, "alice@example.com")
+				entries.Advance(identity.IdentityCacheTTL)
 				pool.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
 				if response := whoamiAfter(handler, member); response.Code != http.StatusUnauthorized {
 					t.Errorf("a member the pool dropped from table-group, past the hour: whoami answered %d %s, want 401", response.Code, response.Body.String())
@@ -710,12 +730,14 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// resolved under Google's issuer. An account of the domain signs in, anyone else is
 			// refused, and past the hour the membership check main attaches to cookie identity
 			// renews the member's sign-in against the same domain, and signs out an account that
-			// left it.
+			// left it. The hour also ends the entry the identity cache kept of the cookie, so the
+			// router's cache runs on a clock the row moves past it (signInRouterOn).
 			pool := signInPool(t, "dispatch-client", "client-secret")
 			boot.SignInIssuer = pool.URL()
 			t.Run("router", func(t *testing.T) {
 				people := peopleStore(t)
-				handler := signInRouter(t, boot, people)
+				entries := clocktest.New(time.Now())
+				handler := signInRouterOn(t, boot, people, identity.NewCache(entries))
 				location, err := url.Parse(startSignIn(t, handler).Header().Get("Location"))
 				if err != nil || location.Query().Get("hd") != "example.com" || location.Query().Get("access_type") != "offline" {
 					t.Errorf("DISPATCH_SIGNIN_DOMAIN=example.com: GET /auth/start redirected to %v (%v), want hd example.com with offline access", location, err)
@@ -732,6 +754,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("an account of example.com past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh", response.Code, response.Body.String(), pool.Refreshes())
 				}
 				ageConfirmation(t, people, "alice@example.com")
+				entries.Advance(identity.IdentityCacheTTL)
 				pool.UpdateGrants(func(claims map[string]any) { claims["hd"] = "other.example" })
 				if response := whoamiAfter(handler, member); response.Code != http.StatusUnauthorized {
 					t.Errorf("an account that left example.com, past the hour: whoami answered %d %s, want 401", response.Code, response.Body.String())

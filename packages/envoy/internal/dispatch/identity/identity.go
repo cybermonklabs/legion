@@ -48,11 +48,23 @@ type CookieIdentity struct {
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
+	// and how long its confirmation stands; nil keeps nothing.
+	Cache *Cache
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person
 // is still a member; otherwise ErrNoIdentity, an error matching ErrSignInUnavailable when a lapsed
 // confirmation could not be renewed (Membership.Confirm), or the store's own error.
+//
+// While the cache holds an entry for the cookie's login, the cookie is judged against it with no
+// statement: a cookie of the entry's generation resolves, and one of an older generation is
+// ErrNoIdentity, since generations only advance. A cookie of a newer generation reads through and
+// replaces the entry: it was signed after a sign-out or a sign-in under another account that
+// another process wrote, and would otherwise be refused until the entry ran out. A read keeps its
+// answer only when the cookie resolved, for as long as the confirmation stands
+// (Membership.Confirm), cut to IdentityCacheTTL; a lapsed confirmation goes to the issuer as it
+// always has.
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	session, ok := auth.SessionFromRequest(r, i.SigningKey)
 	if !ok {
@@ -61,6 +73,15 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	if i.Sessions == nil {
 		return "", ErrNoIdentity
 	}
+	if kept, held := i.Cache.Session(session.Login); held {
+		switch {
+		case session.Generation == kept:
+			return session.Login, nil
+		case session.Generation < kept:
+			return "", ErrNoIdentity
+		}
+	}
+	read := i.Cache.Read()
 	generation, found, err := i.Sessions.CurrentSessionGeneration(r.Context(), session.Login)
 	if err != nil {
 		return "", err
@@ -68,11 +89,13 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	if !found || generation != session.Generation {
 		return "", ErrNoIdentity
 	}
+	stands := IdentityCacheTTL
 	if i.Membership != nil {
-		if err := i.Membership.Confirm(r.Context(), session.Login); err != nil {
+		if stands, err = i.Membership.Confirm(r.Context(), session.Login); err != nil {
 			return "", err
 		}
 	}
+	i.Cache.KeepSession(session.Login, generation, read, stands)
 	return session.Login, nil
 }
 
@@ -84,9 +107,11 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 const UserHeader = "X-Dispatch-User"
 
 // HeaderIdentity resolves the person a test or local harness names in UserHeader, by email.
-// Every person it resolves is recorded as having signed in.
+// Every person it resolves is recorded as having signed in, once for each entry Cache keeps of
+// them; a nil Cache records them on every request.
 type HeaderIdentity struct {
 	People auth.PeopleStore
+	Cache  *Cache
 }
 
 // Login returns the header's person, lowercased, or ErrNoIdentity when the header is absent.
@@ -95,9 +120,14 @@ func (i HeaderIdentity) Login(r *http.Request) (string, error) {
 	if email == "" {
 		return "", ErrNoIdentity
 	}
+	if i.Cache.Recorded(email) {
+		return email, nil
+	}
+	read := i.Cache.Read()
 	if err := i.People.Record(r.Context(), email); err != nil {
 		return "", err
 	}
+	i.Cache.KeepRecorded(email, read)
 	return email, nil
 }
 

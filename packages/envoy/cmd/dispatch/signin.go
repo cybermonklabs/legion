@@ -345,24 +345,28 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // would otherwise go on naming its person for its thirty days, signed by the deployment's own
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
-// deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+// deployment configured, and not from signIn. Each identity, and the cookie identity's
+// membership, keeps and drops its entries in cache, the process's one identity cache, which main
+// gives the router too, so the API's personal tokens, its sign-out and its sign-in callback share
+// it.
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, cache *identity.Cache) identity.Identity {
 	if boot.IdentityHeader != "" {
-		return identity.HeaderIdentity{People: people}
+		return identity.HeaderIdentity{People: people, Cache: cache}
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
 			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
 			Rule:     signInRule(boot),
 			People:   people,
+			Cache:    cache,
 		}
 	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
-	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions, Cache: cache}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
 	}
 	return cookieIdentity
 }

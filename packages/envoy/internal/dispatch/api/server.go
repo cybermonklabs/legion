@@ -96,9 +96,14 @@ type AgentPublisher interface {
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store       *store.Store
-	Identity    identity.Identity
-	AgentTokens *auth.SharedAgentTokens
+	Store    *store.Store
+	Identity identity.Identity
+	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
+	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
+	// once they commit, as Identity keeps and drops each sign-in's in the same cache where the
+	// process shares it (cmd/dispatch's requestIdentityFor). Nil keeps nothing.
+	IdentityCache *identity.Cache
+	AgentTokens   *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -323,9 +328,19 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store       *store.Store
-	Identity    identity.Identity
-	AgentTokens *auth.SharedAgentTokens
+	Store    *store.Store
+	Identity identity.Identity
+	// IdentityCache is the process's one identity cache, which the caller also gives each
+	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
+	// personal token's live in one cache and every writer that ends a credential drops its entry
+	// there. Nil builds one on Clock, which only this server's personal tokens then use.
+	IdentityCache *identity.Cache
+	// IdentityCacheOff builds the server with no identity cache, whatever IdentityCache holds:
+	// each request on a personal token runs its lookup. Only a test sets it, to count the
+	// statements a cache saves (TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
+	// negative control); a deployment leaves it false.
+	IdentityCacheOff bool
+	AgentTokens      *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -507,9 +522,17 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if heartbeat == 0 {
 		heartbeat = defaultStreamHeartbeat
 	}
+	identityCache := input.IdentityCache
+	switch {
+	case input.IdentityCacheOff:
+		identityCache = nil
+	case identityCache == nil:
+		identityCache = identity.NewCache(input.Clock)
+	}
 	deps := Deps{
 		Store:                  input.Store,
 		Identity:               input.Identity,
+		IdentityCache:          identityCache,
 		AgentTokens:            input.AgentTokens,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,

@@ -25,8 +25,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,6 +74,9 @@ type driveWorld struct {
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
 	values                                             map[string]string
+	// entries is the clock of the server's identity cache, which each personal pair moves past
+	// the entries the requests before it kept (startPersonalPair).
+	entries *clocktest.Fake
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -114,7 +119,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate the GitHub App's key: %v", err)
@@ -124,6 +129,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		store:         raw,
 		tracer:        world.tracer,
 		testHooks:     true,
+		identityCache: identity.NewCache(world.entries),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: world.github.serve(t),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
@@ -250,7 +256,9 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 // most once a minute), and the writer's now, so the writer's request, sent within that minute,
 // makes none. Both answers then read one state: the read-only request's own write is under each,
 // and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens) shows. It
-// writes through the untraced store, before the window opens.
+// writes through the untraced store, before the window opens, and moves the server's identity
+// cache past every entry it holds (identity.IdentityCacheTTL), so each request of the pair looks
+// its token up and reads the last use written here.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
 	for _, statement := range []string{
@@ -261,6 +269,7 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement, err)
 		}
 	}
+	w.entries.Advance(identity.IdentityCacheTTL)
 }
 
 // as is one write of the seed, as login through the header identity, which must answer want.

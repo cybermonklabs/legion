@@ -27,11 +27,13 @@ func HasIAPAssertion(r *http.Request) bool {
 // caller's. Rule decides who may use Dispatch, as it decides for a sign-in (DomainRule: an account
 // of the Workspace domain, by the assertion's hd). IAP signs a fresh assertion for every request,
 // so each request is decided on its own, and no session or refresh token is kept. Every person it
-// admits is recorded as having signed in.
+// admits is recorded as having signed in, once for each entry Cache keeps of them; a nil Cache
+// records them on every request. The assertion is verified on every request, cached or not.
 type IAPIdentity struct {
 	Verifier *oidc.IAPVerifier
 	Rule     SignInRule
 	People   auth.PeopleStore
+	Cache    *Cache
 }
 
 // Login returns the lowercased email of the person a valid assertion names, when Rule admits
@@ -79,8 +81,13 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
 		return "", ErrCredentialExpired
 	}
+	if i.Cache.Recorded(email) {
+		return email, nil
+	}
+	read := i.Cache.Read()
 	if err := i.People.Record(r.Context(), email); err != nil {
 		return "", err
 	}
+	i.Cache.KeepRecorded(email, read)
 	return email, nil
 }
