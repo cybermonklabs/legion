@@ -93,18 +93,16 @@ Each held command below also takes the hold's flags
   no restart, within about six minutes: its retry backs off to five minutes, and the listener's
   check, every 30 seconds, wakes it once a read finds the bucket there. A hub that runs no hold
   (the VM hub, or the clustered hub before the hold runs there) makes it with
-  `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below), which creates
-  only while no other client is connected, so with every listener and Dispatch stopped first, in
-  the order [docs/nats-hub.md](docs/nats-hub.md) gives for its hub.
+  `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below), with no
+  listener stopped, and runs as a listener's user, so it needs that grant.
 
-One machine with no auth service or hold (the single-node compose file) makes its missing buckets
-with `envoy-infra buckets create --break-glass` ([One machine](#one-machine-create---break-glass)),
-which creates only while no other client is connected. Until the writer hold runs on the clustered
-hub, a lost bucket there is made the same way, once every writer is scaled to zero, in the order
-[docs/nats-hub.md](docs/nats-hub.md#a-lost-bucket-on-the-clustered-hub-before-the-writer-hold-runs-there)
-gives: the in-cluster listener (`envoy/envoy-listener`), the hub's session listener
-(`envoy/envoy-nats-listener`), Dispatch (`dispatch/<hostname>`) and Dispatch's listener
-(`dispatch/<hostname>-listener`), scaled back in the reverse order after the create.
+Until the auth service's cutover gives the operator an identity the auth service admits (and on a
+hub that runs no hold, such as the VM hub or the single-node compose file), a missing bucket is
+created with `envoy-infra buckets create --break-glass` instead, as the in-cluster `gke`
+listener's NATS user (or no credential on loopback), whose seed `envoy-nats-seed-gke` is read for
+that run alone and never written to disk
+([the runbook line](#until-the-cutover-create---break-glass)). It creates only a missing bucket,
+and needs no listener stopped.
 
 A test or a dev rig that starts a listener on a NATS server of its own provisions that server
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
@@ -4143,31 +4141,41 @@ been pasted there: a stray argument is named by its position (`word 6 after "buc
 its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
 seed is refused the same way, naming the flag, before anything reads it.
 
-### One machine: `create --break-glass`
+### Until the cutover: `create --break-glass`
 
-One machine with no auth service, broker or hold (the single-node compose file,
-`packages/envoy/deploy/compose/single-node.compose.yml`) makes its missing buckets with
-`--break-glass`, as the environment's NATS user (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or none):
+Until the auth service's cutover lets the operator connect through the auth service as an operator
+identity it admits, the clustered hub runs no writer hold, and the VM hub and the single-node
+compose file run none either. Make a missing copied bucket there with `--break-glass`, as the
+in-cluster `gke` listener's NATS user (or no credential on loopback). Read its seed,
+`envoy-nats-seed-gke`, from Secret Manager for that run alone, through a pipe, and never write it
+to disk:
 
 ```sh
-envoy-infra buckets create --break-glass --operator <you> --nats nats://127.0.0.1:4222 \
-  --connz http://127.0.0.1:8222 --bucket envoy_sessions
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
+    --project=<the deployment's project>) \
+  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
+  --nats nats://<hub>:4222
 ```
 
-- With every `--bucket` there it changes nothing and exits 0, so every `up` after the first passes
-  beside the running listener.
-- With any missing, it reads each `--connz` server's connection list and refuses while it lists
-  any client but the command's own connection, naming each; a list it cannot read whole, or that
-  does not show its own connection, refuses too. Then it creates each missing bucket with
-  `create`'s configuration, and logs one line to standard error for each, naming the operator
-  (`--operator`, required), the server, the bucket and `break-glass`; each `--bucket` already there
-  it leaves as it is, printing `<bucket> exists; left as it is`.
-- A read that answers anything but "not found" refuses the run, and it creates none. A bucket
+It creates each `--bucket` that `STREAM.INFO KV_<bucket>` reports missing, with `create`'s
+configuration at `--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3
+on a clustered hub), and does nothing else:
+
+- with every `--bucket` there it changes nothing and exits 0, so every `up` of the single-node
+  compose file after its first passes beside the running listener; when some exist and others are
+  missing, it leaves each existing one as it is, printing `<bucket> exists; left as it is`, and
+  creates only the missing ones;
+- a read that answers anything but "not found" refuses the run, and it creates none; a bucket
   another client makes between its read and its create refuses the run there, and it creates none
-  after it. It never updates or deletes a bucket, and takes its replies on the default `_INBOX.`
-  prefix.
-- It is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`,
-  `--bucket` or `--connz`, and without exactly one `--nats`.
+  after it; it never updates or deletes a bucket;
+- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
+- it takes no writer proof and needs no listener stopped: a missing bucket only gains a create,
+  since the writes its deleted stream acknowledged were lost with it and every listener has
+  answered its writes 503 since, so a create while listeners run loses nothing more;
+- it logs one line to standard error for each bucket it creates, naming the operator
+  (`--operator`, required), the hub, the bucket and `break-glass`;
+- it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
+  or a `--bucket`, and without exactly one `--nats`.
 
 ## `envoy-infra streams`
 

@@ -31,10 +31,11 @@
 // `restore --from` validates that manifest before anything else and restores each named bucket
 // from it, in the same hold.
 //
-// One machine with no auth service, broker or hold (the single-node compose file) makes its
-// missing buckets with `create --break-glass`: as the environment's NATS user, creating only
-// buckets the server reports missing, deleting nothing, and only while the server's connection list
-// (--connz) holds no client but the command's own, so no listener runs at that create.
+// On a hub that runs no hold (the VM hub, one machine with no auth service or broker, and the
+// clustered hub until the auth service's cutover), a missing copied bucket is made with
+// `create --break-glass`: as a listener's NATS user (the environment's user, or none on loopback),
+// taking no writer proof and stopping no listener, creating only the buckets the server reports
+// missing and changing nothing when every named bucket exists (breakGlassCreate).
 //
 // On either path a --nats URL with white space at either end, or one nats.go would not read as
 // written, is refused before anything connects, with a fixed line that prints no part of the URL
@@ -86,7 +87,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // CommandOn is Command with deps in place of the broker and hub its flags name: this package's
 // tests run `envoy-infra buckets` with them on a writerhold/holdtest stack. The hold's
-// flags are still required and checked. A break-glass create reads --connz as Command does.
+// flags are still required and checked.
 func CommandOn(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
 	return command(ctx, args, stdout, stderr, deps)
 }
@@ -102,7 +103,7 @@ func operatorEnvironment(name string) (string, bool) {
 
 const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]
        envoy-infra buckets backup (--workflow recreate|restore | --hold ID) --reason R --to DIR [options]
-       envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL --connz URL
+       envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
 
   create     create every copied bucket that is missing (or each --bucket), inside a
              buckets-create hold; with none missing it changes nothing and needs no hold
@@ -129,20 +130,20 @@ The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --
 --signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
 
-On one machine with no auth service, a missing bucket is created as the environment's NATS user
-(NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) instead:
-  --break-glass        create each --bucket the server reports missing, and leave each one that
-                       exists as it is; refused while any client but this one is connected, or when
-                       a bucket's read is not whole; updates and deletes nothing
-  --operator NAME      who runs it, named in the line the run logs
-  --connz URL          the server's monitoring URL, whose connections it reads first, repeatable
+Until the auth service's cutover (or on a hub that runs no hold), a missing bucket is created with
+a listener's credential instead:
+  --break-glass        create each --bucket the server reports missing, as a listener's NATS user
+                       (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), with no writer proof; leaves each
+                       --bucket that exists as it is, exits 0 when every one exists, and updates
+                       and deletes nothing
+  --operator NAME      who runs it, named in the line the run logs; required with --break-glass
 `
 
 // options are a run's flags.
 type options struct {
 	writerhold.HubFlags
 	action, holdID, reason, from, to, operator, workflow string
-	buckets, connz                                       flagerr.StringList
+	buckets                                              flagerr.StringList
 	breakGlass                                           bool
 	replicas                                             int
 }
@@ -181,9 +182,8 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.StringVar(&o.from, "from", "", "restore's backup directory")
 	flags.StringVar(&o.to, "to", "", "backup's directory")
 	flags.StringVar(&o.workflow, "workflow", "", "backup's hold, with no --hold: recreate or restore")
-	flags.BoolVar(&o.breakGlass, "break-glass", false, "create each missing --bucket as the environment's NATS user")
+	flags.BoolVar(&o.breakGlass, "break-glass", false, "create each missing --bucket as a listener's user, with no writer proof")
 	flags.StringVar(&o.operator, "operator", "", "who runs a --break-glass create")
-	flags.Var(&o.connz, "connz", "the server's monitoring URL")
 	if code := flagerr.Parse(flags, args[1:], "buckets", usage, stderr); code >= 0 {
 		return o, code
 	}
@@ -270,13 +270,10 @@ func (o options) usageProblem(given []string) string {
 		if len(o.NATS) != 1 {
 			add("--break-glass needs one --nats, the server")
 		}
-		if len(o.connz) == 0 {
-			add("--break-glass needs --connz, the server's monitoring URL: it creates only while no other client is connected")
-		}
 		return strings.Join(problems, "; ")
 	}
-	if o.operator != "" || len(o.connz) > 0 {
-		add("--operator and --connz are --break-glass's; leave them off without it")
+	if o.operator != "" {
+		add("--operator names who runs a --break-glass create; leave it off without --break-glass")
 	}
 	need := func(name, value string) {
 		if value == "" {

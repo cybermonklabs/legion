@@ -1196,33 +1196,14 @@ answering `/healthz` `503` `waiting` and every route `503`
 without. The `buckets` service runs that command for the
 four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
 `envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). One machine has
-no writer hold, so it runs as `create --break-glass`: it only creates, deletes nothing, and creates
-only while the NATS server's connection list (`--connz`) shows no client but its own, which the
-first `up` gives it, since the listener starts only once `buckets` has completed.
+no writer hold, so it runs as `create --break-glass`: it only creates the buckets the server reports
+missing, leaves each existing one as it is, deletes nothing, and takes no writer proof.
 
 Every `up` runs `buckets` again, an upgrade's included. When every bucket exists it changes
 nothing and exits 0, and its log (`docker compose -f single-node.compose.yml logs buckets`) says
 `every bucket named exists (...): nothing to create`, so `up -d --wait` goes on while the listener
-serves. When a bucket is missing, such as one deleted by hand under the running listener, `buckets`
-refuses while the listener is connected, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names each of the listener's
-connections, each by its client's name with the listener's build after it: its main client
-(`envoy`), its role lane (`envoy-role-lane`) and its session consumers (`envoy-session-consumers`):
-
-```text
-envoy-infra buckets create --break-glass: refused: it creates only while the server has no client but this one, so no listener runs at the create
-  refused: connection 7 (name "envoy legion@<commit>", user "") on server NAB...
-  refused: connection 8 (name "envoy-role-lane legion@<commit>", user "") on server NAB...
-  refused: connection 9 (name "envoy-session-consumers legion@<commit>", user "") on server NAB...
-```
-
-Stop the listener, then run `up` again, which makes the missing bucket, leaves the others as they
-are and starts the listener:
-
-```sh
-docker compose -f single-node.compose.yml stop listener
-docker compose -f single-node.compose.yml up -d --wait
-```
+serves. When a bucket is missing, `buckets` creates only the missing bucket and leaves the others as
+they are.
 
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 

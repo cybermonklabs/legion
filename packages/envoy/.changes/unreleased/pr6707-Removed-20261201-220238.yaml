@@ -8,9 +8,10 @@ body: |-
   The buckets user's grant (`buckets.Grant`) and its reply prefix `_INBOX_envoy_buckets`
   (`buckets.InboxPrefix`) are removed too: each held command runs as the operator, under
   `natsgrant.Operator`'s grant, with its replies under `natsgrant.OperatorInbox`.
-  `create --break-glass` no longer refuses when some of the named buckets exist: it creates the
-  missing ones and leaves the others as they are. It now needs `--connz`, and creates only while
-  the server lists no client but its own connection. The single-node compose file's `buckets`
+  `create --break-glass` keeps its no-outage create (as a listener's NATS user, with no writer
+  proof and no listener stopped) and no longer refuses when some or all of the named buckets exist:
+  with every named bucket present it changes nothing and exits 0, and with some missing it creates
+  only the missing ones and leaves the others as they are. The single-node compose file's `buckets`
   service runs `create --break-glass` in place of `create --this-machine`.
 time: 2026-12-01T22:02:38Z
 custom:

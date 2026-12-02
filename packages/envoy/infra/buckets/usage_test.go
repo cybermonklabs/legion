@@ -12,10 +12,9 @@ import (
 // The usage names every flag `envoy-infra buckets` takes, for each of its words: each flag the
 // parse defines, read from the flag package's own help listing of `<word> --help`, is in the usage
 // text as `--<name>`, followed by a character no flag's name holds, or by the end of the text, so
-// `--to` is not found inside `--token-file`. It replaces #4296's TestTheUsageListsEveryFlag, which
-// went with the best-effort command this one replaced. Its controls are go test -overlay copies of
-// buckets.go whose usage leaves out `--connz`, or `--to DIR`, under which it fails naming connz, or
-// to.
+// `--to` is not found inside `--token-file`. Its controls are go test -overlay copies of
+// buckets.go whose usage leaves out `--operator`, or `--to DIR`, under which it fails naming
+// operator, or to.
 func TestTheUsageNamesEveryFlag(t *testing.T) {
 	flagLine := regexp.MustCompile(`(?m)^\s+-([a-z][a-z-]*)\b`)
 	for _, word := range []string{"create", "recreate", "restore", "backup"} {

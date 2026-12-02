@@ -943,72 +943,27 @@ A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above)
 bucket, and no listener creates one ([the module README](../README.md#envoy-infra-buckets)).
 Every listener that reaches it answers 503 to each write and names the missing buckets on
 `/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
-meanwhile as 503 `waiting`, since its start serves no route, so its health check fails. The VM hub
-runs no writer hold, so the buckets are made with `envoy-infra buckets create --break-glass`, which
-creates only while the hub's connection list shows no client but its own. So:
+meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
 
-1. Before `pulumi up`, stop every listener and envoy-dispatch that reaches the hub.
-2. `pulumi up`. The new VM starts its own listener with the VM (`envoy-listener.service`), which
-   waits for its buckets. Reach the VM through IAP, as step 4 of
-   [Repairing the data disk](#repairing-the-data-disk) does (the firewall rule `<h>-repair-ssh`
-   for IAP's range, then `gcloud compute ssh <vm> --zone <zone> --tunnel-through-iap`), and stop
-   the listener there: `sudo systemctl stop envoy-listener.service`.
-3. Port 8222 answers on the VM alone: the tailnet reaches 4222 and nothing else
-   ([What the hub's VM runs](#what-the-hubs-vm-runs)). So forward the VM's own monitoring port,
-   `127.0.0.1:8222`, to this machine through the same IAP connection, and leave it running:
+The VM hub runs no writer hold, and until the auth service's cutover lets the operator connect
+through the auth service, the clustered hub runs no hold either. Create each missing bucket with
+`--break-glass`, as the in-cluster `gke` listener's NATS user. Read its seed,
+`envoy-nats-seed-gke`, from Secret Manager for that run alone, through a pipe, and never write it
+to disk:
 
-   ```sh
-   gcloud compute ssh <vm> --zone <zone> --tunnel-through-iap -- -N -L 8222:127.0.0.1:8222
-   ```
+```sh
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
+    --project=<the deployment's project>) \
+  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_interests \
+  --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions \
+  --bucket envoy_ci_state --nats nats://<h>.<tailnetDnsName>:4222
+```
 
-   Then run the create as the in-cluster `gke` listener's NATS user, its seed `envoy-nats-seed-gke`
-   read from Secret Manager for that run alone, through a pipe, and never written to disk, with
-   `--connz` the forwarded port:
-
-   ```sh
-   NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
-       --project=<the deployment's project>) \
-     envoy-infra buckets create --break-glass --operator <you> --bucket envoy_interests \
-     --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions \
-     --bucket envoy_ci_state --nats nats://<h>.<tailnetDnsName>:4222 --connz http://127.0.0.1:8222
-   ```
-
-   It refuses, naming each, while any other client is connected, so step 1's stop is what lets
-   it run.
-4. Start the hub's listener (`sudo systemctl start envoy-listener.service` on the VM), then every
-   other. Stop the forward, and delete the firewall rule:
-   `gcloud compute firewall-rules delete <h>-repair-ssh`.
-
-A first deployment of a hub is the same from step 2. A replacement that keeps the disk
-(`recreate-instances`, a new template) keeps every bucket, and needs none of this.
-
-### A lost bucket on the clustered hub, before the writer hold runs there
-
-On the clustered hub a lost bucket is made inside the writer hold (`envoy-infra buckets create`),
-once the auth service that refuses every client but the operator during a hold runs there. Until
-then, make it with `create --break-glass` once every writer of the buckets is scaled to zero, so
-`--connz` shows no client but the command's own:
-
-1. Note each Deployment's replica count, then scale them to 0 in this order: the in-cluster
-   listener (`kubectl -n envoy scale deployment/envoy-listener --replicas=0`, the deployment's
-   `envoy-cluster/listener.go`), the hub's session listener
-   (`kubectl -n envoy scale deployment/envoy-nats-listener --replicas=0`, `gcp:ClusteredNatsHub`'s
-   `<release>-listener`), Dispatch (`kubectl -n dispatch scale deployment/<hostname> --replicas=0`,
-   `gcp:Dispatch`'s app, container `envoy-dispatch`) and Dispatch's listener
-   (`kubectl -n dispatch scale deployment/<hostname>-listener --replicas=0`). Run no `pulumi up` of
-   either program until step 4: it would scale them back.
-2. Wait until no pod of any of them is left (`kubectl -n envoy get pods`, `kubectl -n dispatch get
-   pods`).
-3. Port-forward each hub server's client and monitoring ports
-   (`kubectl -n envoy port-forward pod/envoy-nats-<i> <port>:4222 <port>:8222`), and run the create
-   as the `gke` listener's NATS user, as above, with `--nats` one server's forwarded client port and
-   one `--connz` for every server's forwarded monitoring port.
-   The create names every other connection it sees, not only a writer's: the legion daemons'
-   (`legion-daemon`), the measure probe's (`envoy-measure`) and the auth service's, where they run.
-   Stop each one it names, and run it again.
-4. Scale them back to the counts noted in step 1, in the reverse order: Dispatch's listener,
-   Dispatch, the hub's session listener, the in-cluster listener, and start each other client you
-   stopped.
+It creates only buckets the hub reports missing, leaves any bucket that already exists as it is,
+takes no writer proof and needs no listener stopped: a missing bucket only gains a create, so no
+listener or Dispatch needs to be stopped for it
+([the module README](../README.md#until-the-cutover-create---break-glass)). A replacement that keeps
+the disk (`recreate-instances`, a new template) keeps every bucket, and needs none of this.
 
 ## What a first Google Cloud deployment proves
 
@@ -1209,8 +1164,8 @@ directory whose `manifest.json` a `buckets backup` wrote (the module README's
 [`envoy-infra buckets`](../README.md#envoy-infra-buckets)). So the clustered hub's buckets are
 made new and empty: inside its writer hold with `envoy-infra buckets create --reason <why>`, or,
 before the hold runs there, with `create --break-glass` as
-[A lost bucket on the clustered hub, before the writer hold runs there](#a-lost-bucket-on-the-clustered-hub-before-the-writer-hold-runs-there)
-gives. Never restore a bucket with `nats stream restore`, which nothing holds.
+[the module README](../README.md#until-the-cutover-create---break-glass) gives. Never restore a
+bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.

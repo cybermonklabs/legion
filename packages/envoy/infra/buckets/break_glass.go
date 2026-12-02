@@ -5,35 +5,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// connzPage bounds one read of a server's connection list.
-const connzPage = 1024
-
-// breakGlassCreate is `create --break-glass`, for one machine with no auth service, broker or hold.
-// It connects as the user the environment names (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) and reads
-// each of the buckets' streams (STREAM.INFO KV_<bucket>). With every one there it changes nothing
-// and exits 0, so every `up` of the single-node compose file after its first passes while the
-// listener serves. With any missing, it reads each --connz server's connection list and refuses
-// while it lists any client but this command's own connection, so no listener runs at the create;
-// then it creates each missing one, with its copied-bucket configuration at replicas copies, after
-// one line on standard error naming the operator, the server, the bucket and that the run is
-// break-glass, and leaves each one there as it is. A read that answers anything but "not found"
-// refuses the run, and no bucket is created.
+// breakGlassCreate is `create --break-glass`: on a hub that runs no hold (the VM hub, one machine
+// with no auth service or broker, and the clustered hub until the auth service's cutover), it
+// connects as the user the environment names (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, a listener's
+// NATS user on a hub) and takes its replies on nats.go's default _INBOX. prefix, which a
+// listener's grant may receive on.
 //
-// It only creates: each create is bus.CreateMissingCopiedBucket's, which answers
-// bus.ErrBucketExists, opening, raising and updating nothing, for a bucket another client made after
-// the read. The run then stops there, refused, and creates no bucket after it.
+// It reads each of the buckets' streams (STREAM.INFO KV_<bucket>). With every one there it changes
+// nothing and exits 0, so every `up` of the single-node compose file after its first passes while
+// the listener serves. A read that answers anything but "not found" refuses the run, and no bucket
+// is created. Otherwise it creates each missing one, with its copied-bucket configuration at
+// replicas copies, after one line on standard error naming the operator, the hub, the bucket and
+// that the run is break-glass, and leaves each one there as it is.
+//
+// It takes no writer proof and stops no listener. A missing bucket only gains a create: the writes
+// its deleted stream acknowledged were lost when it was deleted, and every listener has answered
+// its writes 503 since, so a create while listeners run loses nothing more.
+//
+// It only creates: each create is bus.CreateMissingCopiedBucket's, which sends the normal path's
+// create (bus.CreateCopiedBucket) with its resend of an unanswered request and its wait for the
+// member answering to apply the create, and answers bus.ErrBucketExists, opening, raising and
+// updating nothing, for a bucket another client made after the read: found by its own lookup, or
+// in the answer to its create. The run then stops there, refused, and creates no bucket after it.
 func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) int {
-	client := &http.Client{Timeout: 10 * time.Second}
 	natsURL := o.NATS[0]
 	nc, err := bus.Connect([]string{natsURL}, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment))
 	if err != nil {
@@ -64,29 +65,13 @@ func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) 
 		}
 		return 1
 	}
-	sawOwn := false
-	for _, url := range o.connz {
-		others, ownServer := otherClients(ctx, client, url, nc.Conn)
-		refusals = append(refusals, others...)
-		sawOwn = sawOwn || ownServer
-	}
-	if !sawOwn {
-		refusals = append(refusals, fmt.Sprintf("no --connz list is server %s's, the one the command is connected to, so the command cannot see its own connection there: name every server's monitoring URL", nc.Conn.ConnectedServerId()))
-	}
-	if len(refusals) > 0 {
-		fmt.Fprintln(stderr, "envoy-infra buckets create --break-glass: refused: it creates only while the server has no client but this one, so no listener runs at the create")
-		for _, refusal := range refusals {
-			fmt.Fprintf(stderr, "  refused: %s\n", refusal)
-		}
-		return 1
-	}
 	hub := bus.NATSURLWithoutUserinfo(natsURL)
 	for _, bucket := range o.buckets {
 		if exists[bucket] {
 			fmt.Fprintf(stdout, "%s exists; left as it is\n", bucket)
 			continue
 		}
-		fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user\n", o.operator, bucket, hub)
+		fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user and with no writer proof\n", o.operator, bucket, hub)
 		if _, err := bus.CreateMissingCopiedBucket(ctx, nc.Conn, js, bucket, o.replicas); errors.Is(err, bus.ErrBucketExists) {
 			fmt.Fprintf(stderr, "envoy-infra buckets create --break-glass: refused: KV_%s was made by another client after the read, and is left as it is: %v\n", bucket, err)
 			return 1
@@ -97,36 +82,4 @@ func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) 
 		fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, o.replicas)
 	}
 	return 0
-}
-
-// otherClients reads the connection list at url and names each connection that is not own's, the
-// command's connection: on the server own is connected to, every connection but own's; on any other
-// server (each member of a cluster, read through its own --connz), every connection. It reports
-// whether the list is own server's, which must list own's connection. A list that cannot be read
-// whole is named too: a server that cannot show it is alone refuses.
-func otherClients(ctx context.Context, client *http.Client, url string, own *nats.Conn) (others []string, ownServer bool) {
-	var list writerhold.Connz
-	if err := writerhold.NewHTTPMonitor(url, client).Get(ctx, fmt.Sprintf("/connz?auth=1&limit=%d", connzPage), &list); err != nil {
-		return []string{fmt.Sprintf("%s: the connection list could not be read: %v", url, err)}, false
-	}
-	if list.Total > len(list.Connections) {
-		return []string{fmt.Sprintf("%s: the connection list holds %d connections, more than one page of %d", url, list.Total, connzPage)}, false
-	}
-	cid, err := own.GetClientID()
-	if err != nil {
-		return []string{fmt.Sprintf("the command's own client id cannot be read: %v", err)}, false
-	}
-	ownServer = list.ServerID == own.ConnectedServerId()
-	seen := false
-	for _, c := range list.Connections {
-		if ownServer && c.CID == cid {
-			seen = true
-			continue
-		}
-		others = append(others, fmt.Sprintf("connection %d (name %q, user %q) on server %s", c.CID, c.Name, c.AuthorizedUser, list.ServerID))
-	}
-	if ownServer && !seen {
-		others = append(others, fmt.Sprintf("%s does not list the command's own connection %d: the list cannot show the server is alone", url, cid))
-	}
-	return others, ownServer
 }

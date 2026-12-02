@@ -46,11 +46,10 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		t.Fatalf("read the reference stream: %v", err)
 	}
 
-	uri, monitor, seed := listenerUserServer(t)
+	uri, _, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, watcher)
-	connz := connzWithout(t, monitor, watcher)
 
 	code, stdout, stderr := runCommand(t, noHold(t), "create", "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 2 || !strings.Contains(stderr, "--broker-url is required") {
@@ -62,7 +61,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	requests.take(t)
 
 	resends := recordResends(t)
-	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri, "--connz", connz)
+	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" {
 		t.Fatalf("create --break-glass as a listener's user = %d\n%s%s", code, stdout, stderr)
 	}
@@ -86,15 +85,45 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 }
 
-// A break-glass create only creates. With the session bucket there, holding a key, it changes
-// nothing and exits 0 (an upgrade's `up`), sending the bucket's stream one read and nothing else;
-// with a missing bucket named beside it and another client connected, it refuses and creates
-// neither. Either way the stream stays as it was: the same stream, configuration, messages and key.
-// --break-glass with recreate is refused as a usage error before it connects, and sends the stream
-// nothing.
-func TestBreakGlassRefusesABucketThatExistsAndChangesNothing(t *testing.T) {
+// On a hub with another client connected (a running listener), `create --break-glass` takes no
+// writer proof and no --connz, creates each missing bucket, leaves each existing one as it is,
+// and exits 0.
+func TestBreakGlassCreatesAMissingBucketWithAnotherClientConnected(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, monitor, seed := listenerUserServer(t)
+	uri, _, seed := listenerUserServer(t)
+	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(listener.Close)
+	_, js := jetStream(t, uri)
+	config, _ := bus.CopiedBucketConfig(bus.InterestBucket, 1)
+	if _, err := js.CreateKeyValue(&config); err != nil {
+		t.Fatalf("create the existing bucket: %v", err)
+	}
+	t.Setenv("NATS_NKEY_SEED", seed)
+
+	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "operator@example.com",
+		"--bucket", bus.InterestBucket, "--bucket", bus.SessionBucket, "--nats", uri)
+	if code != 0 || stdout != bus.InterestBucket+" exists; left as it is\ncreated "+bus.SessionBucket+" (1 copies)\n" {
+		t.Fatalf("create --break-glass with another client connected = %d\n%s%s", code, stdout, stderr)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.SessionBucket); err != nil {
+		t.Fatalf("read the created bucket: %v", err)
+	}
+	if !strings.Contains(stderr, "break-glass: operator operator@example.com creates "+bus.SessionBucket+" on "+uri+",") {
+		t.Fatalf("create --break-glass logged %q, want a line naming break-glass, operator, bucket and hub", stderr)
+	}
+}
+
+// A break-glass create only creates. With the session bucket there, holding a key, it changes
+// nothing and exits 0, sending the bucket's stream one read and nothing else; with a missing
+// bucket named beside it, it creates only the missing one and leaves the existing bucket as it
+// was: the same stream, configuration, messages and key. --break-glass with recreate is refused as
+// a usage error before it connects, and sends the stream nothing.
+func TestBreakGlassLeavesExistingBucketsAsTheyAre(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, _, seed := listenerUserServer(t)
 	watcher, js := jetStream(t, uri)
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
@@ -111,79 +140,74 @@ func TestBreakGlassRefusesABucketThatExistsAndChangesNothing(t *testing.T) {
 	}
 	t.Setenv("NATS_NKEY_SEED", seed)
 	requests := watchStreamRequests(t, watcher)
-	connz := connzWithout(t, monitor, watcher)
 
 	for _, c := range []struct {
-		name string
-		args []string
-		// raw reads the server's own connection list, the test's watcher on it, where the others
-		// read it with the watcher left out.
-		raw  bool
-		code int
-		says string
-		sent []string
+		name    string
+		args    []string
+		code    int
+		says    string
+		created bool
+		sent    []string
 	}{
 		{"create of the bucket that exists", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-			false, 0, "nothing to create", []string{"INFO." + stream}},
-		{"create of a missing bucket beside it, another client connected", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
-			true, 1, "no client but this one", []string{"INFO." + missing, "INFO." + stream}},
+			0, "nothing to create", false, []string{"INFO." + stream}},
 		{"recreate", []string{"recreate", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-			false, 2, "--break-glass is create's alone", nil},
+			2, "--break-glass is create's alone", false, nil},
 		{"--break-glass before recreate", []string{"--break-glass", "recreate", "--operator", "op", "--bucket", bus.SessionBucket},
-			false, 2, "usage: envoy-infra buckets", nil},
+			2, "usage: envoy-infra buckets", false, nil},
+		{"create of a missing bucket beside it", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
+			0, bus.SessionBucket + " exists; left as it is", true, []string{"INFO." + missing, "INFO." + stream, "INFO." + missing, "CREATE." + missing, "INFO." + missing, "INFO." + missing}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			requests.take(t) // the test's own reads of the streams, after the run before
-			list := connz
-			if c.raw {
-				list = monitor
+			resends := recordResends(t)
+			code, stdout, stderr := runCommand(t, noHold(t), append(c.args, "--nats", uri)...)
+			if code != c.code || !strings.Contains(stdout+stderr, c.says) || strings.Contains(stdout, "created") != c.created {
+				t.Fatalf("%v = %d, want %d saying %q (created=%t)\n%s%s", c.args, code, c.code, c.says, c.created, stdout, stderr)
 			}
-			code, stdout, stderr := runCommand(t, noHold(t), append(c.args, "--nats", uri, "--connz", list)...)
-			if code != c.code || !strings.Contains(stdout+stderr, c.says) || strings.Contains(stdout, "created") {
-				t.Fatalf("%v = %d, want %d saying %q and nothing created\n%s%s", c.args, code, c.code, c.says, stdout, stderr)
-			}
-			if got := requests.take(t); !slices.Equal(got, c.sent) {
+			if got := distinctSends(t, requests.take(t), resends); !slices.Equal(got, c.sent) {
 				t.Fatalf("%v sent %v to the buckets' streams, want %v", c.args, got, c.sent)
 			}
 			after, err := js.StreamInfo(stream)
 			if err != nil || !after.Created.Equal(before.Created) || !reflect.DeepEqual(after.Config, before.Config) ||
 				after.State.Msgs != before.State.Msgs || after.State.LastSeq != before.State.LastSeq {
-				t.Fatalf("%s after the refused run: %v, %+v; want it as it was, %+v", stream, err, after, before)
+				t.Fatalf("%s after the run: %v, %+v; want it as it was, %+v", stream, err, after, before)
 			}
 			if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
-				t.Fatalf("the key after the refused run: %v, %v", entry, err)
+				t.Fatalf("the key after the run: %v, %v", entry, err)
 			}
-			if _, err := js.StreamInfo(missing); !errors.Is(err, natsgo.ErrStreamNotFound) {
-				t.Fatalf("the refused run made %s: %v", missing, err)
+			_, missingErr := js.StreamInfo(missing)
+			if c.created && missingErr != nil {
+				t.Fatalf("the run did not make %s: %v", missing, missingErr)
+			}
+			if !c.created && !errors.Is(missingErr, natsgo.ErrStreamNotFound) {
+				t.Fatalf("the run made %s: %v", missing, missingErr)
 			}
 		})
 	}
 }
 
 // --break-glass is refused as a usage error, before anything connects, where it is misused: on
-// recreate or restore, beside a hold flag it would leave doing nothing, without --operator or with
-// one that spans lines, without a --bucket, without --connz, or with no one --nats; and --operator
-// and --connz are refused without it. The URL names no server, so a run that went on would fail to
-// connect, with 1.
+// recreate, restore or backup, beside a hold flag it would leave doing nothing, without --operator
+// or with one that spans lines, without a --bucket, or with no one --nats; and --operator is
+// refused without it. The URL names no server, so a run that went on would fail to connect, with 1.
 func TestBreakGlassIsRefusedWhereItIsMisused(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
-	const connz = "http://127.0.0.1:1"
 	for _, c := range []struct {
 		args []string
 		says string
 	}{
-		{[]string{"recreate", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz}, "--break-glass is create's alone"},
-		{[]string{"restore", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz}, "--break-glass is create's alone"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz, "--hold", "h"}, "so --hold would do nothing"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz, "--broker-url", "https://b", "--reason", "r"}, "so --broker-url and --reason would do nothing"},
-		{[]string{"create", "--break-glass", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz}, "--break-glass needs --operator"},
-		{[]string{"create", "--break-glass", "--operator", " ", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz}, "--break-glass needs --operator"},
-		{[]string{"create", "--break-glass", "--operator", "op\nenvoy-infra buckets: forged", "--bucket", bus.SessionBucket, "--nats", nowhere, "--connz", connz}, "--break-glass needs --operator"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--nats", nowhere, "--connz", connz}, "--break-glass needs each missing --bucket"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass needs --connz"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--connz", connz}, "--break-glass needs one --nats"},
-		{[]string{"create", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--operator and --connz are --break-glass's"},
-		{[]string{"create", "--connz", connz, "--bucket", bus.SessionBucket, "--nats", nowhere}, "--operator and --connz are --break-glass's"},
+		{[]string{"recreate", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass is create's alone"},
+		{[]string{"restore", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass is create's alone"},
+		{[]string{"backup", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass is create's alone"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--hold", "h"}, "so --hold would do nothing"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere, "--broker-url", "https://b", "--reason", "r"}, "so --broker-url and --reason would do nothing"},
+		{[]string{"create", "--break-glass", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", " ", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", "op\nenvoy-infra buckets: forged", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--nats", nowhere}, "--break-glass needs each missing --bucket"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket}, "--break-glass needs one --nats"},
+		{[]string{"create", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", nowhere}, "--operator names who runs a --break-glass create"},
 	} {
 		code, stdout, stderr := runCommand(t, noHold(t), c.args...)
 		if code != 2 || !strings.Contains(stderr, c.says) {
@@ -304,7 +328,6 @@ const racerInbox = "_RACER"
 // racer is another client of the hub, the watcher (listenerUsers) on the hub directly, that makes a
 // bucket while a holdingRelay holds a break-glass run.
 type racer struct {
-	conn   *natsgo.Conn       // the racer's own connection, which the run's connection check leaves out
 	answer string             // the hub's answer to the run's held request
 	made   *natsgo.StreamInfo // the bucket's stream once the racer made it
 	err    error
@@ -332,7 +355,7 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the racer's watch: %v", err)
 	}
-	r := &racer{conn: conn, done: make(chan struct{})}
+	r := &racer{done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
 		defer relay.end()
@@ -524,8 +547,7 @@ func TestBreakGlassLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 			resends := recordResends(t)
 			relay := startHoldingRelay(t, uri, c.trigger)
 			r := race(t, uri, relay, stream, c.makeBucket)
-			connz := connzWithout(t, cluster.Servers[0].MonitorURL(), watcher, r.conn)
-			code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", c.bucket, "--nats", relay.url, "--connz", connz)
+			code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", c.bucket, "--nats", relay.url)
 			<-r.done
 			if r.err != nil || !strings.Contains(r.answer, c.answered) {
 				t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)

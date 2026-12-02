@@ -57,14 +57,9 @@ services:
   #
   # One machine has no auth service, broker or writer hold, so the command runs as
   # `create --break-glass`, a client of the server like the listener, with no credential: it only
-  # creates, deletes nothing, and creates only while the server's connection list (--connz) holds
-  # no client but its own. The first `up` passes that check, since compose starts the listener only
-  # once this service has completed.
-  # Every later `up`, an upgrade (`up -d --wait`) while the listener still serves, finds every
-  # bucket there, changes nothing and exits 0. With one bucket missing and the listener running, it
-  # refuses, naming the listener's connection, and `up` fails; stop the listener
-  # (`docker compose -f single-node.compose.yml stop listener`) and run `up -d --wait` again, which
-  # makes the bucket and starts the listener.
+  # creates the buckets the server reports missing, leaves any bucket that already exists as it is,
+  # deletes nothing, and takes no writer proof. Every `up`, an upgrade (`up -d --wait`) while the
+  # listener still serves included, finds every bucket there, changes nothing and exits 0.
   #
   # envoy-infra is not in the published envoy image, so this image is built from the checkout
   # (buckets.Dockerfile), and pull_policy: build rebuilds it from the checkout on every `up`; the
@@ -85,7 +80,6 @@ services:
       - --break-glass
       - --operator=single-node compose
       - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
-      - --connz=http://127.0.0.1:${NATS_MONITOR_PORT:-8222}
       - --bucket=envoy_interests
       - --bucket=envoy_roles
       - --bucket=envoy_sessions

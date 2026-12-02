@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -89,45 +86,6 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 	return conn, js
 }
 
-// connzWithout is a monitoring URL whose /connz is the server's at monitor, less each connection of
-// the test's own clients (conns): the watcher and a racer, which read and make streams for the test
-// and are no writer of the run. The break-glass create reads it as the server's list, so a test
-// whose subject is not the connection check can run beside them. Every other connection stays.
-func connzWithout(t *testing.T, monitor string, conns ...*natsgo.Conn) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		resp, err := http.Get(monitor + req.URL.RequestURI())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-		var list map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		hide := map[float64]bool{}
-		for _, conn := range conns {
-			if cid, err := conn.GetClientID(); err == nil {
-				hide[float64(cid)] = true
-			}
-		}
-		kept := []any{}
-		connections, _ := list["connections"].([]any)
-		for _, c := range connections {
-			if entry, ok := c.(map[string]any); ok && hide[entry["cid"].(float64)] {
-				continue
-			}
-			kept = append(kept, c)
-		}
-		list["connections"], list["total"], list["num_connections"] = kept, len(kept), len(kept)
-		_ = json.NewEncoder(w).Encode(list)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
-}
-
 // streamRequests records each request of a stream's JetStream API ($JS.API.STREAM.<verb>.<stream>)
 // as it reaches the server.
 type streamRequests struct {
@@ -171,19 +129,17 @@ func (r *streamRequests) take(t *testing.T) []string {
 	}
 }
 
-// The single-node compose file's first `up`: the server holds no bucket, and no client but the
-// buckets service's own is connected, since compose starts the listener only once that service has
-// ended. `create --break-glass` creates each missing bucket at the deployment's copies, opens no
-// hold, and logs one line per bucket naming the operator, the server and break-glass. Its next `up`,
-// an upgrade beside the running listener, finds every bucket there, changes nothing and exits 0,
-// which the compose file's every later `up` reaches. It fails when a first create on an empty,
-// unwatched server is refused, or when an upgrade's `up` fails for the listener it started.
+// The single-node compose file's first `up`: the server holds no bucket, and `create --break-glass`
+// creates each missing bucket at the deployment's copies, opens no hold, and logs one line per
+// bucket naming the operator, the server and break-glass. Its next `up`, an upgrade beside the
+// running listener, finds every bucket there, changes nothing and exits 0, which the compose file's
+// every later `up` reaches.
 func TestBreakGlassCreatesTheMissingBucketsAtTheFirstUp(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, monitor, seed := listenerUserServer(t)
+	uri, _, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
-	args := []string{"create", "--break-glass", "--operator", "compose", "--nats", uri, "--connz", monitor}
+	args := []string{"create", "--break-glass", "--operator", "compose", "--nats", uri}
 	for _, bucket := range single {
 		args = append(args, "--bucket", bucket)
 	}
@@ -198,7 +154,7 @@ func TestBreakGlassCreatesTheMissingBucketsAtTheFirstUp(t *testing.T) {
 		}
 	}
 	// The next up, an upgrade: the listener the first up started still serves, and every bucket is
-	// there, so the run changes nothing and exits 0 without reading the connection list.
+	// there, so the run changes nothing and exits 0.
 	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -207,54 +163,6 @@ func TestBreakGlassCreatesTheMissingBucketsAtTheFirstUp(t *testing.T) {
 	code, stdout, stderr = runCommand(t, noHold(t), args...)
 	if code != 0 || !strings.Contains(stdout, "nothing to create") || strings.Contains(stdout, "created") {
 		t.Fatalf("the next up's create beside the listener = %d, want 0 with nothing created\n%s%s", code, stdout, stderr)
-	}
-}
-
-// A break-glass create refuses while the server's connection list shows any client but its own:
-// a listener still running after a bucket's loss, whose writes the new bucket would serve. Nothing
-// is created, and the refusal names the connection. A list that does not show the command's own
-// connection (another server's, or one whose read fails) refuses too, since it cannot show the
-// server is alone. The control is the same run without the check (--connz pointing at a list with
-// the listener left out), which creates the bucket under the running listener: the check is what
-// stops it.
-func TestBreakGlassRefusesWhileAnotherClientIsConnected(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, monitor, seed := listenerUserServer(t)
-	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(listener.Close)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	watcher, js := jetStream(t, uri)
-
-	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", uri, "--connz", monitor)
-	if code != 1 || !strings.Contains(stderr, `name "envoy-listener"`) || strings.Contains(stdout, "created") {
-		t.Fatalf("create --break-glass beside a running listener = %d, want refused naming it\n%s%s", code, stdout, stderr)
-	}
-	if _, err := js.StreamInfo("KV_" + bus.SessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
-		t.Fatalf("the refused run made the bucket: %v", err)
-	}
-
-	_, otherMonitor, _ := listenerUserServer(t)
-	code, _, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", uri, "--connz", otherMonitor)
-	if code != 1 || !strings.Contains(stderr, "cannot see its own connection") {
-		t.Fatalf("create --break-glass with another server's list = %d, want refused\n%s", code, stderr)
-	}
-	code, _, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", uri, "--connz", "http://127.0.0.1:1")
-	if code != 1 || !strings.Contains(stderr, "could not be read") {
-		t.Fatalf("create --break-glass with an unreadable list = %d, want refused\n%s", code, stderr)
-	}
-
-	// The control: with the listener (and the test's watcher) left out of the list, the same run
-	// creates the bucket while the listener still runs: the check is what stops it.
-	hidden := connzWithout(t, monitor, listener, watcher)
-	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", uri, "--connz", hidden)
-	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket) {
-		t.Fatalf("control: the create without the check = %d, want it to create under the listener\n%s%s", code, stdout, stderr)
-	}
-	if _, err := js.StreamInfo("KV_" + bus.SessionBucket); err != nil {
-		t.Fatalf("control: the create without the check made nothing: %v", err)
 	}
 }
 
@@ -317,10 +225,10 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 		}
 	}
 	const secret = "s3cret-token"
-	server, uri := testnats.Start(t)
+	_, uri := testnats.Start(t)
 	hub := strings.TrimPrefix(uri, "nats://")
 	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-		"--nats", "user:"+secret+"@"+hub, "--connz", server.MonitorURL())
+		"--nats", "user:"+secret+"@"+hub)
 	if code != 0 || !strings.Contains(stderr, " on nats://"+hub+",") {
 		t.Fatalf("create --break-glass over a scheme-less URL with a credential = %d, want 0 and a line naming nats://%s\n%s%s", code, hub, stdout, stderr)
 	}
@@ -328,7 +236,7 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 		t.Fatalf("create --break-glass wrote the URL's credential:\n%s%s", stdout, stderr)
 	}
 	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-		"--nats", "user:"+secret+"@127.0.0.1:1", "--connz", server.MonitorURL())
+		"--nats", "user:"+secret+"@127.0.0.1:1")
 	if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1:") || strings.Contains(stdout+stderr, secret) {
 		t.Fatalf("create --break-glass to a closed port = %d, want 1 naming nats://127.0.0.1:1 and no credential\n%s%s", code, stdout, stderr)
 	}
@@ -379,8 +287,7 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 		}{
 			{"the held path", []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
 				"--verify-keys", "k", "--signing-key-secret", "s", "--minters-job", "r", "--probe-token-file", "p", "--nats", c.url}},
-			{"--break-glass", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", c.url,
-				"--connz", "http://127.0.0.1:1"}},
+			{"--break-glass", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", c.url}},
 		} {
 			code, stdout, stderr := runCommand(t, noHold(t), path.args...)
 			if code != 1 || !strings.Contains(stderr, c.want) {
@@ -440,7 +347,7 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
 		"--signing-key-secret", "s", "--minters-job", "m", "--probe-token-file", "p"}
-	breakGlass := []string{"--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--connz", "http://127.0.0.1:1"}
+	breakGlass := []string{"--break-glass", "--operator", "op", "--bucket", bus.SessionBucket}
 	for _, c := range []struct {
 		env  string
 		args []string
@@ -495,7 +402,7 @@ func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 	}
 	t.Run("create --break-glass --workflow", func(t *testing.T) {
 		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-			"--nats", nowhere, "--connz", "http://127.0.0.1:1", "--workflow", "restore")
+			"--nats", nowhere, "--workflow", "restore")
 		if code != 2 || !strings.Contains(stderr, "--workflow") {
 			t.Fatalf("create --break-glass --workflow = %d, want the usage error naming --workflow\n%s%s", code, stdout, stderr)
 		}
@@ -506,13 +413,13 @@ func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 // one named once.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, monitor, seed := listenerUserServer(t)
+	uri, _, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, _ := jetStream(t, uri)
 	requests := watchStreamRequests(t, watcher)
 	stream := "KV_" + bus.SessionBucket
 	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket,
-		"--nats", uri, "--connz", connzWithout(t, monitor, watcher))
+		"--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || strings.Count(stderr, "break-glass: operator op creates") != 1 {
 		t.Fatalf("create --break-glass with %s named twice = %d, want it created and logged once\n%s%s", bus.SessionBucket, code, stdout, stderr)
 	}
