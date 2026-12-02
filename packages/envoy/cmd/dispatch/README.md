@@ -6916,14 +6916,16 @@ Each item below names a path with its method and identity, then its purpose.
   A stop-word-only query returns `200` with no results.
   `400 CAP_EXCEEDED` over 1,000 characters (`contracts.SearchQueryMax`, UTF-16 units after trimming), since the query rides in the URL;
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
-  Each statement has a 15 s limit and checks for disconnects every second.
-  The second search for the rarest words has its own statement limit.
-  If the meaning statement times out, Dispatch logs the error and tries keywords once for at most 1 s within the request deadline.
-  It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
-  Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
-  The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
-  A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
-  Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
+
+  - Each statement has a 15 s limit and checks for disconnects every second.
+    The second search for the rarest words has its own statement limit.
+    If the meaning statement times out, Dispatch logs the error and tries keywords once for at most 1 s within the request deadline.
+    It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
+    Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
+    The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
+    A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
+    Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
+
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
   It still reads all ten, refusing each of those six under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`), so a page served by an earlier release that sends one here is still answered narrowed ([Search](#search)).
