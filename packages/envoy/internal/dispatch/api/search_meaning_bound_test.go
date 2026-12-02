@@ -752,7 +752,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
-			response, err := directServer(deps).runSearch(asAlice, parameters)
+			served := directServer(deps)
+			response, err := served.runSearch(asAlice, directSearchOrigin(), parameters)
+			// The search's record is stored on the direct server's own background work, which no
+			// cleanup waits for, so the run waits for it before the database it writes can close.
+			served.detached.wait()
 			if err != nil {
 				t.Fatalf("run the search %+v: %v", parameters, err)
 			}
@@ -1063,7 +1067,11 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
 			parameters.versions = &versions
-			response, err := directServer(deps).runSearch(asof.WithCut(asAlice, cut), parameters)
+			served := directServer(deps)
+			response, err := served.runSearch(asof.WithCut(asAlice, cut), directSearchOrigin(), parameters)
+			// The search's record is stored on the direct server's own background work, which no
+			// cleanup waits for, so the run waits for it before the database it writes can close.
+			served.detached.wait()
 			if err != nil {
 				t.Fatalf("run the search %+v at the cut: %v", parameters, err)
 			}
