@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -71,12 +73,15 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run.
+// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
+// test binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	code := storetest.Main(m)
+	removeCountedWalkBuild()
+	os.Exit(code)
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -151,12 +156,22 @@ type testServerOptions struct {
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settlement locks the same row and would otherwise queue behind the test. It
+	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
+	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
-	// documentClock is the document service's Deps.Clock, which each room's settlement timer runs
-	// on beside the service's other bounds and waits (docs.Deps.Clock): nil is the real clock, and
-	// a test that drives a settlement passes a clocktest fake and moves it past settle. Set, it is
-	// also the moment the reference excerpt reconciliation stamps and judges its retries at.
+	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
+	// built with; zero is production's.
+	deferBlockIndexBlocks int
+	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
+	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
+	// query's wait, the compaction queue's checks, an issue close's settlement budget and
+	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
+	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
+	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
+	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
+	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
+	// and judges its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -189,6 +204,10 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
+	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
+	// default logger, and a test that reads the service's lines passes one of its own, so it runs
+	// beside the others.
+	documentLogger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -199,9 +218,6 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -244,6 +260,18 @@ type testServerOptions struct {
 	// clock.Real(), and a test whose sockets must not end on a late pong passes clocktest.Held(), or
 	// a fake it moves to each deadline.
 	liveSocketClock clock.Clock
+	// liveSocketPingClock is the server's Deps.LiveSocketPingClock, which a live socket's pings and
+	// heartbeat frames run on: nil is clock.Real(), and a test that drives the heartbeat passes a
+	// fake it moves a heartbeat at a time.
+	liveSocketPingClock clock.Clock
+	// goingStreamPollClock is the server's Deps.GoingStreamPollClock, which an open going stream's
+	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
+	// stream's polls passes a fake it moves to each poll the stream has armed.
+	goingStreamPollClock clock.Clock
+	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
+	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
+	// a fake standing at the moment it judges it from.
+	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -261,6 +289,15 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// claimWalkStatement is the statement the claim's Legion-managed walk runs
+	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
+	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
+	claimWalkStatement string
+	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
+	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
+	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
+	// its stand-in never finishes inside.
+	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
 	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
@@ -386,8 +423,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
+	}
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -416,11 +456,14 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins, Clock: options.documentClock,
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
+	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
+	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
+	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -494,14 +537,16 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
+	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
-	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
@@ -1094,6 +1139,7 @@ func TestEventNotifyRules(t *testing.T) {
 		{name: "project creation", event: model.Event{Type: "project.created", Actor: user}, want: false},
 		{name: "repository project mapping", event: model.Event{Type: "settings.repo_project.updated", Actor: user}, want: false},
 		{name: "architecture source", event: model.Event{Type: "settings.architecture_source.updated", Actor: user}, want: false},
+		{name: "spec source", event: model.Event{Type: "settings.spec_source.updated", Actor: user}, want: false},
 		{name: "project default assignee", event: model.Event{Type: "settings.project_default_assignee.updated", Actor: user}, want: false},
 		{name: "user state", event: model.Event{Type: "user_state.updated", Actor: user}, want: false},
 		{name: "user thread state", event: model.Event{Type: "user_thread_state.updated", Actor: user}, want: false},
@@ -2543,8 +2589,7 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and
-// without -race both call them: the xid-window tests (built without -race only), and the
-// read-only results and drive tests (built with it too).
+// without -race both call them.
 
 // awaitSettledDocuments waits until no document owes a settlement and no backend has held an xid
 // for a quiet spell, so a test that needed settlement to run first measures its request alone.

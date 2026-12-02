@@ -97,6 +97,10 @@ type Runtime interface {
 	// with, in the place the working copy actually lives (which under a sandbox is not a
 	// directory the daemon can see).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
+	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused.
+	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -564,8 +568,11 @@ type WorkspaceWorkReader interface {
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
-// process does, to make WorkspaceWorkReader's read of the issue workspace, with the same count
-// (R6 of #5285). The release of a pod no claim owns and the close of a left pod
+// process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
+// allHeads asks instead for the read of a disk a project's pause holds unused
+// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
+// an error.
+// The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
@@ -575,7 +582,7 @@ type WorkspaceWorkReader interface {
 // each an error, never an answer of no work. A runtime whose processes run in no pod implements
 // nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
 }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
@@ -598,6 +605,41 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
+}
+
+// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
+// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
+// that cannot finish in this long fails, since the shim ends its commands at the budget and the
+// stream waits no longer than the budget and the RPC timeout for the answer
+// (stream.Conn.StartAtBranch).
+const StartAtBranchTimeout = 2 * time.Minute
+
+// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
+// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
+// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
+// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
+// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
+// merged head: without it the start cannot tell that pull request's commits from work only the
+// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
+// no start.
+type StartAt struct {
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+}
+
+// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
+// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
+// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
+// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
+// (shimwire.StartAtBranchResult.Validate).
+type StartedAt struct {
+	Moved      bool   `json:"moved"`
+	From       string `json:"from"`
+	At         string `json:"at"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
@@ -1015,6 +1057,81 @@ const (
 	StaleAddress ObservationKind = "stale_address"
 )
 
+// PodEndReading is what a runtime read about the cause of the end of the pod a process ran in:
+// that something outside the pod ended it, or that an act of the daemon's own did. A runtime that
+// read neither carries the empty value. No reading changes what an end is charged: the supervisor
+// reads none of them and relaunches and charges every end of a pod, of either reading or of none,
+// as it does any stop of a role's process.
+//
+// It is one value with three states rather than a pair of bools because an end is read in one
+// place, and each consumer of the reading chooses by this one value.
+type PodEndReading string
+
+const (
+	// PodEndNotOurs: something outside the pod ended it. The cluster evicted, preempted or shut
+	// down the pod (its DisruptionTarget condition, or one of the reasons the cluster gives such
+	// an end; the kubelet's `Evicted` counts only with the condition, and not when its message
+	// names a container of the pod over its request, the pod's own use: sandbox's
+	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
+	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
+	// already terminal is read from its status alone. The process did nothing the daemon can see
+	// wrong. The supervisor does not read the reading, so such an end is relaunched and charged as
+	// any other. It covers every claim the runtime observes, the project controller's included: the
+	// reading is of the cause of the end, not of the kind of pod.
+	PodEndNotOurs PodEndReading = "pod_end_not_ours"
+	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
+	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
+	// relaunch's. Such an end is charged exactly as it is without the reading: the daemon's own
+	// replacements already answer for themselves (Displaced), and a close or a cleanup has
+	// suspended or released the claim before its pod goes.
+	PodEndOurs PodEndReading = "pod_end_ours"
+)
+
+// DeathCauseKind is which cause of a death of the pod's own memory or disk use a runtime read of
+// the end of a process carries (DeathCause), each one the role's own work can cause and can stop
+// causing, so it is charged as every death is. The supervisor does not read the cause.
+type DeathCauseKind string
+
+const (
+	// DeathMemoryLimit: the issue pod's one container, `roles`, ended OOMKilled, so it used more
+	// than its memory limit. DeathCause.Limit is that limit, as the pod's spec holds it.
+	DeathMemoryLimit DeathCauseKind = "memory_limit"
+	// DeathMemoryRequest: the kubelet evicted the pod for node memory pressure, and its message
+	// named a container of the pod using more memory than the container requested: the pod's own
+	// memory use, though the pod was under its limit (sandbox's evictedOverRequest).
+	// DeathCause.Container, Use and Request are the container, its use and its request as that
+	// message gave them.
+	DeathMemoryRequest DeathCauseKind = "memory_request"
+	// DeathDiskLimit: the kubelet evicted the pod, with no DisruptionTarget condition, for passing
+	// a disk limit of its own: the pod's ephemeral-storage limit, a container's or an emptyDir's
+	// sizeLimit. DeathCause.Limit is that limit, from the kubelet's message or, where the message
+	// holds one of the kubelet's limit sentences and its limit does not parse, from the pod's spec.
+	DeathDiskLimit DeathCauseKind = "disk_limit"
+	// DeathDiskRequest: the kubelet evicted the pod for node disk pressure, and its message named
+	// a container of the pod using more ephemeral storage than the container requested. What the
+	// kubelet counts as a container's use there is its own disk, its writable layer and its logs,
+	// which holds nothing of $TMPDIR, on the issue's volume, and nothing of an emptyDir volume,
+	// whose use its message names no container for. That is the pod's own disk use, though the pod
+	// was under its limit (sandbox's evictedOverRequest). DeathCause.Container, Use and Request are
+	// the container, its use and its request as that message gave them.
+	DeathDiskRequest DeathCauseKind = "disk_request"
+)
+
+// DeathCause is what a runtime read of the cause of a process's end where it is one of the
+// DeathCauseKind causes, with the quantities that kind names, in bytes; the zero value, Kind "",
+// is every other end. The quantities are the runtime's parse of what the cluster wrote, never its
+// text.
+type DeathCause struct {
+	Kind DeathCauseKind
+	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
+	Limit int64
+	// Container, Use and Request are DeathMemoryRequest's and DeathDiskRequest's: the container
+	// the kubelet's message named, which is a container of the pod's spec, and what the message
+	// gave as its use and its request of the resource the node was short of.
+	Container    string
+	Use, Request int64
+}
+
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
 // verdict that needs one, the detail an operator reads.
 type Observation struct {
@@ -1041,6 +1158,23 @@ type Observation struct {
 	// pod is the only thing the kubelet ends this way. It is a field rather than a shape of Detail
 	// for the reason Displaced is: Detail is prose for an operator and nothing else.
 	OutOfMemory bool
+	// EndReading is what the runtime read about the cause of the end of the pod this process ran
+	// in, on a Gone or a NotRecordedProcess of a process that ran in one; "" on every other
+	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports
+	// it, since a pod is the only thing either reading is of. The words the reading was made from
+	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
+	// the runtime logs for the pod's end. The supervisor does not read this field: the reading
+	// reaches a role only as those words in Detail, and every end is relaunched and charged as any
+	// stop of a role's process, whatever its reading. It is a field rather than a shape of Detail
+	// for the reason Displaced is.
+	EndReading PodEndReading
+	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
+	// where that end is one of the DeathCauseKind causes (DeathCause), and the zero value on every
+	// other observation. Only the Sandbox runtime reports it, and the supervisor does not read it.
+	// It is read where the end is (the container's terminated state, and the pod's end as the
+	// informer delivered it), so it is carried when the pod has left the store before the claim is
+	// checked, and it is a field rather than a shape of Detail for the reason Displaced is.
+	Cause DeathCause
 	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
 	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod
 	// carries no reason: `Evicted: The node was low on resource: ephemeral-storage. ...` is the

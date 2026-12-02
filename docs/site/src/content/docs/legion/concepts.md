@@ -269,6 +269,14 @@ It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.
 
+A deployment can define roles of its own in `legion.yaml`: `roles` names each one with its `type`
+(one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types`
+adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
+`review` (`review` where it names none, and the only one a role of the type `review` may name).
+The loader and `legion config check` judge these keys and the state's settings show them.
+`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
+the deployment yet.
+
 A step a plan leaves out hands its duty on. With no tester step, the implementer's own results
 against the issue's checks are the evidence, and a reviewer step refuses to approve while any of
 them has no pass at the head. With no reviewer step, nothing approves the head, so on a base that
@@ -485,7 +493,7 @@ While that version owes its digest, the gate holds each member's first phase and
 Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
-Your own answer to a decision block in the approved spec is the one exception: when that answer is the whole change since the version you approved, Dispatch records your approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
+Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to a decision block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
 Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.

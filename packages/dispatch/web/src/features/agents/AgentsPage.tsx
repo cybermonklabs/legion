@@ -1,5 +1,6 @@
-import { DELIVERY_CAPABILITIES, dispatchWritingBox } from "@legion/contracts";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -61,10 +62,10 @@ import { useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  checkboxAccent,
   dangerText,
   disclosureButtonText,
   focusVisibleRing,
@@ -75,11 +76,10 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import {
@@ -95,6 +95,7 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
+import { placeInView } from "../doc/readers-place";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
 import {
@@ -106,8 +107,9 @@ import {
 } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { buildIssuePath, buildMachinePath } from "../refs/routes";
+import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -768,8 +770,6 @@ function AgentRow({
           data-agent-dir=""
           title={machineAndDir}
         >
-          {/* Only the machine is a link: the span still reads `<machine> · <directory>` whole,
-              and the machine's own page is one click from a row that names it. */}
           <Link
             className={machineLink}
             data-agent-machine={agent.host}
@@ -1941,7 +1941,7 @@ export function AgentsPage(): ReactNode {
   useLayoutEffect(() => {
     if (focusAsked === null) return;
     const row = rowNode(listRef.current, focusAsked.sessionID);
-    row?.scrollIntoView({ block: "nearest" });
+    if (row !== null) placeInView(row, { block: "nearest" });
     row?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.

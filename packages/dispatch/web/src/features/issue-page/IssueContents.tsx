@@ -3,23 +3,25 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useStat
 
 import { whoAmIQuery } from "../../api/queries";
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageKindTag,
   pageMarkBg,
-  pageMutedText,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
-  pageQuietText,
   pageWaitingBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -466,8 +468,6 @@ export function ContentsList({
               >
                 {drawnWords}
               </span>
-              {/* An entry whose question waits on the reader carries the waiting dot, and says so
-                  in words to a reader who cannot see it (the prototype's `.mrow .dot`). */}
               {node.waiting ? (
                 <span className="inline-flex shrink-0 items-center" data-contents-waiting="">
                   <i aria-hidden="true" className={`size-2 rounded-full ${pageWaitingBg}`} />
