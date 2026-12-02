@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // Standing is the part of a start's task that names where the started worker's work stands, as
@@ -40,34 +39,40 @@ func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
 // alone: `Working copy: branch legion/<KEY>, directory <dir>.`, with the directory dir gives the
-// issue's key on the repository its record holds (Config.WorkspaceDir), and
-// `Working copy: branch legion/<KEY>.` where dir is nil or gives none, or the record holds no
-// repository or one that does not parse: no launch of such a record reaches the runtime (the
-// daemon's workerSpawnSpec refuses it), so it has no directory to name. The branch is the issue's
-// (claim.IssueBranch), which its workspace's bookmark names.
+// issue's key on the repository its record holds for the worker of the issue's phase
+// (Config.WorkspaceDir, given RoleFor of issue.Phase: the reviewer's own clone for the reviewer,
+// the issue's workspace for every other role), and `Working copy: branch legion/<KEY>.` where dir
+// is nil or gives none, or the record holds no repository or one that does not parse: no launch
+// of such a record reaches the runtime (the daemon's workerSpawnSpec refuses it), so it has no
+// directory to name. The branch is the issue's (claim.IssueBranch), which its workspace's bookmark
+// names.
 //
 // The line a task is composed with is the record's at the composing, and the task is kept as
 // composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every send
 // writes the line again for the process the task goes to (Engine.WorkingCopyAtSend), from the
-// repository that process was launched on (supervise's Claim.WorkingRepository), and the two are
-// the one writer's words: a correction of the issue's repository
+// repository that process was launched on (supervise's Claim.WorkingRepository) and its role, and
+// the two are the one writer's words: a correction of the issue's repository
 // (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
 // launch, so the role is told the workspace it is in, and its next launch moves the directory.
-func WorkingCopy(issue record.Issue, dir func(key string, repo ghrepo.Repository) string) Standing {
+func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(issue.Key, ghrepo.Repository{}, nil)}
+		return Standing{workingCopy: workingCopyAt(issue.Key, ghrepo.Repository{}, "", nil)}
 	}
-	return Standing{workingCopy: workingCopyAt(issue.Key, repo, dir)}
+	return Standing{workingCopy: workingCopyAt(issue.Key, repo, RoleFor(issue.Phase), dir)}
 }
 
-// workingCopyAt is the working copy line of the issue key under the directory dir gives that key
-// on repo, and the branch alone where dir is nil or gives none: the one writer of the line, for a
-// composing (WorkingCopy) and for a send (Engine.WorkingCopyAtSend).
-func workingCopyAt(key string, repo ghrepo.Repository, dir func(key string, repo ghrepo.Repository) string) string {
+// WorkspaceDir is the directory the runtime starts role's process of the issue key in, when it
+// works repo (Config.WorkspaceDir), "" where it names none.
+type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) string
+
+// workingCopyAt is the working copy line of the issue key under the directory dir gives role's
+// process of that key on repo, and the branch alone where dir is nil or gives none: the one writer
+// of the line, for a composing (WorkingCopy) and for a send (Engine.WorkingCopyAtSend).
+func workingCopyAt(key string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
 	where := ""
 	if dir != nil {
-		where = dir(key, repo)
+		where = dir(key, repo, role)
 	}
 	if where == "" {
 		return workingCopyOpening(key) + "."
@@ -97,15 +102,16 @@ const workingCopyEnd = "\n"
 // WorkingCopyAtSend is task, a worker's task as this package composed it (task, resumeText) and
 // as it is kept until its send, with the working copy line of the issue key written again from
 // repo, the repository the process the task goes to works (the daemon's workingCopy), the zero
-// Repository for a launch that named none: the line under the directory this engine names
-// (Config.WorkspaceDir) for that key on that repository, the zero one included, in the place of
-// the line the task holds (workingCopyLine). Every other byte of the task is sent as it was kept.
-// It is the one place a kept task's line is found and replaced, and the daemon asks it at every
-// send of a worker's task (supervise's Deps.WorkingCopy). A task in which workingCopyLine finds no
-// line is answered as it is: a task a release before that line composed holds none, and so is a
-// task whose line is already the one repo gives.
-func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
-	line := workingCopyAt(key, repo, e.cfg.WorkspaceDir)
+// Repository for a launch that named none, and role, that process's role: the line under the
+// directory this engine names (Config.WorkspaceDir) for that role's process of that key on that
+// repository, the zero one included, in the place of the line the task holds (workingCopyLine).
+// Every other byte of the task is sent as it was kept. It is the one place a kept task's line is
+// found and replaced, and the daemon asks it at every send of a worker's task (supervise's
+// Deps.WorkingCopy). A task in which workingCopyLine finds no line is answered as it is: a task a
+// release before that line composed holds none, and so is a task whose line is already the one
+// repo gives.
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
+	line := workingCopyAt(key, repo, role, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, key, line)
 	if !ok || task[start:end] == line {
 		return task
@@ -229,9 +235,10 @@ const ownersOpening = " " + taskTextLabel + ": the text of the task's block, whi
 // owner gave an issue of a group that runs the default steps holds the owner's. A
 // fence is a line of backticks one longer than the longest run of backticks the text holds, and
 // three at the least, so no line of the text closes it and stands after it as a line of the
-// daemon's. The line end puts what a task adds after the owner's part, the reviewer's round
-// (namingTheReviewRound), on a line of its own, since a line that holds more than backticks closes
-// no fence.
+// daemon's. The line end puts what a task adds after the owner's part on a line of its own: the
+// children that merged during a wait (returnTask), the base-merge sentence (withBaseMergeRun)
+// and the reviewer's round (namingTheReviewRound), since a line that holds more than backticks
+// closes no fence.
 func ownersText(text string) string {
 	fence := strings.Repeat("`", fenceLength(text))
 	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"
@@ -262,27 +269,28 @@ func fenceLength(text string) int {
 const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
 	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
 
-// WithTaskText is task, a start's task as a store keeps it, with the owners part it ends with
-// holding text, the text of the task's block as the plan in force gives it now, in place of the
-// text it was composed with (ownersPart), and today's opening sentence. It is the one rewrite of a
-// start's task whose task's text a later version of the plan changed while the task ran
+// WithTaskText is task, a start's task as a store keeps it, with the owners part it holds holding
+// text, the text of the task's block as the plan in force gives it now, in place of the text it
+// was composed with (ownersPart), and today's opening sentence. What stands before that part and
+// the daemon's line after it (ownersPart) stay as they are. It is the one rewrite of a start's
+// task whose task's text a later version of the plan changed while the task ran
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
 // them. A task that holds text already, as a task composed after the version does, and a task that
 // holds no owners part (HoldsTaskText), are answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
-	before, held, round, ok := ownersPart(task)
+	before, held, after, ok := ownersPart(task)
 	if !ok {
 		return task
 	}
 	if text = strings.TrimSpace(text); text == held {
 		return task
 	}
-	return before + ownersText(text) + round
+	return before + ownersText(text) + after
 }
 
-// HoldsTaskText says whether task ends with an owners part (ownersPart), the part WithTaskText
+// HoldsTaskText says whether task holds an owners part (ownersPart), the part WithTaskText
 // rewrites: false for a task that names no task's text, which a later version of the plan never
 // changes.
 func HoldsTaskText(task string) bool {
@@ -290,23 +298,28 @@ func HoldsTaskText(task string) bool {
 	return ok
 }
 
-// ownersPart reads the owners part task ends with (ownersText): what stands before it, the
-// owner's text inside its fence, and the two sentences of a reviewer's round after it, which only
-// follow it (namingTheReviewRound, reviewround.Split). The owners part is the last of what a task
-// composes (task, resumeText), so it is read from the end, by its fence and its label alone and
-// never by the words of its opening sentence, which a release may change: the closing fence is the
-// last line of the task before those sentences, a line of three backticks or more and nothing
-// else; the opening fence is the last line before it that is that same fence; and the part starts
-// at the last label ` Task text: ` of the line before the opening fence. The text between the
-// fences must be one ownersText fences with that fence (fenceLength), so it holds no run of
-// backticks as long as the fence and no line of it is that fence. A task that does not end so
-// holds no owners part: the task of an issue with no plan rows, of the merge, of an architect, and
-// every task an operator wrote, a fenced text of its own among them.
-func ownersPart(task string) (before, text, round string, ok bool) {
-	body, round, _ := reviewround.Split(task)
-	closed, ok := strings.CutSuffix(body, "\n")
+// ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text
+// inside its fence, and the daemon's line after it, the task's last line, which the line end after
+// the closing fence starts: empty where the task ends with that line end, and otherwise each
+// sentence the daemon adds after the text, in the order it was added (ownersText names them).
+// The owners part is the last of what a task composes (task, resumeText), so it is read from the
+// end, by its fence and its label alone and never by the words of its opening sentence or of the
+// daemon's line, which a release may change: the closing fence is the line before the task's
+// last line, a line of three backticks or more and nothing else; the opening fence is the last
+// line before it that is that same fence; and the part starts at the last label ` Task text: ` of
+// the line before the opening fence. The text between the fences must be one ownersText fences
+// with that fence (fenceLength), so it holds no run of backticks as long as the fence and no line
+// of it is that fence. A task that does not end so holds no owners part: the task of an issue
+// with no plan rows, of the merge, of an architect, and every task an operator wrote, a fenced
+// text of its own among them.
+func ownersPart(task string) (before, text, after string, ok bool) {
+	last := strings.LastIndexByte(task, '\n')
+	if last < 0 {
+		return "", "", "", false
+	}
+	closed := task[:last]
 	end := strings.LastIndexByte(closed, '\n')
-	if !ok || end < 0 {
+	if end < 0 {
 		return "", "", "", false
 	}
 	fence := closed[end+1:]
@@ -325,7 +338,7 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 	if text = closed[open+len(fence)+2 : end]; fenceLength(text) != len(fence) {
 		return "", "", "", false
 	}
-	return body[:line+label], text, round, true
+	return closed[:line+label], text, task[last+1:], true
 }
 
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the
@@ -360,7 +373,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
 // run, the directory dir gives its working copy, and its phases rows, which only a step's text reads.
-func standingText(issue record.Issue, dir func(key string, repo ghrepo.Repository) string, w Walk, rows []record.PhaseRow) (Standing, error) {
+func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow) (Standing, error) {
 	at := WorkingCopy(issue, dir)
 	if !w.Stored {
 		return at, nil

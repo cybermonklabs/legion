@@ -4,24 +4,19 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import {
-  bgTransparent,
-  pageComposer,
-  pageFailedText,
-  pageInkText,
-  pageMutedText,
-  pageSend,
-} from "../../../theme/classes";
+import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
-import { composerNameOf } from "../../conversation/useKeptDrafts";
 import { registeredAgent } from "../../refs/agent-registry";
+import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
-import { partyOfAddress } from "../../refs/routes";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -168,7 +163,7 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (event.key === "Escape" && onLeave !== undefined && !event.nativeEvent.isComposing) {
+            if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
               event.stopPropagation();
               onLeave();

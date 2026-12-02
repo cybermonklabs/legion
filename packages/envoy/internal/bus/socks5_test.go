@@ -218,9 +218,9 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 // the process environment names; one left on the process environment goes through the proxy it
 // names. The connect's own lookup decides, never the process environment beside it.
 func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
-	// Serial (busTestParallelism): it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the
-	// process environment (t.Setenv), the very thing a connect's own lookup is held apart from and
-	// the one a connect handed no lookup reads.
+	// Not parallel: it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the process
+	// environment (t.Setenv), the very thing a connect's own lookup is held apart from and the one
+	// a connect handed no lookup reads.
 	uri := testnats.URL(t)
 	server := hostOf(t, uri)
 	_, serverPort, err := net.SplitHostPort(server)

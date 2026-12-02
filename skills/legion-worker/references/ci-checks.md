@@ -28,6 +28,9 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - `no_head`: Dispatch holds no pull request head of the issue.
 
+- `not_derived_at`: `--at` names a commit that is no head Dispatch reads the run at; the line's sentence names those heads.
+  Read the results again with `--at` at one of them, or with no `--at`.
+
 - `neutral`, `skipped` or `cancelled`: the run concluded and proved nothing.
 
 - `github_unreadable`: Dispatch could not read GitHub; treat it as a run still going.
