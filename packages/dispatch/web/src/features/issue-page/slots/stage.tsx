@@ -17,6 +17,7 @@ import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
+import { abortOnReaderAct } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import {
   ADDRESS_LANDING,
@@ -176,7 +177,13 @@ export function StageSlot({
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   if (landed.instead !== undefined) return landed.instead;
-  if (landed.document !== undefined) return <DocumentStages>{landed.document}</DocumentStages>;
+  if (landed.document !== undefined) {
+    return (
+      <DocumentStages>
+        <OpenedStage opensAtTop={opensAtTop}>{landed.document}</OpenedStage>
+      </DocumentStages>
+    );
+  }
   if (preset === "documents") {
     return (
       <DocumentStages>
@@ -496,6 +503,69 @@ function ListStage({
 }): ReactNode {
   useOpensAtTop(opensAtTop);
   return children;
+}
+
+/** The heading of a document opened in place, its name as its head draws it
+ *  (`ArtifactHeader.tsx`): the document's opening, which `OpenedStage` gives the focus to. */
+const DOCUMENT_HEADING = '[data-testid="artifact-header"] h2';
+
+/**
+ * What the stage draws a document or file the address opens in (`StageSlot`'s first branch), in
+ * place of the outline and of every view, for every way a document opens there: it opens at the
+ * top of the page as a view does (part N's R1, `useOpensAtTop`), and with the focus on its
+ * opening, its heading (R2), where `opensAtTop` says so. "Diff vs current" pressed in the Outline
+ * sheet under the Spec view scrolled 900 px down opened the document 900 px down with the focus
+ * on the page's body: no stage took it, and the sheet's dialog gives the focus back to the
+ * Outline control, which the document's view row no longer draws, so it fell to the body
+ * (`useDialog`). An address that names a block of the document, Back or Forward after the load,
+ * and a way back that hands the focus to a chip or a list row leave the page and the focus where
+ * they are (`StageSlot`'s `opensAtTop`).
+ *
+ * The heading is drawn once the document's read answers, a frame or several after the stage, so
+ * the stage watches its own box for it (as `ViewStage` watches its rows) until it is drawn, the
+ * reader's first act (`abortOnReaderAct`) or the stage going. It gives the heading the focus only
+ * while nothing holds it (`focusIsLoose`), so a control the reader pressed keeps it. A heading is
+ * no control, so it is made focusable by script alone, out of the tab order, as the opened
+ * document's own fallback makes it (`OpenedDocument.tsx`'s `headingOf`), and it takes the focus
+ * with no scroll (`focusAsOpening`), so the page stays at its top.
+ */
+function OpenedStage({
+  children,
+  opensAtTop,
+}: {
+  children: ReactNode;
+  opensAtTop: boolean;
+}): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  const opens = useRef(opensAtTop);
+  useOpensAtTop(opensAtTop);
+  useEffect(() => {
+    const stage = box.current;
+    if (!opens.current || stage === null) return;
+    // True once the heading is drawn, which takes the focus where nothing holds it.
+    const take = (): boolean => {
+      const heading = stage.querySelector<HTMLElement>(DOCUMENT_HEADING);
+      if (heading === null) return false;
+      if (focusIsLoose(stage)) {
+        heading.tabIndex = -1;
+        focusAsOpening(heading);
+      }
+      return true;
+    };
+    if (take()) return;
+    const waiting = abortOnReaderAct();
+    const drawn = new MutationObserver(() => {
+      if (take()) waiting.abort();
+    });
+    waiting.signal.addEventListener("abort", () => drawn.disconnect());
+    drawn.observe(stage, { childList: true, subtree: true });
+    return () => waiting.abort();
+  }, []);
+  return (
+    <div className="contents" ref={box}>
+      {children}
+    </div>
+  );
 }
 
 /**
