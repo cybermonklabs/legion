@@ -17,6 +17,7 @@ import (
 // The two conditions use the same keyed path and database. Only the number of locks another
 // backend holds differs; neither changing that number nor checking it is part of a sample.
 func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
+	// Not parallel: it times commits, and other tests' statements on the same instance would skew them.
 	if os.Getenv("DISPATCH_MARK_COST_MEASURE") != "1" {
 		t.Skip("set DISPATCH_MARK_COST_MEASURE=1 to measure keyed commit cost")
 	}

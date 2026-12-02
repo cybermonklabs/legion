@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +56,7 @@ func CutAfterCommit(t testing.TB, database *store.Store) *store.Pool {
 			})
 		}
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		_ = front.Close()
 		cancel()
 		<-stopped
