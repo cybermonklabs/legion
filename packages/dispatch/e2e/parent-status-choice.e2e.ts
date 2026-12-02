@@ -1398,6 +1398,147 @@ test("parent-status-choice: a drop between two cards of a column that the childr
   }
 });
 
+/** A lone card of the board, as `createIssue` answers it. */
+type LoneCard = Awaited<ReturnType<typeof createIssue>>;
+
+/** Seeds a parent in Todo with its child in work, its grandchild and its child in Backlog, then
+ *  `count` lone cards in Backlog, each ranked after the one before and all after the tree. */
+async function seedLoneCards(name: string, count: number) {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree(name, "todo");
+  const lones: LoneCard[] = [];
+  for (let at = 1; at <= count; at += 1) {
+    const lone = await createIssue({ project: "CORE", title: `${name} lone card ${at}` });
+    await patchIssue(lone.key, { status: "backlog" });
+    lones.push(lone);
+  }
+  const ranks = (
+    await Promise.all(
+      [tree.working, tree.grandchild, tree.waiting, ...lones].map(({ key }) => getIssue(key))
+    )
+  ).map((issue) => issue.rank);
+  const [working = "", grandchild = "", ...rest] = ranks;
+  expect(
+    rest.every((rank, at) => working < rank && grandchild < rank && (rest[at - 1] ?? "") < rank),
+    "the seed does not rank the moved children and Backlog's cards in creation order"
+  ).toBe(true);
+  return { lones, tree };
+}
+
+/** Holds the parent's chosen change, opens the flat board, drags the parent's card onto `onto`,
+ *  which puts it just above that card, chooses Move them with it and closes the question; then
+ *  moves `away` to Todo through the API, as another person might, and waits for the board to draw
+ *  each there, while the change is still out. Answers the held change. */
+async function dropThenNeighboursLeave(
+  page: Page,
+  tree: Awaited<ReturnType<typeof seedTree>>,
+  onto: LoneCard,
+  away: readonly LoneCard[]
+) {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const change = await holdChosenChange(page, tree.parent.key);
+  await openBoard(page, false);
+  const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+  await dropIntoBacklogLeftOut(
+    page,
+    tree.parent.key,
+    page.locator(`[data-board-card="${tree.parent.key}"]`),
+    backlog.getByRole("article", { name: `${onto.key} ${onto.title}` })
+  );
+  const todo = page.getByRole("region", { name: "Todo", exact: true });
+  for (const card of away) {
+    await patchIssue(card.key, { status: "todo" });
+    await expect(todo.getByRole("article", { name: `${card.key} ${card.title}` })).toBeVisible({
+      timeout: 30_000,
+    });
+  }
+  return change;
+}
+
+// A drop between two cards whose card below has left the column by the late place's turn is
+// placed just below the card above it, the nearest card still there (`insertionIndexAt`,
+// board-model.ts). Here the reader drags a parent's card onto the second of three lone Backlog
+// cards, which puts it between the first two, chooses Move them with it and presses Escape while
+// that change is held at the route; the second card goes to Todo through the API, and the board
+// draws it there; then the change lands, and its children come into Backlog above the lone cards.
+// The rank assertion fails where the place plans by the drop's position at the press, which the
+// children take, or holds only to the card below, which has gone.
+// SLOW(>=2s): a seeded tree of four issues and three lone cards, a load of the board, a whole-card
+// drag, the question's dry runs, a write through the API and the held change's landing.
+test("parent-status-choice: a drop whose card below left the column while its chosen change was out is placed just below the card above it", async ({
+  browser,
+}) => {
+  const {
+    lones: [above, below, after],
+    tree,
+  } = await seedLoneCards("One left", 3);
+  if (above === undefined || below === undefined || after === undefined) throw new Error("seed");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const change = await dropThenNeighboursLeave(page, tree, below, [below]);
+    change.land();
+    await expect
+      .poll(
+        async () => {
+          const [card, before, next] = await Promise.all([
+            getIssue(parent),
+            getIssue(above.key),
+            getIssue(after.key),
+          ]);
+          return card.status === "backlog" && before.rank < card.rank && card.rank < next.rank;
+        },
+        {
+          message: "the drop whose card below had left was not placed just below the card above it",
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert")
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// A drop whose two cards have both left the column by the late place's turn has no place the
+// reader chose, so the place ends as not kept through the one ending, which the shell's Pending
+// changes says with Discard and no Retry (`UNANCHORED`, card-moves.ts; `placeUnplanned`,
+// board-moves.ts). Here the reader drags a parent's card onto the second of two lone Backlog
+// cards, which puts it between them, chooses Move them with it and presses Escape while that
+// change is held at the route; both cards go to Todo through the API, and the board draws them
+// there; then the change lands. The assertion fails where the place is written somewhere the
+// reader never dropped it, or ends with nothing said.
+// SLOW(>=2s): a seeded tree of four issues and two lone cards, a load of the board, a whole-card
+// drag, the question's dry runs, two writes through the API and the held change's landing.
+test("parent-status-choice: a drop whose two neighbour cards both left the column while its chosen change was out is said in the shell's Pending changes as not kept", async ({
+  browser,
+}) => {
+  const {
+    lones: [first, second],
+    tree,
+  } = await seedLoneCards("Both left", 2);
+  if (first === undefined || second === undefined) throw new Error("seed");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const change = await dropThenNeighboursLeave(page, tree, second, [first, second]);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await placeUnplannedSaid(
+      page,
+      parent,
+      "unanchored",
+      "the place whose two neighbour cards had both left ended with nothing said"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 /** Ends `page`'s session and signs the same person in again from another tab, as a lapse does:
  *  `lapse` lets a write the page has out answer 401 while `whoami` answers 401 too, so the page
  *  asks who is signed in, finds no one and empties its cache for the sign-in page (`AuthGate`,
@@ -1439,10 +1580,16 @@ async function answerUnauthorizedOnce(
   return { answer: () => answered.resolve(), sent: () => sent };
 }
 
-/** What the shell's Pending changes says of `parent`'s place refused for want of a list: the
- *  words, Discard, and no Retry, since a Retry would be refused the same way. */
-async function placeUnlistedSaid(page: Page, parent: string, missing: string) {
-  const said = placeNotKeptMessage(parent, "unlisted");
+/** What the shell's Pending changes says of `parent`'s place refused for want of a plan, of a list
+ *  or of the cards its drop fell between (`why`): the words, Discard, and no Retry, since a Retry
+ *  would be refused the same way. */
+async function placeUnplannedSaid(
+  page: Page,
+  parent: string,
+  why: "unanchored" | "unlisted",
+  missing: string
+) {
+  const said = placeNotKeptMessage(parent, why);
   const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
   await expect(line, missing).toContainText(`Not saved: ${parent} moved on the board — ${said}`, {
     timeout: 30_000,
@@ -1495,9 +1642,10 @@ test("parent-status-choice: a late place whose list a session lapse took while i
     await expect
       .poll(async () => (await getIssue(lone)).status, { timeout: 30_000 })
       .toBe("in_progress");
-    await placeUnlistedSaid(
+    await placeUnplannedSaid(
       page,
       parent,
+      "unlisted",
       "the late place ended with nothing said once a lapse of the session took its list"
     );
   } finally {
@@ -1550,9 +1698,10 @@ test("parent-status-choice: a late place whose list cannot be read at its landin
     await expect
       .poll(async () => (await getIssue(parent)).status, { timeout: 30_000 })
       .toBe("backlog");
-    await placeUnlistedSaid(
+    await placeUnplannedSaid(
       page,
       parent,
+      "unlisted",
       "the late place ended with nothing said once the read of its list failed at its landing"
     );
   } finally {
