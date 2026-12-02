@@ -232,7 +232,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // (dispatch://INFRA-714 R7).
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
-// one claim: the issue is recorded and in the workflow, its phase's role (RoleFor) is this claim's,
+// one claim: the issue is recorded and in the workflow, the worker of its open phase (OpenRoleOf)
+// is this claim's,
 // its tree does not linger, and its phase's own terminating fact has not arrived (PhaseFinished) —
 // a merged root stands in merging for as long as the rest of its tree runs, and its merger must
 // not be handed merging again at every launch. A claim of another project's issue finds no record
@@ -299,8 +300,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	role := RoleFor(issue.Phase)
-	if role == "" || role == claim.RoleArchitect || role != fact.Role {
+	role := OpenRoleOf(issue)
+	if role == "" || role != fact.Role {
 		return nil
 	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
