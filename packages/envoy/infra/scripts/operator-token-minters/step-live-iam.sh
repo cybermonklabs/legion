@@ -217,6 +217,11 @@ for anc_project in "${ancestor_projects[@]}"; do
   done 8<"$WORK/ancestors.list"
 done
 
+# The fleet's and the hold writers' checks are queued and run together (live_iam_queue,
+# live_iam_flush), so their Policy Analyzer calls are made first, in the order below, and one jq reads
+# their answers.
+live_iam_queue
+
 # --- live: who can register a cluster to the pool project's fleet, or write the namespaces and RBAC
 # its scopes put on the fleet's members. A registered cluster shares the pool's Workload Identity, so
 # whoever registers one makes the operator's member on it. ---
@@ -227,3 +232,4 @@ live_iam sql
 live_iam dbsecret "the RBAC step's principals' get on it is in that step"
 live_iam state
 live_iam signing
+live_iam_flush
