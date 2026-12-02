@@ -3891,8 +3891,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
 // NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
-// EnqueueProjectController, DropCatchUps, DropStatusWrites and DropSetBacksOver — refuses a key of
-// another project. EnqueueID refuses it with claim.ErrKeyOfAnotherProject. ClearGeneration and
+// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
+// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
+// claim.ErrKeyOfAnotherProject. ClearGeneration and
 // ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
 // publication of the gates they empty (workflow's Engine.ClearGeneration, through
 // EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
