@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -117,9 +118,19 @@ func waitForCommentDeliveries(
 	})
 }
 
+// A mention of a session the listener holds no record of fails its attempt, and the comment's
+// event log records that receipt. "no live session" is what a listener take-over answers too, so
+// the mention's sender tries the session again through the take-over window before it settles:
+// the server runs on a fake clock that the wait for the attempt moves through each backoff of
+// that window (settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no
+// move cuts one short.
 func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 	t.Parallel()
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
 			_, _ = w.Write([]byte(`[]`))
 			return
@@ -127,7 +138,7 @@ func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Offline mention", "before")
 
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -139,7 +150,7 @@ func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 	if len(created.Deliveries) != 1 || created.Deliveries[0].State != "pending" {
 		t.Fatalf("offline delivery in the create response = %#v, want its pending attempt", created.Deliveries)
 	}
-	if settled := settledCommentDeliveries(t, database, created.ID); len(settled) != 1 || settled[0].State != "failed" ||
+	if settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls); len(settled) != 1 || settled[0].State != "failed" ||
 		settled[0].SessionID != nil || settled[0].Error == nil || *settled[0].Error != contracts.NoLiveSession+" gone" {
 		t.Fatalf("offline delivery = %#v, want a failed delivery with no resolved session", settled)
 	}
@@ -167,7 +178,9 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Fatalf("decode mention send: %v", err)
+				t.Errorf("decode mention send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, input)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
@@ -280,7 +293,9 @@ func TestMentionedCommentPinsRoleHolderBeforeSending(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Fatalf("decode role mention send: %v", err)
+				t.Errorf("decode role mention send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, input)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
@@ -289,12 +304,11 @@ func TestMentionedCommentPinsRoleHolderBeforeSending(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// The role's lookup must count as answered to pin s1: its bound and the listener client's
-	// window are past any run, so a loaded machine cannot end it before the listener's answer is
-	// read (job 137748743708 did, at 250 ms).
-	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastAnyRun, mentionLookupBound: lookupBoundPastAnyRun,
-	})
+	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
+	// listener answers it, s1, and is never left unanswered by its bound (mentionLookupTimeout) or
+	// the listener client's window, after which the send would look the role up a second time and
+	// find s2. Nothing here meets a take-over's failure, so no timer of the server's has to fire.
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Pinned mention", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -450,11 +464,32 @@ func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 	}
 }
 
+// A Retry of a mention resolves its target again, as a person or a session asks for it, and a
+// comment with several mentions has the Retry name the one it is for.
+//
+// "no live session" is what a listener take-over answers too, so the first mention, of s1 while
+// the listener holds no record of it, is tried again through the take-over window before its
+// attempt settles failed: the server runs on a fake clock that the wait for that attempt moves
+// through each backoff of the window (settledCommentDeliveriesOn), and the stand-in counts every
+// call it serves, so no move cuts one short. Every other request is answered at once, with the
+// fake standing still. What the stand-in answers is moved under its lock, since a request may be
+// reading it.
 func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	t.Parallel()
-	live := false
-	roleHolder := "s1"
+	var listenerState struct {
+		sync.Mutex
+		live       bool
+		roleHolder string
+	}
+	listenerState.roleHolder = "s1"
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
+		listenerState.Lock()
+		live, roleHolder := listenerState.live, listenerState.roleHolder
+		listenerState.Unlock()
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
@@ -486,6 +521,8 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			if err := json.NewDecoder(r.Body).Decode(new(map[string]any)); err != nil {
 				t.Errorf("decode retry send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			_, _ = w.Write([]byte(`{"event_id":"retry-envelope","recipient":"s1"}`))
 		default:
@@ -493,15 +530,20 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	answer := func(live bool, roleHolder string) {
+		listenerState.Lock()
+		defer listenerState.Unlock()
+		listenerState.live, listenerState.roleHolder = live, roleHolder
+	}
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Mention retry", "before")
 	single := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Retry a single mention.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	if settled := settledCommentDeliveries(t, database, single.ID); len(settled) != 1 || settled[0].State != "failed" {
+	if settled := settledCommentDeliveriesOn(t, database, single.ID, clock, &calls); len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("initial retry candidate = %#v", settled)
 	}
-	live = true
+	answer(true, "s1")
 	humanRetry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+single.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if humanRetry.Code != http.StatusCreated {
 		t.Fatalf("human retry: status=%d body=%s", humanRetry.Code, humanRetry.Body.String())
@@ -541,7 +583,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		"body": "Retry current role holder.", "mentions": []map[string]any{{"target": "role:reviewer"}},
 	}))
 	settledCommentDeliveries(t, database, role.ID)
-	roleHolder = "s2"
+	answer(true, "s2")
 	roleRetry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if roleRetry.Code != http.StatusCreated {
 		t.Fatalf("role retry: status=%d body=%s", roleRetry.Code, roleRetry.Body.String())
@@ -549,7 +591,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	if attempt := decodeBody[commentDeliveryRead](t, roleRetry); attempt.SessionID == nil || *attempt.SessionID != "s2" || attempt.State != "sent" {
 		t.Fatalf("role retry attempt = %#v", attempt)
 	}
-	roleHolder = ""
+	answer(true, "")
 	noHolderRetry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if noHolderRetry.Code != http.StatusCreated {
 		t.Fatalf("no-holder retry: status=%d body=%s", noHolderRetry.Code, noHolderRetry.Body.String())
@@ -623,11 +665,12 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// One lookup, answered: its bound and the listener client's window are past any run, so a
-	// loaded machine cannot leave it unanswered and have the sender look the role up a second time.
-	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastAnyRun, mentionLookupBound: lookupBoundPastAnyRun,
-	})
+	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
+	// listener answers it, no holder, and is never left unanswered by its bound
+	// (mentionLookupTimeout) or the listener client's window, after which the sender would look the
+	// role up a second time. "no holder" is no take-over's failure, so no timer of the server's has
+	// to fire.
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Missing role holder", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -979,6 +1022,8 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Errorf("decode mention send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			var frame struct {
 				Delivery struct {
@@ -989,6 +1034,8 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode mention delivery frame: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			// The session answers the mention it was just woken with, before this send returns.
 			reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
@@ -1005,7 +1052,11 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so the listener client's window on the mention's send never ends
+	// while the session's reply is written from inside it: the send answers only once that reply
+	// is done, however long it takes. The comment's lookup is answered at once and nothing here
+	// meets a take-over's failure, so no timer of the server's has to fire.
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Mention answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "mentions": []map[string]any{{"target": "session:s1"}},
