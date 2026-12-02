@@ -159,14 +159,8 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
-	// ReviewerAppID is DISPATCH_REVIEWER_APP_ID, the id of the App whose `tester` and `architect`
-	// check runs are Legion's verdicts, as the text of the number GitHub's own objects carry it
-	// as. Empty means the CI reconcile pass records no verdict check at all.
-	ReviewerAppID string
-	// VerdictAppID is DISPATCH_VERDICT_APP_ID, the id of the App that writes `legion-verdict`, as
-	// the text of the number GitHub's own objects carry it as. The CI reconcile pass leaves that
-	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
-	// means the pass records every App's completed suite.
+	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
+	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	VerdictAppID string
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
@@ -1512,18 +1506,15 @@ func main() {
 	// its consumer.
 	ciVerifyWatch := newCIVerifyWatch()
 	defer endCIVerifyWatch(ciVerifyWatch)
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
-		if boot.ReviewerAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass records no tester or architect check run: DISPATCH_REVIEWER_APP_ID is unset, so no App's verdict checks are trusted")
-		}
 		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass leaves no App's check suites out: DISPATCH_VERDICT_APP_ID is unset; give it the listener's ENVOY_VERDICT_APP_ID")
+			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and keeps every completed suite: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID")
 		}
 		reconciler.GitHubReads = recordGitHubRead
 		// The period argument is what makes one process serve each period (duty_passes): the
@@ -2253,9 +2244,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	boot.TrustFile = strings.TrimSpace(env.get("SSL_CERT_FILE"))
 	boot.RuntimeDir = strings.TrimSpace(env.get("XDG_RUNTIME_DIR"))
-	if boot.ReviewerAppID, err = reviewerAppID(env); err != nil {
-		return bootConfig{}, err
-	}
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
