@@ -284,6 +284,15 @@ test("the stand-in answers the measured routes from the run's remote, and refuse
         .map((one) => one.id),
     ]).toEqual([200, [id]]);
     expect((await get("/app/installations?per_page=100&page=1", token)).status).toBe(401);
+    // A mint's read of the installation's grant (githubapp's installationGrant, main's #6333), to
+    // the App's JWT alone, and GitHub's 404 for an installation the App has not got.
+    const one = await get(`/app/installations/${id}`, JWT);
+    expect([one.status, z.object({ id: z.number() }).parse(await one.json()).id]).toEqual([
+      200,
+      id,
+    ]);
+    expect((await get(`/app/installations/${id}`, token)).status).toBe(401);
+    expect((await get(`/app/installations/${id + 1}`, JWT)).status).toBe(404);
     const app = await get("/app", JWT);
     expect([app.status, z.object({ id: z.number() }).parse(await app.json()).id]).toEqual([
       200, 2_101_400,
@@ -346,6 +355,7 @@ test("the stand-in answers the measured routes from the run's remote, and refuse
     "GET /repos/{owner}/{repo}/commits/{sha}/pulls 200",
     "GET /repos/{owner}/{repo}/pulls/{number} 200",
     "GET /app/installations 200",
+    "GET /app/installations/{id} 200",
     "GET /app 200",
     "GET /installation/repositories 200",
     "GET /repos/{owner}/{repo}/actions/workflows 200",
@@ -455,6 +465,7 @@ test("every route the HTTP stand-in serves answers every field GitHub's descript
         token
       ),
       "GET /app/installations": await ask("GET", "/app/installations?per_page=100&page=1", JWT),
+      "GET /app/installations/{id}": await ask("GET", `/app/installations/${installation.id}`, JWT),
       "GET /app": await ask("GET", "/app", JWT),
       "GET /installation/repositories": await ask(
         "GET",

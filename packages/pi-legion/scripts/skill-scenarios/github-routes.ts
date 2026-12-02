@@ -134,6 +134,16 @@ export const GITHUB_ROUTES: readonly GithubRoute[] = [
     measured: RATE_MEASURED,
   },
   {
+    route: "GET /app/installations/{id}",
+    credential: "app",
+    status: 200,
+    site: "internal/dispatch/githubapp/client.go installationGrant",
+    asked:
+      "githubapp.Client.token, before each mint since main's #6333: the permissions the installation grants, which the token asks for no more than; a read of the repository's installation or of the list remembers them for ten minutes (installationsCacheTTL), so a mint asks only past that",
+    measured:
+      "no world's run, whose mints each follow a read of the list (the rate reading) or of the repository's installation within ten minutes; served so that a later mint meets GitHub's answer, and github-standin.test.ts's description row reads it",
+  },
+  {
     route: "GET /app",
     credential: "app",
     status: 200,
@@ -311,6 +321,18 @@ export const UNREACHED: readonly UnreachedSite[] = [
     route: "GET /repos/{owner}/{repo}/pulls/{number}/commits",
     reason:
       "a pull request's commit messages, which the attribution reads only where its branch and title name no issue (delivery/pull_request_heads.go attributeHead) and the delivery intake reads; every world's branch is legion/<key>, measured attributed by its branch on the reconcile's re-read, and the intake is idle",
+  },
+  {
+    site: "internal/dispatch/delivery/window_reconcile.go readRules",
+    route: "GET /repos/{owner}/{repo}/rules/branches/{branch}",
+    reason:
+      "the merge window reconcile (delivery/window_reconcile.go, main's #6267), which runs only for the repositories DISPATCH_MERGE_WINDOW_REPOS names (main.go: `case len(boot.MergeWindowRepos) == 0`); no world's server names one (packages/dispatch/e2e/run-server.sh)",
+  },
+  {
+    site: "internal/dispatch/githubapi/proxy.go workflowRunsOfCommit",
+    route: "-",
+    reason:
+      "the prefix the web app's GitHub proxy keys its cache of a commit's workflow runs by (main's #6340); it asks nothing itself, and the proxy answers only the dashboard, which no world opens",
   },
 ];
 

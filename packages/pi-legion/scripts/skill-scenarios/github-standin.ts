@@ -446,6 +446,12 @@ const ANSWERS: Readonly<
     const { items, link } = paged(request, [installationJson(served)], `${API}/app/installations`);
     return listed(items, link);
   },
+  // One installation by its id, as GitHub answers it to the App's JWT: the world's one, the object
+  // the list holds, and GitHub's 404 for any other id.
+  "GET /app/installations/{id}": (served, { id }) =>
+    Number(id) === INSTALLATION_ID
+      ? Response.json(installationJson(served))
+      : githubError(404, "Not Found"),
   "GET /app": (served) => Response.json(dispatchApp(served)),
   // The installation's repositories, the world's one, in production's order of the fields.
   "GET /installation/repositories": (served, _, request) => {
