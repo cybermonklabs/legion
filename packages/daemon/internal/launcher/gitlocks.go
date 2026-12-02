@@ -620,8 +620,7 @@ func (s *gitLockSweep) read(paths []string) []gitLock {
 // gitLockHolders is what one walk of the container's /proc answered about the locks of one read:
 // which of them some process holds open, read through a live task of each, and whether a running
 // git or jj whose open files could not be read was found, which counts as a holder of every one of
-// them. An exited process holds none of them, whether its open files can be read or not, and is
-// passed over (holders).
+// them.
 type gitLockHolders struct {
 	open  map[string]bool
 	blind bool
@@ -629,10 +628,9 @@ type gitLockHolders struct {
 
 // keeps is the reason this walk of /proc keeps the lock at path where it is, or no reason at
 // all: a running git or jj whose open files could not be read, which counts as a holder of every
-// lock of the read, or a process of the container holds this one open. An exited git or jj is no
-// such reason: it has closed every file it held, and the walk passed it over (holders). Both of a
-// clock pass's decisions ask it, the one before the recheck and the one after, so a holder reads
-// the same at either.
+// lock of the read, or a process of the container holds this one open. Both of a clock pass's
+// decisions ask it, the one before the recheck and the one after, so a holder reads the same at
+// either.
 func (h gitLockHolders) keeps(path string) string {
 	switch {
 	case h.blind:
@@ -673,13 +671,11 @@ func (s *gitLockSweep) holders(locks []gitLock) (gitLockHolders, error) {
 	for _, pid := range pids {
 		process := filepath.Join(s.proc, strconv.Itoa(pid))
 		files := filepath.Join(process, "fd")
-		// An exited process has closed every file it held: the kernel closes them (exit_files)
-		// before the task is a zombie. It gives an exited task's fd directory to the machine's root
-		// alone (task_dump_owner, fs/proc/base.c), which a launcher in a user namespace of its own,
-		// such as a test's microVM stage, is not, so without this a git that a stop or the pack's
-		// sweep ended would keep every lock until something reaps it. A leader shown as a zombie
-		// while another thread of it runs is a live process (liveTask), whose files are that
-		// thread's, and a stat that cannot be read leaves the process's own fd directory to read.
+		// The kernel closes an exited process's files (exit_files) before the task is a zombie and
+		// gives an exited task's fd directory to the machine's root alone (task_dump_owner,
+		// fs/proc/base.c), which the launcher is not: it runs as the pod's non-root user
+		// (internal/runtime/sandbox's manifest: RunAsNonRoot, RunAsUser podUser). Without this skip
+		// a git that a stop or the pack's sweep ended would keep every lock until it is reaped.
 		if state, _, _, ok := statStateParentAndGroup(s.proc, pid); ok {
 			task := liveTask(s.proc, pid, state)
 			if task == 0 {

@@ -1108,7 +1108,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 			pid := standInPid(t, log, file)
 			// The stage is PID 1 of the PID namespace both were orphaned into and reaps nothing, so
 			// an ended process stays as a zombie.
-			if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
+			if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && !exitedState(state) {
 				t.Errorf("the process %d of the pack's stand-in git (%s) is still %s after the pass returned, want it ended by the launcher's sweep of the init's user namespace; the log:\n%s",
 					pid, filepath.Base(file), state, log.String())
 			}
@@ -1136,7 +1136,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 			_ = syscall.Kill(selfPid, syscall.SIGKILL)
 			_ = syscall.Kill(startedPid, syscall.SIGKILL)
 		})
-		if state, _, _, ok := statStateParentAndGroup("/proc", startedPid); !ok || state == "Z" || state == "X" {
+		if state, _, _, ok := statStateParentAndGroup("/proc", startedPid); !ok || exitedState(state) {
 			t.Fatalf("the process %d the pack's stand-in git started is %q (in /proc: %v) after the pass returned with the sweep of the init's user namespace turned off, want it still running, so that the other row's end of it is that sweep's; the log:\n%s",
 				startedPid, state, ok, log.String())
 		}
