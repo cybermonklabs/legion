@@ -94,8 +94,18 @@ const Freshness = time.Minute
 const PassRetry = 10 * time.Second
 
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
-// first time in a row: each such pass after it doubles the wait, up to PassRetry.
+// first time in a row: each such pass after it doubles the wait, up to PassRetry (heldBackoff). A
+// hold that ends at once delays the event about a quarter second, and the doubling bounds what a
+// long hold costs to one pass per PassRetry once the waits have grown to it. The change that moved
+// this doubling onto retry.Backoff keeps the value.
 const horizonRetry = 250 * time.Millisecond
+
+// heldBackoff is the schedule of the waits a pass that held an input back asks for, one such pass
+// in a row after another (runPass): horizonRetry doubling up to PassRetry. Run takes a fresh one
+// for its loop, and a pass that held nothing back resets it.
+func heldBackoff() *duty.Backoff {
+	return &duty.Backoff{First: horizonRetry, Max: PassRetry}
+}
 
 // feedPage is the most rows one transaction reads of each feed. A pass whose page was full reads
 // the next one at once, in a transaction of its own, so a backlog is worked through in bounded
@@ -268,7 +278,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		sched.started = sched.now()
 	}
 	ctx = store.WithTransactionTracking(ctx)
-	held := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	held := heldBackoff()
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
 	// a retry the pass asks for falls where the loop's timer waits for it.
 	loopClock := clock.Real()
