@@ -52,7 +52,7 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 	}
 	var declared []readPath
 	for _, item := range m.models {
-		paths, err := validationPaths(t.Context(), item.(object), f.root)
+		paths, err := validationPaths(t.Context(), item.(object), f.root, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,5 +338,16 @@ func TestRepositoryReadsAreCurrent(t *testing.T) {
 	}
 	if string(have) != want {
 		t.Fatalf("%s is stale; from the repository root run: go -C tools run ./models/cmd/models reads > %s", readsPath, readsPath)
+	}
+	globs := strings.Split(want, "\n")
+	for _, path := range []string{"go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum"} {
+		if !slices.Contains(globs, path) {
+			t.Errorf("repository reads lack workspace pin %s", path)
+		}
+	}
+	for _, path := range []string{"packages/daemon", "packages/daemon/**", "packages/envoy", "packages/envoy/**"} {
+		if slices.Contains(globs, path) {
+			t.Errorf("repository reads include whole module %s", path)
+		}
 	}
 }

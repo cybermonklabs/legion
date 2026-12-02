@@ -3090,6 +3090,16 @@ def model_validation_reads(why):
                     if not path.is_dir():
                         path = next(parent for parent in path.parents if parent.is_dir())
                     break
+            else:
+                if glob == spelling:
+                    # Do not turn a link into a read of the tree it points to.
+                    if path.is_symlink():
+                        found.append(Read(spelling, why))
+                        continue
+                    # A stale list may still name a removed pin. Only an
+                    # existing pin is a read; its parent tree is not.
+                    if (path.name in ("go.mod", "go.sum") or spelling in ("go.work", "go.work.sum")) and not path.is_file():
+                        continue
             if not path.exists():
                 path = next(parent for parent in path.parents if parent.is_dir())
             if path == Path("."):

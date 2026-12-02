@@ -123,6 +123,9 @@ It does not run the model checkers.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
+For Go tests, `reads` lists `go.work`, `go.work.sum`, and the existing `go.mod` and `go.sum` files of workspace members and local replacements.
+It lists the manifest's code paths and named test packages, not entire modules just because they are workspace members or replacement targets.
+The CI gate also follows the Go test imports to select the packages those tests compile.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
