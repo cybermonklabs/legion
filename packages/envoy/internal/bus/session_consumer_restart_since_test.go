@@ -476,6 +476,67 @@ func TestACreateAtAPendingStartThatGainsAFilterStartsNoLaterThanTheRewindTime(t 
 	requireNoMessage(t, again, 300*time.Millisecond)
 }
 
+// A restart at the floor whose delete lands and whose create fails leaves the sequence after the
+// floor pending, past the messages the consumer passed over on a subject its filter lacked. The
+// next RestartAtFloor finds the consumer missing, and its filter gains that subject: it asks the
+// rule with the filters the deleted consumer carried and the ones it sets, and creates the
+// consumer at the first message stored from the rule's time on, below the pending start
+// (pendingRewind). It delivers the two messages passed over, the one after them the session
+// acked, and the one it was handed and never acked, and the rule is told of that create.
+func TestARestartAtFloorOfAMissingConsumerThatGainsAFilterStartsNoLaterThanTheRewindTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_pending_restart"
+	name, _ := SessionConsumerName(session)
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered := passOver(t, owner, consumers, session)
+	unacked := publishStored(t, owner, agent, "handed over and never acked")
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != unacked {
+		t.Fatalf("the message handed over = %d, want %d", msg.StreamSeq, unacked)
+	}
+	pull.Stop()
+	before := waitForAckPending(t, consumers, session, 1)
+	waitForStoredState(t, owner, session)
+
+	refused := errors.New("the test refuses the create")
+	consumers.SetCreateFault(func(string) error { return refused })
+	_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+	consumers.SetCreateFault(nil)
+	if !errors.Is(err, refused) {
+		t.Fatalf("a restart whose create was refused = %v, want the refusal", err)
+	}
+	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("UNKNOWN: info after the refused create = %v, not ErrSessionConsumerNotFound: the restart's delete did not land, so the row tests nothing", err)
+	}
+	if pending, ok := consumers.pendingStart(name); !ok || pending.seq != unacked {
+		t.Fatalf("UNKNOWN: the restart left the pending start %d (%t), not %d, the sequence after the floor: the row tests nothing", pending.seq, ok, unacked)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	start, err := consumers.RestartAtFloor(ctx, session, []string{agent, sinceGained})
+	if err != nil {
+		t.Fatalf("restart at floor of the missing consumer: %v", err)
+	}
+	if !start.Created || start.StartSeq != first {
+		t.Fatalf("RestartAtFloor at the pending start %d gaining %s = %+v, want the consumer created at %d, the first message stored from the rule's time on", unacked, sinceGained, start, first)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("the rule was asked %d times, want once, by the create", len(*calls))
+	}
+	if call := (*calls)[0]; !slices.Equal(call.current, before.Config.FilterSubjects) || !slices.Equal(call.next, targetOf(t, session, agent, sinceGained)) || call.restarted == nil || *call.restarted != start {
+		t.Fatalf("the rule was asked %+v, want the filters the deleted consumer carried, %v, and the ones the create sets, and told of the create %+v", call, before.Config.FilterSubjects, start)
+	}
+	again := pullSession(t, consumers, session)
+	for _, want := range []uint64{first, second, delivered, unacked} {
+		if msg := next(t, again); msg.StreamSeq != want {
+			t.Fatalf("after the create got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, again, 300*time.Millisecond)
+}
+
 // A write under the rule that starts the consumer below the sequence after its ack floor, and whose
 // filter drops a subject, counts as passed over only the messages on that subject after the floor:
 // the session acknowledged every one up to it already. The consumer follows its agent subject and

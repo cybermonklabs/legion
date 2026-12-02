@@ -155,9 +155,15 @@ type privateProjects struct {
 	// each record it took, and the last sequence of each read it completed. values keeps each
 	// key's last valid value, nil for a key that has held no valid value since it was last absent:
 	// a project key with a nil value, and a limited-members key with a nil value, answer unknown.
-	// Beside each value it keeps the key's time (heldValue).
+	// Beside each value it keeps the times a person began to be owed the project's private
+	// messages, and the span the copy applied it in (heldValue).
 	values  kvwatch.Copy[heldValue]
 	applied uint64
+	// span numbers the stretches in which the view applied every record of its bucket as the
+	// bucket stored it: it moves at each gap (gapLocked), and the view's one gap test
+	// (unbrokenLocked) reads it. It starts at 1, so the zero span, of a value the view did not
+	// apply itself (decode), is never the view's.
+	span uint64
 	// held is each key, a project's or limited-members, the view has held since it last saw that
 	// key go: a key enters it when the copy stores it, and leaves it only at a delete or purge the
 	// watch applied, at a complete read of the same bucket stream that does not hold it, or at
@@ -203,24 +209,35 @@ func newPrivateProjects(logger *logging.Logger) *privateProjects {
 		reconnected: make(chan struct{}, 1),
 		ended:       make(chan struct{}),
 		held:        map[string]struct{}{},
+		span:        1,
 	}
 	v.values = v.emptyCopy()
 	return v
 }
 
-// heldValue is a key's value as the view holds it, with the key's time: when the hub stored the
-// first record of the key the view took since it last saw the key go (kvwatch.Entry.Created, on
-// the clock of the server that stored it), which a session's consumer is restarted from when a
-// filter write gives it the project's private filters (privateFilter). Dispatch puts a key again
-// at each change of its value, the completion of a switch to private among them, and stores the
-// project's events in the private form from the first put on, so a put of a key the view holds
-// keeps the time the view held, and a key put after the view saw it go takes that put's time
-// (decode). A record that is no value of its key keeps the value it replaced with that value's
-// time, and a key that has held no valid value takes the time of the first record of it the view
-// took since the key was last absent.
+// heldValue is a key's value as the view holds it, with what the rewind rule reads of it
+// (privateFilter, owedSinceLocked): namedAt, for each person the value names whom the view saw a
+// value of the key begin to name, the stored time (kvwatch.Entry.Created, on the clock of the
+// server that stored it) of the put the copy applied that named them, and span, the view's span
+// the copy applied the value in. A session of any other person, and a token that names no person,
+// was owed the project's private messages from the value's own privatebucket.Project.PrivateSince:
+// Dispatch stores the project's events in the private form from the key's first put on, and
+// writes that put's time unchanged at each later put. decode records a person's time only where
+// the copy applied the key's previous valid value itself and the view has had no gap since
+// (unbrokenLocked), keeps it at each later put that still names them, takes the time of the put
+// that names them again after a removal, and drops it from a value that no longer names them. A
+// named-at time taken across a gap could be a later put's than the one that began to name the
+// person, and lose what the session was owed between the two; private_since can only repeat
+// messages. A record that is no value of its key keeps the value it replaced with no span. A key
+// that has held no valid value since the view last saw it absent holds no value, and firstRecord,
+// the stored time of the first record of it the copy applied: the earliest moment the view knew
+// the key, from which the project's messages may be stored in the private form, and with no
+// private_since to read, the time a write that gives the project's private form restarts from.
 type heldValue struct {
-	value privatebucket.Value
-	at    time.Time
+	value       privatebucket.Value
+	namedAt     map[string]time.Time
+	span        uint64
+	firstRecord time.Time
 }
 
 // emptyCopy is a copy of the bucket that holds no key. Each key it stores enters the held set.
@@ -431,10 +448,10 @@ func (v *privateProjects) project(project string) projectAnswer {
 }
 
 // filterAnswer is the view's answer for a project's private form in a session's consumer filter
-// (privateProjects.privateFilter): whether the filter carries it; the key time a write that gives
-// the consumer that form restarts it from, zero where such a write restarts nothing; and waits,
-// whether the view answers the project unknown and holds no key time of it, so no write may give
-// a consumer the project's private form yet, by its name or by "*".
+// (privateProjects.privateFilter): whether the filter carries it; the time a write that gives the
+// consumer that form restarts it from, zero where such a write restarts nothing; and waits, whether
+// the view answers the project unknown and holds no value of its key, valid or not, so no write may
+// give a consumer the project's private form yet, by its name or by "*".
 type filterAnswer struct {
 	filters   bool
 	restartAt time.Time
@@ -449,21 +466,26 @@ type filterAnswer struct {
 //
 // A project projects does not list is in no filter, and neither is one the view answers public.
 // A project the view answers private is in the filter of a session that sees it
-// (projectAnswer.seenBy), and a write that gives the form restarts the consumer at the project's
-// key time (heldValue). A project the view answers unknown is in the filter only where the view
-// holds a key time of it, of its copy or carried (getLocked): its frames reach the relay, which
-// holds them until the view can tell the project (sessionRelays.privateVerdict). Where the view
-// holds none, as for a key put while the copy did not follow, the answer waits: the form stays
-// out of the filter until the view can tell the project, and the write that gives it then restarts
-// the consumer at the key time the view holds by then. A form gained with no key time would be in
-// the filter already when the view applies the key, so no later write would restart the consumer
-// for the messages it passed over since the key's put. A write that gives an unknown project's form
-// restarts the consumer at its key time where the session may see the project: the last value the
-// view holds of the key is no valid privatebucket.Project, or names person, or person is "", since
-// the view may have applied a key that names the person and gone unknown before the write. An
-// unknown project whose last valid value does not name person restarts nothing: a session that
-// does not see it would gain its private form at each such answer, and be handed the same messages
-// again each time.
+// (projectAnswer.seenBy), and a write that gives the form restarts the consumer from when the
+// session was first owed the project's private messages (owedSinceLocked).
+//
+// A project the view answers unknown is in the filter, with that same restart, only where the last
+// valid value the view holds of its key, of its copy or carried (getLocked), names person, or
+// person is "": its frames reach the relay, which holds them until the view can tell the project
+// (sessionRelays.privateVerdict), and the view may have applied that value and gone unknown before
+// the write. Where that value does not name person, the answer is no filter and no restart: the
+// view may meanwhile have missed a put that names the person, and a form gained then without a
+// restart would be in the filter already when the view applies that put, so no later write would
+// restart the consumer for what it passed over since. The form is added, with its restart, by the
+// write once the view names the person.
+//
+// Where the view holds the key with no valid value, as a key whose only records are no record of
+// it, the form is in the filter, and a write that gives it restarts the consumer at the stored time
+// of the first such record the view applied (heldValue.firstRecord): there is no private_since to
+// read, and the project's messages may be stored in the private form from that moment on. Where the
+// view holds no value of the key at all, as for a key put while the copy did not follow, the answer
+// waits: the form stays out of the filter until the view can tell the project, and the write that
+// gives it then restarts the consumer.
 func (v *privateProjects) privateFilter(project string, projects []string, person string) filterAnswer {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -477,19 +499,53 @@ func (v *privateProjects) privateFilter(project string, projects []string, perso
 		if !answer.seenBy(projects, person) {
 			return filterAnswer{}
 		}
-		return filterAnswer{filters: true, restartAt: held.at}
+		return filterAnswer{filters: true, restartAt: v.owedSinceLocked(held, answer.value, person)}
 	case projectUnknown:
-		if held.at.IsZero() {
+		value, valid := held.value.(privatebucket.Project)
+		switch {
+		case !valid && held.firstRecord.IsZero():
 			return filterAnswer{waits: true}
+		case !valid:
+			return filterAnswer{filters: true, restartAt: held.firstRecord}
+		case person != "" && !value.Sees(person):
+			return filterAnswer{}
 		}
-		filter := filterAnswer{filters: true}
-		if value, valid := held.value.(privatebucket.Project); !valid || person == "" || value.Sees(person) {
-			filter.restartAt = held.at
-		}
-		return filter
+		return filterAnswer{filters: true, restartAt: v.owedSinceLocked(held, value, person)}
 	default:
 		return filterAnswer{}
 	}
+}
+
+// owedSinceLocked is when a session of person ("" for a token that names none) was first owed the
+// private messages of the project whose valid value held holds, under mu: the time of the put that
+// began to name person (heldValue.namedAt) where the view recorded one and has had no gap since it
+// applied held (unbrokenLocked), and the value's private_since otherwise, which can only hand the
+// session again what it was handed already.
+func (v *privateProjects) owedSinceLocked(held heldValue, value privatebucket.Project, person string) time.Time {
+	if at, named := held.namedAt[person]; named && v.unbrokenLocked(held) {
+		return at
+	}
+	return value.PrivateSince()
+}
+
+// unbrokenLocked is the view's one gap test, under mu: whether held is a value the copy applied
+// itself in the view's current span, which no gap has ended since (gapLocked), and the view is
+// current. The copy's watch then delivered every record of the key after held, in the order the
+// bucket stored them, so a value of the key it applies next follows held with no put between
+// them, and a person that value names whom held does not was first named by its put.
+func (v *privateProjects) unbrokenLocked(held heldValue) bool {
+	return held.span == v.span && v.currentLocked()
+}
+
+// gapLocked records a gap in what the view applied, under mu: every value it holds keeps the span
+// it was applied in, which unbrokenLocked no longer reads as the view's, so every person of every
+// key is owed from the value's private_since until the view sees a value begin to name them again.
+// A gap is each watcher the view retires (retireLocked) or each read it begins (BeginRead), the
+// read of a bucket found again or created again among them; a disconnect, after which the copy
+// does not follow its bucket (disconnected); and a confirmation after the view was not current
+// (confirmLocked). Each carry begins at one of them (carryLocked).
+func (v *privateProjects) gapLocked() {
+	v.span++
 }
 
 // projectLocked is project's answer, under mu. A view that is not current answers unknown. A
@@ -1005,13 +1061,18 @@ func (v *privateProjects) unansweredRequest(err error) {
 }
 
 // confirmLocked records a confirmation at now, under mu, and reports whether the view had failed
-// closed before it (and had answered once), which the caller logs (logRestored). It tells the
-// listeners nothing: a confirmation changes no value a session's filter is built from.
+// closed before it (and had answered once), which the caller logs (logRestored). A confirmation
+// after the view was not current ends a gap (gapLocked): the copy may have missed records
+// meanwhile. It tells the listeners nothing: a confirmation changes no value a session's filter is
+// built from.
 func (v *privateProjects) confirmLocked() bool {
 	now := v.now()
 	answered := !v.confirmedAt.IsZero()
-	restored := answered && v.state != privateProjectsRefused &&
-		(v.failedClosed || now.Sub(v.confirmedAt) > privatebucket.FailClosedAfter)
+	silent := answered && (v.failedClosed || now.Sub(v.confirmedAt) > privatebucket.FailClosedAfter)
+	if silent {
+		v.gapLocked()
+	}
+	restored := silent && v.state != privateProjectsRefused
 	v.confirmedAt = now
 	v.failedClosed = false
 	return restored
@@ -1052,10 +1113,12 @@ func (v *privateProjects) answerLocked(cause error) {
 }
 
 // disconnected tells the copy its connection was lost (kvwatch.Watcher.Disconnected): it stops
-// following its bucket, so the probe confirms nothing until a read after the reconnect completes.
+// following its bucket, so the probe confirms nothing until a read after the reconnect completes,
+// and the view records a gap (gapLocked).
 func (v *privateProjects) disconnected() {
 	v.mu.Lock()
 	watcher := v.watcher
+	v.gapLocked()
 	v.mu.Unlock()
 	if watcher != nil {
 		watcher.Disconnected()
@@ -1077,32 +1140,32 @@ func (v *privateProjects) end(ctx context.Context) {
 }
 
 // retireLocked takes the view's watcher away, under mu, and returns it, nil when it had none, for
-// the caller to end. It moves the generation, so each callback of that watcher's copy from here on
-// changes nothing in the view, one that waited on mu meanwhile among them (privateProjectsCopy).
+// the caller to end, and records a gap (gapLocked). It moves the generation, so each callback of
+// that watcher's copy from here on changes nothing in the view, one that waited on mu meanwhile
+// among them (privateProjectsCopy).
 func (v *privateProjects) retireLocked() *kvwatch.Watcher {
 	watcher := v.watcher
 	v.watcher = nil
 	v.generation++
+	v.gapLocked()
 	return watcher
 }
 
 // decode is the copy's reading of a record (kvwatch.Rows.Decode), called under mu. A value
-// privatebucket.Decode takes is the key's value, held with the key's time: the time the view holds
-// for the key, of its copy or carried (getLocked), where it holds one, and the record's own where
-// it does not, so the time stays the key's first put while the key stays held (heldValue). A
-// value it refuses is logged at ERROR with its key and revision, never its bytes, and removes or
-// narrows nothing: the key keeps its last valid value and that value's time, a carried one among
-// them, or a nil one when it has had none, so a key with no valid value yet answers unknown, with
-// the time of the first such record the view took. A key that is neither limited-members nor a
-// project key names nothing a reader asks of, and is kept as no key.
+// privatebucket.Decode takes is the key's value, applied in the view's span, with the named-at
+// times of its people (namedAtLocked). A value it refuses is logged at ERROR with its key and
+// revision, never its bytes, and removes or narrows nothing: the key keeps its last valid value
+// and that value's named-at times, a carried one among them, or a nil one when it has had none, so
+// a key with no valid value yet answers unknown, with the stored time of the first such record the
+// view took (heldValue.firstRecord). The kept value holds no span: the refused record may be a put
+// that began to name a person, so the next valid value takes no named-at time over it. A key that
+// is neither limited-members nor a project key names nothing a reader asks of, and is kept as no
+// key.
 func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	value, err := privatebucket.Decode(entry.Key, entry.Value)
+	kept, held := v.getLocked(entry.Key)
 	if err == nil {
-		held := heldValue{value: value, at: entry.Created}
-		if kept, ok := v.getLocked(entry.Key); ok && !kept.at.IsZero() {
-			held.at = kept.at
-		}
-		return held, true, nil
+		return heldValue{value: value, namedAt: v.namedAtLocked(kept, value, entry.Created), span: v.span}, true, nil
 	}
 	v.logger.Error("private projects: a value of the bucket is no record of its key; the key keeps its last valid value",
 		slog.String("bucket", privatebucket.Bucket), slog.String("key", entry.Key),
@@ -1110,11 +1173,41 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	if entry.Key != privatebucket.LimitedMembersKey && !projectKeyPattern.MatchString(entry.Key) {
 		return heldValue{}, false, nil
 	}
-	kept, ok := v.getLocked(entry.Key)
-	if !ok {
-		kept.at = entry.Created
+	if !held {
+		kept.firstRecord = entry.Created
 	}
+	kept.span = 0
 	return kept, true, nil
+}
+
+// namedAtLocked is the named-at times (heldValue.namedAt) of value, a valid value of its key put
+// at created, which the copy applies over kept, the value the view holds of the key (getLocked),
+// under mu. Where the view applied kept itself and has had no gap since (unbrokenLocked), each
+// person value names keeps kept's time for them where kept names them too, and takes created
+// where kept does not: value's put began to name them. Elsewhere it is none, so each person is
+// owed from the value's private_since. A person value does not name has no time.
+func (v *privateProjects) namedAtLocked(kept heldValue, value privatebucket.Value, created time.Time) map[string]time.Time {
+	project, isProject := value.(privatebucket.Project)
+	previous, valid := kept.value.(privatebucket.Project)
+	if !isProject || !valid || !v.unbrokenLocked(kept) {
+		return nil
+	}
+	var namedAt map[string]time.Time
+	for _, person := range project.People() {
+		at, named := kept.namedAt[person]
+		switch {
+		case named:
+		case previous.Sees(person):
+			continue
+		default:
+			at = created
+		}
+		if namedAt == nil {
+			namedAt = map[string]time.Time{}
+		}
+		namedAt[person] = at
+	}
+	return namedAt
 }
 
 // projectKeyPattern is a whole project key (contracts.ProjectKeyPattern).
@@ -1153,16 +1246,17 @@ func (c privateProjectsCopy) retiredLocked() bool {
 	return c.generation != c.v.generation
 }
 
-// BeginRead begins a read of the copy's bucket. The first read of a watch begun after the view
-// lost its bucket (privateProjectsLost) reads a bucket created again, whose revisions number from 1
-// again, so it begins as a recreated bucket's read does: the fence the lost bucket's revisions set
-// goes, and so does the newest revision applied, while every value stays until the read completes.
-// A read the watch marks recreated by itself (kvwatch.Read.Recreated), while the view holds a key,
-// reads a bucket the hub lost and Dispatch created again before the view's own probe found it
-// gone: the view carries each key it holds at the read's start (carryLocked) as a lost view does,
-// for one privatebucket.ReconcileEvery from the read's start on its own clock (carryUntil), since
-// Dispatch may not have put every key in the new bucket yet. A view that holds no key carries
-// nothing and reads the new bucket as it is.
+// BeginRead begins a read of the copy's bucket, a gap in what the view applied (gapLocked): a read
+// of the whole bucket delivers each key's last record, not the puts before it. The first read of a
+// watch begun after the view lost its bucket (privateProjectsLost) reads a bucket created again,
+// whose revisions number from 1 again, so it begins as a recreated bucket's read does: the fence
+// the lost bucket's revisions set goes, and so does the newest revision applied, while every value
+// stays until the read completes. A read the watch marks recreated by itself
+// (kvwatch.Read.Recreated), while the view holds a key, reads a bucket the hub lost and Dispatch
+// created again before the view's own probe found it gone: the view carries each key it holds at
+// the read's start (carryLocked) as a lost view does, for one privatebucket.ReconcileEvery from the
+// read's start on its own clock (carryUntil), since Dispatch may not have put every key in the new
+// bucket yet. A view that holds no key carries nothing and reads the new bucket as it is.
 func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
@@ -1170,6 +1264,7 @@ func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 	if c.retiredLocked() {
 		return
 	}
+	v.gapLocked()
 	switch {
 	case v.state == privateProjectsLost:
 		read.Recreated = true

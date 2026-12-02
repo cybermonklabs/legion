@@ -141,6 +141,12 @@ func (p Project) SlackChannels() []string {
 	return p.slackChannels
 }
 
+// People is the people who see the project, each in the form ciphertoken.Caller.Person takes,
+// sorted. The list is the value's own: a reader reads it and never changes it.
+func (p Project) People() []string {
+	return p.people
+}
+
 // PrivateSince is the time from which the project's messages are stored in the private form: the
 // time of the key's first put, which Dispatch writes unchanged at each later put of the key.
 func (p Project) PrivateSince() time.Time {

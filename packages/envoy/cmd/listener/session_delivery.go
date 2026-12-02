@@ -366,25 +366,26 @@ func entrySees(view *privateProjects, entry session.SessionEntry, project string
 //
 // For a session this replica admitted, it is each project the admission lists whose private form
 // the view puts in its filter (privateProjects.privateFilter): one the view answers private whose
-// value names the admission's person, and one it answers unknown whose key time the view holds,
-// none for a session admitted with no broker token. An unknown project's frames reach the relay,
-// which holds them unacknowledged until the view answers the project
-// (sessionRelays.privateVerdict), so a message stored in its private form while the view could not
-// tell is delivered or withheld once it can, rather than passed over for good by a filter without
-// it; an unknown project the view holds no key time of stays out until the view can tell it, so the
-// write that then gives its form restarts the consumer at its key time (rewind).
+// value names the admission's person, and one it answers unknown whose last valid value names that
+// person or whose key the view holds with no valid value, none for a session admitted with no
+// broker token. An unknown project's frames reach the relay, which holds them unacknowledged until
+// the view answers the project (sessionRelays.privateVerdict), so a message stored in its private
+// form while the view could not tell is delivered or withheld once it can, rather than passed over
+// for good by a filter without it; an unknown project the view holds no value of stays out until
+// the view can tell it, so the write that then gives its form restarts the consumer at its key
+// time (rewind).
 //
 // A session this replica holds no admission of, as after its restart until the session registers
 // again, is written one of three things:
 //   - on a view that answers every project public, no private form, as on main;
 //   - where a project the session's stored record lists (session.SessionEntry.Projects) is one the
-//     view answers unknown and holds no key time of (privateProjects.privateFilter, waits), the
+//     view answers unknown and holds no value of (privateProjects.privateFilter, waits), the
 //     private forms its consumer carries now, unchanged (withPrivateFilters): "*" written then
 //     would give the consumer that project's form with no key time to restart it from, and no
 //     later write would gain the form again, so the messages of the project the consumer passed
 //     over since the key's put would never reach the session. Its next write once the view holds
-//     the key time gains "*", and its admission here the project, and either restarts the consumer
-//     at that key time;
+//     the key gains "*", and its admission here the project, and either restarts the consumer at
+//     the project's key time;
 //   - otherwise every project's private form, "*": its consumer keeps every private message on
 //     its topics that a filter set by an earlier admission holds, and its relay holds each of
 //     them, unacknowledged, until the session's registration here admits it. A write that gives
@@ -480,25 +481,35 @@ func (m *sessionDelivery) carriedPrivateProjects(ctx context.Context, sessionID 
 // the refilter of a change of the view writes through), and the relay's restart
 // (bus.SessionConsumers.RestartAtFloor). A write that gives sessionID's consumer, filtering on
 // current, the private form of a project it did not carry, for which the view answers a restart
-// (privateProjects.privateFilter: one the view answers private and the session sees, or one it
-// answers unknown whose key time it holds and that the session may see), must leave the consumer
-// at or before the project's first private-form message, since until then the consumer may have
-// passed over such messages: nats-server moves a consumer that looks and finds nothing on its
-// filters past every message it skipped, and a filter update does not move it back. The rule
-// answers the earliest such project's key time less keyTimeMargin (gainedKeys), and a consumer
-// restarted for it is logged at INFO once for each such project. A write that gains no such
-// project asks for nothing and changes the filter in place, so a session that gains no private
-// filter is never restarted. The filter rule (privateFilterProjects) reads the same answer of the
-// view, so a filter gains an unknown project's private form only where the view holds the key time
-// a write restarts the consumer from.
+// (gainedKeys), must leave the consumer at or before the first of the project's private-form
+// messages the session was owed, since until then the consumer may have passed over such
+// messages: nats-server moves a consumer that looks and finds nothing on its filters past every
+// message it skipped, and a filter update does not move it back.
 //
-// Every private-form message of a project is stored after its key's put: Dispatch writes the key
-// before the closing commits and stores the project's events in the private form only after that,
-// and a listener stores a message of the project in that form only once its view holds the key, or
-// while its view cannot tell (projectUnknown) - after the put too where the project held a key by
-// then. A copy made while a view could not tell, of a project that held no key then, is stored
-// before any key time of it, and no restart from the key reaches it. The restart can hand the
-// session again, once, what it acknowledged from that time on.
+// The project's key time is the latest moment from which the session was owed those messages
+// (privateProjects.owedSinceLocked): the value's private_since, the time of the key's first put,
+// which Dispatch writes at each later put of the key; or, for a person whom a later value of the
+// key began to name, the stored time of the put that began to name them, or that named them again
+// after a removal, where the view applied that put and the value before it itself with no gap
+// between (privateProjects.unbrokenLocked). A view that did not, having started later or missed
+// records, takes private_since, and so does a token that names no person. A key the view holds
+// with no valid value has no private_since to read, and takes the stored time of the first record
+// of it the view applied (privateProjects.privateFilter). The rule answers the earliest such key
+// time less keyTimeMargin, and a consumer restarted for it is logged at INFO once for each such
+// project. A write that gains no such project asks for nothing and changes the filter in place, so
+// a session that gains no private filter is never restarted, and neither is one whose gain comes
+// only from its token newly listing the project (gainedKeys). The filter rule
+// (privateFilterProjects) reads the same answer of the view, so a filter gains a project's private
+// form only where a write restarts the consumer for it.
+//
+// Every private-form message of a project is stored at or after its private_since: Dispatch sets
+// it before it writes the key, writes the key before the closing commits, and stores the project's
+// events in the private form only after that, and a listener stores a message of the project in
+// that form only once its view holds the key, or while its view cannot tell (projectUnknown) -
+// after the put too where the project held a key by then. A copy made while a view could not
+// tell, of a project that held no key then, is stored before the key's private_since, and no
+// restart from the key reaches it. The restart can hand the session again, once, what it
+// acknowledged from that time on.
 func (m *sessionDelivery) rewind(sessionID string, current, next []string) (bus.SessionRewind, bool) {
 	gained := m.gainedKeys(sessionID, current, next)
 	if len(gained) == 0 {
@@ -507,20 +518,20 @@ func (m *sessionDelivery) rewind(sessionID string, current, next []string) (bus.
 	since := slices.MinFunc(gained, func(a, b gainedKey) int { return a.at.Compare(b.at) }).at.Add(-keyTimeMargin)
 	return bus.SessionRewind{Since: since, Restarted: func(start bus.SessionConsumerStart) {
 		for _, key := range gained {
-			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the key's put",
+			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the session was first owed the project's private messages",
 				slog.String("session_id", sessionID), slog.String("project", key.project), slog.Time("key_time", key.at),
 				slog.Time("since", since), slog.Uint64("consumer_start", start.StartSeq))
 		}
 	}}, true
 }
 
-// keyTimeMargin is how far before a project's key time the rewind rule restarts a session's
-// consumer whose filter gains the project's private form (rewind). The key time is when a server
-// stored the key's record in envoy_private_projects, on that server's clock, and the time a
-// message is weighed by is when a server stored it in the notification stream, on that server's
-// clock: two servers of one hub where the bucket's stream and the notification stream have
-// different leaders, whose clocks NTP keeps within a fraction of a second of each other, so a few
-// seconds covers one being ahead.
+// keyTimeMargin is how far before a project's key time (rewind) the rewind rule restarts a
+// session's consumer whose filter gains the project's private form. The key time is the value's
+// private_since, which Dispatch's database stamps on its own clock, or the time a server stored a
+// put of the key in envoy_private_projects, on that server's clock, and the time a message is
+// weighed by is when a server stored it in the notification stream, on that server's clock:
+// machines whose clocks NTP keeps within a fraction of a second of each other, so a few seconds
+// covers one being ahead.
 const keyTimeMargin = 5 * time.Second
 
 // gainedKey is a project whose private filters a write of a session consumer's filter gives the
@@ -532,17 +543,24 @@ type gainedKey struct {
 
 // gainedKeys is each project, in key order, whose private form next, the filter subjects a write
 // sets on the consumer, filters on and current, the ones the consumer carries, does not, for which
-// the view answers a restart for sessionID's admission on this replica
-// (privateProjects.privateFilter), with its key time. A wildcard in the project's place (the "*" a
-// session this replica has not admitted filters on, privateFilterProjects, or a reduction of it to
-// ">") is every project's private form: current holding one gains nothing, and next holding one
-// gains each project the session's stored record lists (session.SessionEntry.Projects) whose
-// private form current does not hold, for which the view answers a restart for that record's
-// projects and person. The consumer passed over no private-form message of a project the record
-// does not list or the session may not see, since its filter never took one, so a restart for such
-// a project would hand the session again its public topics back to that project's key for nothing.
-// A next with no private form, every write of an all-public deployment, reads nothing further and
-// allocates nothing.
+// the view puts the form in the filter of sessionID's admission on this replica
+// (privateProjects.privateFilter), with its key time. A project the session's stored record
+// (session.SessionRegistry.Get) does not list gains nothing where that record lists the projects
+// of its token: the gain comes only from the session's token newly listing the project, and under
+// its earlier token the session was owed nothing of it. A registration sets its filter before it
+// writes its record (registerPass), so that record is the one from before the registration. With
+// no record, or one an earlier build wrote, which lists no projects (nil), the project gains its
+// restart, which can only repeat messages.
+//
+// A wildcard in the project's place (the "*" a session this replica has not admitted filters on,
+// privateFilterProjects, or a reduction of it to ">") is every project's private form: current
+// holding one gains nothing, and next holding one gains each project the stored record lists
+// whose private form current does not hold, for which the view puts the form in the filter of that
+// record's projects and person. The consumer passed over no private-form message of a project the
+// record does not list or the session may not see, since its filter never took one, so a restart
+// for such a project would hand the session again its public topics back to that project's key
+// for nothing. A next with no private form, every write of an all-public deployment, reads nothing
+// further and allocates nothing.
 func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) []gainedKey {
 	gaining := privateFormProjects(next)
 	if len(gaining) == 0 {
@@ -551,6 +569,13 @@ func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) [
 	had := privateFormProjects(current)
 	if _, every := had["*"]; every {
 		return nil
+	}
+	var record session.SessionEntry
+	recorded := false
+	if m.sessions != nil {
+		var err error
+		record, err = m.sessions.Get(sessionID)
+		recorded = err == nil
 	}
 	var gained []gainedKey
 	gain := func(project string, projects []string, person string) {
@@ -563,13 +588,14 @@ func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) [
 	}
 	admission, _ := m.admissions.admission(sessionID)
 	for project := range gaining {
-		if project != "*" {
-			gain(project, admission.projects, admission.person)
-		} else if m.sessions != nil {
-			if entry, err := m.sessions.Get(sessionID); err == nil {
-				for _, listed := range entry.Projects {
-					gain(listed, entry.Projects, entry.Person)
-				}
+		switch {
+		case project != "*":
+			if !recorded || record.Projects == nil || slices.Contains(record.Projects, project) {
+				gain(project, admission.projects, admission.person)
+			}
+		case recorded:
+			for _, listed := range record.Projects {
+				gain(listed, record.Projects, record.Person)
 			}
 		}
 	}
