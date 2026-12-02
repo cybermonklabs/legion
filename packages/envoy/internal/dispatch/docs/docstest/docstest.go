@@ -107,9 +107,7 @@ func (p *Peer) WaitForText(render func(*Peer) string, want string, within time.D
 // AwaitText asks the room for its document until render, which renders the peer's copy, answers
 // want, asking again each time the room has answered. It waits through the shared wait, and fails
 // t naming the copy's last render when the room never sends want. When the peer's reader stops
-// first (Ended), it returns an error naming the copy's render and how the reader stopped
-// (Ending). render is the caller's, since this package imports no document renderer (see the
-// package comment).
+// first (Ended), it returns an error naming the copy's render and how the reader stopped (Ending).
 func (p *Peer) AwaitText(t testing.TB, render func(*Peer) string, want string) error {
 	t.Helper()
 	var failed error
