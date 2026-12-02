@@ -279,24 +279,24 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			// The keystroke's call comes once its linger's span is out (roomAppendLinger after the
 			// room took it), so the call lingers for nothing and goes on to its batch. The room fails
 			// as the call reads where its batch runs through (roomBatchThrough, afterStateLookup),
-			// and its eviction hands the record over before the batch, whose run, read off the
-			// document's record, then holds nothing of the keystroke (flushRun).
+			// and its eviction is held until the call has returned, so the call meets the failed
+			// record before its batch: a batch would read the keystroke off that record's queue
+			// (flushRun) and store it.
 			c := newVerdictCall(t)
 			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(-roomAppendLinger)))
-			recovery := testwait.Context(t)
 			var failed atomic.Bool
 			c.service.afterStateLookup = func(room string) {
 				if room != c.room || !readsABatchsPosition() || !failed.CompareAndSwap(false, true) {
 					return
 				}
 				c.fail("the test fails the room as the keystroke's call reads its batch's position")
-				_ = c.service.awaitRoomRecovery(recovery, room)
 			}
 			c.after = append(c.after, func(t *testing.T) {
 				if !failed.Load() {
 					t.Fatal("the keystroke's call never read its batch's position (roomBatchThrough), so the room never failed before its batch")
 				}
 			})
+			c.holdEviction(t)
 			return c
 		}},
 		{name: "issue-closed-refuses-the-run-whole", arrange: func(t *testing.T) *verdictCall {
