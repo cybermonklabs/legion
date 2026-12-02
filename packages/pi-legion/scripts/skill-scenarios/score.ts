@@ -9,7 +9,8 @@
 //     then the plugin paths Oh My Pi's log says it loaded.
 //   score.ts runs <runs dir> [<scenario>]
 //     <runs dir> holds each run under its name, normally the links in rig.sh's <work>/maps/runs.
-//     The label links are beside them in <work>/maps/profiles. The table counts runs by scenario
+//     The label links are beside them in <work>/maps/profiles, and each run's label's built-from
+//     in <work>/maps/built-from. The table counts runs by scenario
 //     and label, and by case for the scenarios in run-names.ts RUN_CASES. Rig errors and runs
 //     waiting for judgment have their own counts. The next command scores owner-walk instead.
 //     Each scorer states its rule: askOnMessage, measureBeforeAsk, testerProof, attesterCommit,
@@ -3127,10 +3128,12 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     so such a run has assistant messages and did nothing, and a score would count the route's
  *     failure as the agent's;
  *   - a scored scenario's run (SCORED_SCENARIOS) ran on another model than its label's: its
- *     transcript names a model other than the `model` line of the built-from rig.sh copied into
- *     the run, or two models, or its label's built-from names no `model` line to hold it to
- *     (scored-runs.ts modelProblem). With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model
- *     stand-in as that line;
+ *     transcript names a model other than the `model` line of its label's built-from, or two
+ *     models, or that built-from names no `model` line to hold it to, or the run has none
+ *     (scored-runs.ts modelProblem). rig.sh keeps the built-from, as the run started, beside the
+ *     runs in the map, <work>/maps/built-from/<run>, and never in the run's own directory, which
+ *     its agent sees. With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model stand-in as
+ *     that line;
  *   - it compared the wrong text: a tool call of the run (its own or a subagent's) read a file under
  *     the other label's checkout, or a skill file (a path to skills/dispatch, skills/dispatch-first,
  *     skills/dispatch-writing-specs or skills/legion-worker) anywhere but `allowed`: its own run
