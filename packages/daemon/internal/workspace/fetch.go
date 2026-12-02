@@ -25,8 +25,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -78,7 +80,9 @@ type FetchRequest struct {
 // bucket holds BucketFetchTimeout of its own. Steps, when set, is the step clock of the provision
 // the fill is part of (remote.steps), on which StreamCache begins cache-wait, bucket-attempt,
 // cache-transfer, and each verification's pack-check and history-check; nil, as the repository
-// cache's own tests leave it, logs nothing.
+// cache's own tests leave it, logs nothing. Start starts the curl of the record a download from
+// the bucket writes when it meets a TLS handshake timeout (bucketFillClient): workspace-init's is
+// procgroup.NoReaper (ForIssuePod), and nil runs no curl.
 type CacheStream struct {
 	Repo  ghrepo.Repository
 	URL   string
@@ -87,6 +91,11 @@ type CacheStream struct {
 	Clock Clock
 	Bound time.Duration
 	Steps *Steps
+	Start procgroup.Starter
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of that record, zero outside one:
+	// its Client is always legion, its Start always Start, and its Stderr, where unset, the
+	// process's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 func (s CacheStream) bound() time.Duration {

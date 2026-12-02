@@ -19,7 +19,6 @@ func elementVersions(since, creatableSince int) BlockElementVersions {
 	return BlockElementVersions{Since: since, CreatableSince: creatableSince}
 }
 
-// ElementKind is what an Element names.
 type ElementKind string
 
 const (
@@ -84,8 +83,6 @@ type compiledManifest struct {
 	// type is in no node group (isBlockNodeType), so it stands only where a parent admits it.
 	admitted map[string]map[string]bool
 	placed   map[string]bool
-	// maxSince is the highest since among the declared elements: no document's DocumentSince
-	// is higher.
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
@@ -99,9 +96,6 @@ type compiledManifest struct {
 // once and takes no lock.
 var active atomic.Pointer[compiledManifest]
 
-// embedded is this binary's own manifest, the one blocks.json declares. Its version is the
-// highest this build handles (BuiltSchemaVersion), and its nodes and marks are the ones the
-// store's manifest is installed with (Install).
 var embedded *compiledManifest
 
 func init() {
@@ -113,7 +107,6 @@ func init() {
 	compiled.install()
 }
 
-// install makes m the installed manifest.
 func (m *compiledManifest) install() {
 	active.Store(m)
 }
@@ -272,14 +265,10 @@ func embeddedElements() (nodes, marks []BlockSchemaElement) {
 	return declared.Nodes, declared.Marks
 }
 
-// BuiltSchemaVersion is the highest schema version this binary handles: the version of the file
-// it embeds, and the version it installs a newer store at (Install).
 func BuiltSchemaVersion() int {
 	return embedded.schema.Version
 }
 
-// compileManifest compiles raw, a manifest in blocks.json's format, which it also keeps as the
-// bytes SchemaJSON serves.
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -402,7 +391,6 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	return compiled, nil
 }
 
-// normalizeVersions writes 1 for every since and creatable_since the manifest leaves out.
 func normalizeVersions(value *BlockSchema) {
 	one := func(since, creatableSince *int) {
 		if *since == 0 {
@@ -443,8 +431,6 @@ func normalizeVersions(value *BlockSchema) {
 	}
 }
 
-// validateElementVersions refuses numbers no build can act on: an element read before version 1,
-// read only from a version after the manifest's own, or created before it is read.
 func validateElementVersions(element Element, versions BlockElementVersions, version int) error {
 	switch {
 	case versions.Since < 1 || versions.CreatableSince < 1:
@@ -470,9 +456,6 @@ func SchemaCreatable() int {
 	return active.Load().creatable
 }
 
-// creatable reports whether this build may create element: false only for an element its manifest
-// declares with a creatable_since above SchemaVersion. It reports true for an element the manifest
-// does not declare; its one caller, writtenDefault, asks it only of a declared attribute.
 func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
 }
