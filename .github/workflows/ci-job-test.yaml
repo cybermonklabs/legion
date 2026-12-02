@@ -746,7 +746,7 @@ jobs:
       # step runs only when guide_layout selects the guides, rollback pages, or checker it reads.
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
-        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts
+        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts scripts/kubernetes-guide-entries.test.ts
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the Dispatch census script

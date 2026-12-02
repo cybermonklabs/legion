@@ -2863,6 +2863,7 @@ PRIVATE_NAMES_PORT_BUILD = script_run(
 # filter selects the job for the same change.
 GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
+    ("scripts/kubernetes-guide-entries.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
     ("scripts/kubernetes-guide-entries.ts", "`scripts/semantic-line-breaks.guides.test.ts` splits the guide to detect inline rollback content"),

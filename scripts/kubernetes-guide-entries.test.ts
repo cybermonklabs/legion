@@ -489,6 +489,29 @@ test(
 );
 
 test(
+  "a carry refuses to overwrite a branch-only destination before writing any file",
+  async () => {
+    const directory = await branches((guide) =>
+      guide.replace(
+        "The `20261111225552` is",
+        "20990101000005_fifth adds an index.\nThe `20261111225552` is"
+      )
+    );
+    const dest = "docs/rollbacks/20990101000005_fifth.md";
+    const occupied = "Unrelated local notes.\n";
+    await Bun.write(join(directory, dest), occupied);
+    expect(git(directory, "merge", "-q", "--no-commit", "split").exitCode).toBe(1);
+    const guide = await readFile(join(directory, GUIDE), "utf8");
+    const result = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(dest);
+    expect(await readFile(join(directory, dest), "utf8")).toBe(occupied);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(guide);
+  },
+  GIT_DEADLINE
+);
+
+test(
   "a branch that changed only text the split leaves merges the split with no carry",
   async () => {
     const directory = await branches((guide) =>
@@ -996,6 +1019,13 @@ test(
       "A branch edit of the old split entry."
     );
     expect(await readFile(join(directory, untouchedPath), "utf8")).toBe(untouched);
+    expect(
+      git(directory, "add", "-A", "--", GUIDE, "docs/rollbacks", "docs/kubernetes").exitCode
+    ).toBe(0);
+    expect(git(directory, "commit", "-q", "--no-edit").exitCode).toBe(0);
+    expect(
+      git(directory, "ls-tree", "-r", "--name-only", "HEAD", "--", "docs/kubernetes").stdout
+    ).toBe("");
   },
   GIT_DEADLINE
 );
@@ -1017,6 +1047,7 @@ test("the shipped mapping puts each ambiguous procedure with its release's first
       "20261114064234_design_gate_basis",
     ],
     ["Rolling back idle release", "20261120210000_issue_release_committed"],
+    ["Rolling back the project pause", "20261115194357_project_pause"],
     [
       "Rolling back the release that keeps no saved workspace",
       "20261123050533_idle_release_keeps_no_workspace",

@@ -100,6 +100,7 @@ const SECTION_MIGRATION: Record<string, string> = {
     "20261126164240_run_retros",
   "rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict":
     "20261127204213_design_gate_verdict",
+  "rolling-back-the-project-pause": "20261115194357_project_pause",
 };
 
 /** The ledger lines that name no migration first, or name another first, and the migration each
@@ -820,6 +821,7 @@ async function carry(root: string): Promise<boolean> {
     ...(ours.removed ?? []),
     ...(theirs.removed ?? []),
   ]);
+  refuseLocalCarryEdits(root, paths, atCommit);
   let clean = true;
   const guideBase = guideBaseForCarry(base, ours, theirs);
   for (const path of paths) {
@@ -864,6 +866,57 @@ async function carry(root: string): Promise<boolean> {
     }
   }
   return clean;
+}
+
+/** The carry reads committed snapshots, not unstaged edits made after Git starts the merge. */
+function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommit: boolean): void {
+  const pathspec = [...paths].map((path) => `:(literal)${path}`);
+  const untracked = spawnSync(
+    "git",
+    ["-C", root, "ls-files", "--others", "-z", "--", ...pathspec],
+    {
+      encoding: "utf8",
+    }
+  );
+  if (untracked.status !== 0) throw new Error(`git ls-files: ${untracked.stderr}`);
+  const dirty = new Set(untracked.stdout.split("\0").filter(Boolean));
+  const tracked = spawnSync(
+    "git",
+    [
+      "-C",
+      root,
+      "status",
+      "--porcelain=v1",
+      "--no-renames",
+      "--untracked-files=no",
+      "-z",
+      "--",
+      ...pathspec,
+    ],
+    { encoding: "utf8" }
+  );
+  if (tracked.status !== 0) throw new Error(`git status: ${tracked.stderr}`);
+  // During a merge the index and its conflict paths are the inputs to the carry, not local edits.
+  const conflicts: Record<string, true> = {
+    DD: true,
+    AU: true,
+    UD: true,
+    UA: true,
+    DU: true,
+    AA: true,
+    UU: true,
+  };
+  for (const row of tracked.stdout.split("\0").filter(Boolean)) {
+    if (atCommit || (row[1] !== " " && !conflicts[row.slice(0, 2)])) {
+      dirty.add(row.slice(3));
+    }
+  }
+  if (dirty.size > 0) {
+    throw new Error(
+      `the working tree already holds local edits in ${[...dirty].join(", ")}: ` +
+        "save those edits before running --carry; nothing was written"
+    );
+  }
 }
 
 /** The text of the file at `path`, or undefined where there is none. */

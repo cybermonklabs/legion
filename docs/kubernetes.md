@@ -15,6 +15,8 @@ The headings that this guide retains link to the moved procedures.
 To move inline text, run `bun scripts/kubernetes-guide-entries.ts`.
 After merging main into a branch with old rollback edits, run `bun scripts/kubernetes-guide-entries.ts --carry`.
 Run the command while the merge is open or at the merge commit.
+Stage `docs/kubernetes.md` and `docs/rollbacks/` after a clean carry.
+If the branch tracked files under `docs/kubernetes/`, stage their deletions with `git add -u -- docs/kubernetes/`.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox;
 its live proof is `scripts/e2e/stage4b-sandbox-tree.sh` on the production cluster.
@@ -3193,7 +3195,7 @@ The test runs no way back but the two blocks.
 A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).
 
 To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
-On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](rollbacks/sections/rolling-back-the-project-pause.md#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
+On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](rollbacks/20261115194357_project_pause.md#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
 On a store that cybermonklabs/legion#4598 migrated, run that release's one statement ([Rolling back the release that fences each value of the copy of Dispatch's issues](rollbacks/20261120055717_dispatch_issue_value_sequences.md#rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues)) before every one of these, on one that cybermonklabs/legion#4581 migrated, the way back in the header of its `20261120042902_claim_agent_resume_generation.up.sql` before every one of these too, and on one that cybermonklabs/legion#4573 migrated, the statement of [Rolling back the release that lets the owning architect's status stand](rollbacks/20261120012547_set_back_observed_seq.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand) before every one of these too, each with the daemon stopped and before the earlier image is pinned.
 Those three touch no row in common, so any of them runs first.
 Every store that cybermonklabs/legion#3995's release migrated is such a store on all three counts, since that release carries #4598, #4581 and #4573.
@@ -3244,7 +3246,6 @@ The re-arm needs nothing of the other rows:
 What the block does need is that no migration recorded after this one builds on the six columns it drops.
 Such a migration keeps its own row through the `delete`, so it never runs again, while the drops take with them whatever it built on those columns, an index or a constraint on `phases.entry`, say:
 reverse such a migration by its own way back first, and run this block after it.
-A migration recorded after the list's last guide entry writes its entry, and its release's rollback section where it has one, in a file of its own under [`docs/rollbacks/`](rollbacks/README.md), not in this guide.
 Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
@@ -3554,7 +3555,7 @@ A rollback below contract 213 takes `capabilities.decided.repository-cache-room`
 A rollback to contract 287 needs none of the steps of [Rolling back the release that lets the owning architect's status stand](rollbacks/20261120012547_set_back_observed_seq.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand), since that image carries that release, contract 205, which decodes the set-backs this one queues.
 A rollback below contract 205 takes them after the steps here, before its earlier image is pinned.
 That image runs the same Oh My Pi, so the session store's leases and the busy code are as they were, and the rollback asks nothing of the pods for them.
-The release at contract 287 keeps the project pause, which contract 178 added, so a rollback to it takes none of the steps of [Rolling back the project pause](rollbacks/sections/rolling-back-the-project-pause.md#rolling-back-the-project-pause).
+The release at contract 287 keeps the project pause, which contract 178 added, so a rollback to it takes none of the steps of [Rolling back the project pause](rollbacks/20261115194357_project_pause.md#rolling-back-the-project-pause).
 A rollback below contract 178 takes them after the steps here.
 Every image at contract 219 comes after cybermonklabs/legion#4550, which added `runtime.kubernetes.sandbox.microvm.keep_volume` and left the contract at 178, so only a rollback below contract 219 can meet an image without it.
 A rollback below contract 219 to an image before cybermonklabs/legion#4550 also takes the steps of the kept volume's **Rolling back** ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)), the first of which takes the key out of `legion.yaml`, since that image refuses it at load.
@@ -9489,7 +9490,7 @@ A boot that cannot read the pause does not start.
 
 #### Rolling back the project pause
 
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-project-pause.md`](rollbacks/sections/rolling-back-the-project-pause.md#rolling-back-the-project-pause).
+This section is a file of its own: [`docs/rollbacks/20261115194357_project_pause.md`](rollbacks/20261115194357_project_pause.md#rolling-back-the-project-pause).
 
 #### Rolling back the release that reads every head of a held pod
 
