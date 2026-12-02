@@ -15,8 +15,6 @@ not json
 {"type":"custom","customType":"envoy-role-claim","data":{"role":"legion-infra-infra-204-tester","session_id":"0001","client_instance_id":"instance-1"},"id":"a2","parentId":null}
 `
 
-// A session describes itself by its title slot (over its header's title), its header, and the role
-// its last envoy-role-claim entry names. A hand-back clears the role. A head-only read omits it.
 func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	d := Describe([]byte(describedSession))
 	want := Description{
