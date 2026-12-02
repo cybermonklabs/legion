@@ -60,13 +60,25 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
   if (fallback === "BODY" || fallback === "none") return fallback;
 
   // A role-less holder can be omitted from the tree. Use only a node marked active.
-  const nodes: { active?: boolean; name?: string; role: string }[] = await scope
-    .locator("*:focus")
+  const focused = scope.locator("*:focus");
+  const nodes: { active?: boolean; name?: string; ref?: string; role: string }[] = await focused
     .ariaSnapshotJSON({ depth: 1, mode: "ai", timeout: 100 })
     .catch(() => []);
   const holder = nodes.find((node) => node.active);
   if (!holder) return fallback;
-  return holder.name ? `${holder.role} ${JSON.stringify(holder.name)}` : holder.role;
+  if (holder.name) return `${holder.role} ${JSON.stringify(holder.name)}`;
+  if (!holder.ref) return holder.role;
+
+  // AI mode can move a name from the node to its text children. Read default mode on
+  // the same holder, only if it is still focused; a new role-less holder may show its children.
+  const namedNodes: { name?: string; role: string }[] = await focused
+    .and(scope.locator(`aria-ref=${holder.ref}`))
+    .ariaSnapshotJSON({ depth: 1, timeout: 100 })
+    .catch(() => []);
+  const named = namedNodes[0];
+  return named?.role === holder.role && named.name
+    ? `${holder.role} ${JSON.stringify(named.name)}`
+    : holder.role;
 }
 
 /** Check focus once, or poll within the given timeout, and describe the holder on failure. */
