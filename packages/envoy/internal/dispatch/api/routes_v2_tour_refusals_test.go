@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -65,6 +67,16 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a number_project that is no project key", Change: refusalQuery("number_project", "lower"), Code: apicode.InvalidNumberProject},
 		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
 		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
+	},
+	"GET /api/v2/search-records": {
+		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
+	},
+	"POST /api/v2/search-records/{id}/opened-hits": {
+		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
+		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
+		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
 	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
@@ -310,6 +322,37 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+// refusalAsBob is a tourRefusal's change that sends its step's request as bob signed in at a
+// browser, a person other than alice, who made what the step's request names (for an opened hit,
+// the search it was opened from).
+func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourPerson("bob")
+	return request
+}
+
+// refusalWithoutWindow is a tourRefusal's change that leaves the from and to of its step's query
+// out, the rest of the query as it was.
+func refusalWithoutWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for name, values := range request.Query {
+		if name != "from" && name != "to" {
+			query[name] = slices.Clone(values)
+		}
+	}
+	request.Query = query
+	return request
+}
+
+// refusalWindowOverADay is a tourRefusal's change that sets its step's window to one second more
+// than the widest the read of the search records takes (searchRecordsWindowMax), ending now.
+func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	request = refusalWithoutWindow(t, tour, request)
+	to := time.Now().UTC()
+	request.Query.Set("from", to.Add(-searchRecordsWindowMax-time.Second).Format(time.RFC3339))
+	request.Query.Set("to", to.Format(time.RFC3339))
+	return request
 }
 
 // withoutDeliverySettings deletes the deployment's delivery settings for the length of the

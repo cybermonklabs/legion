@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -39,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -98,14 +98,16 @@ type rigSetup struct {
 	// hold builds, on the rig's own store, the hold gate the broker's approval page and its routes
 	// ask; nil is a broker with no gate, which holds nobody.
 	hold func(*store.Store) *hold.Gate
-	// signInClock is what the page's sign-in spaces its failed discovery reads on; nil is the
-	// wall clock.
-	signInClock clock.Clock
+	// pageClock is the approval page's clock (approval.Config.Clock): what its sign-in spaces its
+	// failed discovery reads on, and what it bounds its member-kind read of Dispatch on
+	// (projectaccess.RelayedReadBound); nil is the wall clock.
+	pageClock clock.Clock
 }
 
-// withSignInClock has the page's sign-in space its failed discovery reads on c.
-func withSignInClock(c clock.Clock) func(*rigSetup) {
-	return func(s *rigSetup) { s.signInClock = c }
+// withPageClock gives the approval page c as its clock: its sign-in spaces its failed discovery
+// reads on c, and it bounds its member-kind read of Dispatch on c.
+func withPageClock(c clock.Clock) func(*rigSetup) {
+	return func(s *rigSetup) { s.pageClock = c }
 }
 
 // withHold gives the broker the hold gate build makes on the rig's store, as cmd/cipherd gives one
@@ -154,10 +156,6 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
 	signInConfig := ciphertest.SignIn(issuer, key)
-	accounts, err := oidc.New(context.Background(), issuer.URL(), dispatchAudience)
-	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
-	}
 
 	enr := &enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
@@ -176,12 +174,12 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 	}
-	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.signInClock))
+	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.pageClock))
 	api.Register(mux, api.Deps{
-		PublicURL:     srv.URL,
-		APIAccounts:   map[string]api.Account{dispatchAccount: ciphertest.Caller(t, "dispatch")},
-		AccountTokens: enroll.K8sPodVerifier{Verifier: accounts},
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
+		PublicURL:   srv.URL,
+		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
+		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
+		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,

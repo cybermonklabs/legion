@@ -11,8 +11,26 @@ import (
 )
 
 var searchStages = []string{"simulate", "exhaustive"}
+
+// SeedPattern is the syntax accepted for nonnegative integer seed strings.
+const SeedPattern = `[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`
+
+func IsSeed(s string) bool { return seedPattern.matches(s) }
+
+// ParseSeed converts a seed matching SeedPattern to a Go test's uint64 seed.
+func ParseSeed(seed string) (uint64, error) {
+	base := 10
+	if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
+		base = 0
+	}
+	return strconv.ParseUint(seed, base, 64)
+}
+
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
+
+// DefaultTLCTimeout applies when neither an override nor a timeout is set.
+const DefaultTLCTimeout = "1800s"
 
 const deepMinutes = 350
 
@@ -23,6 +41,7 @@ type modelFacts struct {
 	props                      []property
 	faults                     []fault
 	temporal, exhaustiveFaults []string
+	familyTimeout              big.Int
 }
 
 func duration(value any) time.Duration {
@@ -35,7 +54,7 @@ func tlcDefault(bounds object) string {
 	if bounds.has("timeout") {
 		return bounds.text("timeout")
 	}
-	return "1800s"
+	return DefaultTLCTimeout
 }
 
 func tlcTimeout(bounds object, kind string) string {
@@ -66,7 +85,8 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 	}
 	simMain, simModule := quintEntry(config, depth.obj("simulate"))
 	tlcMain, tlcModule := quintEntry(config, depth.obj("exhaustive"))
-	backed := depth.has("simulate") && slices.Contains(stages, "simulate") && entryPath(simMain) == entryPath(tlcMain) && simModule == tlcModule
+	backed := depth.has("simulate") && slices.Contains(stages, "simulate") &&
+		SameQuintEntry(simMain.(string), simModule.(string), tlcMain.(string), tlcModule.(string))
 	targets := tlcOnlyFaultTargets(props)
 	for _, p := range props {
 		switch {
@@ -90,9 +110,10 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 	return counts
 }
 
-// Compare the manifest's Quint entry paths lexically: ./x equals x, but a different main
-// or module is not assumed to decide the same checks.
-func entryPath(value any) string { s, _ := value.(string); return filepath.Clean(s) }
+// SameQuintEntry compares the cleaned main paths and the Quint module names.
+func SameQuintEntry(main, module, otherMain, otherModule string) bool {
+	return filepath.Clean(main) == filepath.Clean(otherMain) && module == otherModule
+}
 
 func tlcBudget(config, depth object, props []property, faults []fault, stages []string) *big.Int {
 	total := new(big.Int)
@@ -103,12 +124,13 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
-func (v validator) budget(depth object, facts modelFacts) error {
+func (v validator) budget(depth object, facts *modelFacts) error {
 	var total *big.Int
 	if facts.kind == "lean" {
 		total = new(big.Int).Mul(big.NewInt(int64(facts.fuzz)), big.NewInt(int64(duration(depth.get("fuzz")))))
 	} else {
 		total = tlcBudget(facts.config, depth, facts.props, facts.faults, searchStages)
+		total.Add(total, &facts.familyTimeout)
 	}
 	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
 		return nil
@@ -196,12 +218,7 @@ func (v validator) depthSettings(d object, name, field string) error {
 			if !seedPattern.matches(s) {
 				return v.error(key, "expected a nonnegative integer string")
 			}
-			seed := s.(string)
-			base := 10
-			if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
-				base = 0
-			}
-			if _, err := strconv.ParseUint(seed, base, 64); err != nil {
+			if _, err := ParseSeed(s.(string)); err != nil {
 				return v.error(key, "must fit in an unsigned 64-bit integer")
 			}
 		}
