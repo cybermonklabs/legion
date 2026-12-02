@@ -26,6 +26,7 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
+	faultModule                          *faultModule // Set on simulate at a depth with a fault module.
 	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
 	backed func(manifest.Property) bool
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
@@ -331,6 +332,9 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		if err != nil {
 			return nil, err
 		}
+		if sim.faultModule, err = s.newFaultModule(ctx, m.Model, d, props); err != nil {
+			return nil, err
+		}
 	}
 	if d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") {
 		tlc, err = s.newSearch(ctx, m.Model, "exhaustive", *d.Exhaustive)
@@ -422,13 +426,14 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// faults gives each planted fault of the searched properties its task, and when the rows it reads
-// are decided: its property's at each stage that checks it. A task reads those rows when it starts.
+// faults gives each planted fault of the searched properties that the fault module does not decide
+// its task, and when the rows it reads are decided: its property's at each stage that checks it. A
+// task reads those rows when it starts.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 {
+		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
@@ -442,7 +447,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
-			if st.sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
+			if st.sim != nil && manifest.SimulatesFault(p, f) {
 				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
 			}
 			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
