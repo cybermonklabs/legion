@@ -152,6 +152,10 @@ var storeWriteCallSites = map[string]string{
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
 	"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+	// The expiry pass's settle of a forward notice, which records the session a kept delivery's
+	// copy reached under each receipt it appends, as the API's settle of a sent attempt does
+	// (graphstore.QueueReached): the receipt's owner lock, then the receipt, then the node.
+	"outbox/role_forward_notices.go#settleKeptForward": "outbox#TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder",
 	// The block index: its nodes inside the revision fence, queued on the write phase of the
 	// writer that runs it (BlockIndexing.Queue), whose tuples and cause wait for the event that
 	// recorded the version (the sites of QueueCaused above), driven inside the tick and the

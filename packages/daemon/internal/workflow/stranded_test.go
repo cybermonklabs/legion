@@ -324,8 +324,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 // operator's resume runs it again, a start queued for it included. One whose suspension predates
 // migration 0038 (unknown) is stranded while no start is queued for it, since the boot resumes no
 // such claim; a start queued for it resumes it, as on main. A tree architect is stranded whoever
-// suspended it, since no rule resumes an architect, but for one its own exit suspended, which its
-// next notice, role message or task wakes (dispatch://INFRA-6630 R2): that one is left out.
+// suspended it, since no rule resumes an architect.
 //
 // A retired worker is stranded whatever its row's suspendedBy says (INFRA-1480): the rule that
 // leaves out a worker the daemon or its own exit suspended reads the suspended state itself, and
@@ -372,7 +371,7 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		t.Fatalf("Stranded: %v", err)
 	}
 
-	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
+	want := []supervise.Claim{daemonArchitect, exitArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
 	}

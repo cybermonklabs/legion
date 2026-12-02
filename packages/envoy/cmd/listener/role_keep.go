@@ -1465,7 +1465,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		// stored: a walk that ends between the two releases the copy as one its forward may have
 		// reached, and the next walk forwards it again under the same id and stores the notice
 		// again under the same id, or ends it as one the holder took and stores the notice then.
-		if err := tellDispatchForwarded(ctx, cfg, role, holder, stored, item, now()); err != nil {
+		// The notice is dated by the clock the walk read when it judged the copy (judged.at), so
+		// the walk reads now once per copy, a forwarded copy as any other.
+		if err := tellDispatchForwarded(ctx, cfg, role, holder, stored, item, judged.at); err != nil {
 			// The forward reached the holder all the same: the stream acknowledged it, which is the
 			// whole of its outcome (startRoleForward). So the delivery is counted and logged once,
 			// here, where the confirm below would have reported it, and recorded in the dedupe
@@ -1714,7 +1716,8 @@ type keptCopyVerdict struct {
 	// item is the decoded copy, its zero value for a copy no read can decode.
 	item contracts.Envelope
 	// at is the walk's clock when it judged the copy, which a dead letter names as the time
-	// Envoy dropped the copy and dates itself by.
+	// Envoy dropped the copy and dates itself by, and Dispatch's forward notice names as the time
+	// the copy reached its holder (tellDispatchForwarded).
 	at time.Time
 	// report runs after the final cursor write so a drop's log and count are not repeated.
 	// A copy can need no report beyond its dead letter or notice.

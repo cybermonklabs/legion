@@ -982,8 +982,8 @@ func (c Claim) Released() bool {
 // ExitSuspended is whether the claim is one its agent's own exit suspended (SuspendedByExit): a
 // tree root's architect, the one role an exit suspends rather than retires, which a delivery, a
 // role message or a task resumes by rule. The outbox's wake for a delivery (internal/daemon's
-// claimWakeOf), the workflow's wake on a listener's report (listenerWake) and the stranded report
-// each read it here rather than spelling the pair out again.
+// claimWakeOf) and the workflow's wake on a listener's report (listenerWake) each read it here
+// rather than spelling the pair out again.
 func (c Claim) ExitSuspended() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
 }

@@ -107,8 +107,11 @@ func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, read keptNotic
 // keptExpiryCursor and keptForwardCursor are the tables of the two notice reads' cursors: the
 // expiry notices' (readKeptExpiries) and the forward notices' (readKeptForwards). Each holds one
 // row, the stream sequence of the last notice its read recorded and the identity of the stream it
-// counts in. They are the only names keptNoticeStart and moveKeptNoticeCursor write into a
-// statement.
+// counts in. keptNoticeStart and moveKeptNoticeCursor take one of them and run that cursor's own
+// statements, each naming its table literally, so the module's scans of its statements read which
+// table each one writes (TestNoProjectionRowIsWrittenWithoutTheStore and
+// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus in internal/dispatch/api); any other name is
+// no cursor's, and either function panics on it.
 const (
 	keptExpiryCursor  = "outbox_kept_expiry_cursor"
 	keptForwardCursor = "outbox_kept_forward_cursor"
@@ -131,9 +134,28 @@ const (
 // process the hold has left, or one that read a cursor another write has moved since, writes
 // nothing and does not read, and the next pass reads the cursor as it stands then.
 func keptNoticeStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead, cursorTable string) (after uint64, proceed, failed bool) {
+	var readCursor, setBack string
+	switch cursorTable {
+	case keptExpiryCursor:
+		readCursor = `select sequence, stream_id from outbox_kept_expiry_cursor`
+		setBack = `
+			update outbox_kept_expiry_cursor set sequence = 0, stream_id = $3
+			where sequence = $1 and stream_id = $2
+			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
+		`
+	case keptForwardCursor:
+		readCursor = `select sequence, stream_id from outbox_kept_forward_cursor`
+		setBack = `
+			update outbox_kept_forward_cursor set sequence = 0, stream_id = $3
+			where sequence = $1 and stream_id = $2
+			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
+		`
+	default:
+		panic("dispatch outbox: " + cursorTable + " is no notice read's cursor")
+	}
 	var cursor int64
 	var cursorStream string
-	err := deps.Store.Pool.QueryRow(ctx, `select sequence, stream_id from `+cursorTable).Scan(&cursor, &cursorStream)
+	err := deps.Store.Pool.QueryRow(ctx, readCursor).Scan(&cursor, &cursorStream)
 	written := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		if !lostToContextEnd(ctx, err) {
@@ -150,11 +172,7 @@ func keptNoticeStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 	if !written || cursorStream == stream.id {
 		return uint64(cursor), true, false
 	}
-	tag, err := deps.Store.Pool.Exec(ctx, `
-		update `+cursorTable+` set sequence = 0, stream_id = $3
-		where sequence = $1 and stream_id = $2
-		  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
-	`, cursor, cursorStream, stream.id, publisherHold, instance)
+	tag, err := deps.Store.Pool.Exec(ctx, setBack, cursor, cursorStream, stream.id, publisherHold, instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: set a kept-lane notices' cursor back to the stream's start", "cursor", cursorTable, "error", err)
@@ -309,13 +327,28 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 // then takes this notice's sequence and this pass's identity, and a pass that reads another
 // identity sets it back again.
 func moveKeptNoticeCursor(ctx context.Context, tx pgx.Tx, cursorTable string, seq uint64, streamID string) error {
-	_, err := tx.Exec(ctx, `
-		insert into `+cursorTable+` (id, sequence, stream_id) values (true, $1, $2)
-		on conflict (id) do update set
-			sequence = case when `+cursorTable+`.stream_id = excluded.stream_id
-				then greatest(`+cursorTable+`.sequence, excluded.sequence) else excluded.sequence end,
-			stream_id = excluded.stream_id
-	`, int64(seq), streamID)
+	var move string
+	switch cursorTable {
+	case keptExpiryCursor:
+		move = `
+			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set
+				sequence = case when outbox_kept_expiry_cursor.stream_id = excluded.stream_id
+					then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
+				stream_id = excluded.stream_id
+		`
+	case keptForwardCursor:
+		move = `
+			insert into outbox_kept_forward_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set
+				sequence = case when outbox_kept_forward_cursor.stream_id = excluded.stream_id
+					then greatest(outbox_kept_forward_cursor.sequence, excluded.sequence) else excluded.sequence end,
+				stream_id = excluded.stream_id
+		`
+	default:
+		panic("dispatch outbox: " + cursorTable + " is no notice read's cursor")
+	}
+	_, err := tx.Exec(ctx, move, int64(seq), streamID)
 	return err
 }
 

@@ -1427,7 +1427,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${CONTROL_LABELS.not_running} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
@@ -2910,7 +2910,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   };
   await user.click(writeField());
   await opened("@");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(CONTROL_LABELS.not_running);
   // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
   // searches.
   expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);

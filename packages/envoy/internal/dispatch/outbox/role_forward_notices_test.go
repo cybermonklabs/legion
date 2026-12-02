@@ -7,10 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -199,6 +203,98 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 			}
 			if records := forwardRecords(t, rig.database); records[envelopeOf(t, later).EventID] != holder || len(records) != 2 {
 				t.Fatalf("the forward records are %v, want the later copy's recorded reaching %s", records, holder)
+			}
+		})
+	}
+}
+
+// TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder holds the settle of a forward notice
+// (settleKeptForward) to the lock order written on api/inbox_read.go's markInboxReadThreads. It is
+// a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed lists: in the batch
+// that appends each attempt's receipt it records the session the attempt reached, under that
+// receipt (graphstore.QueueReached over graphstore.LatestEvent), as the API's settle of a sent
+// attempt does (completeCommentDelivery, completeMessageDelivery). Its steps are that settle's:
+// the receipt's owner lock (events.Broker.LockOwners), then, in the batch, the owner's row, which
+// the receipt's append takes before it inserts the receipt, and then the session's node row,
+// whose base attributes name the receipt. The receipt is an issue's event, so the settle never
+// takes the issue's project's row.
+//
+// The settle runs as the expiry pass runs it, in the record of the notice (recordKeptForward), on
+// a connection of its own, over the forward notice of a copy that one queued attempt of a post on
+// issue T-1 carries. Before it runs, each of those rows is held in a transaction of its own: T-1's
+// owner lock; T-1's row, `for update`; the session's node, written by the store's own writer and
+// not committed; and project TT's row, `for update`. The record is followed through them
+// (lockstep.Follow): it must queue behind the owner lock before it has written the forward's
+// record, the receipt or the node, then behind T-1's row, at the receipt's append, and then behind
+// the node, at the statement that records the session, in that order, never behind the project's
+// row, and then commit the attempt sent to the session, with its one receipt and the session's
+// node, so the run followed is the one that committed.
+func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
+	for _, kind := range keptDeliveryKinds {
+		t.Run(kind.post, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			role := "kept-forward-lock-steps-" + kind.post
+			const holder = "ses_kept_forward_lock_steps"
+			seedIssue(t, rig.database, "T-1", nil)
+			post := seedRolePost(t, rig.database, kind.post, role)
+			kept := keepDelivery(t, rig, role, post)
+			carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull}
+			seedRoleAttempts(t, rig.database, post, role, carried)
+			forward(t, rig.client, role, holder, kept)
+			notice, err := rig.client.LastStoredMessage(ctx, bus.KeptForwardedSubject(role))
+			if err != nil {
+				t.Fatalf("read the forward notice of role %s's copy back: %v", role, err)
+			}
+			streamID, err := rig.client.StreamID(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's identity: %v", err)
+			}
+			instance := uuid.New()
+			holdRow(t, rig.database, instance)
+			single := storetest.SingleConnection(t, rig.database)
+			var pid uint32
+			if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("read the backend the record runs on: %v", err)
+			}
+
+			owner := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{
+				Name: "issue T-1's owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",
+				Statement: lockstep.OwnerLockStatement,
+				Unlocked:  []string{"kept_delivery_forwards", "issues", "events", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"},
+			}, store.IssueOwner("T-1"))
+			row := lockstep.HoldRow(t, rig.database, &lockstep.Hold{
+				Name: "issue T-1's row", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",
+				Statement: "select project_key, pg_current_xact_id() from issues",
+			}, `select 1 from issues where key = $1 for update`, "T-1")
+			node := &lockstep.Hold{
+				Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
+				Kind: graphstore.KindSession, ID: holder, Statement: "with graph_nodes_written as (",
+			}
+			holdStoreWrite(t, rig.database, node, []graphstore.Node{graphstore.SessionNode(holder, graphWriter, fixtureTime, graphstore.NoEvent)}, nil)
+			project := lockstep.HoldRow(t, rig.database, &lockstep.Hold{Name: "project TT's row", Step: lockstep.StepEvent},
+				`select 1 from projects where key = $1 for update`, "TT")
+
+			deps := rig.deps()
+			deps.Store = single
+			done := make(chan error, 1)
+			go func() { done <- recordKeptForward(ctx, deps, instance, notice, streamID) }()
+			queued := lockstep.Follow(t, rig.database, "settleKeptForward", pid, done, []*lockstep.Hold{owner, row, node, project})
+			if want := []*lockstep.Hold{owner, row, node}; !slices.Equal(queued, want) {
+				t.Errorf("the settle queued behind %s, want %s: the owner lock, then the receipt's append, then the session it reached under the receipt",
+					lockstep.HoldNames(queued), lockstep.HoldNames(want))
+			}
+
+			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{deliveredAttempt(carried, holder)}; !slices.Equal(got, want) {
+				t.Errorf("%s %s's attempts are %+v, want %+v: the run followed is not one that committed", post.Kind, post.ID, got, want)
+			}
+			if receipts := deliveryReceipts(t, rig.database, post); len(receipts) != 1 {
+				t.Errorf("%s %s has %d receipts, want the one the settle appended", post.Kind, post.ID, len(receipts))
+			}
+			if nodes := sessionNodes(t, rig.database, holder); nodes != 1 {
+				t.Errorf("the graph store holds %d nodes of session %s, want the one the settle recorded", nodes, holder)
 			}
 		})
 	}

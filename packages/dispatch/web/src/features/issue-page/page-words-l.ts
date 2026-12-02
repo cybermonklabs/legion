@@ -309,11 +309,11 @@ export const BOX_PICKER_NAMES = freeze({
  * What the reference picker in the box at the foot of the outline says once the reader has
  * opened it, each one sentence or a state's words: what two typed letters will add
  * (`instruction`), that no row matches (`empty`), that an opened row holds no parts
- * (`parts_none`), where the agent list behind the agent and role rows stands (`agents`), said of
- * the list and of no part of the system behind it, and what a role's row says of a role no
- * running session holds (`stopped_role`). The list's loading line and its failed read are the
- * page's own `ANSWER_LINES.references_loading` and `references_unreadable`, which
- * `IssueComposer.tsx` hands the picker beside these.
+ * (`parts_none`), and where the agent list behind the agent and role rows stands (`agents`), said
+ * of the list and of no part of the system behind it. The list's loading line and its failed read
+ * are the page's own `ANSWER_LINES.references_loading` and `references_unreadable`, and what a
+ * role's row says of a role no running session holds is the claim's own word for it,
+ * `CONTROL_LABELS.not_running`, which `IssueComposer.tsx` hands the picker beside these.
  */
 export const BOX_PICKER_LINES = freeze({
   agents: {
@@ -324,7 +324,6 @@ export const BOX_PICKER_LINES = freeze({
   empty: "Nothing matches what you typed.",
   instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
-  stopped_role: "not running",
 } as const);
 
 export default {

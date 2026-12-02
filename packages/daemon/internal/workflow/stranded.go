@@ -84,15 +84,12 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
 //     suspended by rule (supervise's ByRule), at boot (DaemonBooted) and at the phase's next
 //     start, so the report leaves those sources out.
-//   - Its tree's architect: only its tree's admission starts it, whoever suspended it, but for
-//     one its own exit suspended, which its next notice, role message or task wakes (the
-//     workflow's listenerWake, the outbox's delivery wake, the outbox's start), so the report leaves
-//     that source out. A notice to one the operator, the controller or the daemon suspended is
-//     held until it holds its role again, which nothing in the daemon brings about, and a notice to
-//     a failed or a retired one finishes undelivered (the notice executor). Its tree moves through
-//     its phases without it, and stops at the first decision that needs it. One the daemon
-//     suspended, one that failed, and one a close retired while its tree runs again, are each
-//     stranded once no admission start is queued (StartFor).
+//   - Its tree's architect: only its tree's admission starts it, whoever suspended it. A notice to a
+//     suspended one is held until it holds its role again, which nothing in the daemon brings
+//     about, and a notice to a failed or a retired one finishes undelivered (the notice executor).
+//     Its tree moves through its phases without it, and stops at the first decision that needs it.
+//     One the daemon or its own exit suspended, one that failed, and one a close retired while its
+//     tree runs again, are each stranded once no admission start is queued (StartFor).
 //
 // A retired claim is here for the reason a failed one is, and a queued start is what takes either
 // of them out. The state is not the end of the claim: the outbox's start executor provisions the
@@ -219,9 +216,6 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-			if c.ExitSuspended() {
-				continue
-			}
 		case c.Role != claim.RoleArchitect && phase.RoleFor(issue.WorkingPhase()) == c.Role:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
