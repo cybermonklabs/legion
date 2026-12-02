@@ -235,8 +235,8 @@ fi
 # --- (di) An RBAC User subject whose Google service account name starts with a space: a loop that
 # word-splits SORTED_KEYS drops the leading space, records the stripped name in FOUND_CHECKED, and
 # finds the unstripped account unchecked on every pass forever. The run goes through run_only, as
-# every row's does, with a copy of the check started under timeout, so a regression fails naming the
-# bound rather than hanging. ---
+# every row's does, with the check started under timeout by a wrapper, check-bounded.sh, so a
+# regression fails naming the bound rather than hanging. ---
 if row di; then
   di_account=" lead@example-grade.iam.gserviceaccount.com"
   di_bound=30

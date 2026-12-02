@@ -4,11 +4,11 @@
 # operator-token-minters.test.sh puts first on PATH, each answering from the world directory a run
 # names. Sourced by the test, whose header says what each fake models.
 # fake writes the fake command $1 from the body on stdin, after the header every fake shares: the
-# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD; world_input for the two
-# fakes that use it (kubectl and curl); and the branch directory $d for the two fakes whose commands
-# are split into one sourced file per branch (gcloud and kubectl). A fake starts the bash this test
-# runs under ($BASH) by its path: a run calls the fakes about 56 times, and an `env bash` line would
-# start env for each.
+# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD; world_input for the
+# three fakes that use it (gcloud, kubectl and curl); and the branch directory $fake_dir for the two
+# fakes whose commands are split into one sourced file per branch (gcloud and kubectl). A fake
+# starts the bash this test runs under ($BASH) by its path: a run calls the fakes about 56 times,
+# and an `env bash` line would start env for each.
 # branches splits one heredoc into per-command sourced files under $fake_dir ($fake_bin/.d, a
 # dot-directory so "$fake_bin"/* still lists the four fakes alone and nothing in it is on PATH), in
 # one awk: `@@ <name>` starts a file and `@@` ends it, so comments between them stay in
@@ -25,10 +25,10 @@ fake() {
   {
     printf '#!%s\nset -euo pipefail\nworld="${OPERATOR_MINTERS_WORLD:?the test names the world in OPERATOR_MINTERS_WORLD}"\n' "$BASH"
     case "$1" in
-      kubectl | curl) printf '%s\n' 'world_input() { if [ -e "$1" ]; then exec <"$1"; else exec <<<"$2"; fi; }' ;;
+      gcloud | kubectl | curl) printf '%s\n' 'world_input() { if [ -e "$1" ]; then exec <"$1"; else exec <<<"$2"; fi; }' ;;
     esac
     case "$1" in
-      gcloud | kubectl) printf 'd=%q\n' "$fake_dir" ;;
+      gcloud | kubectl) printf 'fake_dir=%q\n' "$fake_dir" ;;
     esac
     cat
   } >"$fake_bin/$1"
@@ -58,16 +58,16 @@ for arg in "$@"; do
 done
 refuse() { echo "ERROR: (gcloud.$1) PERMISSION_DENIED: $2" >&2; exit 1; }
 case "${words[*]}" in
-  "iam roles describe "*) . "$d/gcloud-iam-roles-describe" ;;
-  "projects describe "*) . "$d/gcloud-projects-describe" ;;
-  "projects get-ancestors "*) . "$d/gcloud-projects-get-ancestors" ;;
-  "container clusters list") . "$d/gcloud-container-clusters-list" ;;
-  "container clusters get-credentials "*) . "$d/gcloud-container-clusters-get-credentials" ;;
-  "container clusters describe "*) . "$d/gcloud-container-clusters-describe" ;;
-  "container fleet scopes list") . "$d/gcloud-container-fleet-scopes-list" ;;
-  "container fleet memberships get-credentials "*) . "$d/gcloud-container-fleet-memberships-get-credentials" ;;
-  "auth print-access-token") . "$d/gcloud-auth-print-access-token" ;;
-  "asset analyze-iam-policy") . "$d/gcloud-asset-analyze-iam-policy" ;;
+  "iam roles describe "*) . "$fake_dir/gcloud-iam-roles-describe" ;;
+  "projects describe "*) . "$fake_dir/gcloud-projects-describe" ;;
+  "projects get-ancestors "*) . "$fake_dir/gcloud-projects-get-ancestors" ;;
+  "container clusters list") . "$fake_dir/gcloud-container-clusters-list" ;;
+  "container clusters get-credentials "*) . "$fake_dir/gcloud-container-clusters-get-credentials" ;;
+  "container clusters describe "*) . "$fake_dir/gcloud-container-clusters-describe" ;;
+  "container fleet scopes list") . "$fake_dir/gcloud-container-fleet-scopes-list" ;;
+  "container fleet memberships get-credentials "*) . "$fake_dir/gcloud-container-fleet-memberships-get-credentials" ;;
+  "auth print-access-token") . "$fake_dir/gcloud-auth-print-access-token" ;;
+  "asset analyze-iam-policy") . "$fake_dir/gcloud-asset-analyze-iam-policy" ;;
   *) echo "fake gcloud: unexpected call: gcloud $*" >&2; exit 2 ;;
 esac
 EOF
@@ -94,19 +94,24 @@ mapfile description <"$answer"
 printf '%s' "${description[@]}"
 @@
 
-# The world's project (a world marked refuse-project-describe refuses it, so neither --project's
-# number nor the pool project's, the same project by default, is read), or another project the world
-# holds a number for (numbers/<project>), else NOT_FOUND, as gcloud answers a project the caller
-# cannot see. plain tests whether each value holds letters, digits and . _ : @ / - alone, which jq
-# writes in a JSON string as they are, so a fixed answer of such values is printed by the shell with
-# no process and any other value is answered by jq.
-@@ gcloud-projects-describe
+# plain VALUE...: whether each VALUE holds letters, digits and . _ : @ / - alone, which jq writes in
+# a JSON string as they are, so a fixed answer of such values is printed by the shell with no
+# process and any other value is answered by jq. The two project branches below source it.
+@@ gcloud-plain
 plain() {
   local value
   for value in "$@"; do
     [[ "$value" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:@/-]* ]] || return 1
   done
 }
+@@
+
+# The world's project (a world marked refuse-project-describe refuses it, so neither --project's
+# number nor the pool project's, the same project by default, is read), or another project the world
+# holds a number for (numbers/<project>), else NOT_FOUND, as gcloud answers a project the caller
+# cannot see; printed by the shell where the project and its number are plain.
+@@ gcloud-projects-describe
+. "$fake_dir/gcloud-plain"
 describe_project() {
   if plain "$1" "$2"; then
     printf '{\n  "projectId": "%s",\n  "projectNumber": "%s",\n  "name": "%s",\n  "lifecycleState": "ACTIVE",\n  "parent": {\n    "type": "organization",\n    "id": "100"\n  }\n}\n' "$1" "$2" "$1"
@@ -127,11 +132,12 @@ fi
 @@
 
 # A project's own ancestors when the world holds them (ancestors/<project>.json), else the
-# project under organization 100 (printed by the shell when the project holds plain characters alone).
+# project under organization 100 (printed by the shell when the project is plain).
 @@ gcloud-projects-get-ancestors
+. "$fake_dir/gcloud-plain"
 if [ -e "$world/ancestors/${words[2]}.json" ]; then
   cat "$world/ancestors/${words[2]}.json"
-elif [[ "${words[2]}" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:@/-]* ]]; then
+elif plain "${words[2]}"; then
   printf '[\n  {\n    "id": "%s",\n    "type": "project"\n  },\n  {\n    "id": "100",\n    "type": "organization"\n  }\n]\n' "${words[2]}"
 else
   jq -n --arg p "${words[2]}" '[{id: $p, type: "project"}, {id: "100", type: "organization"}]'
@@ -192,7 +198,7 @@ jq -e --arg c "$cluster" --arg l "${flag[location]:-}" --arg p "${flag[project]:
 # older script, which asked gcloud, be compared on the same world.
 @@ gcloud-container-fleet-scopes-list
 [ ! -e "$world/refuse-scopes" ] || refuse container.fleet.scopes.list "Permission 'gkehub.scopes.list' denied on 'projects/${flag[project]:-}/locations/global/scopes'"
-if [ -e "$world/scopes.json" ]; then exec <"$world/scopes.json"; else exec <<<'[]'; fi
+world_input "$world/scopes.json" '[]'
 jq '[.[] | select(.name | contains("/locations/global/"))]'
 @@
 
@@ -307,7 +313,7 @@ forbidden() {
   echo "Error from server (Forbidden): $1 is forbidden: User \"reader@example-project.iam.gserviceaccount.com\" cannot $2 at the cluster scope: requires one of [\"$3\"] permission(s)." >&2
   exit 1
 }
-[ ! -e "$dir/token-secret-data" ] || . "$d/kubectl-token-secret-data"
+[ ! -e "$dir/token-secret-data" ] || . "$fake_dir/kubectl-token-secret-data"
 shaped_answer() {
   [ ! -e "$dir/garbage-$1" ] || { echo "<html>502 Bad Gateway</html>"; exit 0; }
   [ ! -e "$dir/empty-$1" ] || exit 0
@@ -315,24 +321,24 @@ shaped_answer() {
   [ ! -e "$dir/emptylist-$1" ] || { echo '{"apiVersion":"v1","kind":"List","items":[]}'; exit 0; }
 }
 case "${args[*]}" in
-  "create -f - -o json") . "$d/kubectl-create-reviews" ;;
-  "get serviceaccounts --all-namespaces -o json") . "$d/kubectl-get-serviceaccounts-all" ;;
-  "get serviceaccounts -n "*" --field-selector metadata.name="*" -o json") . "$d/kubectl-get-serviceaccounts-one" ;;
-  "get clusterrolebindings,rolebindings --all-namespaces -o json") . "$d/kubectl-get-bindings" ;;
-  "get secrets -n "*" --field-selector type=kubernetes.io/service-account-token "*) . "$d/kubectl-get-secrets" ;;
-  "get service -n "*" -o json") . "$d/kubectl-get-service" ;;
-  "get mutatingwebhookconfigurations,validatingwebhookconfigurations -o json") . "$d/kubectl-get-webhooks" ;;
-  "get customresourcedefinitions -o json") . "$d/kubectl-get-crds" ;;
-  "get workloadallowlists.auto.gke.io -o json") . "$d/kubectl-get-allowlists" ;;
-  "get "*admissionpolic*" -o json") . "$d/kubectl-get-policies" ;;
-  "get pods -n "*" -o json") . "$d/kubectl-get-pods" ;;
-  "get --raw /metrics") . "$d/kubectl-get-metrics" ;;
-  "get --raw "*) . "$d/kubectl-get-raw" ;;
-  "get roles,clusterroles --all-namespaces -o json") . "$d/kubectl-get-roles" ;;
-  "get namespace "*" -o name") . "$d/kubectl-get-namespace" ;;
-  "api-resources --namespaced=true --verbs=create -o name") . "$d/kubectl-api-resources-namespaced" ;;
-  "api-resources --namespaced=false -o name") . "$d/kubectl-api-resources-cluster" ;;
-  "api-resources --api-group=admissionregistration.k8s.io -o name") . "$d/kubectl-api-resources-admission" ;;
+  "create -f - -o json") . "$fake_dir/kubectl-create-reviews" ;;
+  "get serviceaccounts --all-namespaces -o json") . "$fake_dir/kubectl-get-serviceaccounts-all" ;;
+  "get serviceaccounts -n "*" --field-selector metadata.name="*" -o json") . "$fake_dir/kubectl-get-serviceaccounts-one" ;;
+  "get clusterrolebindings,rolebindings --all-namespaces -o json") . "$fake_dir/kubectl-get-bindings" ;;
+  "get secrets -n "*" --field-selector type=kubernetes.io/service-account-token "*) . "$fake_dir/kubectl-get-secrets" ;;
+  "get service -n "*" -o json") . "$fake_dir/kubectl-get-service" ;;
+  "get mutatingwebhookconfigurations,validatingwebhookconfigurations -o json") . "$fake_dir/kubectl-get-webhooks" ;;
+  "get customresourcedefinitions -o json") . "$fake_dir/kubectl-get-crds" ;;
+  "get workloadallowlists.auto.gke.io -o json") . "$fake_dir/kubectl-get-allowlists" ;;
+  "get "*admissionpolic*" -o json") . "$fake_dir/kubectl-get-policies" ;;
+  "get pods -n "*" -o json") . "$fake_dir/kubectl-get-pods" ;;
+  "get --raw /metrics") . "$fake_dir/kubectl-get-metrics" ;;
+  "get --raw "*) . "$fake_dir/kubectl-get-raw" ;;
+  "get roles,clusterroles --all-namespaces -o json") . "$fake_dir/kubectl-get-roles" ;;
+  "get namespace "*" -o name") . "$fake_dir/kubectl-get-namespace" ;;
+  "api-resources --namespaced=true --verbs=create -o name") . "$fake_dir/kubectl-api-resources-namespaced" ;;
+  "api-resources --namespaced=false -o name") . "$fake_dir/kubectl-api-resources-cluster" ;;
+  "api-resources --api-group=admissionregistration.k8s.io -o name") . "$fake_dir/kubectl-api-resources-admission" ;;
   *) echo "fake kubectl: unexpected call: kubectl ${args[*]}" >&2; exit 2 ;;
 esac
 EOF
@@ -367,8 +373,8 @@ done
 # Its number, with no process: the call appends a line no other call holds (its pid and the
 # time) to review-calls, in one write to a file opened for append, which no other write splits,
 # and takes the place of the first line equal to it. So calls that run at once take 1, 2, 3, …
-# in the order they append, and review-calls holds a line a call. No lock, whose release needs
-# rm (mkdir and rmdir were two processes a call), and no claim file a number, which would outlive
+# in the order they append, and review-calls holds a line a call. No lock, whose taking and release
+# (mkdir and rmdir) would be two processes a call, and no claim file a number, which would outlive
 # row cz's reset: the reset removes review-calls, so its next run numbers from 1.
 # A world marked review-record-cpus (rows cy and cz, whose items run review's four calls at once
 # with their process pinned to one CPU: the pool counts one slot for each part, and the pin keeps
@@ -409,8 +415,8 @@ done
 # runs on the same grants in the same order, so a review whose attributes are no object fails on
 # the same grant with the same error. Otherwise a review whose user is no string, whose groups
 # are no list of strings or whose attributes are no object, or grants that are no list of
-# objects each with an object or no subject, are matched by walking every grant, as before the
-# index, so every input is answered, or fails, as then.
+# objects each with an object or no subject, are matched by walking every grant in grants.json's
+# order, as the rule above reads, so every input is answered, or fails, by that rule.
 @@ kubectl-create-reviews
 shaped_answer reviews
 [ ! -e "$dir/refuse-sar" ] || forbidden subjectaccessreviews.authorization.k8s.io 'create resource "subjectaccessreviews" in API group "authorization.k8s.io"' container.subjectAccessReviews.create
