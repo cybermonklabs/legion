@@ -93,9 +93,10 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 
 // failureCauseStandIn is the word an older reader is served for a failure cause it does not admit
 // (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, since a cyber-policy
-// refusal is a provider error that cannot clear and that reader was told it under that word, and
-// `unrecorded`, the word for a failure whose cause the reader was not told, for any word the table
-// names no stand-in for. Both arrived with the field, so every reader that knows it admits them.
+// refusal is a provider error that cannot clear and that reader was told it under that word;
+// `never_registered` for `never_reconnected`; and `unrecorded`, the word for a failure whose
+// cause the reader was not told, for any cause with no stand-in. All three stand-ins arrived
+// with the field, so every reader that knows it admits them.
 func failureCauseStandIn(cause supervise.FailureCause) supervise.FailureCause {
 	switch cause {
 	case supervise.CauseNeverReconnected:

@@ -3992,14 +3992,25 @@ test("state names unseen task values and older state may omit the list", () => {
     task: 2,
     writtenAt: "2026-09-22T09:15:30Z",
   };
-  expect(
-    LegionStateResponse.parse({ ...state, unseenTaskValues: [value] }).unseenTaskValues
-  ).toEqual([value]);
+  const controller = {
+    claim: "legion-legion-controller",
+    role: "controller",
+    task: 1,
+    writtenAt: value.writtenAt,
+  };
+  const custom = {
+    ...value,
+    claim: "legion-legion-legion-209-release-check",
+    role: "release-check",
+  };
+  const values = [value, controller, custom];
+  const parsed = LegionStateResponse.parse({ ...state, unseenTaskValues: values });
+  expect(parsed.unseenTaskValues).toEqual(values);
   for (const wrong of [
     { ...value, task: 0 },
     { ...value, task: "2" },
     { ...value, writtenAt: "yesterday" },
-    { ...value, role: "intern" },
+    { ...value, role: "" },
   ]) {
     expect(
       LegionStateResponse.safeParse({ ...state, unseenTaskValues: [wrong] }).success

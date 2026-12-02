@@ -376,7 +376,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // A claim that already finished work in the session it resumes needs no resume task.
 // A later task dropped unfinished does not erase the work that session already did.
 func finishedInItsSession(held record.RoleClaim) bool {
-	return held.TaskWritten != 0 && held.Session == held.TaskFinishedSession
+	return held.TaskWritten != 0 && held.TaskFinishedSession != "" && held.Session == held.TaskFinishedSession
 }
 
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),

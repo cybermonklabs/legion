@@ -187,6 +187,44 @@ func TestBootedResumesAFinishedClaimWithNoTask(t *testing.T) {
 	}
 }
 
+func TestReadyWorkerAndBootedResumeAfterForgettingAnUnfinishedSession(t *testing.T) {
+	t.Parallel()
+	for _, atBoot := range []bool{false, true} {
+		name := "ready"
+		if atBoot {
+			name = "boot"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			token := testerAtEntry(t, pool, seededEntry)
+			st := releaseStore(t, pool)
+			c, found, err := st.ReadClaim(t.Context(), token)
+			if err != nil || !found {
+				t.Fatalf("read claim %s: %+v, %v", token, c, err)
+			}
+			c.TaskWritten = 1
+			c.Session, c.SessionFile = "", ""
+			if atBoot {
+				c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
+			}
+			if err := st.PutClaim(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+
+			e := testEngine(config.DesignGateRootIssues, nil)
+			if atBoot {
+				bootTester(t, pool, e)
+			} else {
+				readyTester(t, pool, e, 2)
+			}
+			start := oneWorkerStart(t, pool, entryIssue, supervise.OriginResume)
+			if !start.ResumeTask || start.Task == "" || start.RuleResume != atBoot {
+				t.Fatalf("start = %+v, want a resume task (rule resume: %t)", start, atBoot)
+			}
+		})
+	}
+}
+
 func TestWaitingWorkerSilenceRepairWritesOriginSilenceInBothBranches(t *testing.T) {
 	t.Parallel()
 	for _, given := range []int64{silenceEntry - 1, silenceEntry} {

@@ -50,14 +50,6 @@
         ],
         "issues.*.workers.*.claim.pendingCause": [
           "never_reconnected"
-        ],
-        "unseenTaskValues.*.role": [
-          "architect",
-          "implementer",
-          "merger",
-          "planner",
-          "reviewer",
-          "tester"
         ]
       }
     },
@@ -216,18 +208,6 @@
       "keyPath": "workers.*.claim.pendingCause",
       "values": [
         "never_reconnected"
-      ]
-    },
-    {
-      "answer": "state",
-      "keyPath": "unseenTaskValues.*.role",
-      "values": [
-        "architect",
-        "implementer",
-        "merger",
-        "planner",
-        "reviewer",
-        "tester"
       ]
     }
   ]

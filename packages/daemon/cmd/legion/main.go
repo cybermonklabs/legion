@@ -764,7 +764,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
-	fmt.Fprintln(stdout, unseenTaskValuesSummary(state.UnseenTaskValues))
+	if unseen := unseenTaskValuesSummary(state.UnseenTaskValues); unseen != "" {
+		fmt.Fprintln(stdout, unseen)
+	}
 	for _, line := range repositoryLines(state.Repositories.Live) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -1516,7 +1518,7 @@ func entrySummary(issues map[string]api.Issue) string {
 
 func unseenTaskValuesSummary(unseen []api.UnseenTaskValue) string {
 	if len(unseen) == 0 {
-		return "task values nobody reported seeing: none"
+		return ""
 	}
 	var line strings.Builder
 	fmt.Fprintf(&line, "task values nobody reported seeing: %d — ", len(unseen))

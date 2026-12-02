@@ -1657,7 +1657,7 @@ func storedCause(cause supervise.FailureCause) string {
 // `cyber_policy` and whose other is `provider_error` would read back with both `cyber_policy`
 // (supervise.DecodeCause). No path makes that pair: supervise's fail, the one writer of
 // FailureCause, clears PendingCause in the same write, and PendingCause takes only died,
-// stale_plugin and never_registered (supervise's relaunchAfterFailure).
+// stale_plugin, never_registered and never_reconnected (supervise's chargeRelaunch).
 func heldFor(c supervise.Claim) string {
 	if c.FailureCause == supervise.CauseCyberPolicy || c.PendingCause == supervise.CauseCyberPolicy {
 		return string(supervise.CauseCyberPolicy)

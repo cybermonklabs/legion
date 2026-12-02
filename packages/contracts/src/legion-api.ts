@@ -821,11 +821,12 @@ const legionWakeWaiting = z.object({
 });
 
 /** A claim's last task-value write after a whole wait without a seen report.
+ * A controller's entry has no issue, and the role can be any claim role.
  * Each field is optional, since no plugin code reads it (LEGION_ANSWER_READS). */
 const legionUnseenTaskValue = z.object({
   claim: nonEmptyString.optional(),
   issue: issueKey.optional(),
-  role: z.enum(LEGION_ROLES).optional(),
+  role: nonEmptyString.optional(),
   task: z.number().int().positive().optional(),
   writtenAt: timestamp.optional(),
 });

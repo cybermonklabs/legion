@@ -2236,9 +2236,10 @@ func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[Stranded
 }
 
 // UnseenTaskValue names the claim, task and last write of a value its worker has not seen.
+// The controller's claim has no issue.
 type UnseenTaskValue struct {
 	Claim     claim.Token `json:"claim"`
-	Issue     string      `json:"issue"`
+	Issue     string      `json:"issue,omitempty"`
 	Role      claim.Role  `json:"role"`
 	Task      uint64      `json:"task"`
 	WrittenAt time.Time   `json:"writtenAt"`

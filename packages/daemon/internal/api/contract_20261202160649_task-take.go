@@ -18,7 +18,8 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // hello2.backlogWhole says that it dropped no frame; absent means it may have dropped one.
 //
 // State lists unseenTaskValues, the task numbers whose values nobody reported seeing for
-// a whole first wait. Callers below this entry see no such key. The two untyped settings
+// a whole first wait. An entry can name any claim role. The controller's entry has no issue.
+// Callers below this entry see no such key. The two untyped settings
 // worker_take_timeout_seconds and worker_turn_start_timeout_seconds give the wait bounds.
 // State and issue-record failure causes add never_reconnected, served to older readers as
 // never_registered by the existing failure-cause strip. An operator's or controller's stop
@@ -46,9 +47,6 @@ func init() {
 			{answer: AnswerNoContent, routes: []string{"POST /legion/v1/claims/task-seen"}},
 		},
 		identityAnswers: []AnswerID{AnswerTask, AnswerTake},
-		enumeratedFields: []EnumeratedField{
-			{Answer: AnswerState, KeyPath: "unseenTaskValues.*.role", Values: valuesFrom(taskTakeContract, floorRoles...)},
-		},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "issues.*.architect.failure.cause", values: neverReconnected},
 			{answer: AnswerState, keyPath: "issues.*.workers.*.claim.failure.cause", values: neverReconnected},
