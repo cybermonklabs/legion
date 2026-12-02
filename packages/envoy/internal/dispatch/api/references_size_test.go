@@ -90,7 +90,8 @@ type referencesSizeForm struct {
 	read  string
 }
 
-// The reads a form sends.
+// The reads a form sends. An edge read is `edges in` or `edges out`, and a form that narrows it
+// adds its variant (sizeEdgeVariants): `edges in since` is GET /api/v1/references?to=…&since=….
 const (
 	sizeReadBacklinks       = "backlinks"
 	sizeReadBacklinksLatest = "backlinks latest"
@@ -100,11 +101,18 @@ const (
 	sizeReadArtifact        = "artifact references"
 )
 
+// sizeEdgeVariants are the forms of the edge read beside its default: `since`, a position in the
+// event log that the route bounds at its safe horizon too (Since and Through); `kind=`, which
+// narrows the edge kinds and drops the route's default exclusions, where `kind=mentions` turns a
+// comment's folding of its answers off and `kind=replies_to` keeps it on (foldsAnswers); and the
+// two together, which is a statement of its own.
+var sizeEdgeVariants = []string{"since", "kind=mentions", "kind=replies_to", "since kind=mentions", "since kind=replies_to"}
+
 // referencesSizeForms is every form of the references routes the measurement reads, and the
-// program reads these and no list of its own. GET /api/v2/references pages, filters by position
-// and sorts in Go after the read (listReferencesV2), so every one of its parameters sends the
-// statements of GET /api/v1/references for the same node and direction, and is measured as them.
-// GET /api/v1/artifacts/{id}/references has no /api/v2 form.
+// program reads these and no list of its own. GET /api/v2/references pages, filters by `before`
+// and sorts in Go after the read (listReferencesV2), so each of those parameters sends the
+// statements of GET /api/v1/references for the same node, direction, kinds and position, and its
+// `after` is the read's `since`. GET /api/v1/artifacts/{id}/references has no /api/v2 form.
 var referencesSizeForms = []referencesSizeForm{
 	{"GET /api/v1/issues/{key}/references", "versions absent", sizeReadBacklinks},
 	{"GET /api/v1/issues/{key}/references", "versions=all", sizeReadBacklinks},
@@ -114,8 +122,28 @@ var referencesSizeForms = []referencesSizeForm{
 	{"GET /api/v2/issues/{key}/references", "relation=linked_from", sizeReadBacklinksV2},
 	{"GET /api/v1/references", "to", sizeReadEdgesIn},
 	{"GET /api/v1/references", "from", sizeReadEdgesOut},
-	{"GET /api/v2/references", "to, with kind, after, before, sort, limit and offset", sizeReadEdgesIn},
-	{"GET /api/v2/references", "from, with kind, after, before, sort, limit and offset", sizeReadEdgesOut},
+	{"GET /api/v1/references", "to, since", sizeReadEdgesIn + " since"},
+	{"GET /api/v1/references", "from, since", sizeReadEdgesOut + " since"},
+	{"GET /api/v1/references", "to, kind=mentions", sizeReadEdgesIn + " kind=mentions"},
+	{"GET /api/v1/references", "from, kind=mentions", sizeReadEdgesOut + " kind=mentions"},
+	{"GET /api/v1/references", "to, kind=replies_to", sizeReadEdgesIn + " kind=replies_to"},
+	{"GET /api/v1/references", "from, kind=replies_to", sizeReadEdgesOut + " kind=replies_to"},
+	{"GET /api/v1/references", "to, since, kind=mentions", sizeReadEdgesIn + " since kind=mentions"},
+	{"GET /api/v1/references", "from, since, kind=mentions", sizeReadEdgesOut + " since kind=mentions"},
+	{"GET /api/v1/references", "to, since, kind=replies_to", sizeReadEdgesIn + " since kind=replies_to"},
+	{"GET /api/v1/references", "from, since, kind=replies_to", sizeReadEdgesOut + " since kind=replies_to"},
+	{"GET /api/v2/references", "to, with before, sort, limit and offset", sizeReadEdgesIn},
+	{"GET /api/v2/references", "from, with before, sort, limit and offset", sizeReadEdgesOut},
+	{"GET /api/v2/references", "to, after", sizeReadEdgesIn + " since"},
+	{"GET /api/v2/references", "from, after", sizeReadEdgesOut + " since"},
+	{"GET /api/v2/references", "to, kind=mentions", sizeReadEdgesIn + " kind=mentions"},
+	{"GET /api/v2/references", "from, kind=mentions", sizeReadEdgesOut + " kind=mentions"},
+	{"GET /api/v2/references", "to, kind=replies_to", sizeReadEdgesIn + " kind=replies_to"},
+	{"GET /api/v2/references", "from, kind=replies_to", sizeReadEdgesOut + " kind=replies_to"},
+	{"GET /api/v2/references", "to, after, kind=mentions", sizeReadEdgesIn + " since kind=mentions"},
+	{"GET /api/v2/references", "from, after, kind=mentions", sizeReadEdgesOut + " since kind=mentions"},
+	{"GET /api/v2/references", "to, after, kind=replies_to", sizeReadEdgesIn + " since kind=replies_to"},
+	{"GET /api/v2/references", "from, after, kind=replies_to", sizeReadEdgesOut + " since kind=replies_to"},
 	{"GET /api/v1/artifacts/{id}/references", "outgoing and referenced_by", sizeReadArtifact},
 }
 
@@ -142,6 +170,10 @@ const (
 	sizeBoundMS = 2000.0
 	// sizeRouteP95 is R1's limit, against which each backlinks call's whole statement time is read.
 	sizeRouteP95 = 300.0
+	// sizeSinceWindow is how many of the newest event ids a `since` form reads after: about the
+	// last 1.2% of production's 1,671,455 events (dispatch://INFRA-6722/artifact/baseline-md), a
+	// window an agent that polls a node's new mentions reads.
+	sizeSinceWindow = 20000
 )
 
 // The plan modes a statement is explained under.
@@ -226,6 +258,10 @@ type referencesSizeSample struct {
 	// documents are the subjects of the document's references read.
 	documents []sizeDocument
 	kinds     []string
+	// since and through are the window a `since` form reads: the last sizeSinceWindow ids of the
+	// event log, up to its newest id, which stands for the safe horizon on a database no one
+	// writes to.
+	since, through int64
 }
 
 type sizeNode struct {
@@ -322,6 +358,10 @@ func (run *referencesSizeRun) readSample() referencesSizeSample {
 	// statement (a kind with no loader, which readEdgeRows answers nothing for) is dropped when
 	// its calls are recorded.
 	sample.kinds = refs.VisibilityKinds()
+	if err := run.conn.QueryRow(run.ctx, `select coalesce(max(id), 0) from events`).Scan(&sample.through); err != nil {
+		run.t.Fatalf("read the newest event: %v", err)
+	}
+	sample.since = max(0, sample.through-sizeSinceWindow)
 	for _, kind := range sample.kinds {
 		if kind == "issue" {
 			continue
@@ -398,11 +438,13 @@ func (run *referencesSizeRun) strings(into *[]string, sql string, args ...any) {
 // one value they bind.
 func (run *referencesSizeRun) recordCalls(sample referencesSizeSample) {
 	run.t.Helper()
+	known := []string{sizeReadBacklinks, sizeReadBacklinksLatest, sizeReadBacklinksV2, sizeReadEdgesIn, sizeReadEdgesOut, sizeReadArtifact}
+	for _, variant := range sizeEdgeVariants {
+		known = append(known, sizeReadEdgesIn+" "+variant, sizeReadEdgesOut+" "+variant)
+	}
 	formsOf := map[string][]string{}
 	for _, form := range referencesSizeForms {
-		switch form.read {
-		case sizeReadBacklinks, sizeReadBacklinksLatest, sizeReadBacklinksV2, sizeReadEdgesIn, sizeReadEdgesOut, sizeReadArtifact:
-		default:
+		if !slices.Contains(known, form.read) {
 			run.t.Fatalf("the form %s %s reads %q, which the measurement does not know", form.Route, form.Form, form.read)
 		}
 		formsOf[form.read] = append(formsOf[form.read], form.Route+" "+form.Form)
@@ -432,17 +474,28 @@ func (run *referencesSizeRun) recordCalls(sample referencesSizeSample) {
 			}
 		}
 	}
+	// Each node is read in its default form; the nodes of the issue sample and those with the most
+	// edges are read in each variant too, which keeps the run to hours.
 	for _, node := range sample.nodes {
-		forms := formsOf["edges "+node.direction]
-		if len(forms) == 0 {
-			continue
+		for _, variant := range append([]string{""}, sizeEdgeVariants...) {
+			read, family := "edges "+node.direction, edgeFamily(node.direction, node.kind)
+			if variant != "" {
+				if node.why == "random" {
+					continue
+				}
+				read, family = read+" "+variant, family+" "+variant
+			}
+			forms := formsOf[read]
+			if len(forms) == 0 {
+				continue
+			}
+			reader, query := nextReader(), sizeEdgeQuery(node, variant, sample)
+			run.record(strings.Join(forms, "; "), node.kind+" "+node.id+" ("+node.why+")", reader, func(q *sizeRecorder) error {
+				q.edgeFamily = family
+				_, err := refs.Edges(run.ctx, q, reader.who, query)
+				return err
+			})
 		}
-		reader, query := nextReader(), sizeEdgeQuery(node)
-		run.record(strings.Join(forms, "; "), node.kind+" "+node.id+" ("+node.why+")", reader, func(q *sizeRecorder) error {
-			q.edgeFamily = edgeFamily(node.direction, node.kind)
-			_, err := refs.Edges(run.ctx, q, reader.who, query)
-			return err
-		})
 	}
 	if forms := formsOf[sizeReadArtifact]; len(forms) > 0 {
 		for _, document := range sample.documents {
@@ -461,16 +514,28 @@ func (run *referencesSizeRun) recordCalls(sample referencesSizeSample) {
 	run.t.Logf("recorded %d calls", len(run.calls))
 }
 
-// sizeEdgeQuery is the edge query the references routes build for node: its kind and id as
-// graph_edges stores them on that end (a document by its ref_key at the to end and by its uuid
-// at the from end, as getReferences resolves it), with the route's default exclusions
+// sizeEdgeQuery is the edge query the references routes build for node in variant (one of
+// sizeEdgeVariants, or "" for the default form): its kind and id as graph_edges stores them on
+// that end (a document by its ref_key at the to end and by its uuid at the from end, as
+// getReferences resolves it), with the route's default exclusions where the form names no kind
 // (referencesQueryFor, api/references.go): an ask's in read leaves out its clarification thread
 // and its parts, and a document's, an ask's, a comment's or a message's read leaves out the
-// part_of edges of its blocks. The query is built here rather than through referencesQueryFor
-// because a block of an item and the store's own kinds have no dispatch:// address that names
-// them as graph_edges stores them.
-func sizeEdgeQuery(node sizeNode) refs.Query {
+// part_of edges of its blocks. A `since` form reads from sample.since up to sample.through, as
+// readReferences bounds a since at the log's safe horizon. The query is built here rather than
+// through referencesQueryFor because a block of an item and the store's own kinds have no
+// dispatch:// address that names them as graph_edges stores them.
+func sizeEdgeQuery(node sizeNode, variant string, sample referencesSizeSample) refs.Query {
 	query := refs.Query{Origins: sizeOrigins, Direction: node.direction, Kind: node.kind, ID: node.id}
+	narrowing, since := strings.CutPrefix(variant, "since")
+	narrowing = strings.TrimSpace(narrowing)
+	if since {
+		from, through := sample.since, sample.through
+		query.Since, query.Through = &from, &through
+	}
+	if kind, narrowed := strings.CutPrefix(narrowing, "kind="); narrowed {
+		query.Kinds = []string{kind}
+		return query
+	}
 	switch {
 	case node.direction == "in" && node.kind == "ask":
 		query.ExcludeKinds = refs.AskBacklinkExclusions
