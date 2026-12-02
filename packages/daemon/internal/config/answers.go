@@ -144,16 +144,14 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that the
-// loader does not read, that the answer loop reads afresh at each lookup of a session's row
-// (answerloop's sessionStore) and that each answer's Oh My Pi reads: an absolute one as written,
-// and a relative one resolved against the file's directory, and against the working directory
-// too where the file was named by a relative path (absoluteUnderConfig); under
-// runtime.tmux.session_store postgres it is runtime.tmux.session_dsn_file, kept the same way
-// (resolveTmux), the file the daemon is to share with its panes. Under cloudsql-iam, Database is
-// the instance and database runtime.kubernetes.session_database names with the IAM login the
-// daemon signs in as. Both are empty under runtime tmux's files store, whose conversations are
-// files on the daemon's own host.
+// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that no
+// daemon code reads yet: an absolute one as written, and a relative one resolved against the
+// file's directory, and against the working directory too where the file was named by a relative
+// path (absoluteUnderConfig); under runtime.tmux.session_store postgres it is
+// runtime.tmux.session_dsn_file, kept the same way (resolveTmux), the file the daemon is to share
+// with its panes. Under cloudsql-iam, Database is the instance and database
+// runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
+// empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
 type ConversationStore struct {
 	DSNFile  string
 	Database ompsessions.Database
