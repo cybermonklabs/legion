@@ -1323,10 +1323,10 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// A name added to the environment and in no set is one a spec could override; a name left in one
-// of them that the environment no longer sets is one a spec is refused for nothing. The sets are
-// kept apart by what an operator may do with a name, not by who writes the value the container
-// carries.
+// A name added to the environment and in neither runtimeOwned nor composed is one a spec could
+// override; a name left in one of them that the environment no longer sets is one a spec is
+// refused for nothing. The sets are kept apart by what an operator may do with a name, not by who
+// writes the value the container carries.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for name, agentSecrets := range map[string]*AgentSecrets{

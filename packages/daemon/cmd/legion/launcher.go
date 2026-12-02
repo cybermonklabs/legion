@@ -152,13 +152,14 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 
 const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
-// Run by hand it refuses, and that check is the whole of the refusal, so a person who makes it
-// PID 1, or with --microvm runs it under `unshare --user --map-root-user --mount`, gets a deleter
-// that runs. It gains nothing by that: it holds only the descriptors that person handed it, and its
-// namespaces give it no privilege outside them, so what it can remove is what the uid that started
-// it could remove anyway. It reads no context: the sweep ends it by closing the requests, and kills
-// it if it outlives the grace. Its own lines pass the URL rule; stdout carries its answers to the
-// sweep as written.
+// Run by hand it refuses unless it is the init of a PID namespace of its own, or with --microvm
+// unless its user namespace is the one-uid namespace the launcher's clone makes. That check is the
+// whole of the refusal, so a person who makes it PID 1, or with --microvm runs it under
+// `unshare --user --map-root-user --mount`, gets a deleter that runs. It gains nothing by that: it
+// holds only the descriptors that person handed it, and its namespaces give it no privilege
+// outside them, so what it can remove is what the uid that started it could remove anyway. It
+// reads no context: the sweep ends it by closing the requests, and kills it if it outlives the
+// grace. Its own lines pass the URL rule; stdout carries its answers to the sweep as written.
 func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
 	cmd := &cobra.Command{

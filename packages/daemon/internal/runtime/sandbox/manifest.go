@@ -82,12 +82,12 @@ const podUser = 1000
 
 // runtimeOwned are the variables the runtime sets itself, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
-// a kept pod without an exchange identity carries the transition token behind it. Claude Code's
-// three names are owned in every pod: an operator that could place a Claude Code worker's
-// configuration directory, let the clock prompt it or name another session for its launcher to
-// keep would be undoing the launch. The rest of Claude Code's own variables stay the operator's to
-// set. runtime.SessionExclusiveVariable is owned in every pod: an operator that could set it could
-// turn off what holds a resumed role to the session the daemon recorded.
+// a kept pod without an exchange identity carries the transition token behind it. The two CLAUDE_*
+// names and claudelaunch.SessionVariable are owned in every pod: an operator that could place a
+// Claude Code worker's configuration directory, let the clock prompt it or name another session
+// for its launcher to keep would be undoing the launch. The rest of Claude Code's own variables
+// stay the operator's to set. runtime.SessionExclusiveVariable is owned in every pod: an operator
+// that could set it could turn off what holds a resumed role to the session the daemon recorded.
 var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
@@ -126,6 +126,8 @@ var composed = map[string]string{
 	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
 }
 
+// None of these sets changes after init, so each union specOwned returns is built once here rather
+// than per launch.
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
 	for name := range composed {
@@ -257,7 +259,7 @@ func legionMountPaths(exchange bool) []string {
 var roleNamespacePaths = []string{"/dev/shm", "/run/lock", "/tmp", "/var/tmp"}
 
 // Paths each role's namespace replaces without carrying mounts back: an operator mount at, under
-// or above one would vanish from every role, so CheckPod refuses all three.
+// or above one would vanish from every role, so CheckPod refuses a mount in any of those places.
 var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"}
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
@@ -276,8 +278,8 @@ type launch struct {
 	// Delivered to the agent as a file in the start command's Files, never as an argv string.
 	prompt   string
 	cacheURL string
-	// Sorted owner or <owner>/<repo> directories of the pod's gh bundle; gitHubDefault is
-	// GH_CONFIG_DIR.
+	// Sorted owner or <owner>/<repo> directories of the pod's gh bundle; gitHubDefault is the owner
+	// whose directory is every agent's GH_CONFIG_DIR.
 	gitHubDirs    []string
 	gitHubDefault string
 	gh            string
@@ -307,9 +309,9 @@ type keptPod struct {
 	overlaysRecord overlayRecordState
 	// Empty when the pod was built without a store so the role is not pointed at an unreadable DSN
 	// file.
-	store ompsessions.StoreKind
+	store   ompsessions.StoreKind
+	checker string
 	// recorded is false for a pod built under no setting, or by a daemon before the record.
-	checker  string
 	recorded bool
 }
 
@@ -358,6 +360,8 @@ func (r *Runtime) settingsOverlaysRecord(roles []claim.Role) string {
 	for _, role := range roles {
 		record.Roles[role] = roleOverlayRecord{Operator: operator, Own: recordList(r.roleConfigFiles[role])}
 	}
+	// Unreachable, since every field is a string; were it to happen, the pod is built with no
+	// record, which a launch that keeps it reads as one made before the record existed.
 	encoded, err := json.Marshal(record)
 	if err != nil {
 		r.log.Error("sandbox runtime: the settings overlays record cannot be encoded; the pod is built with none", "error", err)
@@ -602,8 +606,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	// Under dispatch_token_broker, relaunch supplies the transition token only for kept pods without
-	// an exchange identity.
+	// Under dispatch_token_broker no launch carries the bearer: relaunch supplies the transition
+	// token instead, only to a launch that keeps a pod without an exchange identity.
 	if r.dispatch.Bearer != "" {
 		secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
@@ -1011,9 +1015,10 @@ func (r *Runtime) mountsProviders() bool {
 	return len(r.providerKeys) > 0 || len(r.providersSecrets) > 0 || r.sessionStore.DSNSecretKey() != ""
 }
 
-// A provider key is named by its variable and the session database's URL by its setting, never by
-// the key of the Secret that holds it: a provider_keys value can be the provider's key itself,
-// pasted where its name goes, and this refusal is printed as it is.
+// The image probe names these entries when the kubelet cannot mount one. A provider key is named by
+// its variable and the session database's URL by its setting, never by the key of the Secret that
+// holds it: a provider_keys value can be the provider's key itself, pasted where its name goes, and
+// that refusal is printed as it is.
 func (r *Runtime) providersEntries() []string {
 	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
 	for i, entry := range entries[:len(r.providerKeys)] {
@@ -1148,7 +1153,8 @@ func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 
 // env is in name order. The entry is replaced, or inserted in name order where the operator has
 // none, so one pair of that name reaches the launch's process and the entries stay sorted for the
-// next search.
+// next search. A composition that answers "" where the operator set nothing leaves env as it is:
+// a role that adds nothing to a name nobody set is told no empty entry invented for it.
 func composeEntry(env []corev1.EnvVar, name string, compose func(operator string) string) []corev1.EnvVar {
 	at, found := slices.BinarySearchFunc(env, name, func(v corev1.EnvVar, name string) int { return strings.Compare(v.Name, name) })
 	operator := ""
@@ -1187,15 +1193,16 @@ func xdgEnvironment() []corev1.EnvVar {
 
 const scratchRoot = TreeRoot + "/scratch"
 
-// Every one of these is on the issue's volume, where neither the pod's ephemeral storage nor the
-// pod's memory bounds it: a bun install cache alone is 1.4 GB for this repository, and charging it
-// to the container's filesystem is what GKE Autopilot evicted issue pods for. All but the state
-// home are one directory every role of the issue is told the same: the roles of an issue already
-// share the pod and the issue's disk whole, and each can read and write what the others write, so
-// a cache per role bought an isolation the pod does not have and cost a copy of every cache per
-// role. Bun hardlinks out of its install cache into whatever it installs for, and the issue's roles
-// share one checkout, so a file edited in place inside node_modules is already in the packages
-// every role runs from, whatever we do about caches.
+// Every one of these but the config home is on the issue's volume, where neither the pod's
+// ephemeral storage nor the pod's memory bounds it: a bun install cache alone is 1.4 GB for this
+// repository, and charging it to the container's filesystem is what GKE Autopilot evicted issue
+// pods for. All but the state home and the config home are one directory every role of the issue
+// is told the same: the roles of an issue already share the pod and the issue's disk whole, and
+// each can read and write what the others write, so a cache per role bought an isolation the pod
+// does not have and cost a copy of every cache per role. Bun hardlinks out of its install cache
+// into whatever it installs for, and the issue's roles share one checkout, so a file edited in
+// place inside node_modules is already in the packages every role runs from, whatever we do about
+// caches.
 func roleEnvironment(role claim.Role) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
@@ -1412,9 +1419,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 // program another planted, with the first role's credentials. These are two of the settings that
 // can do so, not all: a diff driver, a filter driver or a signing program a role plants in the
 // shared clone still runs in a sibling's git, and the roles are no boundary against each other's
-// code. The pack settings come last so every git a role runs, the git jj runs for a push or a
-// fetch among them, maps packs in small windows whatever image the deployment runs; a role's own
-// `-c` still overrides one for its command.
+// code. The pack settings make every git a role runs, the git jj runs for a push or a fetch among
+// them, map packs in small windows whatever image the deployment runs; a role's own `-c` still
+// overrides one for its command.
 var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]string{
 	{"core.fsmonitor", ""},
 	{"core.hooksPath", "/dev/null"},
