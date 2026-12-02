@@ -38,11 +38,8 @@ import (
 //go:embed schema/spec-node.schema.json
 var schemaJSON []byte
 
-// schemaID is the $id of the schema.
 const schemaID = "urn:dispatch:spec-node"
 
-// nodeSchema is the compiled schema. A schema that does not compile is a fault of the build: it
-// panics.
 var nodeSchema = sync.OnceValue(func() *jsonschema.Schema {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaJSON))
 	if err != nil {
@@ -59,7 +56,6 @@ var nodeSchema = sync.OnceValue(func() *jsonschema.Schema {
 	return schema
 })
 
-// english writes the messages of the schema validator.
 var english = message.NewPrinter(language.English)
 
 // yamlLine is the line that a message of yaml.v3 names at its start.
@@ -77,9 +73,6 @@ var readerFaults = map[string]bool{
 	"invalid Unicode character":          true,
 }
 
-// refusedLine is the line of the first character of data that the reader of yaml.v3 refuses: a
-// byte that is not part of a UTF-8 character, or a character outside the set that YAML allows. It
-// is 0 when data has none.
 func refusedLine(data []byte) int {
 	for offset := 0; offset < len(data); {
 		r, width := utf8.DecodeRune(data[offset:])
@@ -111,8 +104,6 @@ func lineStarts(data []byte) []int {
 	return starts
 }
 
-// lineBreak is the length in bytes of the line break that data starts with, as lineStarts counts
-// one, and 0 when data does not start with a line break.
 func lineBreak(data []byte) int {
 	switch {
 	case bytes.HasPrefix(data, []byte("\r\n")):
@@ -127,8 +118,6 @@ func lineBreak(data []byte) int {
 	return 0
 }
 
-// lineOf is the line, from 1, that holds the byte at offset, of a text whose lines start at
-// starts.
 func lineOf(starts []int, offset int) int {
 	i, found := slices.BinarySearch(starts, offset)
 	if found {
@@ -137,8 +126,6 @@ func lineOf(starts []int, offset int) int {
 	return i
 }
 
-// textLines is each line of text as lineStarts counts them, with its line break; a text that ends
-// in a line break has no empty line after it.
 func textLines(text string) []string {
 	starts := lineStarts([]byte(text))
 	all := make([]string, 0, len(starts))
@@ -162,13 +149,8 @@ func yamlCharacter(r rune) bool {
 		0xA0 <= r && r <= 0xD7FF || 0xE000 <= r && r <= 0xFFFD || 0x10000 <= r && r <= 0x10FFFF
 }
 
-// problemKind is one kind of problem that the reader gives (Parse, ReadLayout), an index of
-// problemKinds.
 type problemKind int
 
-// The kinds of problem that the reader gives. numProblemKinds counts them, so each new kind is a
-// place of problemKinds, and TestEachProblemOfTheReaderSaysWhetherItLosesANode fails until it has
-// a row.
 const (
 	yamlStops problemKind = iota
 	yamlDocument
@@ -226,9 +208,6 @@ var problemKinds = [numProblemKinds]struct {
 	notPrinted:       {LosesNode, "not-printed: %s"},
 }
 
-// readerProblem is the problem of the kind kind at pos, of the node id ("" for none): its Detail
-// is the kind's format filled with args, its rule the word before the Detail's first colon, and its
-// Effect the kind's.
 func readerProblem(pos Position, id string, kind problemKind, args ...any) Problem {
 	k := problemKinds[kind]
 	p := idProblem(pos, id, fmt.Sprintf(k.format, args...))
@@ -236,29 +215,16 @@ func readerProblem(pos Position, id string, kind problemKind, args ...any) Probl
 	return p
 }
 
-// document is one YAML document of a spec file: the line of its "---" (or of its first line, for a
-// document that has none) and its data written as JSON, nil when the reader refused the data.
 type document struct {
 	line int
 	data []byte
 }
 
-// yamlStop is the fault of the YAML that stopped the reading of a file: its line, and the words of
-// yaml.v3 for it, cut, as the Detail of its bad-yaml problem holds them after "bad-yaml: ".
 type yamlStop struct {
 	line  int
 	fault string
 }
 
-// readDocuments reads the documents of one spec file, the steps of readFile before the schema: it
-// decodes each document with yaml.v3 into a yaml.Node, then into a value, and writes the value as
-// JSON. A fault of the YAML is bad-yaml: one that ends the stream stops the reading, keeps the
-// documents before it and answers its stop (nil for a file read whole); one that only its document
-// holds, such as a key written two times, a key that is not a string or a null at a place, keeps
-// the document with no data. A null is named by its place (nullPlace, in the order of the JSON
-// form), as decodeJSON names a null of a JSON file. A file with no document is no-node.
-// The detail of a null is bad-yaml: the value at "<JSON pointer>" is null, or bad-yaml: the
-// document is null for a document that is null.
 func readDocuments(name string, data []byte) (documents []document, problems []Problem, stop *yamlStop) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	for {
@@ -316,16 +282,11 @@ func readDocuments(name string, data []byte) (documents []document, problems []P
 	return documents, problems, stop
 }
 
-// yamlProblem is the bad-yaml problem of the kind kind (yamlStops or yamlDocument) for one message
-// of yaml.v3, at its line and in its words (yamlFault).
 func yamlProblem(name string, kind problemKind, msg string, line int) Problem {
 	line, msg = yamlFault(msg, line)
 	return readerProblem(Position{File: name, Line: line}, "", kind, msg)
 }
 
-// yamlFault is the line and the words of one message of yaml.v3: the message without its "yaml: "
-// prefix, each value of the input that it holds cut (cutYAMLValues), at the line that it names,
-// else at line.
 func yamlFault(msg string, line int) (int, string) {
 	msg = strings.TrimPrefix(msg, "yaml: ")
 	if m := yamlLine.FindStringSubmatch(msg); m != nil {
@@ -351,9 +312,6 @@ var yamlValues = []struct {
 	{regexp.MustCompile("^cannot decode !!\\w+ `(.*)` as a !!\\w+$"), false},
 }
 
-// cutYAMLValues is msg, a message of yaml.v3, with the value of the input that one of yamlValues
-// finds in it cut (Cut): a value that the message quotes as Go does is unquoted, cut and quoted
-// again. A short value, and a message of no value, stay as they are.
 func cutYAMLValues(msg string) string {
 	for _, v := range yamlValues {
 		m := v.message.FindStringSubmatchIndex(msg)
@@ -437,14 +395,6 @@ func readFile(name string, data []byte) (documents []Document, problems []Proble
 	return documents, problems, uncounted
 }
 
-// splitFile is the documents of data, each with its node: documents is each document read, at
-// its line, nodes the node of each document at lines that gave one, and stop the line of the
-// fault that stopped the reading, 0 when the reader read the whole file, and fault the words of
-// yaml.v3 for it. uncounted is why the texts may not be the documents that yaml.v3 read, "" when
-// they are: a file that yaml.v3 reads as UTF-16, whose lines lineStarts does not count; a file
-// whose reading stopped, since the reader counts no document after the fault; and, as a check of
-// lineStarts, a document at a line that the file does not hold or at the line of the document
-// before it.
 func splitFile(data []byte, documents []document, nodes []Node, lines []int, stop int, fault string) ([]Document, string) {
 	text := string(data)
 	starts := lineStarts(data)
@@ -504,20 +454,12 @@ func splitFile(data []byte, documents []document, nodes []Node, lines []int, sto
 	return result, uncounted
 }
 
-// schemaRefusal is one place where the data of a node breaks the schema: its detail, "<where>:
-// <message>"; whether the value at that place is one that no node holds as the data writes it, a
-// key that the node takes no field for (additional properties) or a value of another type; and
-// whether the place is the kind of the node.
 type schemaRefusal struct {
 	detail    string
 	dropped   bool
 	kindPlace bool
 }
 
-// problemKind is the kind of the problem of r for a node that its document gives (node) and holds
-// in its kind (keptKind; false for a component of a kind that is not "component" or "interface"):
-// schemaDropped when the document gives no node, when r refuses a key or a type, and when r is at
-// the kind that the node does not hold; else schemaKept.
 func (r schemaRefusal) problemKind(node, keptKind bool) problemKind {
 	if !node || r.dropped || r.kindPlace && !keptKind {
 		return schemaDropped
@@ -525,8 +467,6 @@ func (r schemaRefusal) problemKind(node, keptKind bool) problemKind {
 	return schemaKept
 }
 
-// schemaRefusals is each place where the data inst breaks the schema, each detail once, in the
-// order of the details.
 func schemaRefusals(inst any) []schemaRefusal {
 	var refused *jsonschema.ValidationError
 	if !errors.As(nodeSchema().Validate(inst), &refused) {
@@ -566,12 +506,6 @@ func schemaProblems(tree Tree) []Problem {
 	return problems
 }
 
-// readNode checks the data of one document against the schema, and gives its node (nodeOf) and
-// each problem. It sets the Effect of each problem of the schema by what the node keeps: a
-// refusal of a value that the node holds as the data writes it keeps each node (schemaKept); a
-// refusal of a document that gives no node, of a key that the node takes no field for, of a value
-// of another type, or of a component kind that the node drops, loses or changes the node
-// (schemaDropped). A time limit that the check drops is timeLimitDropped.
 func readNode(name string, d document) (Node, []Problem) {
 	pos := Position{File: name, Line: d.line}
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(d.data))
@@ -592,11 +526,6 @@ func readNode(name string, d document) (Node, []Problem) {
 	return node, problems
 }
 
-// nodeOf is the node of data, the data of a document of the type typ at pos: nil for a type that
-// is not one of the four, or for a key whose value is of another type than its field's. keptKind is
-// false for a component whose kind the node does not hold, one that is not "component" or
-// "interface", and droppedLimit is a time limit that the check drops, one that is not a positive Go
-// duration ("" for none).
 func nodeOf(data []byte, typ string, pos Position) (node Node, keptKind bool, droppedLimit string) {
 	switch typ {
 	case "requirement":
@@ -642,8 +571,6 @@ func nodeOf(data []byte, typ string, pos Position) (node Node, keptKind bool, dr
 	return nil, true, ""
 }
 
-// schemaLeaves is each error of the tree under e that has no cause of its own: the places where
-// the data breaks the schema.
 func schemaLeaves(e *jsonschema.ValidationError) []*jsonschema.ValidationError {
 	if len(e.Causes) == 0 {
 		return []*jsonschema.ValidationError{e}
@@ -687,7 +614,6 @@ func schemaDetail(leaf *jsonschema.ValidationError) string {
 // pointerEscape writes a token of a JSON pointer as RFC 6901 writes it.
 var pointerEscape = strings.NewReplacer("~", "~0", "/", "~1")
 
-// jsonPointer is the JSON pointer of a location within a document: "" for the document itself.
 func jsonPointer(tokens []string) string {
 	var b strings.Builder
 	for _, token := range tokens {
@@ -696,11 +622,6 @@ func jsonPointer(tokens []string) string {
 	return b.String()
 }
 
-// unprinted is the first line of a file that is not as printNode writes the nodes of its
-// documents: the line, the node whose document holds it (nil for none), and the text of that line
-// in the file (got) and in the documents that printNode writes (want), each with its line break,
-// "" past the end of its text. For a node that printNode refuses, line is the line of its
-// document, and refused is the refusal.
 type unprinted struct {
 	line      int
 	node      Node
@@ -726,10 +647,6 @@ func (u unprinted) detail() string {
 	return fmt.Sprintf("line %d is %s, and print writes %s there (%s); spec-check print writes each node in that form", u.line, got, want, lineDifference(u.got, u.want))
 }
 
-// lineDifference names in kind how the line got of a file differs from the line want that print
-// writes: a byte order mark, a line break that is not LF or no line break, a space or a tab, a
-// comment, quotes, an indent, other spaces, an order of keys, a line that only one of them holds,
-// or another spelling.
 func lineDifference(got, want string) string {
 	if got == "" {
 		return "the file ends before this line"
@@ -777,7 +694,6 @@ func lineDifference(got, want string) string {
 	return "another spelling"
 }
 
-// quoteMarks removes the quote marks of a line.
 var quoteMarks = strings.NewReplacer(`'`, "", `"`, "")
 
 // firstUnprinted is the first line of data that is not as printNode writes nodes, which the
@@ -818,7 +734,6 @@ func firstUnprinted(data []byte, nodes []Node, lines []int) unprinted {
 	return u
 }
 
-// id is the id of the node of u, "" for none.
 func (u unprinted) id() string {
 	if u.node == nil {
 		return ""
@@ -826,14 +741,8 @@ func (u unprinted) id() string {
 	return u.node.NodeID()
 }
 
-// FileSuffix is the ending of the name of a spec file.
 const FileSuffix = ".yaml"
 
-// IsFile reports whether one entry of the spec directory is a spec file: a regular file (kind
-// notes.KindFile) directly in the directory, whose name ends in FileSuffix. Each reader of the
-// spec files takes its entries by this rule: spec-check, through notes.ReadSet, ReadScenario for
-// the files of each commit, and Dispatch's results route, through the GitHub client's listing of
-// a commit's spec directory (githubapp.Client.Dir).
 func IsFile(name string, entryKind notes.Kind) bool {
 	return entryKind == notes.KindFile && !strings.Contains(name, "/") && strings.HasSuffix(name, FileSuffix)
 }
@@ -848,7 +757,6 @@ func ReadLayout(files map[string][]byte) (Layout, []Problem) {
 	return readLayout(&fileReads, files)
 }
 
-// readLayout is ReadLayout with the reads of cache.
 func readLayout(cache *fileReadCache, files map[string][]byte) (Layout, []Problem) {
 	l := Layout{Files: make(map[string][]Document, len(files))}
 	var problems []Problem
@@ -887,7 +795,6 @@ func Parse(files map[string][]byte) (Tree, []Problem) {
 	return l.tree(), problems
 }
 
-// tree is the node of each document of l, each list sorted by ID, then by Pos.
 func (l Layout) tree() Tree {
 	var tree Tree
 	for _, name := range slices.Sorted(maps.Keys(l.Files)) {

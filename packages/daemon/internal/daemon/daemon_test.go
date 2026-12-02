@@ -378,6 +378,15 @@ type built struct {
 	cached     func() []ghrepo.Repository
 }
 
+// connected is whether the daemon's connection directory holds a connection of token's claim.
+func (b *built) connected(token claim.Token) bool {
+	b.mu.Lock()
+	conns := b.conns
+	b.mu.Unlock()
+	_, ok := conns.Conn(token)
+	return ok
+}
+
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
@@ -1318,6 +1327,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	// ctx, where it is set, is the context of every request (request): the idle rig's
+	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
+	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
+	// Where it is unset, a request is bounded by the client's Timeout alone.
+	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
@@ -1330,25 +1344,37 @@ func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	return startDaemonLogging(t, cfg, o, quietLogger())
 }
 
-// startDaemonLogging is startDaemon writing the daemon's log to log. A test that points its
-// workflow at no GitHub of its own gets repositoriesGitHub, so every launch on a repository reads
-// its default branch from a stand-in rather than from github.com.
+// startDaemonLogging is startDaemon writing the daemon's log to log: startDaemonLoggingFor with the
+// daemon's cleanups, its log and its boot's failures all on t.
+func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
+	t.Helper()
+	return startDaemonLoggingFor(t, t, cfg, o, log)
+}
+
+// startDaemonLoggingFor boots the daemon with its cleanups and its log on t, and reports every
+// failure of the boot on fail. A daemon that must outlive the subtest that boots it, as the
+// live-proof rig's restartDaemon boots one inside a step, is then the top-level test's while a boot
+// that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
+// the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
+// so every launch on a repository reads its default branch from a stand-in rather than from
+// github.com.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
 // helper's own failed a test whose daemon was only slow. The signal is the
 // seam the boot runs once the goroutine that serves the API has begun (beforeServingLatched,
 // wrapped here around any hook the test set). The wait ends there, at the daemon's exit, which
-// fails the test naming the exit's error, or when testwait.Context ends at the test binary's
+// fails fail naming the exit's error, or when testwait.Context ends at the test binary's
 // deadline less testwait's margin; with no deadline (-timeout 0) it has no end but those two.
 // Once the daemon serves, one GET /healthz confirms the route answers 200.
 //
-// The daemon's own log is kept beside log, and printed when the test fails, its stop included,
+// The daemon's own log is kept beside log, and printed when t fails, its stop included,
 // since a test's own logger is most often quietLogger. Once the daemon answers /healthz, the test
 // logs how long that took and when each boot stage began (bootStages), so a run's output says
 // what the boots of its tests spent their time on.
-func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
+func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
 	t.Helper()
+	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
@@ -1386,21 +1412,21 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 	case <-serving:
 	case exited := <-d.done:
 		d.stopped.Store(true)
-		t.Fatalf("the daemon exited after %s, before it served HTTP: %v", time.Since(started).Round(time.Millisecond), exited)
+		fail.Fatalf("the daemon exited after %s, before it served HTTP: %v", time.Since(started).Round(time.Millisecond), exited)
 	case <-wait.Done():
-		t.Fatalf("the daemon did not serve HTTP on %s before testwait.Context ended after %s", d.base, time.Since(started).Round(time.Millisecond))
+		fail.Fatalf("the daemon did not serve HTTP on %s before testwait.Context ended after %s", d.base, time.Since(started).Round(time.Millisecond))
 	}
 	request, err := http.NewRequestWithContext(wait, http.MethodGet, d.base+"/healthz", nil)
 	if err != nil {
-		t.Fatal(err)
+		fail.Fatal(err)
 	}
 	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
-		t.Fatalf("the daemon serves HTTP on %s, and GET /healthz failed: %v", d.base, err)
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz failed: %v", d.base, err)
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
 	}
 	t.Logf("the daemon answered /healthz %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
 	return d
@@ -1445,10 +1471,11 @@ func repositoriesGitHub(t *testing.T) string {
 // stop cancels the daemon and requires it to return cleanly. What it waits for is a run that
 // never returns, not a measurement of how long the stop took: no row of its callers reads the
 // elapsed time, so the wait is stopHangGuard(stopBudget) rather than the contract itself,
-// stopBound(stopBudget) — the budget, then the NATS close's, the stamp's and the store close's
-// bounds (daemon.go, stopBudget). Held to that contract a row reds on a machine that spends a
-// few milliseconds more than the budget on a stop that waited for nothing, 3.005826798 s
-// against 3 s, which is what INFRA-985 was filed for (stopHangGuard, inflight_test.go).
+// stopBound(stopBudget) — the budget, then the NATS close's, the stamp's, the store close's and,
+// last, the hold release's bounds (daemon.go, stopBudget and lockReleaseTimeout), 26 s at the
+// production budget. Held to that contract a row reds on a machine that spends a few
+// milliseconds more than the budget on a stop that waited for nothing, 3.005826798 s against 3 s,
+// which is what INFRA-985 was filed for (stopHangGuard, inflight_test.go).
 func (d *daemon) stop() {
 	d.t.Helper()
 	if d.stopped.Swap(true) {
@@ -1477,7 +1504,11 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequest(method, d.base+path, reader)
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
@@ -1494,6 +1525,32 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		d.t.Fatalf("read the answer to %s %s: %v", method, path, err)
 	}
 	return response.StatusCode, answered
+}
+
+// reportActivity posts the activity a worker's plugin reports at the end of each turn. It
+// returns an error if encoding or transport fails or if the daemon answers with anything but
+// 204. Posting before agent_end lets the daemon use the report without holding a task that
+// adopts the shared working copy while it waits for the finished turn's report.
+func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: token,
+		SessionID:  session,
+		Secret:     secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("post the turn's report of %s: %w", token, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+	}
+	return nil
 }
 
 func (d *daemon) state() api.State {
@@ -1579,19 +1636,78 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	return runtime.SpawnSpec{}
 }
 
-// shim is the test standing in for `legion worker-shim` on the daemon's worker stream: it dials
-// the socket, says hello with a pane's boot token, and speaks the frames the test tells it to.
+// shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
+// pane's boot token and tracks the agent's turn so prompt can answer state questions.
 type shim struct {
 	t      *testing.T
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
+	inTurn atomic.Bool
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
 	stopping chan struct{}
 	// serving counts the goroutines answering the daemon on conn (serve), each of which end waits
 	// for before it closes conn.
 	serving sync.WaitGroup
+}
+
+// aloneTurnQueue serializes the turns an architect works alone. The caller holds the agent's
+// mutex when it queues a turn or reads the queue. The mutex also protects the streaming count.
+type aloneTurnQueue struct {
+	last  chan struct{}
+	turns int
+}
+
+// queue runs turn on a goroutine counted by sh.serving after the preceding turn writes its
+// frames. It skips the turn if sh is stopping. The turn calls beforeEnd before writing
+// agent_end so a state probe after that frame does not count the ended turn. If the turn is
+// skipped or returns early, the queue stops counting it when the goroutine returns.
+func (q *aloneTurnQueue) queue(sh *shim, mu *sync.Mutex, turn func(beforeEnd func())) {
+	before, done := q.last, make(chan struct{})
+	q.last = done
+	q.turns++
+	sh.serving.Add(1)
+	go func() {
+		defer sh.serving.Done()
+		defer close(done)
+		beforeEnd := sync.OnceFunc(func() {
+			mu.Lock()
+			q.turns--
+			mu.Unlock()
+		})
+		defer beforeEnd()
+		if before != nil {
+			select {
+			case <-before:
+			case <-sh.stopping:
+				return
+			}
+		}
+		if !sh.ending() {
+			turn(beforeEnd)
+		}
+	}()
+}
+
+// open returns the channel that closes when the last queued turn finishes writing its frames
+// or is cut short. While the shim is serving, nil means all queued turns have written their
+// frames or returned early.
+func (q *aloneTurnQueue) open() <-chan struct{} {
+	if q.last == nil {
+		return nil
+	}
+	select {
+	case <-q.last:
+		return nil
+	default:
+		return q.last
+	}
+}
+
+// streaming reports whether any queued or running turn has not yet reached its agent_end.
+func (q *aloneTurnQueue) streaming() bool {
+	return q.turns > 0
 }
 
 // dialShim connects to the worker stream at address and says hello with bootToken, returning
@@ -1634,8 +1750,25 @@ func (s *shim) end() {
 	_ = s.conn.Close()
 }
 
+// ending reports whether the test has started to end the connection.
+func (s *shim) ending() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// send records a turn's start or end before writing its frame to the daemon.
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.inTurn.Store(true)
+	case shimwire.AgentEnd:
+		s.inTurn.Store(false)
+	}
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
 	}
@@ -1669,41 +1802,42 @@ func (s *shim) closed() {
 	}
 }
 
-// prompt answers each negotiation the daemon sends before the prompt, as the real shim answers
-// every one it reads, and returns the prompt frame that follows. A connection can be negotiated
-// more than once: a negotiation that ends unanswered or refused is tried again by the next call
-// (stream.Conn.Negotiate).
-func (s *shim) prompt() shimwire.Prompt {
+// answerState answers a get_state request with the agent's streaming state.
+func (s *shim) answerState(id string, streaming bool) {
 	s.t.Helper()
-	frame := s.next()
-	for {
-		negotiate, ok := frame.(shimwire.NegotiateProtocol)
-		if !ok {
-			break
-		}
-		s.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		frame = s.next()
+	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+	if err != nil {
+		s.t.Fatalf("encode the agent's state: %v", err)
 	}
-	prompt, ok := frame.(shimwire.Prompt)
-	if !ok {
-		s.t.Fatalf("the daemon sent %#v, want a prompt", frame)
-	}
-	return prompt
+	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-// repoProjectsBoard is the Dispatch of a daemon whose project names no repository: the calls every
-// boot makes (servedBootCall) and an empty listing of issues, with every other call answered 404.
-// A request under /api/v1/settings/repo-projects, Dispatch's repo-projects table, is answered 404
-// too, and told to onRepoProjects, since the daemon reads nothing of it: that case proves the
-// daemon sends the route no request (dispatch://INFRA-4401 check a-go, item 1), and
-// dispatch://INFRA-3532's own change deletes it, with the rename pass.
-func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.Request)) string {
+// prompt answers every negotiation and state question before returning the daemon's prompt.
+// A state answer says whether the agent has started a turn it has not ended.
+func (s *shim) prompt() shimwire.Prompt {
+	s.t.Helper()
+	for {
+		switch f := s.next().(type) {
+		case shimwire.NegotiateProtocol:
+			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			s.answerState(f.ID, s.inTurn.Load())
+		case shimwire.Prompt:
+			return f
+		default:
+			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
+		}
+	}
+}
+
+// liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.
+// The tree's repository comes from the daemon's records, not from Dispatch.
+// It answers the calls every boot makes (servedBootCall) and lists no issues.
+// Every other call gets 404.
+func liveTreeBoard(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/v1/settings/repo-projects"):
-			onRepoProjects(r)
-			http.NotFound(w, r)
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
@@ -1713,16 +1847,6 @@ func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.R
 		default:
 			http.NotFound(w, r)
 		}
-	})
-}
-
-// liveTreeBoard is the Dispatch of a daemon booted over a live tree (bootOverALiveTree),
-// repoProjectsBoard failing the test on a request under /api/v1/settings/repo-projects, a case
-// dispatch://INFRA-3532's own change deletes with the rename pass.
-func liveTreeBoard(t *testing.T, project string) string {
-	t.Helper()
-	return repoProjectsBoard(t, project, func(r *http.Request) {
-		t.Errorf("Dispatch request = %s %s: the daemon reads no repo-projects table", r.Method, r.URL.Path)
 	})
 }
 
@@ -2066,9 +2190,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
 				// The admission event of an issue not yet recorded is prepared as Dispatch's
-				// detail shows the issue now: as the move left it.
+				// row of the issue shows it now: as the move left it.
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": "Captured workflow issue",
 					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
@@ -2080,7 +2204,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				// Once the move is admitted, the outbox reads and writes this project's issue;
 				// those calls are not what this test is about. Another project's issue is never
 				// this daemon's.
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)

@@ -1807,6 +1807,7 @@
         "Advances: ship-the-daemon (own), legion-first (inherited); revision 7",
         "Route: none",
         "Repository: owner/repo (own)",
+        "Due date: none",
         "Progress: none",
         "Coverage: the spec marks no requirements",
         "External links:",

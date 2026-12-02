@@ -97,6 +97,7 @@ function finished(
     set_model_steps: counts,
     experiment: null,
     variant: null,
+    fixes: 0,
   };
 }
 

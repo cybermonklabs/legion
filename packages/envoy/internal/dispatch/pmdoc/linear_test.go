@@ -926,12 +926,13 @@ func TestLinearRowHelper(t *testing.T) {
 	}
 }
 
-// allLinearRows is every row of this file, which TestLinearRowHelper finds a row among by its name.
+// allLinearRows is every row of this file and of display_body_test.go, which TestLinearRowHelper
+// finds a row among by its name.
 func allLinearRows() []linearRow {
 	var rows []linearRow
 	for _, group := range [][]linearRow{
 		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(),
-		{alternatingUpdateRow, alternatingWalksRow},
+		{alternatingUpdateRow, alternatingWalksRow}, bodyCommentRows(),
 	} {
 		rows = append(rows, group...)
 	}
