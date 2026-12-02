@@ -1,0 +1,161 @@
+// Package revieworder holds the rule that a statement that reads artifact_reviews and orders its
+// rows orders them by docs.ReviewOrder (internal/dispatch/docs/approval_review.go), the order the
+// reviews' events committed, in each order-by clause that names created_at or id and in one
+// clause at least.
+//
+// artifact_reviews.created_at is its transaction's start and its id is random, so ordering by
+// the two returns a review that committed first ahead of one that committed after it (an
+// approval committed while a version write was open ahead of the approval that write's own carry
+// made, for one), and a reader of the newest review then reads the wrong verdict. Migration 0120
+// added event_seq and ReviewOrder for that.
+//
+// The rule reads each statement as package sqltext folds it, in every non-test file of the
+// module. A statement that orders no rows is outside it, as are the migrations, which no Go
+// analyzer reads, and test files, which hold the previous release's statements on purpose. One
+// edge is outside it too: a newest-row pick written with no order-by clause at all, such as a
+// where clause comparing created_at to a max of it, reads the table without ordering its rows;
+// a reviewer catches it.
+package revieworder
+
+import (
+	"regexp"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+)
+
+// Analyzer reports each statement that reads artifact_reviews and orders its rows otherwise than
+// docs.ReviewOrder.
+var Analyzer = &analysis.Analyzer{
+	Name:     "revieworder",
+	Doc:      "reports a statement that reads artifact_reviews and orders its rows otherwise than docs.ReviewOrder (internal/dispatch/docs/approval_review.go)",
+	Requires: []*analysis.Analyzer{sqltext.Analyzer},
+	Run:      run,
+}
+
+// reviewTable names artifact_reviews as a statement may name it: bare, schema-qualified, quoted,
+// or both.
+const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
+
+// The patterns the rule reads a statement with, their words apart by \s+ so this source folds to
+// no read of the table of its own.
+var (
+	ordersRows = regexp.MustCompile(`\border\s+by\b`)
+	// clauseMarks are the marks that end an order-by clause, or nest inside one: a parenthesis,
+	// and a limit.
+	clauseMarks = regexp.MustCompile(`[()]|\blimit\b`)
+	// readsReviewTable matches the table after a from or a join, since a statement reaches it
+	// either way and a join's newest-row pick is as ordinary a shape as a plain read's. Its group
+	// is the word after the table, which is the table's alias unless it is a keyword of SQL.
+	readsReviewTable = regexp.MustCompile(`\b(?:from|join)\s+` + reviewTable + `(?:\s+(?:as\s+)?(\w+))?`)
+	// unqualifiedOrderColumns names created_at and id alone, which the rule reads as the
+	// reviews' own, and no column that only ends in id, such as artifact_id.
+	unqualifiedOrderColumns = regexp.MustCompile(`(?:^|[^\w.])(?:created_at|id)\b`)
+	// notAnAlias is each word that can follow a table in a from or a join and is no alias of it.
+	notAnAlias = map[string]bool{
+		"where": true, "on": true, "using": true, "join": true, "left": true, "right": true, "inner": true, "outer": true,
+		"full": true, "cross": true, "natural": true, "order": true, "group": true, "limit": true, "offset": true,
+		"union": true, "for": true, "window": true, "having": true, "lateral": true,
+	}
+)
+
+// reviewOrderText is the leading term of docs.ReviewOrder, the one a statement written with
+// another order cannot carry: the two after it, created_at and id, are what the wrong order is
+// made of.
+const reviewOrderText = "event_seq desc nulls last"
+
+func run(pass *analysis.Pass) (any, error) {
+	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
+	for _, file := range folded.Files {
+		if file.Test {
+			continue
+		}
+		// One statement written twice in a file (a constant's name and its value) with one wrong
+		// clause is one offence, reported where it is first found.
+		seen := map[string]bool{}
+		for _, statement := range file.Statements {
+			clause := reviewOrderOffence(statement.Text)
+			if clause == "" || seen[clause+"\n"+statement.Text] {
+				continue
+			}
+			seen[clause+"\n"+statement.Text] = true
+			report.Reportf(pass, statement.Expr.Pos(), "the clause %q of a read of artifact_reviews orders its rows otherwise than docs.ReviewOrder, in %q. "+
+				"Order the rows by docs.ReviewOrder, which reads artifact_reviews_by_artifact_event_seq: created_at is the writing transaction's start and id is random, "+
+				"so the two alone rank a review that committed later below one that committed first",
+				clause, statement.Text)
+		}
+	}
+	return nil, nil
+}
+
+// reviewOrderOffence is the order-by clause of statement that orders the rows of a read of
+// artifact_reviews otherwise than docs.ReviewOrder, or "" when it has none. One statement can
+// order rows in several clauses, such as two windows and its own order by a rank of one of them,
+// so each clause is read on its own: a clause that names created_at or id holds ReviewOrder, and
+// one clause at least holds it. The order held in one window then keeps no other window, and the
+// statement's own order by a rank breaks nothing.
+func reviewOrderOffence(statement string) string {
+	if !readsReviewTable.MatchString(statement) {
+		return ""
+	}
+	clauses := orderByClauses(statement)
+	wrong := wrongOrderColumns(statement)
+	held := false
+	for _, clause := range clauses {
+		switch {
+		case strings.Contains(clause, reviewOrderText):
+			held = true
+		case wrong.MatchString(clause):
+			return clause
+		}
+	}
+	if len(clauses) > 0 && !held {
+		return clauses[0]
+	}
+	return ""
+}
+
+// wrongOrderColumns matches created_at or id of the reviews in a clause of statement: the column
+// alone, or after artifact_reviews or an alias that statement gives it. The same column after
+// another table or alias, such as covered.id of the artifacts, is no column of the reviews.
+func wrongOrderColumns(statement string) *regexp.Regexp {
+	qualifiers := []string{`"?artifact_reviews"?`}
+	for _, match := range readsReviewTable.FindAllStringSubmatch(statement, -1) {
+		if alias := match[1]; alias != "" && !notAnAlias[alias] {
+			qualifiers = append(qualifiers, regexp.QuoteMeta(alias))
+		}
+	}
+	return regexp.MustCompile(unqualifiedOrderColumns.String() + `|(?:^|[^\w.])(?:` + strings.Join(qualifiers, "|") + `)\.(?:created_at|id)\b`)
+}
+
+// orderByClauses returns each order-by clause of statement. A clause ends at a limit at its own
+// depth, at the ")" that closes the parenthesis it stands in, or at the end of the statement. So
+// the clause of a window ends at the close of its over (...), and a call inside a clause, such as
+// coalesce(...), does not end it.
+func orderByClauses(statement string) []string {
+	var clauses []string
+	for _, start := range ordersRows.FindAllStringIndex(statement, -1) {
+		clause := statement[start[0]:]
+		depth := 0
+		for _, at := range clauseMarks.FindAllStringIndex(clause, -1) {
+			mark := clause[at[0]]
+			switch {
+			case mark == '(':
+				depth++
+				continue
+			case depth > 0:
+				if mark == ')' {
+					depth--
+				}
+				continue
+			}
+			clause = clause[:at[0]]
+			break
+		}
+		clauses = append(clauses, strings.TrimSpace(clause))
+	}
+	return clauses
+}

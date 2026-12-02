@@ -92,7 +92,7 @@ var afterFuncPackages = []string{
 //
 // It type-checks the Dispatch server's packages of this module from source, the packages they
 // import from their export data (go list -export), and finds each lock from the SQL that takes
-// it, read as TestNoForUpdateOnOwnerTables reads statements: the copy lock from
+// it, read as the code-rule analyzer ownerlocks reads statements: the copy lock from
 // docs.projectCopiesLock, a pending row from an insert into, update of or delete from
 // doc_settlements_pending, and an event append from an insert into events. A function takes a
 // lock when its own statements do or a function it calls takes it. Each function body, a function

@@ -1,11 +1,11 @@
 //go:build !race
 
-// The guard is static, as lock_level_test.go's is and for the reason given there: it reads the
-// repository's source, so the race detector adds nothing to it.
+// The guard is static: it reads the repository's source, so the race detector adds nothing to it,
+// and leaving it out of the -race run spares that job compiling the guard and running its scan.
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
 
 import (
 	"go/ast"
@@ -103,7 +103,7 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 // ...) and appends issue.updated in the same transaction. The guard holds it to being the only
 // one in two scans of the envoy module, which holds Dispatch's server, its migrations and the
 // commands, scripts and seeds that write its database. Its Go source, as the module scan assembles
-// each statement (TestOnlyTheBrokerInsertsEvents): no statement there may write the column, and
+// each statement (sqlStatements): no statement there may write the column, and
 // exactly one set("route", ...) call may exist, in that file. And every other file of it - SQL,
 // shell, Python, TypeScript, JavaScript and Go read as written, migrations, seeds and scripts
 // included: no file may write it either (routeScanSkipped names what it leaves out). Outside the

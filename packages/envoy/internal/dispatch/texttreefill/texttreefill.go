@@ -148,7 +148,7 @@ const storedTexts = `
 // for nothing. One statement a kind rather than one over the union above, for two reasons: a
 // kind's newest-first key is its own - the reviews' is docs.ReviewOrder, the order their events
 // committed, because artifact_reviews.created_at is its transaction's start and its id is random
-// (api's TestEveryReviewReadOrdersByReviewOrder holds every read of that table in the module to
+// (the code-rule analyzer revieworder holds every read of that table in the module to
 // it) - and each statement then sorts one table's rows rather than an eight-way union's.
 //
 // What the heads decide is only where to cut. The batch itself is wholeBatch, every stored text

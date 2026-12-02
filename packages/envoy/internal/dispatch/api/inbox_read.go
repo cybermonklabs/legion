@@ -152,7 +152,7 @@ var inboxReadAgentThreads = inboxAgentRootsQuery(
 // The owners are taken by their advisory lock rather than `for share` on their rows: a row lock
 // assigns the transaction a transaction id, which it would then hold across everything this
 // request does, and every writer of an owner now serialises on that advisory lock instead
-// (store.LockOwner, api/lock_level_test.go's TestNoForUpdateOnOwnerTables).
+// (store.LockOwner, and the code-rule analyzer ownerlocks, internal/lint/ownerlocks).
 const inboxReadLockThreads = `
 	select 1 from user_threads
 	where login = $1 and thread_id = any($2::uuid[])

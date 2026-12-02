@@ -4,7 +4,7 @@
 //
 // No tag, because its callers are on both sides of one. The static guards, and
 // one_expression_guard_test.go beside them, carry `//go:build !race` for what that saves the
-// race job (lock_level_test.go's header says what), while two tests of this package use its
+// race job (compiling them and their scans of the module), while two tests of this package use its
 // declarations untagged and run in the race job: ask_asked_of_test.go:480 normalises a
 // migration's SQL with sqlWhitespace, and item_writer_census_test.go's
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus, which the text-check job does not run, walks

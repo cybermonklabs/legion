@@ -1630,7 +1630,7 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	// is fixed for an enrollment's life, so a retry naming another one is a second enrollment of
 	// a live runtime, and refused as one rather than answered with a list it did not ask for. The
 	// list is read here, from the row the statement above already locks, and not in that
-	// statement: Dispatch's lock guard (dispatch/api's TestNoForUpdateOnOwnerTables) refuses a
+	// statement: Dispatch's lock rule (the code-rule analyzer ownerlocks) refuses a
 	// `for update` statement that spells an owner table's name, and the column shares its name
 	// with Dispatch's projects table.
 	if err := tx.QueryRow(ctx, `select projects from enrollments where id=$1`, existing.ID).Scan(&existing.Projects); err != nil {

@@ -1,7 +1,7 @@
 //go:build !race
 
-// The guard is static, as lock_level_test.go's is and for the reason given there: it reads the
-// module's source, so the race detector adds nothing to it.
+// The guard is static: it reads the module's source, so the race detector adds nothing to it,
+// and leaving it out of the -race run spares that job compiling the guard and running its scan.
 
 package api
 
@@ -31,7 +31,7 @@ import (
 // gate that writeCarriedReview asks. This test holds the code to that census.
 
 // asksTable names asks as a statement may write it: bare, schema-qualified, quoted, or both, as
-// reviewTable names artifact_reviews.
+// the code-rule analyzer reviewwrite names artifact_reviews.
 const asksTable = `(?:"?public"?\.)?(?:"asks"|asks\b)`
 
 var (
@@ -66,7 +66,7 @@ func opensAsk(statement string) bool {
 // the function that holds the statement's text, or the package-level constant or variable that
 // holds it, mapped to its file. A pgx.Identifier literal naming asks, which a CopyFrom writes rows
 // into, counts as a copy. The statements are read as the module scans read them
-// (TestNoForUpdateOnOwnerTables), with constants in place.
+// (sqlStatementsIn), with constants in place.
 func askOpeningWriters(sources []moduleSource, constants map[string]string) map[string]string {
 	writers := map[string]string{}
 	for _, source := range sources {

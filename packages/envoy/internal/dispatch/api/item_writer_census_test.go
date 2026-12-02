@@ -313,11 +313,10 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // TestTheLockTablePlacesEveryWriterTheCensusNames, so what that table leaves out stays written
 // down rather than going quietly out of date.
 //
-// Its reach is the statement as this scan can assemble it, which is the reach the lock-level
-// guard documents (TestNoForUpdateOnOwnerTables): a literal, or a chain of literals and
-// package-level constants resolved to a fixpoint. Two shapes of this module write a table the
-// scan cannot read, and both are refused rather than passed over, since either may be an item
-// row:
+// Its reach is the statement as this scan can assemble it, which is the reach the code-rule
+// analyzer ownerlocks documents: a literal, or a chain of literals and package-level constants
+// resolved to a fixpoint. Two shapes of this module write a table the scan cannot read, and both
+// are refused rather than passed over, since either may be an item row:
 //
 //   - a table a format verb fills (`update %s as target`, docs/anchor_refresh.go), read off the
 //     statement text (formattedTableWrite);
@@ -559,8 +558,8 @@ func writesAnItemRow(statement string) bool {
 
 // censusEntry is the entry of itemRowWriters that covers function, declared in the file at path,
 // as the file and function keys that found it; the file is empty when no entry does. The census
-// is keyed by the path within the module, so a file is matched by its suffix, as the lock-level
-// guard's allowlist matches one (ownerRowLockSite).
+// is keyed by the path within the module, so a file is matched by its suffix, as the code-rule
+// analyzer ownerlocks matches an entry of ownerlocks.OwnerRowLockSites.
 func censusEntry(path, function string) (string, string) {
 	for file, functions := range itemRowWriters {
 		if !strings.HasSuffix(path, "/"+file) {

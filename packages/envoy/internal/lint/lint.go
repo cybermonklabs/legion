@@ -5,9 +5,25 @@
 // file, the line and the analyzer's name.
 package lint
 
-import "golang.org/x/tools/go/analysis"
+import (
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/sjawhar/envoy/internal/lint/eventinsert"
+	"github.com/sjawhar/envoy/internal/lint/newestreview"
+	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
+	"github.com/sjawhar/envoy/internal/lint/revieworder"
+	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
+)
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
 // rule and only gives other analyzers its facts or its result stays out of the list: the
 // multichecker runs it because the analyzers that require it are here.
-var Analyzers = []*analysis.Analyzer{}
+var Analyzers = []*analysis.Analyzer{
+	appendonly.Analyzer,
+	eventinsert.Analyzer,
+	newestreview.Analyzer,
+	ownerlocks.Analyzer,
+	revieworder.Analyzer,
+	reviewwrite.Analyzer,
+}
