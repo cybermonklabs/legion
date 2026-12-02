@@ -1919,6 +1919,7 @@ describe("require_superpowers", () => {
 // tmux gate is a FIFO: the pane's command waits to read it, and the stand-in `sleep`, launch's
 // pause after each look, opens it at its first call; the script opens it at the end where launch
 // never paused. A launch that refuses does so before `new-session`, so no pane waits on the gate.
+// A stand-in systemctl answers the user manager probe. A stand-in id reports a non-root uid.
 describe("launch", () => {
   type Dirs = { run: string; profile: string; bin: string; tools: string };
   function launchRun(
@@ -1997,6 +1998,12 @@ describe("launch", () => {
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
     writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
+      path.join(bin, "systemctl"),
+      '#!/bin/sh\n[ "$*" = "--user show-environment" ]\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 1000\n", { mode: 0o755 });
+    writeFileSync(
       path.join(bin, "systemd-run"),
       `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
       { mode: 0o755 }
@@ -2024,6 +2031,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "cgroup2",
       "launch",
     ];
     const result = bash(
@@ -2107,6 +2115,141 @@ sleep() { open_gate; command sleep 0.05; }`;
     const named = launchRun("", { SKILL_SCENARIOS_MEMORY_MAX: "2G" });
     expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
   });
+
+  // A scratch directory is not cgroup2. Stand in for stat's filesystem type answer only.
+  const cgroupStat = ({ bin }: Dirs) =>
+    writeFileSync(path.join(bin, "stat"), "#!/bin/sh\necho cgroup2fs\n", { mode: 0o755 });
+
+  test.each(["default", "2G"])(
+    "a delegated cgroup caps the pane without systemd (%s)",
+    (memory) => {
+      const parent = freshDir("delegated-cgroup");
+      writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
+      const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
+      if (memory !== "default") env.SKILL_SCENARIOS_MEMORY_MAX = memory;
+      const { code, run, read } = launchRun("", env, (dirs) => {
+        cgroupStat(dirs);
+        const child = path.join(parent, path.basename(dirs.run));
+        mkdirSync(child); // A previous turn left an empty cgroup at the same path.
+        // The kernel removes control files with the cgroup. Snapshot the plain files and remove
+        // them in the stand-in before the rig's real rmdir runs.
+        const bwrap = path.join(dirs.bin, "bwrap");
+        const stub = readFileSync(bwrap, "utf8");
+        writeFileSync(
+          bwrap,
+          stub.replace("\n: >", () =>
+            [
+              "",
+              `printf '%s\\n' "$$" >"${dirs.run}/pane-pid"`,
+              `cp -r -- "${child}" "${dirs.run}/control"`,
+              `rm -- "${child}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}`,
+              ": >",
+            ].join("\n")
+          )
+        );
+      });
+      expect(code).toBe(0);
+      expect(read("seen")).toEndWith("\nexit=0\n");
+      expect(read("control/memory.max")).toBe(`${memory === "default" ? "8G" : memory}\n`);
+      expect(read("control/memory.swap.max")).toBe("0\n");
+      expect(read("control/memory.oom.group")).toBe("1\n");
+      expect(read("pane-pid")).toMatch(/^[1-9]\d*\n$/);
+      expect(read("control/cgroup.procs")).toBe(read("pane-pid"));
+      expect(read("bwrap-env")).toBe("");
+      expect(existsSync(path.join(run, "scope"))).toBe(false);
+      expect(existsSync(path.join(parent, path.basename(run)))).toBe(false);
+      expect(read("launch.sh")).not.toContain(parent);
+    }
+  );
+
+  function expectCapRefusal(
+    result: { code: number | null; stderr: string; run: string },
+    message: string
+  ) {
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(existsSync(path.join(result.run, "launch.sh"))).toBe(false);
+    expect(existsSync(path.join(result.run, "session"))).toBe(false);
+  }
+
+  test("a delegated cgroup must be a directory", () => {
+    const file = path.join(freshDir("cgroup-parent"), "file");
+    writeFileSync(file, "");
+    expectCapRefusal(
+      launchRun("", { SKILL_SCENARIOS_CGROUP: file }),
+      `SKILL_SCENARIOS_CGROUP '${file}' is not a directory`
+    );
+  });
+
+  test("a delegated cgroup must be writable", () => {
+    // In a root CI container, chmod alone would not stop root from writing the directory.
+    const parent = process.getuid?.() === 0 ? "/proc/sys" : freshDir("readonly-cgroup");
+    if (parent !== "/proc/sys") chmodSync(parent, 0o500);
+    expectCapRefusal(
+      launchRun("", { SKILL_SCENARIOS_CGROUP: parent }),
+      `SKILL_SCENARIOS_CGROUP '${parent}' is not writable`
+    );
+  });
+
+  test("a delegated cgroup must enable memory in cgroup.subtree_control", () => {
+    const parent = freshDir("cgroup-no-memory");
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "pids\n");
+    expectCapRefusal(
+      launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, cgroupStat),
+      `SKILL_SCENARIOS_CGROUP '${parent}' does not have memory enabled in cgroup.subtree_control`
+    );
+  });
+
+  test("a delegated cgroup must be on a cgroup2 filesystem", () => {
+    const parent = freshDir("not-a-cgroup");
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
+    expectCapRefusal(
+      launchRun("", { SKILL_SCENARIOS_CGROUP: parent }),
+      `SKILL_SCENARIOS_CGROUP '${parent}' is not on a cgroup2 filesystem`
+    );
+  });
+
+  test("without a delegated cgroup, systemd-run must be on PATH", () => {
+    const bare = freshDir("path-without-systemd-run");
+    for (const tool of ["bash", "mkfifo", "realpath"])
+      symlinkSync(`/usr/bin/${tool}`, path.join(bare, tool));
+    const missing = launchRun("", { PATH: bare }, ({ bin }) =>
+      symlinkSync(path.join(bin, "mise"), path.join(bare, "mise"))
+    );
+    expectCapRefusal(missing, "systemd-run is not on PATH");
+    expect(missing.stderr).toContain("SKILL_SCENARIOS_CGROUP");
+    expect(missing.stderr).toContain("systemd user manager");
+  });
+
+  test("without a delegated cgroup, a systemd user manager must answer", () => {
+    const missing = launchRun("", {}, ({ bin }) =>
+      writeFileSync(
+        path.join(bin, "systemctl"),
+        "#!/bin/sh\nprintf '%s\\n' 'Failed to connect to user scope bus' 'extra details' >&2\nexit 1\n"
+      )
+    );
+    expectCapRefusal(
+      missing,
+      "systemctl --user show-environment failed: Failed to connect to user scope bus"
+    );
+    expect(missing.stderr).not.toContain("extra details");
+    expect(missing.stderr).toContain("SKILL_SCENARIOS_CGROUP");
+    expect(missing.stderr).toContain("systemd user manager");
+  });
+
+  test.each([
+    ["0", true],
+    ["1000", false],
+  ] as const)(
+    "bubblewrap explicitly unshares the user namespace only as root (uid %s)",
+    (uid, unshares) => {
+      const { code, read } = launchRun("", {}, ({ bin }) =>
+        writeFileSync(path.join(bin, "id"), `#!/bin/sh\n[ "$1" = -u ] && echo ${uid}\n`)
+      );
+      expect(code).toBe(0);
+      expect(/^--unshare-user$/m.test(read("view"))).toBe(unshares);
+    }
+  );
 
   // Catches: a bubblewrap started with the tmux server's environment. Its process 1 in the agent's
   // PID namespace keeps that environment, which the agent reads at /proc/1/environ: the batch's

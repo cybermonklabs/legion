@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The skill-scenarios rig can cap each agent's memory in a delegated cgroup v2 directory, so a grade Job can run it without a systemd user manager. The rig still supports systemd user scopes and refuses to start an agent if it cannot set a memory cap. As root, the rig asks bubblewrap to create a user namespace as well as a PID namespace.
+time: 2026-12-02T03:00:00Z
+custom:
+    Issue: INFRA-6538

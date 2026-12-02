@@ -26,6 +26,7 @@ import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 //   - tmux: runs the pane's command at once;
 //   - systemd-run and bwrap: run the command after their `--` (launch's own scope and view are
 //     rig.test.ts's rows; a user scope needs a user bus, which a CI runner has not got);
+//   - systemctl: answers the systemd user manager probe;
 //   - mise: answers `mise where <pin>` with a pin whose bin/omp is the agent, which records the
 //     Dispatch variables of its environment, and runs `mise x <pin> -- <command>` as the command
 //     (a run names its pin's omp by path).
@@ -196,6 +197,7 @@ for (const name of ["systemd-run", "bwrap"])
     ),
     0o755
   );
+put(path.join(bin, "systemctl"), '#!/bin/sh\n[ "$*" = "--user show-environment" ]\n', 0o755);
 put(
   path.join(bin, "pin", "bin", "omp"),
   [

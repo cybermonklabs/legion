@@ -246,7 +246,9 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
-#   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
+#   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
+#                             cgroup.subtree_control; unset uses a systemd user scope
+#   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
 #                                 nochange-block, untried or tried (required for that scenario)
@@ -1252,6 +1254,10 @@ agent_view() {
   done
 }
 
+cgroup2() {
+  [ "$(stat -f -c %T -- "$1")" = cgroup2fs ]
+}
+
 # launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
 # $R/pane.env, followed by $R/system-args (one --append-system-prompt argument, as shell text) when
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
@@ -1260,15 +1266,17 @@ agent_view() {
 # out.txt again, so its wait reads only its own exit line. The pane's variables reach the launcher
 # (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
 # environment, never through process arguments: the pane can carry the batch's NATS URL, including
-# a credential. So the file runs twice. First, with the tmux server's environment, which
-# systemd-run needs to reach the user manager, it execs the agent's scope, and in it `env -i`
-# starts bubblewrap with an empty environment around the file started again: bwrap's process 1 in
+# a credential. So the file runs twice. First, with the tmux server's environment, it joins the
+# agent's cgroup or asks systemd to run the agent in its own scope. Then `env -i` starts
+# bubblewrap with an empty environment around the file started again. bwrap's process 1 in
 # the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
 # /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
 # among them, RIG_TEXTS_BIN naming a label's profile, and the operator's). Then, in the view, it
 # exports each pane line and execs the launcher with the pane's lines as its whole environment.
 launch() {
   local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local cgroup='' parent=${SKILL_SCENARIOS_CGROUP-} join='' cap='' manager_error
+  local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1278,10 +1286,24 @@ launch() {
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
     run="$(printf %q "$mise") x $(printf %q "$pin") -- $run"
   fi
-  # The agent runs in a systemd user scope of its own, capped at SKILL_SCENARIOS_MEMORY_MAX (8G)
-  # with no swap: an agent that grows past it is killed alone (exit 137 in out.txt), and never
-  # the caller's session, whose scope a run's processes would otherwise share.
-  scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: a run's agent runs in a capped user scope"
+  # Cap the agent's whole process tree with no swap, outside the caller's own scope.
+  if [[ -v SKILL_SCENARIOS_CGROUP ]]; then
+    [ -d "$parent" ] || fail "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
+    [ -w "$parent" ] || fail "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
+    cgroup2 "$parent" || fail "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
+    grep -Eq '(^|[[:space:]])memory([[:space:]]|$)' "$parent/cgroup.subtree_control" ||
+      fail "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
+    parent=$(realpath -e -- "$parent") || fail "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
+    cgroup=$parent/${R##*/}
+    # Pass the host path to the first stage only. The launch file is visible inside the view.
+    join='printf "%s\n" "$$" >"$1/cgroup.procs" || exit 1'
+  else
+    scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: $cap_help"
+    if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
+      fail "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the agent, $cap_help"
+    fi
+    cap="$(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- "
+  fi
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1290,15 +1312,32 @@ launch() {
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
   agent_view "$omp" "$mise"
+  # Debian 12's bwrap 0.8.0 as grade's uid 0 could not make a PID namespace without
+  # --unshare-user. A non-root bwrap already makes the user namespace when it needs one.
+  if [ "$(id -u)" = 0 ]; then view+=(--unshare-user); fi
   view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   session=$tag-${R##*/}
+  tmux kill-session -t "=$session" 2>/dev/null || true
+  if [ -n "$cgroup" ]; then
+    rmdir -- "$cgroup" 2>/dev/null || true
+    mkdir -- "$cgroup" || fail "cannot create the agent's cgroup at $cgroup"
+    if ! { printf '%s\n' "$memory_max" >"$cgroup/memory.max" &&
+      printf '0\n' >"$cgroup/memory.swap.max" &&
+      printf '1\n' >"$cgroup/memory.oom.group"; }; then
+      rmdir -- "$cgroup" 2>/dev/null || true
+      fail "cannot set the agent's memory cap at $cgroup"
+    fi
+  fi
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+if [ "\${1:-}" != clean ]; then
+  $join
+  exec ${cap}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+fi
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
@@ -1307,8 +1346,12 @@ exec env -u SHLVL $run -p "\$(cat $(printf %q "$R/prompt.txt"))"$extra$system --
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
-  tmux kill-session -t "=$session" 2>/dev/null || true
-  tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh"); echo exit=\$? >>$(printf %q "$R/out.txt")"
+  local stage_arg=''
+  [ -z "$cgroup" ] || stage_arg=" $(printf %q "$cgroup")"
+  if ! tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh")$stage_arg; echo exit=\$? >>$(printf %q "$R/out.txt")"; then
+    [ -z "$cgroup" ] || rmdir -- "$cgroup" 2>/dev/null || true
+    fail "cannot start the agent's tmux session $session"
+  fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   # The tmux command appends `exit=<status>` as out.txt's last line once omp has exited.
   while [ $SECONDS -lt $deadline ]; do
@@ -1317,6 +1360,8 @@ EOF
   done
   tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' || echo "exit=timeout" >>"$R/out.txt"
   tmux kill-session -t "=$session" 2>/dev/null || true
+  # A process can still be exiting when tmux has closed the pane. A busy cgroup is not a run failure.
+  [ -z "$cgroup" ] || rmdir -- "$cgroup" 2>/dev/null || true
 }
 
 # run_env_pids DIR prints `PID START` (stat field 22) for each process whose environment names a run
