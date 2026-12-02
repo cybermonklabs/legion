@@ -33,7 +33,7 @@ type SlotRule struct {
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder
 	// StartsNow says whether an issue that admission reads as P0 (Issue.StartsNow) starts outside
-	// the cap, R10 of the tool's spec, as the daemon starts one since cybermonklabs/legion#5488: the
+	// the cap, R10 of #4771's spec, as the daemon starts one since cybermonklabs/legion#5488: the
 	// cap counts only the holders below P0, so the pass that would start such an issue but for the
 	// cap starts it, whatever the number of slots in use, while fewer P0 issues than the P0 bound in
 	// force hold a slot, or always where none is in force; and every other hold on a start holds it

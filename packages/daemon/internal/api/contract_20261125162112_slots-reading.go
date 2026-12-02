@@ -8,8 +8,9 @@ package api
 // each a `count` with the `oldest` time a holder of it entered that state where the record holds
 // one (record.HolderStateOf); the two readings of started work that waits without a slot,
 // `waitOnlyForSlot` (the members of the line's returned part that hold no slot and stand in no row
-// of `admission.blocked`) and `startedWithoutSlot` (every member of that part that holds no slot),
-// each a `count` and an `oldest`; `belowFirstWaiting`, the `count` of holders that rank below the
+// of `admission.blocked`) and `startedWithoutSlot` (every member of that part that holds no slot,
+// and each started parent in `awaiting_children` that holds no slot), each a `count` and an
+// `oldest`; `belowFirstWaiting`, the `count` of holders that rank below the
 // first issue that waits for a slot and that issue's key as `first`; and `line`, the reading as
 // the one sentence `legion state` prints right after its admission count line, which gives the P0
 // holders after the slots in use, `slots: <inUse> of <cap> in use (<p0> P0): ...`, `(0 P0)` among

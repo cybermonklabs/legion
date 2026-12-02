@@ -21,8 +21,9 @@
 --     state (the claim store's upsertClaim). A failed claim is dated by its failed_at, as before.
 --
 -- issue_holds and slot_waits are tables of their own rather than columns of issues and slots, so
--- neither of those tables changes shape. Every time is written from the daemon's clock, never by
--- a column default.
+-- neither of those tables changes shape. issue_holds.held_at and slot_waits.since are written from
+-- the daemon's clock, and claims.stopped_at from the claim write's own now(); none by a column
+-- default.
 --
 -- Every row the tables would hold for a state that began before this release is absent, and every
 -- claim stopped before it holds no stopped_at: a holder in such a state reads its state with no
@@ -48,12 +49,11 @@
 -- The outbox delete takes the tick notices this release queued and had not sent when the daemon
 -- stopped. A sent notice leaves no row, since the outbox deletes a row once it is delivered, so
 -- these are the only ones standing. What the delete costs is one tick: the next tick of the daemon
--- that runs queues another. The drops and the delete of this migration's row go together. The
--- delete is what makes the version the store reports, its highest recorded row
--- (store.SchemaVersionTx), that release's own again, and at the roll-forward store.apply finds no
--- row of this version and runs this file again, which creates the tables and adds the column anew;
--- the drops are what let it run again at all. What they cost is the times themselves: after the
--- roll-forward each state that began before it reads with no time, as at the first upgrade.
+-- that runs queues another. The drops and the delete of this migration's row go together. With
+-- the row deleted, at the roll-forward store.apply finds no row of this version and runs this file
+-- again, which creates the tables and adds the column anew; the drops are what let it run again at
+-- all. What they cost is the times themselves: after the roll-forward each state that began before
+-- it reads with no time, as at the first upgrade.
 --
 -- begin;
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'tick' and payload ? 'slots';

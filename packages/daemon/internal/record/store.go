@@ -1620,14 +1620,8 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
 		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
-		for _, at := range []struct {
-			read *time.Time
-			into *time.Time
-		}{{turnStart, &held.LastTurnStart}, {turnEnd, &held.LastTurnEnd}, {queuedAt, &held.QueuedAt}, {stopped, &held.StoppedAt}} {
-			if at.read != nil {
-				*at.into = at.read.UTC()
-			}
-		}
+		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
+		held.QueuedAt, held.StoppedAt = utcOrZero(queuedAt), utcOrZero(stopped)
 		claims = append(claims, held)
 	}
 	if err := rows.Err(); err != nil {

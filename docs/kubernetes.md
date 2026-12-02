@@ -4382,9 +4382,6 @@ The column `claims.stopped_at` holds when a suspended or a retired claim stopped
 The earlier release names none of the three, so after a rollback each would go stale.
 
 Stop every daemon of the database before running the rollback steps.
-If the target image predates the production-check backoff, first run the way back in `20261125000600_production_check_failed_looks.up.sql`.
-It removes `wakeAt` from queued `check_wake` rows, drops the counter, and removes the migration's version row.
-If the target image predates step-record variants, also follow [Rolling back the release that names the variant on each step record](#rolling-back-the-release-that-names-the-variant-on-each-step-record) for each project before restarting its daemon.
 
 **A queued tick notice that carries `slots` must go before the earlier image is pinned.**
 An earlier release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`) and knows no field `slots`.
@@ -4405,22 +4402,6 @@ The header of `20261121103000_slots_reading_times.up.sql` carries this same bloc
 The delete costs one tick: the next tick of the daemon that runs queues another.
 The delete of the version row is what lets the roll forward run the migration again.
 After the roll forward, each state that began before it reads with no time, as at the first upgrade.
-
-The claim cause times migration, `20261124073512_claim_cause_times`, needs no rollback SQL.
-Leave its four cause time and digest columns and its version row in place.
-The slots rollback above removes only `claims.stopped_at` from `claims`.
-If the earlier daemon predates the cause times, it can rewrite a cause without updating its time or digest.
-After a roll forward, the daemon suppresses a time whose digest does not match the current cause, and a start failure time that predates the last ready.
-A rewrite with identical cause text can still show the older time until this release records the next cause of that kind.
-
-The release teardown migration, `20261124143026_issue_release_teardown`, also needs no rollback SQL.
-Leave its columns, index, and version row in place.
-If the earlier daemon predates that migration, its release marks default to `reached`, and its release records name no mark, so the unique index does not cover them.
-
-The issue pod disks migration, `20261124182040_issue_pod_disks`, needs no rollback SQL either.
-Leave its table `issue_pod_disks` and its version row in place.
-If the earlier daemon predates that migration, it writes no row of the table and deletes none.
-After a roll forward, the first pod of a kept volume this release records is not marked as holding the work of the pods of that volume that ran under the earlier daemon, since those left no row.
 
 **Every daemon sharing the database moves together.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and the two tables, the claims table and the outbox hold the rows of every project.

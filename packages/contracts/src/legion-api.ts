@@ -1257,7 +1257,8 @@ const legionStateCount = z.object({
  * is doing (`working`, `stopped`, `person`, `issue`, `idle`), which add up to `inUse`, P0 holders
  * included; the two readings of started work that waits without a slot,
  * `waitOnlyForSlot` (the line's returned members holding no slot and in no row of `blocked`) and
- * `startedWithoutSlot` (every returned member holding no slot); `belowFirstWaiting`, how many
+ * `startedWithoutSlot` (every returned member holding no slot, and each started parent in
+ * `awaiting_children` that holds no slot); `belowFirstWaiting`, how many
  * holders rank below the first issue that waits for a slot and that issue's key as `first`, absent
  * where none waits; and `line`, the reading as the one sentence `legion state` prints after its
  * admission count line and the tick notice carries too, which gives the P0 holders after the

@@ -531,8 +531,8 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		return err
 	}
 	// The reading is the daemon's own record of each tick's slots as well, one line once the fact
-	// commits whether or not a controller is told, so a window of the log read later says what the
-	// slots were spent on at every tick. A tick whose reading failed writes, in that line's place,
+	// commits whether or not a controller is told, so the log says what the slots were spent on at
+	// every tick. A tick whose reading failed writes, in that line's place,
 	// one line that names the failure and gives its error.
 	if read.slots == nil {
 		unread := read.unread
@@ -1040,7 +1040,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
 	}
 	reading, _, err := a.slotHolders(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
-		Slots: record.OwnSlots(judged.issues, judged.slots), Rows: judged.rows, Facts: judged.judgedFacts,
+		Slots: judged.slots, Rows: judged.rows, Facts: judged.judgedFacts,
 		Line: judged.line, Blocked: block.Blocked, Held: block.Held})
 	if err != nil {
 		if ended := savepoint.Rollback(ctx); ended != nil {
@@ -1090,7 +1090,7 @@ func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.Slot
 func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project string, claims []record.HolderClaim) ([]supervise.Claim, error) {
 	stopped := make([]supervise.Claim, 0, len(claims))
 	for _, held := range claims {
-		if held.State == supervise.StateSuspended || held.State == supervise.StateFailed || held.State == supervise.StateRetired {
+		if supervise.IsGone(held.State) {
 			stopped = append(stopped, supervise.Claim{Token: held.Token, Project: project, Tree: held.Tree, Issue: held.Issue,
 				Role: held.Role, State: held.State, SuspendedBy: held.SuspendedBy})
 		}
@@ -2805,7 +2805,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	p0Bound := gate.p0Bound
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
 		return 0, nil, err
@@ -2982,14 +2981,13 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	admitted := 0
 	for {
-		own := record.OwnSlots(issues, slots)
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
 		// each grant below: the holders below P0 and the P0 holders, which the pass's rule reads
 		// as its cap counts them (record.SlotRule.CapCounted): the cap counts the holders below P0
 		// and the bound the P0 holders under a rule that starts a P0 outside the cap, and the cap
 		// counts them all under one that starts none there.
 		rule := facts.Rule.OrMain()
-		held := record.HoldersOf(issues, own)
+		held := record.HoldersOf(issues, slots)
 		stopped, opened, resumed := false, false, false
 		moves.round()
 		for at, candidate := range line {
@@ -3058,7 +3056,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// It waits first in the line, where its priority places it (record.Waiting), and
 				// the pass says why.
 				if takes && rule.StartsOutsideCap(issue) {
-					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(p0Bound),
+					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
 				}
 				moves.pass(candidate, place, reason)
@@ -3121,8 +3119,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// An entry carries whether its issue held a row when the line was built
 				// (record.LineEntry.Holds), and the line this loop reads holds each issue once,
 				// so no grant here changes the answer slotFor gives a candidate behind it; what
-				// the grant does change is own and held, the count of holders, which grow with it:
-				// the cap reads the holders its rule counts and the P0 bound held.P0 (capLets,
+				// the grant does change is held, the count of holders, which grows with it: the
+				// cap reads the holders its rule counts and the P0 bound held.P0 (capLets,
 				// record.SlotRule.CapCounted). finishFencedStarts keeps the line to one entry an
 				// issue, not record.Waiting: Waiting would list an issue at admitted that holds no
 				// row and still owes a start both as a return and as a first phase, but every owed
@@ -3141,16 +3139,16 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 					}
 				}
-				slots, own = append(slots, slot), append(own, slot)
+				slots = append(slots, slot)
 				held.Add(issue)
-				a.logSlot(ctx, "taken", issue.Key, len(own))
-				moves.give(issue.Key, candidate.Kind, len(own))
+				a.logSlot(ctx, "taken", issue.Key, held.Total())
+				moves.give(issue.Key, candidate.Kind, held.Total())
 				// A start outside the cap is the one start the cap does not count, so it says so
 				// with what the cap and the bound count: the P0 holders, this one among them, the
 				// other holders, the cap and the bound.
 				if rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0StartLine, "issue", issue.Key, "p0_holders", held.P0, "other_holders", held.Capped,
-						"cap", a.cap, "p0_bound", boundWords(p0Bound))
+						"cap", a.cap, "p0_bound", boundWords(gate.p0Bound))
 				}
 			}
 			switch candidate.Kind {

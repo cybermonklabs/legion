@@ -1,6 +1,6 @@
 package record
 
-// R10 of the tool's spec, a P0 issue that starts at once outside the admission cap, is the daemon's
+// R10 of #4771's spec, a P0 issue that starts at once outside the admission cap, is the daemon's
 // own since cybermonklabs/legion#5488: whether admission reads an issue as P0 (Issue.StartsNow), and
 // how many of a project's slot holders are P0 and how many the cap counts (SlotHolders, HoldersOf
 // and SlotHolders.Add). A rule turns that start on or off (SlotRule.StartsNow), and every reader of
