@@ -89,11 +89,24 @@
 # read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
 # (above), is what stops the rerun.
 #
+# Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs under strace, through go test's
+# -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
+# -exec program already, that program behind the wrapper in the same value, at its place. The
+# wrapper records what the binary and every process under it read of the repository in the `reads`
+# directory beside the jsonfile (GO_TEST_READS_DIR), which the job's artifact uploads and
+# .github/actions/go-test-events-upload holds to the filters
+# (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). The binary's status, signals and
+# timeouts pass through the wrapper as they stand, so gotestsum, the retry and the jsonfile read the
+# run as before. Before gotestsum runs, `go-test-trace.sh --preflight` fails the step naming
+# strace where it is missing or older than 6.6, so a runner without it runs no test untraced.
+# GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on, on any machine: a
+# harness whose fixture repository is no checkout of this one, as go-test.test.sh's, sets off.
+#
 # It exits with the status of what it ran - gotestsum's, or under --race-memory race_memory.py's,
 # which is gotestsum's where that failed, 2 where RACE_MEM_LIMIT_KB is no number of kB, else 1
 # where the peak passed it - or with 1 where that is 0 and the jsonfile shows such a package, is
-# missing or is no stream jq can read; with 1 where gotestsum is not on PATH, and 2 on a usage
-# error.
+# missing or is no stream jq can read; with 1 where gotestsum is not on PATH or the trace's
+# preflight fails, and 2 on a usage error.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -165,6 +178,7 @@ shift
 
 packages=()
 flags=()
+exec_at=""
 while [ $# -gt 0 ]; do
   word=$1
   shift
@@ -179,12 +193,16 @@ while [ $# -gt 0 ]; do
     -json | -json=* | --json | --json=*)
       usage "$word is gotestsum's to pass"
       ;;
-    -*=*) flags+=("$word") ;;
+    -*=*)
+      flags+=("$word")
+      case "$word" in -exec=* | --exec=*) exec_at=$((${#flags[@]} - 1)) ;; esac
+      ;;
     -*)
       flags+=("$word")
       if [[ "$GO_VALUE_FLAGS" == *" -${word#"${word%%[!-]*}"} "* ]]; then
         [ $# -gt 0 ] || usage "$word takes a value"
         flags+=("$1")
+        case "$word" in -exec | --exec) exec_at=$((${#flags[@]} - 1)) ;; esac
         shift
       fi
       ;;
@@ -200,6 +218,27 @@ case "${GO_TEST_RETRY:-}" in
   off) ;;
   *) usage "GO_TEST_RETRY is \"$GO_TEST_RETRY\": on, off, or unset for on in a merge group alone" ;;
 esac
+
+trace=false
+case "${GO_TEST_TRACE:-}" in
+  "") [ "${GITHUB_ACTIONS:-}" = true ] && trace=true ;;
+  on) trace=true ;;
+  off) ;;
+  *) usage "GO_TEST_TRACE is \"$GO_TEST_TRACE\": on, off, or unset for on under GitHub Actions alone" ;;
+esac
+if [ "$trace" = true ]; then
+  "$here/go-test-trace.sh" --preflight || exit 1
+  # go splits -exec's value at blanks outside quotes (cmd/internal/quoted.Split), and keeps what
+  # a quote holds as it stands.
+  wrapper="'$here/go-test-trace.sh'"
+  if [ -z "$exec_at" ]; then
+    flags=(-exec "$wrapper" "${flags[@]}")
+  elif [[ "${flags[$exec_at]}" == -*=* ]]; then
+    flags[exec_at]="${flags[$exec_at]%%=*}=$wrapper ${flags[$exec_at]#*=}"
+  else
+    flags[exec_at]="$wrapper ${flags[$exec_at]}"
+  fi
+fi
 
 command -v gotestsum >/dev/null 2>&1 ||
   { echo "::error::go-test.sh: gotestsum is not on PATH; .github/actions/install-gotestsum installs the version .github/ci-tools.yaml pins" >&2; exit 1; }
@@ -217,6 +256,12 @@ fi
 rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
 # A file an earlier run left under this name is no part of this run.
 rm -f "$jsonfile" "$rerun_report"
+if [ "$trace" = true ]; then
+  # The records of the wrapper beside the jsonfile, in the directory the job's artifact uploads.
+  export GO_TEST_READS_DIR
+  GO_TEST_READS_DIR="$(dirname "$jsonfile")/reads"
+  echo "go-test.sh: each test binary runs under .github/scripts/go-test-trace.sh, which records what it reads of the repository under $GO_TEST_READS_DIR (GO_TEST_TRACE=${GO_TEST_TRACE:-}, GITHUB_ACTIONS=${GITHUB_ACTIONS:-})"
+fi
 
 retry_flags=()
 state=off

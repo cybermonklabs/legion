@@ -23,13 +23,21 @@
 # script with that part taken out runs the same case and must fail it.
 # Then the split of the command's words: a flag's value is no package, `go -C <dir>` runs from
 # that directory, and what the script refuses.
+# Then the trace (GO_TEST_TRACE=on; every other case runs with it off, as a harness whose fixture
+# repository is no checkout of this one does): the test that fails once, the step's own -exec
+# program and the -timeout panic, each run under go-test-trace.sh, read by gotestsum, the retry
+# and the jsonfile as they read it untraced, each attempt leaving a finished record of its own.
+# The fixture repository is a git repository for these, since the wrapper's reader lists its
+# tracked files, and holds go-test-trace.sh and the engine module whose reads-parse mode reads
+# the trace.
 #
 # With GO_TEST_CAPTURE set to a directory, it copies the jsonfiles and rerun reports of the
 # once-then-pass, the twice and the TestMain cases there: .github/scripts/testdata/ci-ok-retries/
 # holds them for ci-ok-retries.test.sh, whose README names the command.
 #
-# Needs go (with cgo, for the -race case), gotestsum, jq and python3, and fails naming any that is
-# missing. Run from anywhere: .github/scripts/go-test.test.sh
+# Needs go (with cgo, for the -race case), gotestsum, jq, python3, git and strace (6.6 or later,
+# with setpriv, for the traced cases), and fails naming any that is missing. Run from anywhere:
+# .github/scripts/go-test.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -40,11 +48,11 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
 
 missing=()
-for tool in go gotestsum jq python3; do
+for tool in go gotestsum jq python3 git strace setpriv; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-  check "go, gotestsum, jq and python3 are on PATH; missing: ${missing[*]}" false
+  check "go, gotestsum, jq, python3, git, strace and setpriv are on PATH; missing: ${missing[*]}" false
   summary "go-test.sh"
 fi
 
@@ -57,9 +65,15 @@ trap 'rm -rf "$work"' EXIT
 repo="$work/repo"
 module="$repo/packages/envoy"
 mkdir -p "$repo/.github/scripts" "$module/scripts"
-cp "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$script_dir/race_memory.py" "$repo/.github/scripts/"
+cp "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$script_dir/race_memory.py" "$script_dir/go-test-trace.sh" \
+  "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" "$script_dir/go_build_tags.py" \
+  "$script_dir/workflow_paths.py" "$repo/.github/scripts/"
 cp -R "$script_dir/testdata/go-test/." "$module/"
 cp "$script_dir/../../packages/envoy/scripts/database-skips.sh" "$script_dir/../../packages/envoy/scripts/backend-count.sh" "$module/scripts/"
+# The traced cases' reader lists the repository's tracked files: the fixture is a git repository
+# whose index holds every file of it, under no git environment the caller set.
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$repo" init -q
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$repo" add -A
 go_test="$repo/.github/scripts/go-test.sh"
 fixture=example.com/gotestfixtures
 # The fixture module is its own module: no go.work around the temporary directory takes it in.
@@ -67,14 +81,15 @@ export GOWORK=off
 
 # run_case <case> <event> <command...>: runs the command from the fixture module on a
 # GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY and GO_TEST_JSONFILE
-# unset, the case's own attempt counters and its own events directory (GO_TEST_EVENTS_DIR), and
-# leaves its merged output in $out and its status in $status.
+# unset, GO_TEST_TRACE off (a traced case passes `env GO_TEST_TRACE=on` in its command), the
+# case's own attempt counters and its own events directory (GO_TEST_EVENTS_DIR), and leaves its
+# merged output in $out and its status in $status.
 run_case() {
   local name=$1 event=$2
   shift 2
   mkdir -p "$work/state/$name"
   status=0
-  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE \
+  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE GO_TEST_TRACE=off \
     GITHUB_EVENT_NAME="$event" GITHUB_JOB="$name" \
     GO_TEST_FIXTURE_STATE="$work/state/$name" GO_TEST_EVENTS_DIR="$work/reports/$name" "$@" 2>&1) || status=$?
 }
@@ -396,5 +411,42 @@ run_case refuse-name merge_group env GO_TEST_JSONFILE="$work/named/kept.txt" "$g
 check "a GO_TEST_JSONFILE that does not end in .jsonl exits 2" "$(is "$status" 2)"
 run_case refuse-retry merge_group env GO_TEST_RETRY=sometimes "$go_test" go test -count=1 ./once/
 check "a GO_TEST_RETRY that is neither on nor off exits 2" "$(is "$status" 2)"
+
+echo "case: a traced test that fails once and then passes passes its step in a merge group"
+# go-test-trace.sh in front of the test binary keeps the binary's exit, so gotestsum reads the
+# first attempt's failure, reruns the test and reads its pass, as untraced.
+wrapper="'$repo/.github/scripts/go-test-trace.sh'"
+record() { cat "$work/reports/$1/reads/packages/envoy/$2/$3.json" 2>/dev/null || true; }
+run_case once-trace merge_group env GO_TEST_TRACE=on "$go_test" go test -count=1 ./once/
+check "exits 0" "$(is "$status" 0)"
+check "hands go test the wrapper as -exec, before the step's own flags" \
+  "$(contains "$out" "--packages ./once/ -- -exec $wrapper -count=1\$")"
+check "ran the test twice" "$(is "$(attempts once-trace once)" 2)"
+check "its rerun report gives the test two runs and one failure, as untraced" \
+  "$(contains "$(report once-trace once-trace-1.rerun-fails.txt)" "^$fixture/once\.TestFailsOnceThenPasses: 2 runs, 1 failures\$")"
+check "the first attempt's record is finished and names the binary's exit 1" \
+  "$(is "$(record once-trace once 1 | jq -r '"\(.complete) \(.end) \(.package)"')" "true exited 1 packages/envoy/once")"
+check "the rerun's record is one of its own, and names its exit 0" \
+  "$(is "$(record once-trace once 2 | jq -r '"\(.complete) \(.end) \(.attempt)"')" "true exited 0 2")"
+check "says where the records are" "$(contains "$out" "^go-test.sh: each test binary runs under .github/scripts/go-test-trace.sh")"
+
+echo "case: the step's own -exec program runs behind the wrapper"
+run_case exec-trace merge_group env GO_TEST_TRACE=on "$go_test" go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "passes its step, the test that fails once having run again" "$(is "$status" 0)"
+check "hands go test the wrapper and the step's program in one -exec value, at its place" \
+  "$(contains "$out" "--packages ./once/ -- -count=1 -exec $wrapper env GODEBUG=checkfinalizers=1\$")"
+check "gotestsum's summary has no === Errors section" "$(is "$(contains "$out" '^=== Errors')" false)"
+check "the record names env, the program the wrapper ran" "$(is "$(record exec-trace once 1 | jq -r '.command[0]')" env)"
+
+echo "case: a traced test that passes its -timeout still panics, and is not run again"
+run_case timeout-trace merge_group env GO_TEST_TRACE=on "$go_test" go test -count=1 -timeout 5s ./timeout/
+check "fails its step" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "ran the test once" "$(is "$(attempts timeout-trace timeout)" 1)"
+check "prints the timeout's panic" "$(contains "$out" 'panic: test timed out after 5s')"
+check "says the panic aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had a suspected panic')"
+check "the record names the binary's exit 2" "$(is "$(record timeout-trace timeout 1 | jq -r .end)" "exited 2")"
+
+run_case refuse-trace merge_group env GO_TEST_TRACE=sometimes "$go_test" go test -count=1 ./once/
+check "a GO_TEST_TRACE that is neither on nor off exits 2" "$(is "$status" 2)"
 
 summary "go-test.sh"

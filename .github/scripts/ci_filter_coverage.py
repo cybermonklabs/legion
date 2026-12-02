@@ -36,6 +36,7 @@ import itertools
 import json
 import multiprocessing
 import os
+import posixpath
 import re
 import shutil
 import secrets
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -948,6 +950,21 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     if run_ in seen:
         return []
     seen.add(run_)
+    reads = build_reads(session, rules, run_, seen)
+    if run_.mode in ("test", "vet"):
+        # The packages the command names, which are the ones whose test files it compiles: a
+        # package reached only as a dependency is in the listing build_reads walks and not among
+        # these.
+        for pkg in session.named(run_):
+            reads += tested_reads(session, rules, run_, pkg, seen)
+    return reads
+
+
+def build_reads(session: Session, rules: dict, run_: Run, seen: set) -> list:
+    """The part of a run's closure every package it names shares: the module files, what a
+    `<root>/...` pattern reads, the overlay's replacements, and for each first-party package of
+    its `go list -deps` its directory's files but the test files, its embedded files and, for a
+    run that runs tests, the RULES rows keyed on its non-test sources."""
     listed = session.listing(run_)
     tests = test_build_files(listed)
     reads = list(session.module_files(run_)) + pattern_dirs(run_, tests)
@@ -970,22 +987,26 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
         if run_.mode == "test" and not pkg.get("ForTest"):
             for name in (pkg.get("GoFiles") or []) + (pkg.get("CgoFiles") or []):
                 reads += apply_rules(session, rules, f"{d}/{name}", seen)
-    if run_.mode in ("test", "vet"):
-        # The packages the command names, which are the ones whose test files it compiles: a
-        # package reached only as a dependency is in the listing above and not among these.
-        for pkg in session.named(run_):
-            d = rel(pkg["Dir"]) if pkg.get("Dir") else None
-            if d is None:
-                continue
-            test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
-            reads += [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
-            embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
-            reads += embed_reads(d, embeds, f"{run_.why} (tests)")
-            if run_.mode == "test":
-                if (REPO / d / "testdata").is_dir():
-                    reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
-                for name in test_files:
-                    reads += apply_rules(session, rules, f"{d}/{name}", seen)
+    return reads
+
+
+def tested_reads(session: Session, rules: dict, run_: Run, pkg: dict, seen: set) -> list:
+    """The part of a test or vet run's closure one package it names (pkg, an entry of
+    session.named) adds: its test files and their embedded files, and for a run that runs them
+    its testdata and the RULES rows keyed on its test files - the //ci:reads, //ci:reads-set and
+    //ci:builds lines of each, a //ci:builds line's own closure with it."""
+    d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+    if d is None:
+        return []
+    test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
+    reads = [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
+    embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
+    reads += embed_reads(d, embeds, f"{run_.why} (tests)")
+    if run_.mode == "test":
+        if (REPO / d / "testdata").is_dir():
+            reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
+        for name in test_files:
+            reads += apply_rules(session, rules, f"{d}/{name}", seen)
     return reads
 
 
@@ -1180,6 +1201,10 @@ GENERATE_RUN = f'{GENERATE_SCRIPT} "$RUNNER_TEMP/ci-filters.yaml"'
 # filter `'**'`, so every job runs. A reader of the file (check-ts-filters.sh,
 # check-image-trigger-paths.sh) refuses one, since it holds nothing to check a filter against.
 FAIL_OPEN_HEAD = "# FAIL-OPEN:"
+# The file the generate mode writes beside its output: per Go package a test run of a gate tests,
+# what the computation attributes to that package's tests (package_attribution), which
+# .github/scripts/go-test-trace.sh's records are held to by this file's reads-check mode.
+PACKAGES_SUFFIX = ".packages.json"
 
 
 def filter_input_steps(job: dict) -> list:
@@ -5495,6 +5520,653 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     return computed
 
 
+def read_patterns(read: set, tree: Tree, expander: Expander, tests: list) -> list:
+    """A filter's patterns for exactly the files of `read`, written as compute_filters writes a
+    gate filter's: compressed(), then negation_patterns() for the Go test files those select and
+    `read` lacks, checked against `read` before it is returned."""
+    positives = compressed(read, tree)
+    picked = selected(positives, expander)
+    read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
+    patterns = positives + negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests,
+                                              read_tests, tests)
+    got = selected(patterns, expander)
+    if got != read:
+        raise ValueError(f"the patterns of a package map's shared read set select {sorted(got - read)[:3] or 'nothing more'} "
+                         f"beyond it and miss {sorted(read - got)[:3] or 'nothing'} of it")
+    return patterns
+
+
+def package_attribution(session: Session, data, files: list, expander: Expander) -> dict:
+    """Per Go package a test run of a gate tests, what the filter computation attributes to that
+    package's tests: the closure() of each such run, read in its two parts. A run's build_reads,
+    which every package it names shares - its module files, the directories and embedded files of
+    its `go list -deps -test`, what a `<root>/...` pattern of it reads, and the //ci: lines of the
+    non-test sources it compiles, as rule 29 counts a run's closure - is written once per
+    distinct read set, as read_patterns writes it, under `filters`. A package's tested_reads -
+    its test files, their embedded files, its testdata and the //ci:reads, //ci:reads-set and
+    //ci:builds lines of its test files, a //ci:builds line's closure with it - is written under
+    the package as each Read's glob and its `!` globs, as the line wrote them. A gate's own reads
+    (its file of .github/ci-gates) are in neither: a gate file that declares a path does not stand
+    in for the test file's own line, and neither does another package's test file. A package
+    several runs test (another tag, -race, another job) is attributed what any of them attributes.
+    This file's reads-check mode reads the map from the run's ci-filters artifact."""
+    before = len(session.problems)
+    tree, known = Tree(files), set(files)
+    tests = [f for f in files if f.endswith(TEST_SUFFIX)]
+    shared: dict = {}  # Run -> the id of its build_reads' filter
+    ids: dict = {}  # frozenset of files -> the id of its filter
+    filters: dict = {}
+    packages: dict = defaultdict(lambda: ({}, {}))  # directory -> (filter ids, own (glob, but) entries)
+    for g in data.GATES:
+        for r in gate_runs(g):
+            if r.mode != "test":
+                continue
+            if r not in shared:
+                read: set = set()
+                for each in build_reads(session, data.RULES, r, {r}):
+                    read.update(read_files(each, expander))
+                key = frozenset(read & known)
+                if key not in ids:
+                    ids[key] = f"f{len(ids)}"
+                    filters[ids[key]] = read_patterns(set(key), tree, expander, tests)
+                shared[r] = ids[key]
+            for pkg in session.named(r):
+                d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+                if d is None:
+                    continue
+                used, own = packages[d]
+                used[shared[r]] = True
+                for each in tested_reads(session, data.RULES, r, pkg, {r}):
+                    own[(each.glob, each.but)] = True
+    # Every problem a walk here meets, gate_read_sets met first and reported.
+    del session.problems[before:]
+    return {"filters": filters,
+            "packages": {d: {"filters": sorted(used), "own": [[glob, list(but)] for glob, but in sorted(own)]}
+                         for d, (used, own) in sorted(packages.items())}}
+
+
+# ---------------------------------------------------------------- traced reads
+# What each Go test binary of a CI job read of the repository, seen by the strace that
+# .github/scripts/go-test-trace.sh runs it under, and the check that holds each such read to
+# package_attribution's map (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). Two modes of
+# this file run them, apart from check-ci-filters.sh's: `reads-parse`, which reads one run's
+# strace log as strace writes it and prints the run's record, and `reads-check`, the step of
+# .github/actions/go-test-events-upload that reads a job's records.
+
+TRACE_PID_LINE = re.compile(r"^(\d+)\s+(.*)$")
+TRACE_CALL = re.compile(r"^([a-z_][a-z0-9_]*)\((.*)$", re.S)
+TRACE_RESUMED = re.compile(r"^<\.\.\. ([a-z_][a-z0-9_]*) resumed>(.*)$", re.S)
+TRACE_UNFINISHED = " <unfinished ...>"
+TRACE_EXITED = re.compile(r"^\+\+\+ (?:exited with (\d+)|killed by (SIG[A-Z0-9+]+)(?: \(core dumped\))?) \+\+\+$")
+TRACE_PROCESS = re.compile(r"^(?:\+\+\+ .* \+\+\+|--- .* ---)$")
+TRACE_RETURN = re.compile(r"^\s*=\s*(.*)$", re.S)
+TRACE_STRING = re.compile(r'^"((?:[^"\\]|\\.)*)"(?:\.\.\.)?$', re.S)
+TRACE_DESCRIPTOR = re.compile(r"^(AT_FDCWD|-?\d+)(?:<(.*)>)?$", re.S)
+TRACE_DECORATED = re.compile(r"^(\d+)(?:<(.*)>)?(?:\s.*)?$", re.S)
+TRACE_WRITE_FLAGS = re.compile(r"\bO_(?:WRONLY|RDWR|CREAT|TRUNC)\b")
+# The calls of nearly every line - a dynamic loader's and a walk's opens and stats - read by one
+# regex rather than trace_split's walk of each character: the name, the directory descriptor and
+# the path -y decorates it with, the name the call is given, and the argument after it where that
+# is flags (an open's). A line it does not take whole goes the long way.
+TRACE_FAST = re.compile(r'^(openat|newfstatat|fstatat64|statx|faccessat|faccessat2|readlinkat)\((AT_FDCWD|\d+)'
+                        r'(?:<([^>]*)>)?, "((?:[^"\\]|\\.)*)"(?:, ([A-Z0-9_|]+))?')
+TRACE_RETURNED = re.compile(r"^(\d+)<([^>]*)>$")
+TRACE_ESCAPES = {"n": b"\n", "t": b"\t", "r": b"\r", "v": b"\v", "f": b"\f", "a": b"\a", "b": b"\b",
+                 "\\": b"\\", '"': b'"', "'": b"'"}
+# How many unresolved lines a record names, and how many misses per package the check names.
+TRACE_SAMPLES = 20
+
+
+def trace_unescape(text: str) -> str:
+    """A string as strace prints it, its escapes undone: \\n and the other C escapes, \\ooo octal
+    and \\xhh, each a byte, so a path whose bytes are not printable comes back as those bytes,
+    decoded as git's names are (UTF-8, surrogateescape)."""
+    if "\\" not in text:
+        return text
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char != "\\" or i + 1 == len(text):
+            out += char.encode("utf-8", "surrogateescape")
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt in TRACE_ESCAPES:
+            out += TRACE_ESCAPES[nxt]
+            i += 2
+        elif nxt == "x" and re.match(r"[0-9a-fA-F]", text[i + 2:i + 3]):
+            digits = re.match(r"[0-9a-fA-F]{1,2}", text[i + 2:]).group(0)
+            out.append(int(digits, 16))
+            i += 2 + len(digits)
+        elif nxt in "01234567":
+            digits = re.match(r"[0-7]{1,3}", text[i + 1:]).group(0)
+            out.append(int(digits, 8) & 0xFF)
+            i += 1 + len(digits)
+        else:
+            out += nxt.encode("utf-8", "surrogateescape")
+            i += 2
+    return out.decode("utf-8", "surrogateescape")
+
+
+def trace_split(tail: str):
+    """(the arguments, the text after `=`) of a call's text after its `(`, the arguments split at
+    the commas outside a string, a `[...]`, a `{...}`, a `(...)` and a descriptor's `<path>`; or
+    (None, None) where the text does not close its parenthesis."""
+    args, start, depth, i, n = [], 0, 0, 0, len(tail)
+    while i < n:
+        char = tail[i]
+        if char == '"':
+            i += 1
+            while i < n and tail[i] != '"':
+                i += 2 if tail[i] == "\\" else 1
+        elif char == "<" and i and (tail[i - 1].isdigit() or tail[i - 1] == "D"):
+            # -y's decoration of a descriptor or of AT_FDCWD, whose `>` strace escapes inside it.
+            close = tail.find(">", i)
+            if close < 0:
+                return None, None
+            i = close
+        elif char in "([{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == ")":
+            if depth == 0:
+                args.append(tail[start:i].strip())
+                after = TRACE_RETURN.match(tail[i + 1:])
+                return args, (after.group(1).strip() if after else None)
+            depth -= 1
+        elif char == "," and depth == 0:
+            args.append(tail[start:i].strip())
+            start = i + 1
+        i += 1
+    return None, None
+
+
+def trace_string(arg) -> str | None:
+    match = TRACE_STRING.match(arg or "")
+    return trace_unescape(match.group(1)) if match else None
+
+
+class Trace:
+    """What one strace log of go-test-trace.sh says, read a line at a time (feed) in the order
+    strace wrote it: every read of a tracked file and the program that made it, the paths written,
+    each process's end, and the lines no path could be read from.
+
+    A read is a path inside `root` that `tracked` holds (git ls-files), outside `.git/`, that a
+    call opened, stat-ed, checked with access, read the link of or executed, and that no process of
+    the trace wrote: an open with O_WRONLY, O_RDWR, O_CREAT or O_TRUNC, a creat, a truncate, either
+    side of a rename, the new name of a link or a symbolic link, an unlink. A call that failed
+    reads nothing. A relative name is read against the directory descriptor -y decorates (the
+    process's working directory for AT_FDCWD), else, for a call that takes no descriptor, against
+    the working directory this reader keeps per process: the last one -y showed it, or its chdir or
+    fchdir, shared with the processes a clone made with CLONE_FS and copied into the others. An
+    open's returned descriptor, which -y decodes as the file the kernel opened, is read too. The
+    program a read is named by is the last execve of its process before it, else its parent's at
+    the clone, else `program`. A line that names no path this reads is counted and kept (up to
+    TRACE_SAMPLES of them), never dropped."""
+
+    def __init__(self, root: str, tracked: set, program: str):
+        self.roots = tuple(dict.fromkeys((root.rstrip("/"), os.path.realpath(root))))
+        self.tracked = tracked
+        self.program = program
+        self.lines = self.resolved = self.unresolved = 0
+        self.samples: list = []
+        self.exits: dict = {}  # pid -> "exited N" or "killed SIGNAME", from its `+++` line
+        self.fs: dict = {}  # tid -> [its working directory, or None], one list per CLONE_FS group
+        self.parent: dict = {}  # tid -> (the tid that cloned it, the line of that clone)
+        self.execs = defaultdict(list)  # tid -> [(line, program)] of each execve it made
+        self.reads: dict = {}  # repository path -> (tid, line) of its first read
+        self.written: set = set()
+        self.pending: dict = {}  # tid -> the first half of a call strace split around another's
+
+    def feed(self, raw: str) -> None:
+        self.lines += 1
+        line = raw.rstrip("\n")
+        if not line.strip():
+            return
+        # A call strace split around another process's is two lines, counted together where the
+        # second half reads the first: resolved or not as the whole call is.
+        self.halves = 1
+        try:
+            known = self.record(line)
+        except (ValueError, IndexError, KeyError, RecursionError):
+            known = False
+        if known is False:
+            self.miss(line, self.halves)
+        elif known:
+            self.resolved += self.halves
+
+    def miss(self, line: str, count: int = 1) -> None:
+        self.unresolved += count
+        if len(self.samples) < TRACE_SAMPLES:
+            self.samples.append(line if len(line) <= 400 else line[:400] + "...")
+
+    def record(self, line: str):
+        """True for a line read whole, None for the first half of a split call, False for one no
+        path or process could be read from."""
+        match = TRACE_PID_LINE.match(line)
+        if not match:
+            return False
+        tid, rest = int(match.group(1)), match.group(2)
+        if TRACE_PROCESS.match(rest):
+            ended = TRACE_EXITED.match(rest)
+            if ended:
+                self.exits[tid] = f"exited {ended.group(1)}" if ended.group(1) else f"killed {ended.group(2)}"
+            return True
+        if rest.endswith(TRACE_UNFINISHED):
+            self.pending[tid] = rest[:-len(TRACE_UNFINISHED)]
+            return None
+        resumed = TRACE_RESUMED.match(rest)
+        if resumed:
+            first = self.pending.pop(tid, None)
+            self.halves = 1 if first is None else 2
+            if first is None or not first.startswith(resumed.group(1) + "("):
+                return False
+            rest = first + resumed.group(2)
+        fast = TRACE_FAST.match(rest)
+        if fast:
+            known = self.fast(tid, fast, rest)
+            if known is not None:
+                return known
+        call = TRACE_CALL.match(rest)
+        if not call:
+            return False
+        args, result = trace_split(call.group(2))
+        if args is None or result is None:
+            return False
+        if result.startswith(("-1", "?")):
+            return True  # a call that failed reads nothing
+        return self.call(tid, call.group(1), args, result)
+
+    def fast(self, tid: int, match, rest: str):
+        """A line TRACE_FAST took: True or False as record() answers, or None for one to read the
+        long way (a decoration that is no path, a line whose result it cannot find)."""
+        name, fd, decoration, text, flags = match.groups()
+        equals = rest.rfind(" = ")
+        if equals < 0:
+            return None
+        result = rest[equals + 3:].strip()
+        if result.startswith(("-", "?")):
+            return True
+        if decoration is not None:
+            base = trace_unescape(decoration)
+            if not base.startswith("/"):
+                return None
+            if fd == "AT_FDCWD":
+                self.cell(tid)[0] = base
+        else:
+            base = self.cell(tid)[0] if fd == "AT_FDCWD" else None
+        path = self.joined(base, trace_unescape(text))
+        if name != "openat":
+            return self.touched(tid, path, False)
+        returned = TRACE_RETURNED.match(result)
+        opened = trace_unescape(returned.group(2)) if returned else None
+        return self.opened_paths(tid, path, opened, bool(flags and TRACE_WRITE_FLAGS.search(flags)))
+
+    def call(self, tid: int, name: str, args: list, result: str) -> bool:
+        a = args + [""] * (5 - len(args))
+        if name in ("open", "creat"):
+            return self.opened(tid, None, a[0], result, name == "creat" or bool(TRACE_WRITE_FLAGS.search(a[1])))
+        if name in ("openat", "openat2"):
+            return self.opened(tid, a[0], a[1], result, bool(TRACE_WRITE_FLAGS.search(a[2])))
+        if name in ("stat", "lstat", "stat64", "lstat64", "access", "readlink"):
+            return self.touched(tid, self.resolve(tid, None, a[0]), False)
+        if name in ("newfstatat", "fstatat64", "statx", "faccessat", "faccessat2", "readlinkat"):
+            return self.touched(tid, self.resolve(tid, a[0], a[1]), False)
+        if name in ("execve", "execveat"):
+            path = self.resolve(tid, None, a[0]) if name == "execve" else self.resolve(tid, a[0], a[1])
+            if path is None:
+                return False
+            self.execs[tid].append((self.lines, posixpath.basename(path)))
+            return self.touched(tid, path, False)
+        if name in ("chdir", "fchdir"):
+            path = self.resolve(tid, None, a[0]) if name == "chdir" else self.descriptor_path(tid, a[0])
+            if path is None:
+                return False
+            self.cell(tid)[0] = path
+            return True
+        if name in ("clone", "clone3", "fork", "vfork"):
+            if not result.isdigit():
+                return False
+            child, flags = int(result), ",".join(args)
+            self.parent[child] = (tid, self.lines)
+            if "CLONE_FS" in flags or "CLONE_THREAD" in flags:
+                self.fs[child] = self.cell(tid)
+            elif self.fs.get(child, [None])[0] is None:
+                self.fs[child] = [self.cell(tid)[0]]
+            return True
+        if name in ("truncate", "truncate64", "unlink"):
+            return self.touched(tid, self.resolve(tid, None, a[0]), True)
+        if name == "unlinkat":
+            return self.touched(tid, self.resolve(tid, a[0], a[1]), True)
+        if name == "rename":
+            return self.both(tid, self.resolve(tid, None, a[0]), self.resolve(tid, None, a[1]))
+        if name in ("renameat", "renameat2"):
+            return self.both(tid, self.resolve(tid, a[0], a[1]), self.resolve(tid, a[2], a[3]))
+        if name in ("link", "symlink"):
+            return self.touched(tid, self.resolve(tid, None, a[1]), True)
+        if name == "linkat":
+            return self.touched(tid, self.resolve(tid, a[2], a[3]), True)
+        if name == "symlinkat":
+            return self.touched(tid, self.resolve(tid, a[1], a[2]), True)
+        return False
+
+    def opened(self, tid: int, dirfd, name, result: str, write: bool) -> bool:
+        returned = TRACE_DECORATED.match(result)
+        opened = trace_unescape(returned.group(2)) if returned and returned.group(2) else None
+        return self.opened_paths(tid, self.resolve(tid, dirfd, name), opened, write)
+
+    def opened_paths(self, tid: int, path, opened, write: bool) -> bool:
+        """An open: the path it names, and the path -y decodes the descriptor it returned as,
+        which is the file the kernel opened (a symbolic link's target, a relative path's whole)."""
+        opened = opened if opened and opened.startswith("/") else None
+        if path is None and opened is None:
+            return False
+        for each in dict.fromkeys(p for p in (path, opened) if p):
+            self.note(tid, each, write)
+        return True
+
+    def both(self, tid: int, first, second) -> bool:
+        if first is None or second is None:
+            return False
+        self.note(tid, first, True)
+        self.note(tid, second, True)
+        return True
+
+    def touched(self, tid: int, path, write: bool) -> bool:
+        if path is None:
+            return False
+        self.note(tid, path, write)
+        return True
+
+    def cell(self, tid: int) -> list:
+        return self.fs.setdefault(tid, [None])
+
+    def descriptor_path(self, tid: int, arg: str):
+        """The directory a descriptor argument names: the path -y decorates it with, which also
+        tells the process's working directory where it is AT_FDCWD; else, for an undecorated
+        AT_FDCWD, the working directory this reader has for the process."""
+        match = TRACE_DESCRIPTOR.match(arg or "")
+        if not match:
+            return None
+        if match.group(2) is not None:
+            path = trace_unescape(match.group(2))
+            if not path.startswith("/"):
+                return None
+            if match.group(1) == "AT_FDCWD":
+                self.cell(tid)[0] = path
+            return path
+        return self.cell(tid)[0] if match.group(1) == "AT_FDCWD" else None
+
+    def resolve(self, tid: int, dirfd, name):
+        """The absolute path a call names: its name where that is absolute, else the name read
+        against the directory descriptor or, for a call that takes none (dirfd None), against the
+        process's working directory; None where that directory is unknown."""
+        text = trace_string(name)
+        if text is None:
+            return None
+        return self.joined(self.cell(tid)[0] if dirfd is None else self.descriptor_path(tid, dirfd), text)
+
+    @staticmethod
+    def joined(base, text: str):
+        if not text.startswith("/"):
+            if base is None:
+                return None
+            if not text:
+                return base
+            text = posixpath.join(base, text)
+        path = posixpath.normpath(text)
+        return path[1:] if path.startswith("//") else path
+
+    def note(self, tid: int, path: str, write: bool) -> None:
+        for root in self.roots:
+            if path.startswith(root + "/"):
+                relative = path[len(root) + 1:]
+                break
+        else:
+            return
+        if relative == ".git" or relative.startswith(".git/"):
+            return
+        if write:
+            self.written.add(relative)
+        elif relative in self.tracked and relative not in self.reads:
+            self.reads[relative] = (tid, self.lines)
+
+    def program_at(self, tid: int, line: int, depth: int = 0) -> str:
+        """The program a process ran when it made the call on `line`."""
+        for at, program in reversed(self.execs.get(tid, ())):
+            if at <= line:
+                return program
+        if tid in self.parent and depth < 256:
+            parent, at = self.parent[tid]
+            return self.program_at(parent, at, depth + 1)
+        return self.program
+
+    def result(self) -> dict:
+        """The record: the counts of lines, the unresolved ones (a first half of a call whose
+        second half never came among them), each read with its program, and the tracked paths
+        written."""
+        for half in self.pending.values():
+            self.miss(f"{half}{TRACE_UNFINISHED}")
+        self.pending = {}
+        reads = {path: self.program_at(tid, line) for path, (tid, line) in sorted(self.reads.items())
+                 if path not in self.written}
+        return {"lines": self.lines, "resolved": self.resolved, "unresolved": self.unresolved,
+                "unresolved_lines": self.samples, "reads": reads,
+                "written": sorted(p for p in self.written if p in self.tracked)}
+
+
+def trace_tracked(root: str) -> set:
+    """The paths `git ls-files` lists in the checkout at `root`, under an environment that names
+    no other repository (no GIT_* variable a step or a test set)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    listed = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, env=env)
+    if listed.returncode != 0:
+        raise RuntimeError(f"git ls-files failed in {root}: {os.fsdecode(listed.stderr).strip()}")
+    return {name for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
+
+
+def reads_parse(argv: list) -> int:
+    """`reads-parse --root ROOT --package DIR --attempt N --program NAME --pid-file FILE --end FILE
+    -- COMMAND...`: reads one run's strace log on standard input, as strace writes it, and prints
+    the run's record as JSON: the package, the attempt, the command, the counts of lines, the
+    unresolved lines, each read with the program that made it, and the tracked paths written. It
+    writes to --end how the process --pid-file names ended, `exited N` or `killed SIGNAME`, which
+    go-test-trace.sh passes on as the test binary's own end."""
+    options: dict = {}
+    rest = list(argv)
+    while rest and rest[0] != "--":
+        if len(rest) < 2 or not rest[0].startswith("--"):
+            break
+        options[rest[0][2:]] = rest[1]
+        rest = rest[2:]
+    wanted = {"root", "package", "attempt", "program", "pid-file", "end"}
+    if set(options) != wanted or not rest or rest[0] != "--":
+        print("ci_filter_coverage.py: usage: reads-parse --root ROOT --package DIR --attempt N --program NAME "
+              "--pid-file FILE --end FILE -- COMMAND...", file=sys.stderr)
+        return 2
+    trace = Trace(options["root"], trace_tracked(options["root"]), options["program"])
+    for raw in sys.stdin.buffer:
+        trace.feed(raw.decode("utf-8", "surrogateescape"))
+    try:
+        pid = int(Path(options["pid-file"]).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        pid = None
+    end = trace.exits.get(pid) if pid is not None else None
+    if end:
+        Path(options["end"]).write_text(end + "\n")
+    print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": rest[1:],
+                      "complete": True, "end": end, **trace.result()}, indent=1, sort_keys=True))
+    return 0
+
+
+def go_module_of(directory: Path, root: Path) -> tuple | None:
+    """(the module's directory, its path) for the nearest go.mod at or above `directory` inside
+    `root`, or None."""
+    current = directory
+    while True:
+        gomod = current / "go.mod"
+        if gomod.is_file():
+            for line in gomod.read_text(errors="replace").splitlines():
+                match = re.match(r'^\s*module\s+"?([^"\s]+)"?', line)
+                if match:
+                    return current, match.group(1)
+            return None
+        if current == root or current.parent == current:
+            return None
+        current = current.parent
+
+
+def go_import_path(package: str, root: Path) -> str | None:
+    """The import path of a package directory a record names, relative to `root`, or None."""
+    if package.startswith("/"):
+        return None
+    directory = (root / package).resolve()
+    found = go_module_of(directory, root.resolve())
+    if found is None:
+        return None
+    module_dir, module = found
+    inner = directory.relative_to(module_dir).as_posix()
+    return module if inner == "." else f"{module}/{inner}"
+
+
+def tests_run(events: Path) -> dict:
+    """{import path: its top-level tests} of each package whose test binary ran a test, by the go
+    test events of the job's jsonfiles."""
+    found: dict = defaultdict(set)
+    for jsonfile in sorted(events.glob("**/*.jsonl")):
+        with open(jsonfile, errors="replace") as lines:
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("Action") == "run" and event.get("Test") and event.get("Package"):
+                    found[event["Package"]].add(event["Test"].split("/", 1)[0])
+    return found
+
+
+class Attribution:
+    """The package map of the run's ci-filters artifact (package_attribution), each path held to it
+    as dorny/paths-filter holds a path to a filter (PathsFilter under some-with-excludes): a read
+    of a package's tests is attributed to them where a shared filter of a run that tests the
+    package selects the path, or one of its own reads does."""
+
+    def __init__(self, content: dict):
+        self.filters = {name: PathsFilter(list(patterns), "some-with-excludes")
+                        for name, patterns in (content.get("filters") or {}).items()}
+        self.packages = content.get("packages") or {}
+        self.own = {package: [PathsFilter([glob, *(f"!{b}" for b in but)], "some-with-excludes")
+                              for glob, but in entry.get("own") or []]
+                    for package, entry in self.packages.items()}
+
+    def covers(self, package: str, path: str) -> bool:
+        return (any(f.covers(path) for f in self.own[package])
+                or any(self.filters[name].covers(path) for name in self.packages[package].get("filters") or []))
+
+
+def load_attribution(filters: Path, errors: list):
+    """The package map of the ci-filters artifact downloaded to `filters`, or None with the reason
+    it cannot be read in `errors`: no artifact, filters that fell open, no map."""
+    computed = filters / "ci-filters.computed.yaml"
+    mapped = filters / f"ci-filters.computed.yaml{PACKAGES_SUFFIX}"
+    if not computed.is_file():
+        errors.append(f"no ci-filters.computed.yaml is under {filters}: the run's ci-filters artifact was not "
+                      f"fetched, so no package's reads can be held to the filters")
+        return None
+    first = computed.read_text(errors="replace").split("\n", 1)[0]
+    if first.startswith(FAIL_OPEN_HEAD):
+        errors.append(f"the changes job's filters fell open ({first[2:].strip()}): no filter was computed, so what "
+                      f"each package's tests may read is unknown and no read of this job can be checked")
+        return None
+    if not mapped.is_file():
+        errors.append(f"the run's ci-filters artifact holds no {mapped.name}: the changes job wrote no package map "
+                      f"(ci_filter_coverage.package_attribution), so no package's reads can be held to the filters")
+        return None
+    try:
+        return Attribution(json.loads(mapped.read_text()))
+    except (ValueError, TypeError, AttributeError) as exc:
+        errors.append(f"{mapped.name} is no package map this check can read: {exc}")
+        return None
+
+
+def reads_check(argv: list) -> int:
+    """`reads-check EVENTS FILTERS`: holds each record go-test-trace.sh wrote under EVENTS (a
+    `reads` directory beside each jsonfile) to the package map of the ci-filters artifact at
+    FILTERS. It fails naming, for each read the map does not attribute to the package whose test
+    binary made it, the package, the path, the program that read it and the //ci:reads line to add;
+    and fails by name where the map cannot be read, a record is unfinished or unreadable, a
+    package ran tests (by the jsonfiles) with no record, or no test run of the table tests a
+    traced package. It prints how many packages, reads and lines it read, resolved and not."""
+    if len(argv) != 2:
+        print("ci_filter_coverage.py: usage: reads-check EVENTS FILTERS", file=sys.stderr)
+        return 2
+    events, filters = Path(argv[0]), Path(argv[1])
+    root = Path(__file__).resolve().parent.parent.parent
+    errors: list = []
+    attribution = load_attribution(filters, errors)
+    records: dict = defaultdict(list)
+    for path in sorted(events.glob("**/reads/**/*.json")):
+        try:
+            content = json.loads(path.read_text())
+        except ValueError:
+            content = {}
+        if not isinstance(content, dict) or not content.get("complete"):
+            errors.append(f"{path.relative_to(events)}: the trace of that run never ended: its wrapper or its reader "
+                          f"was stopped before the record was written, so that run's reads are unknown")
+            continue
+        records[content.get("package") or str(path.parent)].append(content)
+    ran = tests_run(events)
+    traced = {go_import_path(package, root) for package in records}
+    for name in sorted(set(ran) - traced):
+        errors.append(f"{name} ran tests in this job and no record of its test binary's trace is under {events}: "
+                      f"go-test.sh traces every go test on a runner, so this one ran untraced or lost its record")
+    lines = resolved = unresolved = reads = misses = 0
+    for package in sorted(records):
+        attempts = records[package]
+        lines += sum(r.get("lines", 0) for r in attempts)
+        resolved += sum(r.get("resolved", 0) for r in attempts)
+        count = sum(r.get("unresolved", 0) for r in attempts)
+        unresolved += count
+        if count:
+            named = [line for r in attempts for line in r.get("unresolved_lines") or []][:5]
+            print(annotation_line(warning(None, f"{package}: {count} line(s) of its trace named no path this check "
+                                                f"could read, so a read there is unchecked: " + " | ".join(named))))
+        union: dict = {}
+        for r in attempts:
+            for path, program in (r.get("reads") or {}).items():
+                union.setdefault(path, program)
+        reads += len(union)
+        if attribution is None:
+            continue
+        if package not in attribution.packages:
+            errors.append(f"{package}: its test binary ran in this job, and no test run of a gate in {GATES_DIR} "
+                          f"tests it, so the filters attribute nothing to its tests; add its go command to the "
+                          f"job's gate")
+            continue
+        missed = [(path, program) for path, program in sorted(union.items()) if not attribution.covers(package, path)]
+        misses += len(missed)
+        names = ran.get(go_import_path(package, root) or "", set())
+        test = next(iter(names)) if len(names) == 1 else "<the test that reads it>"
+        for path, program in missed[:TRACE_SAMPLES]:
+            errors.append(f"{package}: its tests read {path} (through {program}), which the filters attribute to no "
+                          f"test of the package, so a change to it starts no job that runs them; add `//ci:reads "
+                          f"{path} {test}` to the //ci: block of the test file whose test reads it")
+        if len(missed) > TRACE_SAMPLES:
+            errors.append(f"{package}: and {len(missed) - TRACE_SAMPLES} more read(s) the filters attribute to no "
+                          f"test of the package, {missed[TRACE_SAMPLES][0]} the first of them")
+    print(f"reads-check: {sum(len(r) for r in records.values())} trace(s) of {len(records)} package(s), {reads} "
+          f"read(s) of tracked files, {misses} attributed to no test of the package that made it; {lines} line(s), "
+          f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles")
+    for message in errors:
+        print(annotation_line(error(None, message)))
+    if errors:
+        print(f"reads-check: {len(errors)} problem(s)")
+        return 1
+    return 0
+
+
 def quote(pattern: str) -> str:
     """A pattern as a single-quoted YAML scalar."""
     return "'" + pattern.replace("'", "''") + "'"
@@ -5900,6 +6572,12 @@ def check() -> int:
             problems.append(error(None, str(exc)))
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
+        started = time.monotonic()
+        try:
+            packages = package_attribution(session, data, files, expander)
+        except ValueError as exc:
+            problems.append(error(None, f"cannot compute the package map: {exc}"))
+            packages = {}
         problems = list(dict.fromkeys(problems))
         for problem in problems:
             print_annotation(problem)
@@ -5909,9 +6587,12 @@ def check() -> int:
             return 1
         Path(out).write_text(render_filters(computed))
         Path(out + ".inputs").write_text("".join(f"{path}\n" for path in engine_inputs()))
+        Path(out + PACKAGES_SUFFIX).write_text(json.dumps(packages, sort_keys=True) + "\n")
         print(f"wrote {len(computed)} filters to {out}: {sum(len(c.positives) for c in computed.values())} "
               f"patterns, {sum(len(c.listed) for c in computed.values())} listed files and "
-              f"{sum(len(c.negations) for c in computed.values())} `!` patterns")
+              f"{sum(len(c.negations) for c in computed.values())} `!` patterns; and the map of "
+              f"{len(packages['packages'])} tested packages to {out + PACKAGES_SUFFIX}, "
+              f"{len(packages['filters'])} shared read sets, in {time.monotonic() - started:.1f} s")
         return 0
 
     check_ci_ok(documents, problems)
@@ -5974,3 +6655,14 @@ def main() -> int:
         traceback.print_exc(file=sys.stdout)
         print(f"::{token}::", flush=True)
         return 1
+
+
+# check-ci-filters.sh imports this file and calls main(). Run as a program, it takes one of the
+# two modes of the traced reads, which need neither the table nor a go command.
+if __name__ == "__main__":
+    MODES = {"reads-parse": reads_parse, "reads-check": reads_check}
+    if len(sys.argv) < 2 or sys.argv[1] not in MODES:
+        print(f"ci_filter_coverage.py: run as a program it takes one of {', '.join(MODES)}; check-ci-filters.sh "
+              f"runs every other mode", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(MODES[sys.argv[1]](sys.argv[2:]))

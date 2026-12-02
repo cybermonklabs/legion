@@ -239,6 +239,65 @@ context.
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
 file this computation replaced; what a job reads is its gate's, and the filter follows from it.
 
+## The trace of each Go test binary
+
+Rule 29 reads a test's source for the files it reads,
+so it cannot see a path that a program the test starts reads (bash, bun, `go run`, git),
+nor a walk whose file filter runs at run time.
+Each Go job's own run sees those.
+On a runner, .github/scripts/go-test.sh hands go test `-exec go-test-trace.sh`,
+which runs the test binary under strace
+and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed.
+The record is `reads/<package directory>/<n>.json` beside the run's jsonfile,
+one per attempt, in the job's `go-test-events-<check run id>` artifact.
+The wrapper's header says which calls it traces and why,
+and how the binary keeps its exit, its signals and its timeouts.
+
+The changes job's generation writes, beside the filters,
+`ci-filters.computed.yaml.packages.json`:
+for each Go package a test run of a gate tests,
+the closure of each such run that every package of it shares,
+and the package's own test files, test embeds, testdata and the //ci: lines of its test files
+(`.github/scripts/ci_filter_coverage.py#package_attribution`, from the same closure the filters are computed from).
+A gate's own reads are no package's.
+The changes job uploads the map in its ci-filters artifact.
+Each Go job's last step before its ci-ok report, .github/actions/go-test-events-upload,
+downloads it and holds each package's traced reads to it as dorny/paths-filter would
+(`.github/scripts/ci_filter_coverage.py#reads_check`).
+The step fails naming each read the map does not attribute to the package,
+with the program that read it and the //ci:reads line to add.
+It fails by name, never passing, where the filters fell open, the artifact or the map is missing,
+a record is unfinished, or a package ran tests with no record.
+It prints how many packages, reads and trace lines it read, and how many lines named no path it could read.
+
+What the trace does not see:
+a read by a process outside the binary's tree, such as a database or broker container the test reaches over a socket,
+or a daemon that builds what the test hands it;
+a directory listed and no file of it opened (getdents64 is not traced);
+a file the test wrote before reading it;
+an untracked or ignored file, and anything under `.git`;
+a read in a test that this run skipped, or that only another tag, platform or job runs;
+and a line of the trace that names no path it can resolve, which the record counts and names and the check prints.
+
+strace comes with GitHub's runner images, 6.8 on ubuntu-24.04-arm
+(.github/scripts/dispatch-browser-run-reads.test.sh says where that was read)
+and on ubuntu-24.04 by Ubuntu's noble image manifest, which the runner images build on.
+No step installs it.
+go-test.sh fails the step naming strace where it is missing or older than 6.6 (`--kill-on-exit`),
+so a runner without it runs no test untraced.
+
+The cost, measured in a 2-processor agent pod on 2026-12-02.
+The map took 6.3 s and 8.5 s of two generations of 220 s and 238 s:
+460 tested packages, 55 shared read sets, 1.5 MB.
+packages/daemon/internal/textcheck's TestNoTextGivesACredentialAsACommandArgument,
+which reads every file of the repository, took 104.3 s untraced and 113.5 s traced;
+its trace was 47,392 lines, every one resolved, and its record 2.1 MB for 22,974 reads.
+The trace is read as strace writes it, and only the record is kept.
+go test caches no result of a run with `-exec`, so every package's tests run.
+Each test binary starts the trace's reader, a Python process of about 0.2 s.
+Every Go job's filter holds ci_filter_coverage.py and the modules it imports,
+so a change to the engine starts every Go job.
+
 ## Why the filters were one file, and the steps they stood in
 
 History: what the filters file was before the changes job computed its filters. The path the

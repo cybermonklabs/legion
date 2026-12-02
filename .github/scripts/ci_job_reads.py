@@ -440,19 +440,33 @@ def install_model_tools(job, workflow=""):
 
 
 def go_test_events(job, workflow=""):
-    return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
+    """The upload of the job's go test events and, after it, the check of each package's traced
+    reads (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary): the engine module whose
+    reads-check mode it runs, and the modules that module imports."""
+    return reads(
+        (".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)),
+        (".github/scripts/ci_filter_coverage.py", "`.github/actions/go-test-events-upload/action.yml#reads-check` runs "
+                                                  "its reads-check mode over the job's records"),
+        (".github/scripts/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` matches each read "
+                                              "as the filters match"),
+        (".github/scripts/audited_scripts.py", "`.github/scripts/ci_filter_coverage.py#reading_of` is imported with it"),
+        (".github/scripts/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it"),
+    )
 
 
 def go_test_runner(job, workflow=""):
     """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
     of the gotestsum it runs (install_gotestsum), the runner and the jsonfile reader it includes,
-    and the upload of the job's go test events (go_test_events), which carries each run's jsonfile
-    and its rerun report. race_memory.py is read where a step passes --race-memory, by that job's
-    gate."""
+    the -exec program it runs each test binary under on a runner, and the upload of the job's go
+    test events (go_test_events), which carries each run's jsonfile, its rerun report and the
+    records of its traced reads, and checks those records. race_memory.py is read where a step
+    passes --race-memory, by that job's gate."""
     return install_gotestsum(job, workflow) + go_test_events(job, workflow) + reads(
         (".github/scripts/go-test.sh", f"{at(job, 'Install gotestsum', workflow)}: the job's go test "
                                        "commands run under it"),
         (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
+        (".github/scripts/go-test-trace.sh", "`.github/scripts/go-test.sh#wrapper` is the -exec program each test "
+                                             "binary runs under on a runner"),
     )
 
 
