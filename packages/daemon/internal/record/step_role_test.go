@@ -33,9 +33,12 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 //
 // Each write of an issue records in issues.observed_step_role the role of the step it stands at,
 // read from the plan rows as the write finds them: written again after its task moved, as the
-// workflow writes an issue after its task, the issue at step and the one held from it record
-// checker, and the issue with no plan rows, the one whose rows are of another generation and the
-// one at implementing, which stands at no step, record none.
+// workflow writes an issue after its task, the issue at step, the one held from it and the one
+// held from it for its stopped task (HoldTaskStopped, its task TaskStopped) record checker, and
+// the issue with no plan rows, the one whose rows are of another generation and the one at
+// implementing, which stands at no step, record none. Dispatch publishes that column as the role
+// of the step an issue runs or is held from, so a stopped task, which is no running step, still
+// gives its issue's step role.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -47,7 +50,9 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	bare := issueFixture("LEGION-210")
 	earlier := issueFixture("LEGION-211")
 	implementing := issueFixture("LEGION-212")
-	issues := []Issue{running, held, bare, earlier, implementing}
+	stopped := issueFixture("LEGION-213")
+	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
+	issues := []Issue{running, held, bare, earlier, implementing, stopped}
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
@@ -62,12 +67,14 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(implementing.Key, implementing.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
+		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskStopped, atStep)
+		putPlan(t, tx, v, tasks, steps)
 		for _, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
 	})
 
-	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: ""}
+	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: "", stopped.Key: "checker"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for key, wanted := range recorded {
 			var got string
