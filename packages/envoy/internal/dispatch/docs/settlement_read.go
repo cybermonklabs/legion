@@ -205,12 +205,14 @@ func (st *settlement) reloadRefused(ctx, parent context.Context, refusal error) 
 //
 // Holding the lock across the close waits for nothing that waits for it. The refusal comes before
 // the settlement takes the document's advisory lock (lockSettlementCursor), so the transaction
-// holds the owner lock alone, and no transaction id. The close takes no owner lock: its flush and
-// compaction take the document's advisory lock on pools of their own (Pool.RoomAppends,
-// Pool.Compaction), and every transaction that holds that lock took the issue's owner lock first
-// (lockDocumentRoom), so none holds it now; the durable writers that take it alone take no owner
-// lock either. A settlement that a closed browser's departure runs (settleLastPeer) is not waited
-// for: ygo's close waits for the browser's read loop, which ends before its disconnect hook runs.
+// holds the owner lock alone: its advisory lock and, while an earlier build is in the fleet, the
+// owner's row, which LockOwner then takes `for no key update` and which neither the close nor a
+// durable writer takes. The close takes no owner lock: its flush and compaction take the
+// document's advisory lock on pools of their own (Pool.RoomAppends, Pool.Compaction), and every
+// transaction that holds that lock took the issue's owner lock first (lockDocumentRoom), so none
+// holds it now; the durable writers that take it alone take no owner lock either. A settlement
+// that a closed browser's departure runs (settleLastPeer) is not waited for: ygo's close waits for
+// the browser's read loop, which ends before its disconnect hook runs.
 func (st *settlement) reloadMovedLayout(ctx, parent context.Context, refusal error) (settleStep, settleOutcome) {
 	step, outcome := st.reload(parent, refusal)
 	_ = st.tx.Rollback(ctx)
