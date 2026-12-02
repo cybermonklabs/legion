@@ -3890,19 +3890,19 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps,
-// DropStatusWrites and DropSetBacksOver — refuses a key of another project, and EnqueueID refuses
-// it with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too:
-// they write no outbox row, since their caller queues the publication of the gates they empty
-// (workflow's Engine.ClearGeneration, through EnqueueDesignGates), but the facts they delete are
-// that project's daemon's, and so are the rows DropOutboxRows deletes by id, which only its
-// caller's own write or read hands it. The state rows that
-// internal/record and internal/store queue inside their own writes (package stateevent's comment
-// names them) are not among those writes: each is keyed by the bare Dispatch project key of what
-// its write names. The boot row goes in through Enqueue (workflowRuntime.queueStateBoot), and its
-// key is the project's own. The rest act on a row by its id under a lease this daemon holds of a
-// row its own scope gave it (ClaimRow, RenewOutboxLease, FinishOutbox, FinishLeasedOutbox,
-// RetryOutbox), and need no rule here.
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
+// EnqueueProjectController, DropCatchUps, DropStatusWrites and DropSetBacksOver — refuses a key of
+// another project. EnqueueID refuses it with claim.ErrKeyOfAnotherProject. ClearGeneration and
+// ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
+// publication of the gates they empty (workflow's Engine.ClearGeneration, through
+// EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
+// DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
+// rows that internal/record and internal/store queue inside their own writes (package
+// stateevent's comment names them) are not among those writes: each is keyed by the bare
+// Dispatch project key of what its write names. The boot row goes in through Enqueue
+// (workflowRuntime.queueStateBoot), and its key is the project's own. The rest act on a row by its
+// id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
+// FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
@@ -4171,6 +4171,19 @@ func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publis
 		return nil
 	}
 	return s.Store.EnqueueGatedSteps(ctx, tx, publish, nextAt)
+}
+
+// EnqueueProjectController queues a publication by its bare project key
+// and wakes the board lane on commit.
+func (s projectRecords) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
+	if !s.ownsKey(record.OutboxKindProjectControllerPublish, project) {
+		return nil
+	}
+	if err := s.Store.EnqueueProjectController(ctx, tx, project, nextAt); err != nil {
+		return err
+	}
+	s.wakeOnCommit(ctx, record.OutboxRow{Issue: project, Kind: record.OutboxKindProjectControllerPublish})
+	return nil
 }
 
 func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
