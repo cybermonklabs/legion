@@ -12,9 +12,9 @@ body: |-
   deploy, in the background under the lease `search-items-fill`, in batches of at most 200 items
   that shrink while a batch holds the table's lock past 250 ms, so the queue's drain waits little
   behind the fill, and records in `search_items_fill` when it is done; the boot does not wait for
-  it. The lease takes one more connection of the lease pool (`store.LeasePoolSize` 31), so a server
-  opens up to 122 connections to Postgres (`store.ConnectionsPerProcess`), envoy-infra's
-  `dispatchConnectionsPerPod` is 122 to match, and the worker image's test Postgres allows 999.
+  it. The lease takes one more connection of the lease pool (`store.LeasePoolSize` 32), so a server
+  opens up to 123 connections to Postgres (`store.ConnectionsPerProcess`), envoy-infra's
+  `dispatchConnectionsPerPod` is 123 to match, and the worker image's test Postgres allows 1007.
 time: 2026-12-01T10:29:18Z
 custom:
     Issue: search-items-table
