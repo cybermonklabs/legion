@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -18,12 +17,6 @@ import (
 // dispatchd-test's main turns it on. The production build's TestHooks is empty.
 type TestHooks struct {
 	Enabled bool
-	// Timeout replaces how long a test hook waits for every process's acknowledgement
-	// (testHookTimeout, test_hooks_fanout.go). Zero keeps ten seconds; neither
-	// routes.BuildAppContext nor cmd/dispatch sets it, so dispatchd-test and the browser harness
-	// run ten seconds. Only this package's tests set another, so a test proving a silent process is
-	// named does not sleep the full timeout.
-	Timeout time.Duration
 }
 
 // serverHooks is the test hooks' state on one server (server.hooks). The production build's is

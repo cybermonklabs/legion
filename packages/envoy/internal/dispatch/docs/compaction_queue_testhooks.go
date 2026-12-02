@@ -28,8 +28,6 @@ func (p *pauseState) stepEnded() {
 	p.idle = nil
 }
 
-// hold holds the queue for Quiesce: it takes no note and starts no step, waits within ctx for the
-// step in flight to end, and drops what the queue holds. The returned resume takes notes again.
 func (q *compactionQueue) hold(ctx context.Context) (resume func()) {
 	q.mu.Lock()
 	q.pause.paused = true

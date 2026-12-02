@@ -24,7 +24,7 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	}
 	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
 	defer restore()
-	stored, err := table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)})
+	stored, err := table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)})
 	if err != nil {
 		t.Fatalf("read at the next version: %v", err)
 	}
@@ -36,14 +36,14 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at the next version: %v", err)
 	}
-	if stored, err = table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)}); err != nil {
+	if stored, err = table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)}); err != nil {
 		t.Fatalf("read the next version's row: %v", err)
 	}
 	if len(stored) != 1 {
 		t.Errorf("the read at version %d answered %d rows, want its own", pmdoc.DisplayTreeVersionNow(), len(stored))
 	}
 	restore()
-	if stored, err = table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)}); err != nil {
+	if stored, err = table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)}); err != nil {
 		t.Fatalf("read this version's row again: %v", err)
 	}
 	if len(stored) != 1 {
@@ -59,21 +59,21 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
 	const text = `Mail \[w](dispatch://ACME-1)me@example.com now.`
-	sum := pmdoc.TextSum(text)
+	key := keyOf(text, pmdoc.DisplayLatest)
 	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
 		`{"type":"text","text":"Mail [w](dispatch://ACME-1)me@example.com now."}]}]}`)
 	restore := pmdoc.SetDisplayTreeVersionForTest(4)
-	err := table.StoreTrees(ctx, pmdoc.DisplayLatest, []texttrees.Tree{{Sum: sum, Tree: old}})
+	err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: old}})
 	restore()
 	if err != nil {
 		t.Fatalf("store the tree version 4 read: %v", err)
 	}
-	stored, err := table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{sum})
+	stored, err := table.ReadKeys(ctx, []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read at version %d: %v", pmdoc.DisplayTreeVersion, err)
 	}
 	if len(stored) != 0 {
-		t.Fatalf("the read at version %d answered the tree stored at version 4: %s", pmdoc.DisplayTreeVersion, stored[sum])
+		t.Fatalf("the read at version %d answered the tree stored at version 4: %s", pmdoc.DisplayTreeVersion, stored[key])
 	}
 	reading := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
 	if !bytes.Contains(reading, []byte(`"href":"mailto:me@example.com"`)) {
@@ -82,10 +82,10 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at version %d: %v", pmdoc.DisplayTreeVersion, err)
 	}
-	if stored, err = table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{sum}); err != nil {
+	if stored, err = table.ReadKeys(ctx, []texttrees.Key{key}); err != nil {
 		t.Fatalf("read this version's row: %v", err)
 	}
-	if got := stored[sum]; !bytes.Equal(got, reading) {
+	if got := stored[key]; !bytes.Equal(got, reading) {
 		t.Errorf("the tree stored at version %d is\n\t%s\nwant\n\t%s", pmdoc.DisplayTreeVersion, got, reading)
 	}
 }

@@ -52,6 +52,23 @@ passes of each on every store the registry's files name, so a test whose half on
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
 
+## What the database skip counter's test holds
+
+The unit legs run their packages through the one skip counter of the module's database-backed
+packages, which envoy-go-race-api runs the Dispatch API through too, so the counter's own test runs
+in envoy-go-skips' step "Test the database skip counter":
+packages/envoy/scripts/database-skips.test.sh plants a skipped test in ./internal/cipher/api/,
+./cmd/cipherd/, ./internal/holdrecord/ and
+./internal/dispatch/api/ through a Go overlay and holds the counter to count it; holds it to
+database_skips=UNKNOWN with a variable unset and on a report that shows no run (no test of its
+packages ran, or one package's did not); holds it to failing on a failed test; holds its --timeout
+to ending a test binary; holds a copy of it with one line of its expected-skip table deleted, in a
+temporary checkout of this commit, to counting that test's skip; and holds its --count-table to
+counting the table's packages among those it runs, to counting no skip of the others and failing
+on their failures, and to database_skips=NONE for a run that holds no package of the table. Each
+control stands beside a run the counter passes, and each run is narrowed with -run to the tests it
+is about.
+
 ## The production build's untagged tests
 
 envoy-go-alone's step "Test the production build untagged" runs, with no tag and by name, every
@@ -77,49 +94,6 @@ of its own: `.github/scripts/go-test-step-expansion.py`'s step reader, which
 `.github/scripts/go-test-step-expansion.test.sh` holds to every go test step, reads no other
 command in such a step. Its text is built from the same `PRODUCTION_TESTS`, and
 check-ci-filters.sh pins both steps whole.
-
-## What the race build cannot run, run plain
-
-envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size" runs
-the tests the race detector makes impossible that measure no time, which the race job of each of
-these packages therefore cannot make, so envoy-go keeps a plain run of exactly them: internal/bus
-counts HoldsSeed's allocations, which the race runtime's own allocations would be counted into; the
-API's priorities read's four tests run over a corpus of production's counts (15,771 issues, 699,947
-events), whose seed is heavy work, and the bound's test prints read times, which the detector
-stretches; and the documents package measures the heap a room keeps, which the detector's shadow
-memory and instrumentation move. Those are out of the race build altogether (`//go:build !race`),
-and the two render-reuse storms run fewer seeds and fewer edits under it (raceEnabled), so this is
-their full-size run. The API's two tests of the work of the walks of the list of terms read
-raceEnabled too: the race build walks each of their sizes and holds what each walk found, and the
-API's first line counts each walk's statements in a build of the package's tests with coverage
-counters (spec_form_terms_counted_test.go), on the service's Postgres. The API's second line runs
-the four on the Postgres the step "Start a Postgres that preloads pg_stat_statements" starts
-(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
-pg_stat_statements, which a server loads only at its start, and the service starts on the one
-command line every Postgres service is held to, which preloads nothing. The four assert no time:
-the bound's test holds the answers of the reads it times, their shape under each plan (the
-statements, the round trips and the event probes) and each form's buffers on the generic plan
-against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
-holds to the bound, and the other three hold answers, walks and buffer ratios on clones of the
-corpus the first of them builds once per test binary (storetest.OpenFrom), so they run in its go
-test, on the same server. On a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
-(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
-840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
-TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
-TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The
-documents package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as
-envoy-go-race-docs' run of the rest of it does, since it is the one package that registers a
-cleanup (ci_job_reads.py's CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left
-alive prints. The rows of that run that measure time (the xid window tests, the xid rig, the API's
-issue-list bound and the auth service's restart storm) run alone in envoy-go-alone. The API's
-mention sender claim model is out of the race build too, and runs in a job of its own,
-envoy-go-claim-model; the API's source guards, and one_expression_guard_test.go beside them, carry
-that tag as well and are deliberately not here: they read the module's source, the text-check job
-runs their tests by name, and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly
-those tests out of this step rather than have each of them run twice. The -run lists are derived
-in `.github/scripts/ci_job_reads.py` from the race lane's own packages and those files'
-`//go:build !race` and raceEnabled (`!race && testhooks` read as `!race`), so a test added to
-either and missing there fails the ci-filters job naming this step. 10 minutes each is ample.
 
 ## What the container-backed NATS matrix runs
 

@@ -36,7 +36,7 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			done.texts, done.finished, len(bodies))
 	}
 	for _, body := range bodies {
-		if _, held := storedTreeOf(t, fill, body); !held {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}

@@ -9,13 +9,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // recordedAskAuthor is the author doc_ask_block_authors records for document's ask block
@@ -42,27 +40,28 @@ func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID st
 // An ask block that lands in a closed issue's document after the close's sweep, and has no ask
 // row, is resolved while the issue is closed - it opens no ask and gets no row - and the issue's
 // reopen through PATCH makes it an open ask credited to its author (R2). alice's browser,
-// connected before the close, writes the block. The resumption settles the document on the closed
-// issue: the version holds the block with no state, since on a fleet of one build no stored
-// version holds an ask's state, the asks member of the text an agent
+// connected before the close, writes the block. The resumption, run once the store holds the
+// block, arms the document's settlement, which the test runs by moving the service's clock past
+// it (awaitSettledOn), on the closed issue: the version holds the block with no state, since on a
+// fleet of one build no stored version holds an ask's state, the asks member of the text an agent
 // reads holds it resolved from the issue's close (docs.TextWithAsks), no ask row names it, and
 // doc_ask_block_authors records its author. The document holds no block of an ask the close
 // withdrew, so the reopen's ask-state write leaves the document's own markdown, as the writes to
 // its live tree left it (liveTree), and its stored updates as they were, and the reopen marks it
-// owing a settlement instead (docs.MarkReopenOwedAskDocuments). The resumption after the reopen
-// opens the block's ask, credited to the recorded author, and the text an agent reads shows it
-// open.
+// owing a settlement instead (docs.MarkReopenOwedAskDocuments). The settlement the resumption
+// after the reopen arms opens the block's ask, credited to the recorded author, and the text an
+// agent reads shows it open.
 func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "An ask block across a close", "Context\n")
 	spec := issue.PrimaryArtifactID
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	peer := connectBrowserPeer(t, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	stored := storedUpdateCount(t, database, spec)
 	peer.appendParagraph(t, ":::ask{#closed-decision urgency=\"med\" multiple=\"false\"}\nAsked while the issue is closed?\n:::\n")
 	peer.barrier(t)
@@ -71,7 +70,7 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlements: %v", err)
 	}
-	version := awaitSettledVersionHolding(t, handler, database, spec, "#closed-decision")
+	version := awaitSettledVersionHolding(t, handler, database, spec, "#closed-decision", settles)
 	if id := findBlockAsk(t, handler, issue.Key, spec, "closed-decision"); id != "" {
 		t.Fatalf("the block written on the closed issue is ask %s, want no ask while the issue is closed", id)
 	}
@@ -102,13 +101,13 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}
-	opened := testwait.UntilPolling(t, 20*time.Millisecond, "the reopened issue's settlement to open the block's ask (the ask last read)", func() (model.Ask, bool) {
+	opened := awaitSettledOn(t, "the reopened issue's settlement to open the block's ask (the ask last read)", func() (model.Ask, bool) {
 		var ask model.Ask
 		if id := findBlockAsk(t, handler, issue.Key, spec, "closed-decision"); id != "" {
 			ask = readBlockAsk(t, handler, id)
 		}
 		return ask, ask.State == "open"
-	})
+	}, settles)
 	if !opened.Author.SameAs(author) {
 		t.Fatalf("the block's ask is credited to %+v, want %+v, its recorded author", opened.Author, author)
 	}

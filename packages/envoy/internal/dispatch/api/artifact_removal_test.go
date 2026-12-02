@@ -192,6 +192,8 @@ func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *
 		done  bool
 	}{{"finished", true}, {"running", false}} {
 		t.Run("a "+pass.state+" pass", func(t *testing.T) {
+			// Each pass builds a server and a database of its own, so the two run beside each other.
+			t.Parallel()
 			handler, database := newTestHandlerWithStore(t)
 			issue := createInteractionIssue(t, handler, "TEST", "A document the search fill reached last", "# Spec\n\nA passage.\n")
 			document := emptyDocument(t, handler, issue.Key, "Cursor notes")

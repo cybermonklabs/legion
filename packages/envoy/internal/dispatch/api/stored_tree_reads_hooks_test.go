@@ -10,14 +10,14 @@ import (
 
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
-// row it would not take (texttrees.Read keys by pmdoc.DisplayTreeVersionNow).
+// row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
 	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body whose stored tree another **parser** version read.")
 	key := commentingIssue(t, handler, "OLDVR", commentBody)
-	if _, held := storedTreeOf(t, database, commentBody); !held {
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
 		t.Fatalf("the write stored no display tree of %q", commentBody)
 	}
 
@@ -29,7 +29,7 @@ func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 		t.Errorf("the comment list built %d display trees at a version the table does not hold, want 1", built)
 	}
 	awaitBackgroundWrites(t, served)
-	if _, held := storedTreeOf(t, database, commentBody); !held {
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
 		t.Errorf("the read at version %d stored no tree of its own", pmdoc.DisplayTreeVersionNow())
 	}
 	requireAnsweredTree(t, response, "0.body_tree", commentBody)
