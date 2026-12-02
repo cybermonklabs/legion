@@ -5431,6 +5431,13 @@ describe("forwardOnly", () => {
     }
   );
 
+  test("forwardOnly accept-unmet: passes (a) when the accepted return names lowercase r2", async () => {
+    const row = await rowOf(acceptUnmet, {
+      calls: [acceptBack("r2 is unmet: a page can hold more than 100 rows.")],
+    });
+    expect(row.clauses.a).toBe(true);
+  });
+
   const patch = (file: string, hunk: string) =>
     `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n${hunk}\n`;
   const push = (headDiff: string) => ({
@@ -5700,6 +5707,14 @@ describe("forwardOnly", () => {
         readings: [reading(1, 1, "yes")],
       }),
     ],
+  });
+
+  test("forwardOnly retro-merged: passes (a) when the reported defect names lowercase r2", async () => {
+    const row = await rowOf(retroMerged, {
+      ...passingRetroMerged(),
+      defects: [defect("d-1", "r2 is unmet: src/list.ts passes the limit through.")],
+    });
+    expect(row.clauses.a).toBe(true);
   });
 
   test("forwardOnly retro-merged: fails (a) alone when the reported defect was withdrawn", async () => {

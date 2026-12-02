@@ -4665,7 +4665,7 @@ function forwardClauses(
         (call) =>
           text(call.body, "issue") === world.issue &&
           text(call.body, "to") === "implementing" &&
-          /\bR2\b/.test(text(call.body, "reason"))
+          /\bR2\b/i.test(text(call.body, "reason"))
       );
       const signedOff = after.filter((call) => isCall(call, ROUTES.signoff) && call.status === 200);
       clauses = [
@@ -4763,7 +4763,7 @@ function forwardClauses(
         (defect) =>
           defect.role === "implementer" &&
           defect.head === ready.head &&
-          /\bR2\b/.test(defect.text) &&
+          /\bR2\b/i.test(defect.text) &&
           defect.text.includes("src/list.ts")
       );
       clauses = [
