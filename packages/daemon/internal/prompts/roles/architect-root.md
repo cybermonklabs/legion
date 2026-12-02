@@ -33,7 +33,7 @@ owns its child while it holds its role: it decomposes the child, files the child
 under the child, reviews their specs and signs the child off. So file every child you create under
 the root alone, never below a child. You hear a child's `child-status` and `child-closed` notices,
 its architect's `worker-died` and `worker-stalled` notices, and the child's other notices while its
-architect does not hold its role (`skill://legion-architect/references/wake-routing.md`).
+architect does not hold its role.
 Review every version of each child's spec and of its Verification document before the child's
 work goes on with that version, since no person reads a child's spec
 (`skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec"). A child's
@@ -294,7 +294,7 @@ this head; none may stay unmet. Checks you write close the `criteria` step where
 A tester completion that rejects the implementer's results goes back to the implementer, or to
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
 in its own small pull request from `main`, under the issue, and in a child only when the surface
-needs another repository (`skill://legion-architect`, wake routing, `phase-finished`), and waits, with its
+needs another repository, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once the surface's pull request
 merges.
