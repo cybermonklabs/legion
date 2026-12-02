@@ -2,8 +2,9 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # operator-token-minters/test-rows-iam-3.sh: the rows of operator-token-minters.test.sh on Google
 # IAM: legacy ABAC and token Secrets made through IAM, Google's service agents, a fleet member's
-# Workload Identity member, Deployment Manager, and a role's description that is not JSON. Sourced
-# by the test after its world and helpers; its header says what the fakes model. The rows:
+# Workload Identity member, Deployment Manager, a role's description and a Policy Analyzer answer
+# that are not JSON. Sourced by the test after its world and helpers; its header says what the fakes
+# model. The rows:
 #
 #   (bq) container.clusters.update, by which a holder turns on legacy ABAC, held on the project by
 #        an agent's Google service account exits 1;
@@ -23,7 +24,11 @@
 #        world (the step's control); a role list without deploymentmanager.deployments.update reads
 #        UNKNOWN in the permission names, and a refused analysis UNKNOWN in the step;
 #   (dh) gcloud's description of roles/iam.serviceAccountUser answered as text that is not JSON
-#        reads UNKNOWN in the permission names naming jq's parse error, exit 2.
+#        reads UNKNOWN in the permission names naming jq's parse error, exit 2;
+#   (dj) Policy Analyzer's answer for the minters of the operator's account and for the Cloud SQL
+#        users of the broker's instance answered as text that is not JSON reads UNKNOWN in each of
+#        those two steps naming jq's parse error, every other analysis of their runs of checks
+#        passing, exit 2.
 
 # --- (bq) container.clusters.update, through IAM: a holder can turn on legacy ABAC, which authorizes
 # requests beside RBAC. ---
@@ -171,4 +176,36 @@ if row dh; then
     "Invalid numeric literal at line 1, column 4" "a role's description that is not JSON"
   ! has_prefix "PASS permission names: " || fail "a role's description that is not JSON: the permission names passed"
   passed "(dh) a role's description that is not JSON reads UNKNOWN in the permission names naming jq's parse error, exit 2"
+fi
+
+# --- (dj) A Policy Analyzer answer that is not JSON: the holders cannot be read from it, so the step
+# reads UNKNOWN rather than pass. The minters of the operator's account (read with the GKE IAM step's
+# other checks) and the Cloud SQL users of the broker's instance (read with the fleet's and the other
+# hold writers') are answered so by a gcloud put before the fake on PATH, which hands every other
+# call to the fake; the other analyses answer as the world says, and their steps pass. ---
+if row dj; then
+  base_world
+  dj_what="a Policy Analyzer answer that is not JSON"
+  dj_bin="$temporary_dir/dj-bin"
+  rm -rf "$dj_bin"
+  mkdir -p "$dj_bin"
+  printf '#!%s\nfor arg in "$@"; do\n  case "$arg" in --full-resource-name=%q | --full-resource-name=%q) echo "not JSON"; exit 0 ;; esac\ndone\nexec %q "$@"\n' \
+    "$BASH" "$gsa_res" "$sql_res" "$fake_bin/gcloud" >"$dj_bin/gcloud"
+  chmod +x "$dj_bin/gcloud"
+  printf 'PATH=%q:"$PATH"\nexec bash %q "$@"\n' "$dj_bin" "$check" >"$temporary_dir/check-dj.sh"
+  run_script="$temporary_dir/check-dj.sh" run
+  want_status 2 "$dj_what"
+  for dj_step in "live: minters of $gsa" "live: hold writers: Cloud SQL users of example-instance"; do
+    want_line_with "UNKNOWN $dj_step: the analysis is not the JSON Policy Analyzer answers: jq: parse error: " \
+      "Invalid numeric literal at line 1, column 4" "$dj_what ($dj_step)"
+    ! has_prefix "PASS $dj_step: " || fail "$dj_what: the step $dj_step passed"
+  done
+  for dj_step in "live: GKE IAM on project $project" "live: Deployment Manager on project $project" \
+    "live: minters of the broker account $broker" \
+    "live: who can register a cluster to, or write namespaces and RBAC on, the fleet of project $project" \
+    "live: hold writers: Secret example-db/broker-db-login" "live: hold writers: the broker program's state in gs://example-state" \
+    "live: hold writers: the signing key hold-signing-example"; do
+    want_text "PASS $dj_step: " "$dj_what, beside it: $dj_step"
+  done
+  passed "(dj) a Policy Analyzer answer that is not JSON for the operator's account and for the broker's instance reads UNKNOWN in each of those steps naming jq's parse error, the other analyses passing, exit 2"
 fi
