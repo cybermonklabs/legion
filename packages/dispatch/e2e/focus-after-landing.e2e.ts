@@ -8,7 +8,7 @@ import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
 import {
   afterPress,
   captureControl,
-  describeFocus,
+  expectFocus,
   expectRetainedFocus,
   holdRequests,
 } from "./held-press";
@@ -80,20 +80,9 @@ async function pressAndRelease(
 }
 
 async function expectHandoff(target: Locator, name: string) {
-  await expect
-    .poll(
-      async () => {
-        // This instant's focus decides only whether to describe a mismatch.
-        const focus = await target.evaluate((node) =>
-          document.activeElement === node
-            ? "expected control"
-            : (document.activeElement?.tagName ?? "none")
-        );
-        return focus === "expected control" ? focus : describeFocus(target.page(), focus);
-      },
-      { message: `focus goes to ${name}, not BODY`, timeout: 1000 }
-    )
-    .toBe("expected control");
+  await expectFocus(target, "expected control", `focus goes to ${name}, not BODY`, {
+    timeout: 1000,
+  });
 }
 
 test("Un-snooze hands the focus on once its write lands", async ({ page }) => {

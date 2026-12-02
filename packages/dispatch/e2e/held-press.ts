@@ -1,4 +1,4 @@
-import type { ElementHandle, Frame } from "@playwright/test";
+import type { ElementHandle } from "@playwright/test";
 
 import { expect, type Locator, type Page, type Request, type Route } from "./test";
 
@@ -39,25 +39,66 @@ export async function captureControl(control: Locator, label: string) {
   return control.elementHandle();
 }
 
-/** Describe an unexpected focus holder without changing the focus assertion. */
-export async function describeFocus(scope: Frame | Page | null, tag: string): Promise<string> {
-  if (tag === "BODY" || tag === "none" || scope === null) return tag;
-  // Focus may move between reads. Keep the original tag if the snapshot is unavailable.
-  const snapshot = await scope
+/** Name the current holder by its ARIA role and name, or by its DOM tag and label. */
+async function describeFocus(target: ElementHandle | Locator): Promise<string> {
+  const scope = "page" in target ? target.page() : await target.ownerFrame();
+  if (scope === null) return "focus unavailable";
+
+  // This read supplies the fallback for the failure report, not the assertion's result.
+  const fallback = await scope
+    .evaluate(() => {
+      const node = document.activeElement;
+      if (node === null) return "none";
+      if (node === document.body) return "BODY";
+      const label = node.getAttribute("aria-label");
+      const testId = node.getAttribute("data-testid");
+      if (label) return `${node.tagName} ${JSON.stringify(label)}`;
+      if (testId) return `${node.tagName}[data-testid=${JSON.stringify(testId)}]`;
+      return node.tagName;
+    })
+    .catch(() => "focus unavailable");
+  if (fallback === "BODY" || fallback === "none") return fallback;
+
+  // A role-less holder can be omitted from the tree. Use only a node marked active.
+  const nodes: { active?: boolean; name?: string; role: string }[] = await scope
     .locator("*:focus")
-    .ariaSnapshot({ timeout: 100 })
-    .catch(() => "");
-  return snapshot.split("\n", 1)[0]?.replace(/^- |:$/g, "") || tag;
+    .ariaSnapshotJSON({ depth: 1, mode: "ai", timeout: 100 })
+    .catch(() => []);
+  const holder = nodes.find((node) => node.active);
+  if (!holder) return fallback;
+  return holder.name ? `${holder.role} ${JSON.stringify(holder.name)}` : holder.role;
 }
 
-async function activeElement(control: ElementHandle): Promise<string> {
-  // This instant's focus decides only whether to describe a mismatch.
-  const focus = await control.evaluate((node) =>
-    document.activeElement === node
-      ? "pressed control"
-      : (document.activeElement?.tagName ?? "none")
-  );
-  return focus === "pressed control" ? focus : describeFocus(await control.ownerFrame(), focus);
+/** Check focus once, or poll within the given timeout, and describe the holder on failure. */
+export async function expectFocus(
+  target: ElementHandle | Locator,
+  expected: string,
+  message: string,
+  { soft = false, timeout }: { soft?: boolean; timeout?: number } = {}
+) {
+  const focusTarget: { evaluate(check: (node: Node) => boolean): Promise<boolean> } = target;
+  const targetHasFocus = () => focusTarget.evaluate((node) => node === document.activeElement);
+
+  let focused = false;
+  let pollError: Error | undefined;
+  if (timeout === undefined) {
+    // A held press checks this instant; a later focus change cannot rescue it.
+    focused = await targetHasFocus();
+  } else {
+    try {
+      await expect.poll(targetHasFocus, { message, timeout }).toBe(true);
+      return;
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      pollError = error;
+    }
+  }
+
+  const actual = focused ? expected : await describeFocus(target);
+  if (pollError) {
+    throw new Error(`${pollError.message}\nFocus after the poll: ${actual}`, { cause: pollError });
+  }
+  (soft ? expect.soft : expect)(actual, message).toBe(expected);
 }
 
 /** Wait for rendering and let a request started by the key reach the route handler. */
@@ -102,9 +143,9 @@ export async function expectHeld(
 }
 
 export async function expectRetainedFocus(control: ElementHandle, label: string) {
-  expect
-    .soft(await activeElement(control), `${label}: focus must remain on the control`)
-    .toBe("pressed control");
+  await expectFocus(control, "pressed control", `${label}: focus must remain on the control`, {
+    soft: true,
+  });
 }
 
 export async function pressHeld(
@@ -121,7 +162,7 @@ export async function pressHeld(
   await expect(locator, `${label}: control is enabled before pressing it`).toBeEnabled();
   const control = await captureControl(locator, label);
   await control.focus();
-  expect(await activeElement(control), `${label}: focus before the press`).toBe("pressed control");
+  await expectFocus(control, "pressed control", `${label}: focus before the press`);
   await page.keyboard.press(key);
   await expect.poll(held.count, { message: `${label}: first press must send one request` }).toBe(1);
   await afterPress(page);

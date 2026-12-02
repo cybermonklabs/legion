@@ -647,12 +647,13 @@ function countBefore(controls: readonly Element[], node: Node): number {
  *  focused element or a parent of it is removed (measured: read at once, in a microtask, a task and
  *  a frame); an element hidden or disabled under the focus stays named until the task after the
  *  next frame. The element that has left the page is checked as well, so an engine that names it
- *  until its focus fixup is read the same way. A list (`MultiSelect`), as it closes over its own
- *  text box and after a press on one of its rows, and the Inbox's hand-off of a focus its reading
- *  column's question took with it (`Inbox.tsx`) ask it. A component's hand-off (`useFocusPlace`),
- *  ControlRow's chips hand-off and the selection bar's (`SelectionBar`), among others, ask
- *  `focusOnDocument()` instead, the body alone, which agrees with this after a removal, since
- *  every engine names the body at once then (measured above). */
+ *  until its focus fixup is read the same way. `MultiSelect` asks it as its list closes over its
+ *  own text box and after a press on a row. `useDialog` and the Priorities page ask it too.
+ *  Through `lostInSight`, a component's hand-off (`useFocusPlace`) and the Inbox hand-off
+ *  (`useInboxHandOff`) ask it. The held control's hand-off (`handOffHeldControl`), ControlRow's
+ *  chips hand-off and the selection bar's (`SelectionBar`), among others, ask `focusOnDocument()`
+ *  instead, the body alone, which agrees with this after a removal, since every engine names
+ *  the body at once then (measured above). */
 export function focusLost(): boolean {
   const focused = document.activeElement;
   return focused === null || focused === document.body || !focused.isConnected;
