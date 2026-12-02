@@ -1074,27 +1074,24 @@ func (w *worker) save(request agentwire.StepRequest, body any) {
 }
 
 // saveTool saves body, a tool step, as save does. A step that holds a read's whole answer
-// (toolBody.Whole) is sent with it, which the server saves apart from the rest of the step's body,
-// and is kept for the history of the next step without it, as the server's claim answers the
-// step. One whose request would pass the step's size limit with it, which the client refuses
-// before it sends any of it, is saved without it, as a step that holds none.
+// (toolBody.Whole) is sent with it beside the body (agentwire.StepRequest.Whole), which the
+// server saves apart from the body, and the body, which holds no whole answer, is kept for the
+// history of the next step, as the server's claim answers the step. One whose request would pass
+// the step's size limit with it, which the client refuses before it sends any of it, is saved
+// without it, as a step that holds none.
 func (w *worker) saveTool(request agentwire.StepRequest, body toolBody) {
-	if body.Whole == nil {
-		w.save(request, body)
-		return
-	}
-	sent, err := json.Marshal(body)
-	body.Whole = nil
-	kept, keptErr := json.Marshal(body)
-	if err = errors.Join(err, keptErr); err != nil {
+	encoded, err := json.Marshal(body)
+	if err != nil {
 		slog.Error("agent: encode a step", "run", w.run.ID, "step", request.Step, "error", err)
 		return
 	}
-	err = w.send(request, sent)
-	if errors.As(err, new(agentwire.FrameTooLargeError)) {
-		err = w.send(request, kept)
+	request.Whole = body.Whole
+	err = w.send(request, encoded)
+	if request.Whole != nil && errors.As(err, new(agentwire.FrameTooLargeError)) {
+		request.Whole = nil
+		err = w.send(request, encoded)
 	}
-	w.keep(request, kept, err)
+	w.keep(request, encoded, err)
 }
 
 // send sends request to the server as one step of the run, with body.

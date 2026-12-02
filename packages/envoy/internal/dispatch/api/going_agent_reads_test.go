@@ -124,13 +124,16 @@ func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 		kept := web.URL + "/kept"
 		// The step told the model a first part of a read that does not hold the address, and keeps
 		// the whole answer, which does, for a block: the model was never given it.
-		body, err := json.Marshal(map[string]any{"tool": "dispatch_read", "result": "the first bytes of the issues",
-			"whole": []map[string]string{{"link": kept}}})
+		body, err := json.Marshal(map[string]any{"tool": "dispatch_read", "result": "the first bytes of the issues"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole, err := json.Marshal([]map[string]string{{"link": kept}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: 1, Kind: agentwire.StepTool,
-			Body: body, Note: "read the issues"}); err != nil {
+			Body: body, Whole: whole, Note: "read the issues"}); err != nil {
 			t.Fatalf("save the tool step: %v", err)
 		}
 		_, err = webRead(run, token, 2, kept)

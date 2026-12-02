@@ -100,16 +100,17 @@ func (w *worker) unknownTool() string {
 // toolBody is the body of a saved tool step: the call, what the model was told of its result,
 // and whether that is a refusal; for a row of the run's plan that the agent ran (runRows), the
 // row; and for a read whose answer the model was given only the first bytes of, the whole answer
-// the server gave (keepWhole), which a block is drawn from (ReadWholeResult). No model call is
-// given the whole answer, and the history's bound does not count it: the step is sent to the
-// server with it, the server saves it apart from the rest of the body, in a column of its own,
-// and the run's history keeps the step without it (saveTool), as the server's claim answers it.
+// the server gave (keepWhole), which a block is drawn from (ReadWholeResult). Whole is no member
+// of the body: no model call is given the whole answer, and the history's bound does not count
+// it. The step is sent with it beside the body (agentwire.StepRequest.Whole), which the server
+// saves in a column of its own, and the run's history keeps the body alone (saveTool), as the
+// server's claim answers it.
 type toolBody struct {
 	Call   toolCall           `json:"call"`
 	Result string             `json:"result"`
 	Error  bool               `json:"error"`
 	Row    *agentwire.PlanRow `json:"row,omitempty"`
-	Whole  json.RawMessage    `json:"whole,omitempty"`
+	Whole  json.RawMessage    `json:"-"`
 }
 
 // note is text cut to noteLimit bytes, at a rune's start, on one line.

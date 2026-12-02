@@ -74,15 +74,25 @@ func (s *fakeServer) savedRead(t *testing.T) agentwire.StepRequest {
 	return tools[0]
 }
 
-// savedBytes is the bytes of the bodies of every step the server took.
+// savedBytes is the bytes of the bodies and the whole answers of every step the server took.
 func (s *fakeServer) savedBytes() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	saved := 0
 	for _, step := range s.steps {
-		saved += len(step.Body)
+		saved += len(step.Body) + len(step.Whole)
 	}
 	return saved
+}
+
+// savedMembers is the members of body, a saved step's JSON object, by name.
+func savedMembers(t *testing.T, body json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		t.Fatalf("the saved step %.300s reads %v", body, err)
+	}
+	return members
 }
 
 // drawnCount draws a metric block that counts the rows of saved, the result of the saved step
@@ -138,10 +148,13 @@ func TestAReadPastTheModelsBoundIsSavedWholeForItsBlock(t *testing.T) {
 			if err := json.Unmarshal(saved.Body, &body); err != nil {
 				t.Fatalf("the step was saved as %.300s, which reads %v", saved.Body, err)
 			}
-			if len(body.Whole) == 0 {
-				t.Errorf("the step was saved as %.300s, want it with the whole answer", saved.Body)
+			if len(saved.Whole) == 0 {
+				t.Errorf("the step was saved as %.300s with no whole answer beside it, want it with the whole answer", saved.Body)
 			}
-			result, err := ReadWholeResult(saved.Body, body.Whole)
+			if held := savedMembers(t, saved.Body); held["whole"] != nil {
+				t.Errorf("the step's body %.300s holds the whole answer, which goes beside it", saved.Body)
+			}
+			result, err := ReadWholeResult(saved.Body, saved.Whole)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,19 +170,16 @@ func TestAReadPastTheModelsBoundIsSavedWholeForItsBlock(t *testing.T) {
 				t.Fatalf("the run's history holds no step %d", saved.Step)
 			}
 			var kept toolBody
-			if err := json.Unmarshal(w.history[at].Body, &kept); err != nil || kept.Whole != nil || kept.Result != body.Result {
+			if err := json.Unmarshal(w.history[at].Body, &kept); err != nil || savedMembers(t, w.history[at].Body)["whole"] != nil || kept.Result != body.Result {
 				t.Errorf("the run's history keeps the step as %.300s (%v), want it as the model was told it, without the whole answer", w.history[at].Body, err)
 			}
-			if history, sent := wholeBytes(w.history), server.savedBytes(); history > sent-len(body.Whole) {
-				t.Errorf("the run's history holds %d bytes of the %d the server took, want none of the whole answer's %d", history, sent, len(body.Whole))
+			if history, sent := wholeBytes(w.history), server.savedBytes(); history > sent-len(saved.Whole) {
+				t.Errorf("the run's history holds %d bytes of the %d the server took, want none of the whole answer's %d", history, sent, len(saved.Whole))
 			}
 
-			body.Whole = nil
-			stripped, err := json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err = ReadSavedResult(stripped)
+			// The server's read of the step with no whole answer beside it, as of a step that
+			// keeps none.
+			result, err = ReadWholeResult(saved.Body, nil)
 			if err != nil || !result.Shortened || len(result.Body) > modelResultLimit {
 				t.Fatalf("the step without the whole answer reads as %d bytes, shortened %t (%v), want the first bytes alone", len(result.Body), result.Shortened, err)
 			}
@@ -198,9 +208,8 @@ func TestAReadTheStepKeepsNoWholeAnswerOfIsSavedAsTheModelWasToldIt(t *testing.T
 			t.Parallel()
 			server, _, _ := readOnce(t, row.answer)
 			saved := server.savedRead(t)
-			var body toolBody
-			if err := json.Unmarshal(saved.Body, &body); err != nil || body.Whole != nil {
-				t.Fatalf("the step was saved as %.300s (%v), want it with no whole answer", saved.Body, err)
+			if saved.Whole != nil || savedMembers(t, saved.Body)["whole"] != nil {
+				t.Fatalf("the step was saved as %.300s with %d bytes beside it, want it with no whole answer", saved.Body, len(saved.Whole))
 			}
 			result, err := ReadSavedResult(saved.Body)
 			if err != nil || !result.Shortened || result.Cut != row.answer.Cut || len(result.Body) > modelResultLimit {

@@ -618,10 +618,10 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 	rig := newGoingAgentRig(t, nil)
 	rig.settleQueue(t)
 	run, token := rig.working(t, "alice", "count the issues of DEMO's three long lists")
-	save := func(step int, kind string, body []byte, note string) {
+	save := func(step int, kind string, body, whole []byte, note string) {
 		t.Helper()
 		if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: step, Kind: kind,
-			Body: body, Note: note}); err != nil {
+			Body: body, Whole: whole, Note: note}); err != nil {
 			t.Fatalf("save step %d: %v", step, err)
 		}
 	}
@@ -635,14 +635,14 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	save(1, agentwire.StepModel, model, "read three lists")
+	save(1, agentwire.StepModel, model, nil, "read three lists")
 	for step := 2; step <= 4; step++ {
-		body, err := json.Marshal(map[string]any{"call": calls[step-2], "error": false, "whole": json.RawMessage(whole),
+		body, err := json.Marshal(map[string]any{"call": calls[step-2], "error": false,
 			"result": fmt.Sprintf("step %d, call 1: status 200\n%s", step, whole[:32<<10])})
 		if err != nil {
 			t.Fatal(err)
 		}
-		save(step, agentwire.StepTool, body, "read a long list")
+		save(step, agentwire.StepTool, body, whole, "read a long list")
 	}
 	// The agent that saved the steps is gone: the run's lease runs out, and a later claim takes it.
 	rig.exec(t, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, run)
@@ -673,9 +673,10 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 }
 
 // TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn: a tool step sent with the whole answer of
-// a read, its body's member whole, is saved with that member in the step's column whole and the
-// rest of its body in body. A body that holds no whole, and a body that is no JSON object, even
-// one that holds the string "whole", are saved as they came, with whole null.
+// a read beside its body (agentwire.StepRequest.Whole) is saved with that answer in the step's
+// column whole and its body as it came. A step sent with none saves whole null, and a body is
+// saved as it came whatever it holds, a member named whole too. A whole answer that is no JSON is
+// refused, and nothing of its step is saved.
 func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
@@ -683,20 +684,24 @@ func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 	// told is a tool step's body as the model was told of its read, and kept the read's whole answer.
 	const told = `{"call": {"id": "call_1", "tool": "call_tool"}, "error": false, "result": "step 1, call 1: status 200\n[{\"key\""}`
 	const kept = `[{"key": "DEMO-1"}, {"key": "DEMO-2"}]`
+	named := strings.TrimSuffix(told, "}") + `, "whole": ` + kept + `}`
 	for i, row := range []struct {
-		name, body, saved string
+		name, body, sent, saved string
 		// whole is what the step's column whole holds: its JSON, or nil for null.
 		whole any
 	}{
-		{"a body with the whole answer of a read", strings.TrimSuffix(told, "}") + `, "whole": ` + kept + `}`, told, kept},
-		{"a body with no whole answer", told, told, nil},
-		{"a list that holds the string whole", `["whole", "a list"]`, `["whole", "a list"]`, nil},
-		{"a string", `"whole"`, `"whole"`, nil},
+		{"a step with the whole answer of a read beside its body", told, kept, told, kept},
+		{"a step with no whole answer", told, "", told, nil},
+		{"a body that holds a member named whole", named, "", named, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			step := i + 1
+			var sent json.RawMessage
+			if row.sent != "" {
+				sent = json.RawMessage(row.sent)
+			}
 			if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: step, Kind: agentwire.StepTool,
-				Body: json.RawMessage(row.body), Note: row.name}); err != nil {
+				Body: json.RawMessage(row.body), Whole: sent, Note: row.name}); err != nil {
 				t.Fatalf("save the step: %v", err)
 			}
 			var body, whole string
@@ -715,6 +720,14 @@ func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a whole answer that is no JSON", func(t *testing.T) {
+		_, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: 9, Kind: agentwire.StepTool,
+			Body: json.RawMessage(told), Whole: json.RawMessage(`[{"key": `), Note: "a cut whole answer"})
+		requireAgentCode(t, err, agentwire.CodeBadRequest, "a step whose whole answer is no JSON")
+		if saved := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and step = 9`, run); saved != 0 {
+			t.Errorf("the refused step saved %d rows, want none", saved)
+		}
+	})
 }
 
 // TestARenewItsAgentClosedLogsNoWarning: the agent closes its renew's connection on purpose as a

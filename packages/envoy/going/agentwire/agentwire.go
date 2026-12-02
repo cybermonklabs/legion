@@ -544,8 +544,12 @@ type StepRequest struct {
 	Step       int             `json:"step"`
 	Kind       string          `json:"kind"`
 	Body       json.RawMessage `json:"body"`
-	Note       string          `json:"note"`
-	Frames     []Frame         `json:"frames"`
+	// Whole is the whole answer of a read that a tool step keeps for a block, as the read
+	// answered it, which the server saves in the step's column whole beside Body, the step as the
+	// model was told it; nil for every other step.
+	Whole  json.RawMessage `json:"whole,omitempty"`
+	Note   string          `json:"note"`
+	Frames []Frame         `json:"frames"`
 }
 
 // StepAnswer is the sequence of the last frame the run's events hold once the step is saved.

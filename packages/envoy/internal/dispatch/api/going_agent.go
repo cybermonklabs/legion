@@ -1043,14 +1043,12 @@ func stopGoingRunIn(ctx context.Context, tx pgx.Tx, run, reason string, offers [
 // step saves one step of a run and appends its frames to the run's events, in sequence, in one
 // transaction that holds the run's row for share and checks, under it, that the request's lease
 // token is the run's and the run works: a stale owner's step is refused and nothing of it is
-// written. The whole answer of a read that a tool step keeps for a block, its body's member whole,
-// is saved in the step's text column whole as the bytes the agent sent, so a block's draw counts
-// the whole answer's size as the agent sent it and reads those bytes, and is left out of its body,
-// which holds what the model was told: a claim's history and a web read's address check read the
-// body alone, and only a block's draw reads the column (goingRunResults). The body without whole
-// is encoded again from its other members, and Postgres stores the same jsonb as it would of the
-// body the agent sent less that member, since jsonb keeps no key order or spacing. A body that is
-// no JSON object, or holds no whole, is saved as it came, with whole null. The text of a reply
+// written. The step's body is saved as it came, and the whole answer of a read that a tool step
+// keeps for a block, sent beside it (agentwire.StepRequest.Whole), in the step's text column
+// whole as the bytes the agent sent, so a block's draw counts the whole answer's size as the agent
+// sent it and reads those bytes; a step sent with none saves null. The body holds what the model
+// was told: a claim's history and a web read's address check read the body alone, and only a
+// block's draw reads the column (goingRunResults). The text of a reply
 // frame that answers is appended with each bare issue key a tool result of the run holds written
 // as its link, and so the words the model gave a link to an item stand beside the item's chip
 // (goingKeepLinkWords), each item and the run's tool results read in the same transaction. A
@@ -1060,26 +1058,14 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	if request.Step < 1 || request.Kind == "" || !json.Valid(request.Body) {
-		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step has a number from 1, a kind and a JSON body")
+	if request.Step < 1 || request.Kind == "" || !json.Valid(request.Body) || (request.Whole != nil && !json.Valid(request.Whole)) {
+		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step has a number from 1, a kind, a JSON body and a JSON whole answer or none")
 	}
 	if refusal := goingFramesRefused(request.Frames, "a step"); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	// body is the step's body without its member whole, and whole that member as the agent sent
-	// it, or nil, which saves null, where the body is no JSON object or holds no whole.
-	body, whole := []byte(request.Body), []byte(nil)
-	var members map[string]json.RawMessage
-	if json.Unmarshal(request.Body, &members) == nil {
-		if kept, held := members["whole"]; held {
-			delete(members, "whole")
-			stripped, err := json.Marshal(members)
-			if err != nil {
-				return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
-			}
-			body, whole = stripped, kept
-		}
-	}
+	// whole is the read's whole answer as the agent sent it, or nil, which saves null.
+	body, whole := []byte(request.Body), []byte(request.Whole)
 	tx, err := a.s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
