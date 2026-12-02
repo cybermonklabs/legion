@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `dispatch_read_project_controller` and `dispatch_set_project_controller` specs read and set
+  a project's Legion controller, each through its own route: `GET` and `PUT
+  /api/v1/projects/{key}/controller`. Only the project's Legion daemon publishes a session, so a
+  person sets `session` null, which clears the controller. Each binds its route, so the `dispatch`
+  command serves them as `dispatch read-project-controller` and `dispatch set-project-controller`,
+  and the command bar offers both.

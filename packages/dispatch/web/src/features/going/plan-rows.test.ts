@@ -431,6 +431,23 @@ test("a default repository row names the repository it sets, and a clear says so
   expect(removes(setting(null))).toBe(true);
 });
 
+// A project's Legion controller is set by its daemon alone, so a person's row of
+// dispatch_set_project_controller clears it (session null): the row says so and is marked as
+// taking something out.
+test("a Legion controller row that clears the controller says so and is marked", () => {
+  const controller = (session: string | null) =>
+    row(0, {
+      arguments: { project: "CORE", session },
+      class: "setting",
+      tool: "dispatch_set_project_controller",
+    });
+  const removes = (planned: GoingPlanRow) =>
+    rowRemoves(planned, rowChanges(planned, undefined, new Map()));
+  expect(rowLabel(controller(null))).toBe("Clear the Legion controller of CORE");
+  expect(removes(controller(null))).toBe(true);
+  expect(removes(controller("session-1"))).toBe(false);
+});
+
 // A row that adds labels (labels_add) shows the labels now with those it adds, the
 // added one marked, nothing taken out; a row that takes values out names each of them.
 test("a row that adds labels keeps the issue's others and shows them, and nothing as removed", () => {

@@ -785,6 +785,46 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_project_controller",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the Legion controller of {project}",
+      past: "Read the Legion controller of {project}",
+    },
+    example: { project: "DSP" },
+    description:
+      "Read a project's Legion controller record: session, the controller's session id or null when the project has none; written_at, when the session last changed, or null when it never changed; and revision, the highest daemon revision Dispatch accepted, or null before the daemon's first publication. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
+    arguments: (z) => ({ project: z.string().describe(PROJECT_KEY) }),
+    strict: true,
+    routes: get("/api/v1/projects/{key}/controller", { params: { key: "project" } }),
+  },
+  {
+    name: "dispatch_set_project_controller",
+    label: {
+      kind: "write",
+      verb: "set",
+      present: "Setting the Legion controller of {project} to {session|none}",
+      past: "Set the Legion controller of {project} to {session|none}",
+    },
+    example: { project: "DSP", session: null },
+    description: `Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the record as the write left it, as dispatch_read_project_controller reads it. ${NOT_UNDONE_SETTING}`,
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      session: z
+        .string()
+        .nullable()
+        .describe(
+          "The controller's session id, which only the project's Legion daemon may send, or null to clear the controller."
+        ),
+    }),
+    strict: true,
+    routes: send("PUT", "/api/v1/projects/{key}/controller", {
+      params: { key: "project" },
+      body: ["session"],
+    }),
+  },
+  {
     name: "dispatch_read_legion_board",
     label: {
       kind: "read",

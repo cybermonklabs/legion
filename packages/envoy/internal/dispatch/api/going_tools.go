@@ -822,6 +822,7 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_set_delivery_settings":          {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: goingNoEvent},
 	"dispatch_set_legion_daemon":              {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: goingNoEvent},
 	"dispatch_unset_legion_daemon":            {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: goingNoEvent},
+	"dispatch_set_project_controller":         {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: "project.controller_changed"},
 	// A session group the run made stays: no route reads one group or names who changed it, and
 	// its delete takes no condition, so an undo that deleted it could take with it the sessions
 	// another writer put in it since. The person deletes it to take it back.
@@ -1045,6 +1046,7 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_read_new_issue_settings":           {},
 	"dispatch_read_delivery_settings":            {},
 	"dispatch_read_legion_daemon":                {},
+	"dispatch_read_project_controller":           {},
 	"dispatch_read_legion_board":                 {},
 	"dispatch_read_issue_legion":                 {},
 	"dispatch_read_delivery_run":                 {},

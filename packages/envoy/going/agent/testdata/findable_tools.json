@@ -2861,6 +2861,22 @@
     }
   },
   {
+    "name": "dispatch_read_project_controller",
+    "description": "Read a project's Legion controller record: session, the controller's session id or null when the project has none; written_at, when the session last changed, or null when it never changed; and revision, the highest daemon revision Dispatch accepted, or null before the daemon's first publication. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
+    "arguments": {
+      "properties": {
+        "project": {
+          "description": "Project key, such as DSP.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "dispatch_read_question_map",
     "description": "Read the question map of the document a document version, an ask, a comment or a message belongs to: each ask block of that document by its block id, with the id and the dispatch:// reference of the ask Dispatch made for it.",
     "arguments": {
@@ -3821,6 +3837,30 @@
       "required": [
         "project",
         "state_url"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "dispatch_set_project_controller",
+    "description": "Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the record as the write left it, as dispatch_read_project_controller reads it. Undo does not change it back: change the setting again to put it back.",
+    "arguments": {
+      "properties": {
+        "project": {
+          "description": "Project key, such as DSP.",
+          "type": "string"
+        },
+        "session": {
+          "description": "The controller's session id, which only the project's Legion daemon may send, or null to clear the controller.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "session"
       ],
       "type": "object"
     }

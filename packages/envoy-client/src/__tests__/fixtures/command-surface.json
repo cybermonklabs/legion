@@ -1,5 +1,5 @@
 {
-  "commands": 151,
+  "commands": 153,
   "refusals": 34,
   "runs": [
     {
@@ -3811,6 +3811,29 @@
       ]
     },
     {
+      "tool": "dispatch_read_project_controller",
+      "call": "valid",
+      "args": {
+        "project": "DSP"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/projects/DSP/controller",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/projects/{key}/controller\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_question_map",
       "call": "valid",
       "args": {
@@ -4996,6 +5019,43 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"PUT /api/v1/projects/{key}/legion/daemon\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_set_project_controller",
+      "call": "valid",
+      "args": {
+        "project": "DSP",
+        "session": null
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v1/projects/DSP/controller",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "session": null
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"PUT /api/v1/projects/{key}/controller\"}"
       ]
     },
     {

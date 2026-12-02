@@ -483,7 +483,8 @@ const REMOVING_TOOLS: Readonly<Record<string, true>> = {
 
 /** Whether a row closes, deletes or removes something (design v3, state 6), which the row marks
  *  in red: a tool that only removes, a release of a claim, a retracted result, a clear of a
- *  project's default repository (repo null), and a change of a field that closes the issue
+ *  project's default repository (repo null) or of its Legion controller (session null), and a
+ *  change of a field that closes the issue
  *  (status done) or takes a value out (`removedValues`), given the row's `changes`. */
 export function rowRemoves(row: GoingPlanRow, changes: readonly RowChange[]): boolean {
   const args = argumentsOf(row);
@@ -491,6 +492,7 @@ export function rowRemoves(row: GoingPlanRow, changes: readonly RowChange[]): bo
   if (row.tool === "dispatch_claim") return args.release === true;
   if (row.tool === "dispatch_result") return args.retract !== undefined;
   if (row.tool === "dispatch_set_default_repository") return args.repo === null;
+  if (row.tool === "dispatch_set_project_controller") return args.session === null;
   return changes.some((change) =>
     change.field === "status" ? change.next === "done" : removedValues(change).length > 0
   );
@@ -703,13 +705,18 @@ export function postAction(row: GoingPlanRow, yours = false): string {
 /** The label the plan names a row by in place of its tool's, given the row's arguments: a new
  *  issue is filed, as the card's title says; a project's default repository is set to the
  *  repository the row names, or cleared where it names none (repo null), as Settings' Clear says
- *  it, so the person reads before Approve what the press writes. Undefined for every other row,
- *  and for one whose arguments name no repository at all, which its tool's label names. */
+ *  it, so the person reads before Approve what the press writes; and a project's Legion
+ *  controller is cleared where the row names none (session null). Undefined for every other row,
+ *  and for one whose arguments name no repository or controller at all, which its tool's label
+ *  names. */
 function ownLabel(tool: string, args: Arguments): string | undefined {
   if (tool === "dispatch_issue") return "File {title|{issue|a new issue}}";
   if (tool === "dispatch_set_default_repository") {
     if (args.repo === null) return "Clear the default repository of {project}";
     if (typeof args.repo === "string") return "Set the default repository of {project} to {repo}";
+  }
+  if (tool === "dispatch_set_project_controller" && args.session === null) {
+    return "Clear the Legion controller of {project}";
   }
   return undefined;
 }
