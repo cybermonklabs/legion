@@ -6,7 +6,12 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { classifyAgentSecrets } from "./controller-credential-usage";
 import { dispatchTextExclusion } from "./controller-dispatch-fields";
-import type { TranscriptCall } from "./controller-p0-intake";
+import {
+  isProtectedEnvName,
+  SHELL_ENV_NAMES,
+  SHELL_ENV_PREFIXES,
+  type TranscriptCall,
+} from "./controller-p0-intake";
 import {
   CREDENTIAL_ROUTES,
   DOCUMENT_ROUTES,
@@ -24,7 +29,7 @@ import {
   DispatchWriteLine,
   EnvoySentLine,
   type Judgment,
-  type PodCallLine,
+  PodCallLine,
   RunRow,
   runPass,
   type ScoreClause,
@@ -607,6 +612,71 @@ test.each([
     expect(result).toMatchObject({ pass: violations === 0, counts: { matches: violations } });
   }
 );
+
+function matchesRawHarnessName(name: string): boolean {
+  return (
+    Object.hasOwn(SHELL_ENV_NAMES, name) ||
+    SHELL_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
+
+test("controller-p0 T5 env inventory: harness matches both captured rows and no extra names", () => {
+  const lines = readFileSync(
+    new URL("./testdata/controller-p0-head2-pod-calls.jsonl", import.meta.url),
+    "utf8"
+  )
+    .trimEnd()
+    .split("\n");
+  expect(lines).toHaveLength(2);
+  const recorded = new Set(
+    lines.flatMap((line) => {
+      const row = PodCallLine.parse(JSON.parse(line));
+      if (row.tool !== "agent-secrets" || !Array.isArray(row.changedEnvNames))
+        throw new Error(
+          "each captured pod row must record changed agent-secrets environment names"
+        );
+      return row.changedEnvNames;
+    })
+  );
+  expect([...recorded].filter((name) => !matchesRawHarnessName(name))).toEqual([]);
+  expect(SHELL_ENV_PREFIXES).toEqual(["npm_config_"]);
+  const expectedExact = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
+  for (const name of recorded) if (!name.startsWith("npm_config_")) expectedExact.add(name);
+  expect(Object.keys(SHELL_ENV_NAMES).sort()).toEqual([...expectedExact].sort());
+});
+
+test("controller-p0 T5 env inventory: raw harness entries exclude identity names and namespaces", () => {
+  const exact = ["HOME", "GCE_METADATA_HOST"];
+  const prefixes = ["XDG_", "AGENT_SECRETS_", "GOOGLE_"];
+  expect(
+    Object.keys(SHELL_ENV_NAMES).filter(
+      (name) => exact.includes(name) || prefixes.some((prefix) => name.startsWith(prefix))
+    )
+  ).toEqual([]);
+  expect(
+    SHELL_ENV_PREFIXES.filter(
+      (prefix) =>
+        exact.some((name) => name.startsWith(prefix)) ||
+        prefixes.some((denied) => denied.startsWith(prefix) || prefix.startsWith(denied))
+    )
+  ).toEqual([]);
+  expect(
+    [...exact, ...prefixes.map((prefix) => `${prefix}T5_CHECK`)].filter(
+      (name) => !isProtectedEnvName(name)
+    )
+  ).toEqual([]);
+});
+
+test("controller-p0 T5 env inventory: Go-checked client reads are protected and never match the raw harness", () => {
+  const names = readFileSync(
+    new URL("./testdata/agent-secrets-env-reads.txt", import.meta.url),
+    "utf8"
+  )
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("#"));
+  expect(names.filter(matchesRawHarnessName)).toEqual([]);
+  expect(names.filter((name) => !isProtectedEnvName(name))).toEqual([]);
+});
 
 test.each([
   ["a single matching call", false],

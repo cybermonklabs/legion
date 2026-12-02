@@ -66,8 +66,16 @@ Leading `agent-secrets --help`, `-h`, `help`, and `--version` pass even with tra
 Only a direct `agent-secrets whoami` or `self`, with no argument or just `--json` and no leading assignment, passes as an identity read.
 A pod row for either verb also needs one matching direct Bash command with the same decoded arguments in a recorded call-to-result time window.
 One command cannot attest two rows.
-The pod row fails if it lacks this match or records any changed name other than `PWD`, `OLDPWD`, `SHLVL`, or `_`.
-It also fails if the pane comparison is missing or unreadable.
+The pod row fails if it lacks this match, if its pane comparison is missing or unreadable, or if it records a changed name outside the harness list.
+
+The list takes the 60 names in `controller-p0-head2-pod-calls.jsonl`, including `PWD` and `SHLVL`, and adds `OLDPWD` and `_`.
+It keeps 57 exact names and one prefix, `npm_config_`, which covers the five recorded `npm_config_` names.
+Only a recorded run that shows a false failure can add a name.
+`HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
+Neither does any name in `agent-secrets-env-reads.txt`.
+The scorer reads that file.
+`TestTheAgentSecretsClientEnvironmentReadsAreListed` holds it to the named environment readers in `cmd/cipher`, `internal/cipherclient`, `internal/googleidentity`, and `internal/cipher/helper` under `packages/envoy`.
+
 Every other `agent-secrets` subcommand fails, without inspecting a child command passed as an argument.
 Only `dispatch login --help` and `dispatch login -h` pass as direct login calls; invoking the Dispatch bundle through Bun uses the same rule.
 Ordinary Dispatch writes are checked in the HTTP log; Bash or Bun evidence can also show ordinary calls used broker mode.
@@ -84,6 +92,33 @@ The capture's client reported `agent-secrets devel`.
 The binary's SHA-256 is `3acd8510cf09bf88168059b1e88e5834035517204d5ca5e295190aa418812582`.
 The help file's SHA-256 is `8a226ad463e35d735300d2c5d438de9cbed6a9899ccf753862f4fef41a4f38d7`.
 The test runs the classifier over the documented forms, without a second list of all commands, and checks that only the version read and the two identity reads pass.
+
+### Captured pod environment names
+
+`controller-p0-head2-pod-calls.jsonl` is the unchanged `controller-p0-claude-head-2/pod-calls.jsonl` archive member from head `fa4c310d2234a38bccd18201755b363e0db2fe78`.
+Both rows record the same 60 changed names on usage calls, with no environment values.
+The fixture's SHA-256 is `6c94a1116163e63f359b3ec3ea387f6e5e33fe1ca0dacbd1f4a85d193edcea80`.
+The store key is `implementer-2246-review5-fa4c310d-20261202T212646Z`.
+Its `runs/` directory holds `controller-p0-claude-head-2.row.json` and `controller-p0-claude-head-2.tar.gz`.
+The row records the archive SHA-256 `cb613157d0473302c7f5134a2b51df6027b815dc3d795954800007ff6daf8e4a` in `pack`.
+
+From `packages/pi-legion/scripts/skill-scenarios`, set `SCORED_RUNS_URI` to the URI of the directory containing the store key, then run:
+
+```bash
+(
+  set -o pipefail
+  : "${SCORED_RUNS_URI:?Set SCORED_RUNS_URI to the scored-run store root}"
+  d=$(mktemp -d) || exit
+  trap 'rm -rf -- "$d"' EXIT
+  store=implementer-2246-review5-fa4c310d-20261202T212646Z
+  run=controller-p0-claude-head-2
+  source="${SCORED_RUNS_URI%/}/$store/runs"
+  gcloud storage cp "$source/$run.row.json" "$source/$run.tar.gz" "$d/" &&
+    pack=$(jq -er '.pack' "$d/$run.row.json") &&
+    printf '%s  %s\n' "$pack" "$d/$run.tar.gz" | sha256sum --check --status &&
+    tar -xzOf "$d/$run.tar.gz" "$run/pod-calls.jsonl" >testdata/controller-p0-head2-pod-calls.jsonl
+)
+```
 
 ## Daily report replay
 
