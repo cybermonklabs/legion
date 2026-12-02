@@ -63,9 +63,11 @@ const (
 // deletes it and writes no row, as the relation reads it as no mark. It deletes the mark of a row
 // that is gone too, which such a fill leaves the same way. It leaves a row and its mark as they
 // stand where the row's spec vector is gone (av.search null), and where the parts of its whole
-// vector pass the size guard (specVectorBoundSQL), which only a write of artifact_versions.search
-// past its trigger makes. It answers how many rows it wrote, how many marks of another token it
-// deleted, and the keys of the rows it left, in the key's order.
+// vector pass the size guard (specVectorBoundSQL), which only a change of the spec version's
+// stored vector since the pass compared it makes: an update of its markdown, which the trigger
+// artifact_versions_search follows, or a write of the vector past that trigger. It answers how
+// many rows it wrote, how many marks of another token it deleted, and the keys of the rows it
+// left, in the key's order.
 var restoreQuery = `
 	with taken as materialized (
 	  select r.id, r.event_seq, v.id is not null as held, c.stands,

@@ -388,8 +388,10 @@ func firstChanged(rows, more []changedSpecVector) []changedSpecVector {
 }
 
 // reportChanged logs, at ERROR, how many rows marked 'version' a first sweep found whose spec
-// vector is gone or changed since the pass compared them, a change of artifact_versions.search
-// past its trigger, with the first of them (rows), and nothing for none.
+// vector is gone or changed since the pass compared them, which only a change of the spec
+// version's stored vector makes: an update of its markdown, which the trigger
+// artifact_versions_search follows, or a write of the vector past that trigger; with the first of
+// them (rows), and nothing for none.
 func (f *filler) reportChanged(count int, rows []changedSpecVector) {
 	if count == 0 {
 		return
