@@ -10,7 +10,15 @@ import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { pressDialogBackdrop } from "./dialog-backdrop";
 import { gotoIssue } from "./issue-page";
-import { choiceLabel, holdChosenChange, openBoard, question, seedTree } from "./parent-status";
+import {
+  choiceLabel,
+  holdChosenChange,
+  openBoard,
+  question,
+  seedLoneCard,
+  seedTree,
+} from "./parent-status";
+import { holdIssuePatches } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -535,6 +543,65 @@ test("parent-status-choice: the card a late place draws in its new column keeps 
       control,
       "the focus fell onto the page's body as the late place drew the card in its new column"
     ).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// The same while another card's move holds the board's scope, so the late place waits for its
+// turn: the landing draws the card at the status the change set at once, which moves it to its
+// new column and remounts it, and the place itself goes only at its turn (`placeOnceChanged`,
+// board-moves.ts). The landing's draw tells the move's caller as the place's own does, so the
+// focus follows the card there too (`placed`, IssueBoard.tsx). Here the reader presses Shift+H
+// on a card in Todo, chooses Move them with it and presses Escape while the change is held at
+// the route; moves a lone card by key, whose PATCH is held; comes back to the first card; and
+// then the change lands. The focus assertion fails where only the place's own turn tells the
+// move's caller: the landing's draw takes the pressed card's node away before that turn, the
+// focus falls to the page's body, and at the turn nothing is left in the card to follow.
+// SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, the move's dry
+// runs, the held change's landing and the lone card's PATCH held at the route.
+test("parent-status-choice: the card a late place draws in its new column while another card's move holds the board keeps the focus of the key that moved it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const moved = await seedBoardTree("Scope");
+  const lone = await seedLoneCard();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, moved.key);
+    await openBoard(page, false);
+    const { control, dialog } = await moveCardByKey(page, moved.key);
+    await leaveQuestion(page, dialog, "escape", choiceLabel.include_children);
+    await expect(dialog).toHaveCount(0);
+    await expect(control).toBeFocused();
+
+    // The reader moves the lone card by key, and its PATCH is held at the route: that move holds
+    // the board's scope, so the late place the landing below makes waits behind it.
+    const loneSaves = await holdIssuePatches(page, lone.key);
+    await moveCardByKey(page, lone.key);
+    await expect.poll(() => loneSaves.holding()).toBe(1);
+    await page.locator(`[data-board-card="${moved.key}"]`).focus();
+    await expect(control).toBeFocused();
+
+    // The change lands: the card is drawn in Backlog while its place waits for its turn.
+    change.land();
+    await expect.poll(async () => (await getIssue(moved.key)).status).toBe("backlog");
+    await expect(
+      page
+        .getByRole("region", { name: "Backlog", exact: true })
+        .getByRole("article", { name: `${moved.key} ${moved.title}` })
+    ).toBeVisible();
+    await expect(
+      control,
+      "the focus fell onto the page's body as the landing drew the card in its new column"
+    ).toBeFocused();
+
+    // The held PATCH goes, and the place takes its turn with the focus still in the card.
+    loneSaves.release();
+    await expect.poll(async () => (await getIssue(lone.key)).status).toBe("backlog");
+    await expect(control, "the focus left the card at the late place's own turn").toBeFocused();
   } finally {
     await context.close();
   }

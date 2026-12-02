@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { navigateInApp } from "./sends";
 import { settledState } from "./settled";
 
 /** What each choice's button says (`CHOICE_LABELS`, ParentStatusDialog.tsx), as a person reads
@@ -249,6 +250,22 @@ export async function openBoard(page: Page, lanes: boolean): Promise<void> {
   await expect(hide).toBeVisible();
 }
 
+/** A lone card in Todo, with no parent and no child, which a row moves while a question has closed
+ *  with its chosen change out. */
+export async function seedLoneCard(): Promise<Issue> {
+  const lone = await createIssue({ project: "CORE", title: "Lone card" });
+  await patchIssue(lone.key, { status: "todo" });
+  return lone;
+}
+
+/** The reader leaves the board for the Inbox, so no board is drawn when a write still out is
+ *  answered. */
+export async function leaveBoardForInbox(page: Page): Promise<void> {
+  await navigateInApp(page, "/");
+  await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project board" })).toHaveCount(0);
+}
+
 /** The tail both drops below end with: the parent `parent`'s card dragged onto `backlog`, Move
  *  them with it, which puts the chosen change out, and Escape once the question says Saving…,
  *  which closes it while that change is still held at the route. */
@@ -348,8 +365,7 @@ export async function boardDropLeftOut<Watched>(
 ): Promise<BoardDropLeftOut<Watched>> {
   await createProject({ key: "CORE", name: "Core" });
   const tree = await seedTree(name);
-  const lone = await createIssue({ project: "CORE", title: "Lone card" });
-  await patchIssue(lone.key, { status: "todo" });
+  const lone = await seedLoneCard();
   const parent = tree.parent.key;
   await page.setViewportSize({ width: 1920, height: 900 });
   // The chosen change, which is no dry run, waits at the route until the row lets it through.

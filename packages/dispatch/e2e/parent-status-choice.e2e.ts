@@ -16,15 +16,16 @@ import {
   holdChosenChange,
   isStatusChange,
   laneDropLeftOut,
+  leaveBoardForInbox,
   madeChanges,
   placeBodies,
   question,
+  seedLoneCard,
   seedTree,
   sorted,
   standing,
 } from "./parent-status";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
-import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -647,9 +648,7 @@ test("parent-status-choice: a chosen change refused after its question closed an
 
     // The reader leaves the board for the Inbox while the chosen change is still held at the
     // route, so no board is drawn when it is answered.
-    await navigateInApp(page, "/");
-    await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Project board" })).toHaveCount(0);
+    await leaveBoardForInbox(page);
 
     // Dispatch refuses the change, and the shell's Pending changes holds it in Dispatch's words,
     // with Retry and Discard.
@@ -676,7 +675,7 @@ test("parent-status-choice: a chosen change refused after its question closed an
 // change is held; drags the card again, into No priority / Todo, a move the rule allows, whose
 // status waits on the issue's line behind that change; leaves the board; and the held change is
 // let through, so that second move's status lands and its place is refused with no board drawn.
-// The Retry assertion fails at 50dbc24b, which offered a Retry that cannot succeed.
+// The Retry assertion fails where such a place offers a Retry that cannot succeed.
 // SLOW(>=2s): a lane drop of a seeded tree of four issues, a second drag with its dry run, a page
 // change, and the held change's landing.
 test("parent-status-choice: a place refused for want of a standing once the reader left the board is said in the shell's Pending changes with Discard and no Retry", async ({
@@ -694,9 +693,7 @@ test("parent-status-choice: a place refused for want of a standing once the read
     // The reader drags the card again while the first drop's chosen change is still out: that
     // press records no standing, so its status goes alone and waits on the issue's line.
     await mouseDrag(page, card, noPriorityTodo);
-    await navigateInApp(page, "/");
-    await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Project board" })).toHaveCount(0);
+    await leaveBoardForInbox(page);
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("todo");
 
@@ -924,13 +921,13 @@ test("parent-status-choice: a drop made while an earlier drop's chosen change is
 // the status the chosen change landed and the rank Dispatch holds, so a drag of it made while the
 // place waits holds its own place to the card as Dispatch holds it. That drag is a newer move of
 // the card, and at its turn the waiting place finds its move no longer the card's newest and does
-// nothing (`placeOnceChanged`, board-moves.ts), so the drag's place goes whole. Here the reader drops the parent's card into Backlog, chooses Move them with it and
-// closes the question while that change is held; another card's move is pressed and its PATCH
-// held, which holds the board's scope; the change lands, so the late place waits behind that
-// PATCH; the reader drags the parent's card into Todo; and the held PATCH is let through. The
-// status poll fails where the waiting place writes its rank all the same: the card then stands
-// at a rank the reader's own drag never read, and that drag is refused as changed since they
-// moved it and rolled back.
+// nothing (`placeOnceChanged`, board-moves.ts), so the drag's place goes whole. Here the reader
+// drops the parent's card into Backlog, chooses Move them with it and closes the question while
+// that change is held; another card's move is pressed and its PATCH held, which holds the board's
+// scope; the change lands, so the late place waits behind that PATCH; the reader drags the parent's
+// card into Todo; and the held PATCH is let through. The status poll fails where the waiting place
+// writes its rank all the same: the card then stands at a rank the reader's own drag never read,
+// and that drag is refused as changed since they moved it and rolled back.
 // SLOW(>=2s): a seeded tree of four issues, three whole-card drags, the question's dry runs, the
 // held change's landing and another card's PATCH held at the route for at least three seconds.
 test("parent-status-choice: a drag made while a late place waits in the board's scope is placed, and that place writes nothing", async ({
@@ -1005,8 +1002,8 @@ test("parent-status-choice: a drag made while a late place waits in the board's 
 // while that change is held; a lone card's move is pressed and its PATCH held, which holds the
 // board's scope; the change lands, so the late place waits behind that PATCH; the reader drags
 // the parent's card, drawn in No priority / Backlog, into P0 / Todo; and the held PATCH is let
-// through. The card's lane assertion fails at 50dbc24b, where the late place drew the card into
-// P0 / Backlog before its turn.
+// through. The card's lane assertion fails where the late place draws the card into P0 /
+// Backlog before its turn.
 // SLOW(>=2s): a seeded tree of four issues and a lone card, three whole-card drags, the
 // question's dry runs, the held change's landing and another card's PATCH held at the route.
 test("parent-status-choice: on a board with lanes, a drag made while a late place waits in the board's scope is placed with its lane's priority, and that place writes nothing", async ({
@@ -1015,14 +1012,11 @@ test("parent-status-choice: on a board with lanes, a drag made while a late plac
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const loneKeys: string[] = [];
+    let lone = "";
     const { change, patches, tree } = await laneDropLeftOut(page, "Lanes", async () => {
-      const lone = await createIssue({ project: "CORE", title: "Lone card" });
-      await patchIssue(lone.key, { status: "todo" });
-      loneKeys.push(lone.key);
+      lone = (await seedLoneCard()).key;
     });
     const parent = tree.parent.key;
-    const lone = loneKeys[0] ?? "";
     const noPriority = page.getByRole("region", { name: "No priority lane" });
     const p0Todo = page
       .getByRole("region", { name: "P0 lane" })
