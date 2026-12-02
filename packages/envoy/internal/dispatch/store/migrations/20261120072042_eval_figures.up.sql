@@ -359,13 +359,15 @@ create trigger eval_days_moved_deleted after delete on eval_days
   referencing old table as touched for each statement execute function eval_rebuild_record_moved();
 
 -- eval_rebuild_moved_project_deleted deletes a deleted project's rows of eval_rebuild_moved, which
--- references no project. Postgres fires the triggers of one event in the order of their names, so
--- it runs after eval_days_project_deleted (migration 20261117100006), whose delete of the project's
--- day rows a building rebuild records there. An owner key's rows stay, as its day rows do, until
--- the rebuild's cleanup.
+-- references no project, a range of its primary key under each rebuild: each of its rows is of a
+-- rebuild eval_rebuilds holds, since eval_rebuild_record_moved writes only the ids of the rebuilds
+-- that table holds, and no statement deletes a rebuild's row. Postgres fires the triggers of one
+-- event in the order of their names, so it runs after eval_days_project_deleted (migration
+-- 20261117100006), whose delete of the project's day rows a building rebuild records there. An
+-- owner key's rows stay, as its day rows do, until the rebuild's cleanup.
 create function eval_rebuild_moved_project_deleted() returns trigger language plpgsql as $$
 begin
-  delete from eval_rebuild_moved where project_key = old.key;
+  delete from eval_rebuild_moved m using eval_rebuilds b where m.rebuild_id = b.id and m.project_key = old.key;
   return null;
 end $$;
 

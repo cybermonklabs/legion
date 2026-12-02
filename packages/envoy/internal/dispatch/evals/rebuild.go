@@ -1932,7 +1932,8 @@ var flipStatements = []struct{ what, sql string }{
 // rule that its own build serves the rows (releaseWatch's flipped).
 //
 // The transaction yields to a person's write (flip_yield.go). Where one waits on the pass's signal
-// once the cuts are read, flipRebuild takes it and begins no transaction. Every statement of the
+// before the cuts are read, or once they are, flipRebuild takes it and begins no transaction
+// (holdFlip), so a write that waits as it begins costs no read of the cuts. Every statement of the
 // transaction, markStagedCuts' among them, runs under a context of its own (watchWrites), which a
 // write that arrives while they run cancels, and its check before its commit
 // (writeWatch.beforeCommit) rolls it back for a write that came after its last statement. Either
@@ -1941,18 +1942,16 @@ var flipStatements = []struct{ what, sql string }{
 // It logs each transaction it begins, each it holds back, each a write rolls back (flipYielded),
 // and, on the line of the one that flips, how many began, were rolled back and were held back.
 func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, error) {
+	flips := r.flips.of(rb.id)
+	if r.holdFlip(rb, flips) {
+		return false, nil
+	}
 	read := time.Now()
 	staged, err := r.store.stagedMarks(ctx, rb.id)
 	if err != nil {
 		return false, err
 	}
-	flips := r.flips.of(rb.id)
-	if write, waits := r.takeWrite(); waits {
-		flips.held++
-		r.report.yielded = true
-		slog.Info("dispatch: the eval day-row refresher held a flip's first transaction back for a person's write",
-			"rebuild", rb.id, "reason", rb.reason, "attempts", flips.began, "held", flips.held, "channel", write.Channel,
-			"project", write.Project, "known_ms", msSince(write.At, time.Now()))
+	if r.holdFlip(rb, flips) {
 		return false, nil
 	}
 	began := time.Now()
@@ -2013,6 +2012,23 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 			"staged_read_ms", began.Sub(read).Milliseconds(), "attempt", attempt, "attempts_cancelled", flips.cancelled, "held", flips.held,
 			"since_first_attempt_ms", time.Since(flips.first).Milliseconds()}, written...)...)
 	return true, nil
+}
+
+// holdFlip takes the person's write that waits on the pass's signal, where one does, and holds the
+// first transaction of rb's flip back for it: the pass is yielded, and one line logs the write, how
+// long it had waited, and how many first transactions began and were held back (flips). It answers
+// whether it held the transaction back.
+func (r *refresh) holdFlip(rb *rebuildState, flips *flipAttempts) bool {
+	write, waits := r.takeWrite()
+	if !waits {
+		return false
+	}
+	flips.held++
+	r.report.yielded = true
+	slog.Info("dispatch: the eval day-row refresher held a flip's first transaction back for a person's write",
+		"rebuild", rb.id, "reason", rb.reason, "attempts", flips.began, "held", flips.held, "channel", write.Channel,
+		"project", write.Project, "known_ms", msSince(write.At, time.Now()))
+	return true
 }
 
 // flipYielded records a first transaction of rb that yield rolled back, the transaction's attempt

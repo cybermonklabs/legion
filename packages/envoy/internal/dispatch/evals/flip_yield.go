@@ -272,15 +272,7 @@ func joinWatch(ctx context.Context, tx pgx.Tx) error {
 // of them has rolled back, which for a statement cancelled in flight is the end of a backend whose
 // connection is gone, and rolls back.
 func (s *Store) watchEnded(ctx context.Context) (time.Time, error) {
-	tx, err := s.database.Pool.Begin(ctx)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("begin the wait for the end of a watched work's transactions: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, watchLockNamespace); err != nil {
-		return time.Time{}, fmt.Errorf("wait for the end of a watched work's transactions: %w", err)
-	}
-	return time.Now(), nil
+	return s.endedBehind(ctx, "a watched work's transactions", `select pg_advisory_xact_lock($1, 0)`, watchLockNamespace)
 }
 
 // flipEnded waits until the transaction that holds the row lock of the rebuild rb has ended, and
@@ -289,13 +281,20 @@ func (s *Store) watchEnded(ctx context.Context) (time.Time, error) {
 // that transaction has rolled back, which for a statement cancelled in flight is the end of a
 // backend whose connection is gone.
 func (s *Store) flipEnded(ctx context.Context, rb int64) (time.Time, error) {
+	return s.endedBehind(ctx, "the flip's first transaction", `select 1 from eval_rebuilds where id = $1 for share`, rb)
+}
+
+// endedBehind runs wait, with arg, in a transaction of its own, which it then rolls back, and
+// answers when wait answered: when what it waits behind had ended (watchEnded, flipEnded), which
+// what names in its errors.
+func (s *Store) endedBehind(ctx context.Context, what, wait string, arg any) (time.Time, error) {
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("begin the wait for the end of the flip's first transaction: %w", err)
+		return time.Time{}, fmt.Errorf("begin the wait for the end of %s: %w", what, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select 1 from eval_rebuilds where id = $1 for share`, rb); err != nil {
-		return time.Time{}, fmt.Errorf("wait for the end of the flip's first transaction: %w", err)
+	if _, err := tx.Exec(ctx, wait, arg); err != nil {
+		return time.Time{}, fmt.Errorf("wait for the end of %s: %w", what, err)
 	}
 	return time.Now(), nil
 }

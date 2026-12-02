@@ -1192,8 +1192,9 @@ func (m cutMark) refoldsFirst(day time.Time) bool {
 // staged figures (cutMark.staged) is left only where no statement moved the eval's rows of it
 // since its rebuild began building (eval_rebuild_moved, of the project's own key or an owner key
 // it reads): the apply leaves the staged figures of such a day (stagedRangeApplies), so this read
-// folds it from the rows that stand. One read of project's marks, in q, and, where one applies
-// staged figures, one of the days moved since its rebuild began.
+// folds it from the rows that stand. One read of project's marks, in q, and, where moved holds a
+// day of an eval a mark that applies staged figures names, the probes of those days alone
+// (movedSinceRebuilds).
 func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, moved map[figureGroupKey]map[time.Time]bool) error {
 	rows, err := q.Query(ctx, `
 		select repo, generation, ready_through, next_day, evals, staged_rebuild, staged_first from eval_figure_cuts_stale where project_key = $1
@@ -1208,7 +1209,7 @@ func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, mov
 	var rebuild *int64
 	var first *time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&repo, &mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first}, func() error {
-		if mark.staged = stagedOf(mark.generation, rebuild, first); mark.staged != nil {
+		if mark.staged = stagedOf(mark.generation, rebuild, first); mark.staged != nil && !slices.Contains(rebuilds, mark.staged.rebuild) {
 			rebuilds = append(rebuilds, mark.staged.rebuild)
 		}
 		marks[repo], mark = mark, cutMark{}
@@ -1216,13 +1217,25 @@ func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, mov
 	}); err != nil {
 		return fmt.Errorf("read the stale cuts of %s: %w", project, err)
 	}
-	since, err := movedSinceRebuilds(ctx, q, project, rebuilds)
-	if err != nil {
+	// named is the mark of group's cut, where one holds it and names group's eval.
+	named := func(group figureGroupKey) (cutMark, bool) {
+		mark, held := marks[group.repo]
+		return mark, held && (mark.evals == nil || slices.Contains(mark.evals, group.eval))
+	}
+	since := map[evalDay]bool{}
+	for group, days := range moved {
+		if mark, ok := named(group); ok && mark.staged != nil {
+			for day := range days {
+				since[evalDay{eval: group.eval, day: day}] = false
+			}
+		}
+	}
+	if err := movedSinceRebuilds(ctx, q, project, rebuilds, since); err != nil {
 		return err
 	}
 	for group, days := range moved {
-		mark, held := marks[group.repo]
-		if !held || mark.evals != nil && !slices.Contains(mark.evals, group.eval) {
+		mark, ok := named(group)
+		if !ok {
 			continue
 		}
 		maps.DeleteFunc(days, func(day time.Time, _ bool) bool {
@@ -1241,30 +1254,39 @@ type evalDay struct {
 	day  time.Time
 }
 
-// movedSinceRebuilds reads, in q, each eval and day of project a statement moved the day rows of
-// since one of rebuilds began building (eval_rebuild_moved), of the project's own key or an owner
-// key it reads, each by the eval's id as the project reads it: none where rebuilds is empty.
-func movedSinceRebuilds(ctx context.Context, q delivery.Querier, project string, rebuilds []int64) (map[evalDay]bool, error) {
-	since := map[evalDay]bool{}
-	if len(rebuilds) == 0 {
-		return since, nil
+// movedSinceRebuilds sets true each eval and day of asked, of project, whose day rows a statement
+// moved since one of rebuilds began building (eval_rebuild_moved), under the project's own key or
+// an owner key it reads, each eval by its id as the project reads it. It probes each day by
+// eval_rebuild_moved's primary key, a probe a key, under the key's own spelling of the eval's id
+// (evalIDAs), as movedProbe does, the days in statements of at most statementBytes, and reads
+// nothing where asked is empty.
+func movedSinceRebuilds(ctx context.Context, q delivery.Querier, project string, rebuilds []int64, asked map[evalDay]bool) error {
+	size := func(day *evalDay) int { return 2*4 + len(day.eval) + 4 }
+	for chunk := range statementChunks(slices.Collect(maps.Keys(asked)), paramBytes(3, project)+len(rebuilds)*(4+8), size) {
+		evalIDs, days := make([]string, len(chunk)), make([]time.Time, len(chunk))
+		for index, one := range chunk {
+			evalIDs[index], days[index] = one.eval, one.day
+		}
+		rows, err := q.Query(ctx, `
+			select given.eval_id, given.day from unnest($3::text[], $4::date[]) as given(eval_id, day)
+			where exists (select 1 from eval_project_owners o cross join lateral (
+				select 1 from eval_rebuild_moved m where m.rebuild_id = any($2) and m.project_key = o.owner
+					and m.eval_id = `+evalIDAs("o.owner", "given.eval_id", "$1")+` and m.day = given.day
+				limit 1) moved where o.project_key = $1)
+		`, project, rebuilds, evalIDs, days)
+		if err != nil {
+			return fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
+		}
+		var one evalDay
+		if _, err := pgx.ForEachRow(rows, []any{&one.eval, &one.day}, func() error {
+			one.day = measures.Midnight(one.day)
+			asked[one] = true
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
+		}
 	}
-	rows, err := q.Query(ctx, `
-		select distinct $1 || substr(m.eval_id, length(m.project_key) + 1), m.day from eval_rebuild_moved m
-		where m.rebuild_id = any($2) and m.project_key in (select o.owner from eval_project_owners o where o.project_key = $1)
-	`, project, rebuilds)
-	if err != nil {
-		return nil, fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
-	}
-	var one evalDay
-	if _, err := pgx.ForEachRow(rows, []any{&one.eval, &one.day}, func() error {
-		one.day = measures.Midnight(one.day)
-		since[one] = true
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
-	}
-	return since, nil
+	return nil
 }
 
 // FirstPaint is what one first-paint batch of a stale cut folded (FoldFirstPaint): the zero value
@@ -1286,14 +1308,13 @@ type FirstPaint struct {
 	// of the logged evals it folded, from their take to its commit, 0 where it took none; of an
 	// applied batch, how long it held the project's figures lock.
 	Transaction, LocksHeld time.Duration
-	// staged is what an applied batch wrote.
-	staged stagedWrites
-	// skipped is whether an applied batch left a staged figure for a day moved since the rebuild
-	// began (stagedSkipped) and so recorded no first paint; fellBack whether the batch folded the
-	// first paint from the rows after such a batch, reading the day rows in reads statements of rows
-	// rows (figureTimes).
-	skipped, fellBack bool
-	reads, rows       int
+	// staged is the batch of an applied one (applyStagedPaint): what it wrote, and whether it left a
+	// staged figure for a day moved since the rebuild began (stagedSkipped) and so recorded no first
+	// paint. fellBack is whether the batch folded the first paint from the rows after such a batch,
+	// reading the day rows in reads statements of rows rows (figureTimes).
+	staged      stagedBatch
+	fellBack    bool
+	reads, rows int
 }
 
 // FoldFirstPaint folds, in a transaction of its own on pool, as build, the first paint of project's
@@ -1318,14 +1339,14 @@ func FoldFirstPaint(ctx context.Context, pool *store.Pool, build, project, repo 
 // end day, doing with the logged evals the mark names what logged says (foldFirstPaint), which
 // records the paint with the mark only where the mark's generation is still the one it read,
 // commits where it folded, and logs the fold (logFirstPaint). A batch that applies a flip's staged
-// figures and leaves one for a day moved since the rebuild began (FirstPaint.skipped) commits what
+// figures and leaves one for a day moved since the rebuild began (FirstPaint.staged) commits what
 // it applied, records no first paint, and is followed at once by a batch that folds the first paint
 // from the rows (fellBack), as the refold's first-paint batch does: the skipped figure may be of a
 // cut whose rows no write moved, which no read of the change log folds again. It answers what it
 // folded.
 func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds, logged loggedEvals) (FirstPaint, error) {
 	paint, err := foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, false)
-	if err != nil || !paint.skipped {
+	if err != nil || !paint.staged.skipped {
 		return paint, err
 	}
 	return foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, true)
@@ -1357,7 +1378,7 @@ func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, c
 		mark.staged = nil
 	}
 	paint, locked, err := foldFirstPaint(ctx, tx, scope, cut, mark, paintOf, logged)
-	if err != nil || !paint.Folded && !paint.skipped {
+	if err != nil || !paint.Folded && !paint.staged.skipped {
 		return FirstPaint{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1450,7 +1471,7 @@ func recordFirstPaint(ctx context.Context, tx pgx.Tx, cut staleCut, through time
 // statements that read the day rows it folded and the rows they read.
 func logFirstPaint(cut staleCut, paint FirstPaint) {
 	if paint.Applied {
-		logStagedBatch(cut, true, paint.Through, paint.Through, false, paint.skipped, paint.staged, paint.Transaction, paint.LocksHeld)
+		logStagedBatch(cut, true, paint.staged, false, paint.Transaction, paint.LocksHeld)
 		return
 	}
 	args := []any{"project", cut.project, "repo", cut.repo, "through", paint.Through.Format(time.DateOnly), "evals", paint.Evals,
@@ -1786,7 +1807,7 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 		if ok && mark.owesFirstPaint(scope) {
 			batch.done, batch.painted = false, true
 			paint, locked, err = foldFirstPaint(ctx, tx, scope, cut, mark, firstPaintOf, lockLoggedEvals)
-			batch.skipped = paint.skipped
+			batch.skipped = paint.staged.skipped
 			return err
 		}
 		last = scope.through
@@ -1796,7 +1817,7 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 		switch {
 		case ok && mark.staged != nil:
 			applied = &stagedBatch{}
-			if next, batch.done, *applied, err = applyStagedEnds(ctx, tx, scope, cut, mark, days); err != nil {
+			if next, batch.done, *applied, err = applyStagedEnds(ctx, tx, cut, mark, last, days); err != nil {
 				return err
 			}
 			locked = applied.locked
@@ -1834,7 +1855,7 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 		return batch, nil
 	}
 	if applied != nil {
-		logStagedBatch(cut, false, applied.first, applied.last, batch.done, applied.skipped, applied.writes, batch.took, held)
+		logStagedBatch(cut, false, *applied, batch.done, batch.took, held)
 		return batch, nil
 	}
 	args := []any{"project", cut.project, "repo", cut.repo, "from", mark.next, "next", next.Format(time.DateOnly), "done", batch.done,
