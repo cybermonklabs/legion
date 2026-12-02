@@ -3,9 +3,11 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -19,13 +21,53 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
+// StartWork is the work a workflow start brings its claim back for: the phase and the run its
+// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
+// The start's runner judges it on its own read of the issue, which the workflow's move of the
+// issue does not wait on: a move that commits after that read and before the claim is brought back
+// would leave a process started for work the issue has left, which nothing then stops, since no
+// move stops a worker. So the machine judges it again under its own lock, with the one answer a
+// queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
+// and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
+// keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
+// request, a start of no phase — is judged by nothing.
+type StartWork struct {
+	Phase      phase.Phase
+	Generation uint64
+}
+
+// ErrStartLeft is a start the machine judged no longer the work of its claim's issue
+// (startHolds): the issue has left the phase or the run the start was queued for. The claim is
+// left exactly as it was, with no process started, and the start's runner finishes its row
+// without acting, as its own read would have had it come later (internal/daemon's outbox).
+var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
+
+// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
+// it is or names none, and the read's error where the record could not be read. It runs under the
+// machine's lock, before anything of the claim changes.
+func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	if err != nil {
+		return err
+	}
+	if !holds {
+		return fmt.Errorf("start of %s for phase %s of run %d: %w", m.claim.Token, start.Phase, start.Generation, ErrStartLeft)
+	}
+	return nil
+}
+
 // revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
 // launching. In-lifetime recovery only rechecks the bound epoch (checkLaunch), so an old launch
 // cannot cross a cleanup confirmation into a later admission. exempt is whether the request that
 // asked for it is one the wake pacing never makes wait (exemptWake); every caller reads it from
 // its own event, so a request that carries no such field is paced. place is the place the
 // request's caller already took for this launch in the pacing (RequestSpawn.Place), nil for every
-// request that took none (launchAfter).
+// request that took none (launchAfter). start is the work a workflow start brings the claim back
+// for, which its caller has judged already (startHolds), and the zero StartWork for an operator's
+// request: the admission writes it as the claim's (Claim.Start), so each wait of the launch is
+// judged where it ends (startLeftWhileParked), and an admission the lifecycle refuses leaves the
+// claim's own as it was.
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
@@ -48,9 +90,9 @@ import (
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
-func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, exempt, admitted)
+		m.reviveAfterWindow(until, exempt, start, admitted)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -59,6 +101,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	c := m.stored()
+	c.Start = start
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -77,7 +120,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch = bound.TreeEpoch
+	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start
 	if admitted != nil {
 		admitted()
 	}
@@ -97,19 +140,37 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 // carried is given up as its decision ends (leaveUntaken), and the launch takes a place of its own
 // at its turn.
 //
+// The window, the probe interval long, holds the revive itself, before the admission writes the
+// request's start as the claim's (Claim.Start), so its end judges the start the request carried,
+// kept with the retry, as the request's own decision judges it (startHolds), not as the end of the
+// launch's other waits judges the claim's start (startLeftWhileParked): a start whose work the
+// issue left meanwhile leaves the claim as the request found it, with no process started, whatever
+// task the claim holds, and a read that fails is tried again at the probe interval.
+//
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none
 // who asks again: the supervisor logs a decision's error and drops the event (internal/daemon's
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, exempt bool, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, exempt bool, start StartWork, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
-		return m.revive(ctx, exempt, nil, admitted)
+		switch err := m.startHolds(ctx, start); {
+		case errors.Is(err, ErrStartLeft):
+			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
+				"state", found, "error", err)
+			return nil
+		case err != nil:
+			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
+				"state", found, "error", err)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), exempt, start, admitted)
+			return nil
+		}
+		return m.revive(ctx, exempt, nil, start, admitted)
 	})
 }
 
@@ -193,7 +254,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
-// the relaunch waits (relaunchLater), as a stop that fails does.
+// the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		return err
@@ -203,6 +264,17 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
+	return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+}
+
+// retryLaunchAtProbe is the end of a launch a check before its start could not make — the
+// lifecycle recheck (relaunchRefused), a read of the start's work or of the task the claim holds
+// (startReadFailed) — over a claim with no process whose launch is the machine's to make, once its
+// caller has written its own line: the launch is tried again at the probe interval with relaunch,
+// recorded under kind, holding the intent the launch carried (retryHolding), and the claim is
+// written launching (relaunchLater). It answers the decision that raised the launch err, with
+// whatever that write answered.
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
@@ -295,6 +367,14 @@ type waitingRelaunch struct {
 //     relaunchAfterFailure read it off the machine's intent, which the retry relaunchRefused arms
 //     restores, and runWake passes its wake's kind, read where that wake was made off the intent
 //     the wake's retry restores (reserveWake, heldTryWake, retryHolding).
+//   - startReadFailed, a judge of a start's work whose read failed (startLeftWhileParked), records
+//     the kind its caller hands it: launchAfter's, read off the machine's intent
+//     (pluginIntent.waitsUnder); runWake's and podStartDue's, their wake's kind, read where that
+//     wake was made as above (podStartDue's wake is always heldTryWake's, whose retry,
+//     launchFromTop, restores the intent); and launchTries', the intent of the try's launch, which
+//     its retry (launchFromTop) restores.
+//   - reviveAfterWindow, whose read of the start's work at the window's end failed, arms itself
+//     again under WakeLaunch, as below.
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
 //   - startWaitsForStore and startWaitsForPodRound pass WakeLaunch whatever launch they retry,

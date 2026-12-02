@@ -20,10 +20,17 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
+  cardHoverBorder,
+  selectedCardBg,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textOptionDescription,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   calloutDangerBorder,
   card,
-  cardHoverBorder,
   dangerText,
   disclosureButtonText,
   inputClasses,
@@ -32,16 +39,11 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  selectedCardBg,
-  selectedCardBorder,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurfaceMuted,
-  textOptionDescription,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
@@ -813,7 +815,7 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDown={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}

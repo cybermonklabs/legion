@@ -31,22 +31,27 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
 # pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# The required checks ci.yaml posts on a merge group alone, each mapped to the workflow whose job of
-# the check's own id posts it on a pull request's head
-# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs on a
-# group's first attempt only, MERGE_GROUP_CHECK_IF, and carries the name merge_group_check_name
-# gives it, whose condition is that `if:`: GitHub evaluates no name for a job it skips, so every
-# other run posts the expression's text and never the check's name, and a skip hands no event a
-# passing required check. Those two jobs are the only ones that may carry the check's name
-# (check-workflow-files.sh, rule 9), and check-workflow-secrets.py reads the head's workflow from
-# here.
+# The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
+# check's own id posts it on a pull request's head
+# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
+# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
+# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
+# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# evaluates no name for a job it skips, so every other run posts the expression's text and never
+# the check's name, a skip hands no event a passing required check, and a run no merge group
+# started carries no check of the required name. Those two jobs are the only ones that may carry
+# the check's name (check-workflow-files.sh, rule 9), and check-workflow-secrets.py reads the head's
+# workflow from here.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+SCHEDULE_IF = "github.event_name == 'schedule'"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
     """The one `name:` the ci.yaml job of a MERGE_GROUP_CHECKS check carries."""
-    return f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || '{check} (not run)' }}}}"
+    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
+            f"'{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:
@@ -99,8 +104,6 @@ def glob_regex(pattern: str) -> re.Pattern:
 
 
 def dockerignore_filter(path: str | None):
-    """True for a context path the .dockerignore drops: a pattern matches the path or a
-    directory above it, and a later `!` line takes it back."""
     if path is None:
         return lambda _: False
     rules = []
@@ -145,8 +148,7 @@ def docker_lines(text: str) -> list[str]:
 
 
 class DockerfileUnreadable(ValueError):
-    """An instruction of a Dockerfile whose operands a check cannot read; the message says how to
-    write it so a check can."""
+    pass
 
 
 # The white space that ends the word of a Dockerfile instruction: BuildKit's reWhitespace
@@ -156,8 +158,6 @@ INSTRUCTION_WORD_END = re.compile(r"[\t\v\f\r ]+")
 
 
 def _command(instruction: str) -> tuple[str, str]:
-    """(command in upper case, arguments) of one instruction, split as BuildKit's splitCommand
-    splits it (INSTRUCTION_WORD_END)."""
     command, *arguments = INSTRUCTION_WORD_END.split(instruction.strip(), maxsplit=1)
     return command.upper(), "".join(arguments).strip()
 
@@ -186,11 +186,6 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
 
 
 def copy_operands(arguments: str) -> tuple[list[str], str] | None:
-    """(context sources, destination) of a COPY or ADD from its arguments, in its JSON form or its
-    plain form; None for one that reads another stage or an image (`--from`). A URL or a git
-    address is no source of the context. Raises DockerfileUnreadable for malformed JSON, quotes a
-    shell could not read, no source and destination, and a heredoc source, whose content no file of
-    the context holds."""
     if arguments.startswith("["):
         try:
             entries = json.loads(arguments)
@@ -227,11 +222,6 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
 
 
 def bind_mounts(arguments: str) -> list[tuple[str, str | None]]:
-    """(source, target) of each bind mount of a RUN, from its arguments, that reads the context: a
-    `--mount=` of type bind, which is the type when it names none, and with no `from=`. Its source
-    is `source` or `src`, the whole context when it names neither; its target is `target`, `dst` or
-    `destination`, None when it names none. Raises DockerfileUnreadable for quotes a shell could not
-    read."""
     try:
         words = shlex.split(arguments)
     except ValueError as error:
@@ -359,7 +349,6 @@ def written_key(name: yaml.ScalarNode) -> str | None:
 
 
 def mapping_get(node: object, key: str) -> object:
-    """The value of `key` in a composed mapping, or None."""
     if not isinstance(node, yaml.MappingNode):
         return None
     for name, value in node.value:
@@ -369,12 +358,10 @@ def mapping_get(node: object, key: str) -> object:
 
 
 def scalar(node: object) -> str | None:
-    """A composed scalar's text, its blanks at either end taken off, or None for any other node."""
     return node.value.strip() if isinstance(node, yaml.ScalarNode) else None
 
 
 def one_line(text: object) -> str:
-    """A message on one line, for a workflow annotation."""
     return " ".join(str(text).split())
 
 

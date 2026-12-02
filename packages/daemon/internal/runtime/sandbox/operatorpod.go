@@ -100,19 +100,18 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the two names this runtime composes
-// for each role out of the operator's own value (roleOperatorEnv: the settings overlays, which are
-// hand-added here since `composed` deliberately leaves them out, and every name of `composed`, the
-// spend attributes alone today), and the operator's own pod env. The exchange identity's two
-// variables (exchangeOwned) are the runtime's only where exchange carries that identity
-// (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them, and the
-// operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER (brokerOwned)
-// is the runtime's in the same way, only under ExchangeAndBroker, where the deployment sets
-// dispatch_token_broker: a deployment that does not keeps the name the operator's, as it was
-// before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) is named beside the
-// session store's variables though nothing of Legion's sets it: from the pinned Oh My Pi on it
-// replaces the config root the agent directory and a session's path key sit under, so it is
-// refused like them. The first setter of a name is the one named.
+// launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
+// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
+// names, each with the text that names its setter here), and the operator's own pod env. The
+// exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
+// that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
+// and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
+// (brokerOwned) is the runtime's in the same way, only under ExchangeAndBroker, where the
+// deployment sets dispatch_token_broker: a deployment that does not keeps the name the
+// operator's, as it was before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable)
+// is named beside the session store's variables though nothing of Legion's sets it: from the
+// pinned Oh My Pi on it replaces the config root the agent directory and a session's path key sit
+// under, so it is refused like them. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -134,16 +133,12 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
-	// The composed names are this runtime's to compose as well, from the operator's own value and
-	// the launch's issue and role (runtime.SpendResourceAttributes, roleOperatorEnv): the operator
-	// writes the attributes its whole deployment is billed under, and the runtime writes the
-	// launch's after them, so a pod's attributes name the issue it serves. A provider key of
-	// such a name would be exported over a value every role's agent already starts with. The names
-	// come from the registry (composed) rather than from a list here, so a second one is covered
-	// by this refusal the day it is added rather than left for an operator's pod to write over;
-	// composed holds the spend attributes alone today, which is what the text names.
+	// The operator sets each composed name in the pod's env (roleOperatorEnv builds the value a
+	// role is told from it), and a provider key of that name would be exported over the value
+	// every role's agent starts with. The names and their texts come from composed, so a name
+	// added there is refused the day it is added.
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
-		add(name, "the runtime composes in every pod from the operator's own attributes and the launch's issue and role", true)
+		add(name, composed[name], true)
 	}
 	for _, name := range slices.Sorted(maps.Keys(runtimeOwned)) {
 		add(name, "Legion's runtime sets in every pod", false)
@@ -174,11 +169,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, v := range podsafety.Variables() {
 		add(v.Name, "the pod baseline sets, and "+v.Reserved, false)
 	}
-	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
-	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
-	// overlays come from, but a provider key of that name would be exported over a value every
-	// role's agent already starts with.
-	add(settingsOverlays, "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)", true)
 	for name := range pod.Env {
 		add(name, "runtime.kubernetes.pod.env sets", true)
 	}

@@ -149,8 +149,8 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 
 // A push the rules refuse shows, for each finding, the record, the class, the match and the line
 // it stands on, and the line is the line of the message or of the file: a commit message's third
-// line; added lines counted from hunk headers that start past the file's first line, two hunks of
-// one file; a line of a merge's own resolution counted from its combined hunk, past the lines of
+// line; two lines a commit of one parent adds past a file's first line, read from its blob, counted
+// in it; a line of a merge's own resolution counted from its combined hunk, past the lines of
 // the parents that the resolution does not hold; and the ref name, a line of its own. Each line is
 // the one git and the engine wrote for a real push, and the message's third line holds the engine
 // to counting a record's lines from 0.
@@ -349,11 +349,9 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 	}
 }
 
-// git writes a tab after the name on a patch's "+++ b/<path>" line when the path holds a space,
-// and quotes the name before that tab when it also holds a character git quotes (measured with
-// git 2.47.3 in an INFRA issue pod on 2026-11-19: `+++ b/docs/a b.md\t`, `+++ "b/docs/two\nlines
-// x.md"\t`). The tab is no part of the path. So an added line of a file whose path holds a space
-// is named by that path in the report, with no tab after it, quoted name or not; and a rule file's
+// A commit of one parent's path comes from diff-tree's listing, which -z writes as it is, and its
+// line from the file's blob, counted in the file. So an added line of a file whose path holds a
+// space is named by that path in the report, quoted in a patch or not; and a rule file's
 // path-scoped allowlist anchored on such a path clears that file's added lines, as it clears the
 // added lines of a file whose path holds none.
 func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
@@ -517,26 +515,35 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 // push that is all root commit — would carry every line of every file past the rules. The
 // repository here is the whole of what the push publishes, as a `legion workspace-init` clone
 // pushed to a new remote is.
+//
+// They are read whatever encoding the push sets for git show's output (outputEncodings).
 func TestARootCommitsAddedLinesAreRead(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
-	repo := filepath.Join(root, "repo")
-	fixture := fixturegit.Isolated(t, home)
-	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the runner answers at "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, setting := range outputEncodings {
+		t.Run(setting.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			repo := filepath.Join(root, "repo")
+			fixture := fixturegit.Isolated(t, home)
+			fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the runner answers at "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.Run(repo, "git", "add", "-A")
+			fixture.Run(repo, "git", "commit", "--quiet", "-m", "the first commit")
+			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
+			if len(setting.config) > 0 {
+				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
+			}
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
+			// The destination is empty and the push creates its first ref.
+			err := guard.Push(bound(t), PushRequest{
+				Dir:     repo,
+				Remote:  "origin",
+				URL:     destinationAt(t, fixture, repo),
+				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
+			})
+			reports(t, refusal(t, err).Lines, "README.md: "+leakguardtest.RulesHostClass)
+		})
 	}
-	fixture.Run(repo, "git", "add", "-A")
-	fixture.Run(repo, "git", "commit", "--quiet", "-m", "the first commit")
-	head := fixture.Run(repo, "git", "rev-parse", "HEAD")
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	// The destination is empty and the push creates its first ref.
-	err := guard.Push(bound(t), PushRequest{
-		Dir:     repo,
-		Remote:  "origin",
-		URL:     destinationAt(t, fixture, repo),
-		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-	})
-	reports(t, refusal(t, err).Lines, "README.md: "+leakguardtest.RulesHostClass)
 }
 
 // What a merge's own resolution writes is read. A merge's diff-tree against its first parent is
@@ -544,47 +551,69 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 // person wrote while resolving, which is text no other commit of the push carries — would reach
 // the destination unread. The merge here is clean and its resolution adds a file of its own,
 // which is the "evil merge" every rebase-free branch can hold.
+//
+// It is read whatever encoding the push sets for git show's output (outputEncodings).
 func TestAMergesOwnResolutionIsRead(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
-	repo := filepath.Join(root, "repo")
-	fixture := fixturegit.Isolated(t, home)
-	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	for _, setting := range outputEncodings {
+		t.Run(setting.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			repo := filepath.Join(root, "repo")
+			fixture := fixturegit.Isolated(t, home)
+			fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+			write := func(name, content string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			commit := func(message string) string {
+				t.Helper()
+				fixture.Run(repo, "git", "add", "-A")
+				fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+				return fixture.Run(repo, "git", "rev-parse", "HEAD")
+			}
+			write("README.md", "one\n")
+			base := commit("the commit the destination holds")
+			fixture.Run(repo, "git", "checkout", "--quiet", "-b", "side")
+			write("side.md", "a line of the side branch\n")
+			commit("the side commit")
+			fixture.Run(repo, "git", "checkout", "--quiet", "main")
+			write("main.md", "a line of the main branch\n")
+			commit("the main commit")
+			// The merge itself is clean; what the resolution adds is this file, which stands in
+			// neither parent and is the whole of what the merge commit publishes of its own.
+			fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
+			write("resolution.md", "the runner answers at "+leakguardtest.RulesHost+"\n")
+			head := commit("the merge")
+			if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
+				t.Fatalf("the fixture's head is %q, want a commit of two parents", parents)
+			}
+			if len(setting.config) > 0 {
+				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
+			}
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
+			err := guard.Push(bound(t), PushRequest{
+				Dir:     repo,
+				Remote:  "origin",
+				URL:     destinationAt(t, fixture, repo, base+":refs/heads/main"),
+				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
+			})
+			reports(t, refusal(t, err).Lines, "resolution.md: "+leakguardtest.RulesHostClass)
+		})
 	}
-	commit := func(message string) string {
-		t.Helper()
-		fixture.Run(repo, "git", "add", "-A")
-		fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
-		return fixture.Run(repo, "git", "rev-parse", "HEAD")
-	}
-	write("README.md", "one\n")
-	base := commit("the commit the destination holds")
-	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "side")
-	write("side.md", "a line of the side branch\n")
-	commit("the side commit")
-	fixture.Run(repo, "git", "checkout", "--quiet", "main")
-	write("main.md", "a line of the main branch\n")
-	commit("the main commit")
-	// The merge itself is clean; what the resolution adds is this file, which stands in neither
-	// parent and is the whole of what the merge commit publishes of its own.
-	fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
-	write("resolution.md", "the runner answers at "+leakguardtest.RulesHost+"\n")
-	head := commit("the merge")
-	if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
-		t.Fatalf("the fixture's head is %q, want a commit of two parents", parents)
-	}
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	err := guard.Push(bound(t), PushRequest{
-		Dir:     repo,
-		Remote:  "origin",
-		URL:     destinationAt(t, fixture, repo, base+":refs/heads/main"),
-		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
-	})
-	reports(t, refusal(t, err).Lines, "resolution.md: "+leakguardtest.RulesHostClass)
+}
+
+// outputEncodings are the encoding settings a push is read under. A `git -c` on the push reaches
+// the pre-push hook as GIT_CONFIG_PARAMETERS (env; measured with git 2.47.3).
+var outputEncodings = []struct {
+	name   string
+	config []string
+	env    []string
+}{
+	{name: "no setting"},
+	{name: "the repository's configuration sets i18n.logOutputEncoding to UTF-16", config: []string{"i18n.logOutputEncoding", "UTF-16"}},
+	{name: "a git -c on the push sets i18n.logOutputEncoding to UTF-16", env: []string{"GIT_CONFIG_PARAMETERS='i18n.logOutputEncoding'='UTF-16'"}},
+	{name: "the repository's configuration sets i18n.commitEncoding to UTF-16 after the commit", config: []string{"i18n.commitEncoding", "UTF-16"}},
 }
 
 // A forward merge, the default branch merged onto an older tip of a branch the destination
@@ -806,6 +835,24 @@ exec `+git+` "$@"
 	if err := guard.Push(bound(t), request("refs/heads/work", own)); err != nil {
 		t.Errorf("the push after the unshallow: %v", err)
 	}
+}
+
+// commitFiles writes files into repo's working tree, each path to its content, a directory a path
+// names made where it is not there, commits the working tree with message, and answers the commit.
+func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.Run(repo, "git", "add", "-A")
+	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+	return fixture.Run(repo, "git", "rev-parse", "HEAD")
 }
 
 // ParseUpdates reads git's own pre-push lines, which is how a `legion leak-check` standing in for
