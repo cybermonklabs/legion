@@ -40,10 +40,12 @@ const (
 const stepDownWait = 5 * time.Second
 
 // consumerInfoWait bounds one read of the consumer's info while the test waits for its leader to
-// move, as testnats bounds its own reads: a member that still counts a gone leader answers nothing
-// for it (jsConsumerInfoRequest), so a read sent across the election that draws no answer is sent
-// again.
-const consumerInfoWait = 10 * time.Second
+// move. A member that still counts the gone leader answers nothing for that read
+// (jsConsumerInfoRequest), so the read draws no answer, and the wait sends it again. The bound is
+// short because it guards against one read that hangs and is no span the row needs: a read to a
+// settled group is answered within a few milliseconds, and each read that draws no answer costs
+// the row the whole bound. testnats keeps its longer bound for its own reads (readWait).
+const consumerInfoWait = 250 * time.Millisecond
 
 // stepsDown sends subject, a leader step-down, as client until one send is answered, each send to
 // the group whose leader leader reads just before it, and returns the member that led when the
