@@ -7435,10 +7435,11 @@ reviewer, merger):
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
 
    - Where git runs.
-     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, built over the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter is.
-     There each role's private, state and agent-secrets directories, the pod's shared config home and the container's own temporary directories are empty, and `/legion`, where the clone is, is as the container mounted it.
-     So what git reads through a path a role planted in the clone is a file that role could read itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
-     That process is the namespace's init, and git is its child in a process group of its own: the init passes the stop's SIGTERM on to git once and reports git's own end to the launcher, which reads how git ended from that report (`packEnd`).
+     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, covered through the one function the launcher's workspace read uses (`containEveryRoleCover`): the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter's is, and the volume's reviews directory, which every role but the reviewer covers.
+     There each role's private, state and agent-secrets directories, the pod's shared config home, the container's own temporary directories and the reviews directory, where the reviewer's own clone is, are empty, and the rest of `/legion`, where the clone is, is as the container mounted it.
+     So what git reads or writes through a path a role planted in the clone is a file that role could reach itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
+     That process is the namespace's init, and git is its child in a process group of its own and in the role's own unprivileged user namespace nested in the init's (`enterRoleUserNamespace`), where the covers are locked: git can neither unmount nor remount one.
+     The init passes the stop's SIGTERM on to git once and reports git's own end to the launcher, which reads how git ended from that report (`packEnd`).
      A git that was the init itself would not die by the SIGTERM it re-raises from its handler, and the cleanup after the stop reads ownership from that death.
      The launcher starts the init through its `pidGuard`, so the orphan reaper leaves its exit to the pack's own wait, and the memory guard does not choose it.
 

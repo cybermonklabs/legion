@@ -1439,12 +1439,15 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 
 // A path a role planted in the clone reaches no file the role could not read itself through the
 // pack's git, whatever git reads: git runs in a namespace of its own whose view of the container
-// covers every directory a role's own namespace replaces (PackRefs), so a link to one of them names
-// an empty filesystem there. The marker is a file of a role's private directory under the cover's
-// roles directory, which holds one line no other file holds (newMarkedPackClone). Each row plants
-// a symlink to it at one path of the inventory's path axis (fixturegit.GitLayout) in the clone, or
-// to the marker's directory where that path is a directory, with the directories above it made
-// inside .git and what the clone held there taken away first.
+// covers every directory some role's namespace covers (PackRefs, containEveryRoleCover), and git
+// runs in a nested unprivileged user namespace where those covers are locked, so a link to one of
+// them names an empty filesystem there and git cannot unmount one. Two markers each hold one line
+// no other file holds (newMarkedPackClone): one under the cover's roles directory, as a role's
+// private file is, and one under the volume's reviews directory, in a review clone's .git, which
+// every role's namespace but the reviewer's covers. For each marker and each path of the
+// inventory's path axis (fixturegit.GitLayout), a row plants a symlink to the marker at that path
+// in the clone, or to the marker's directory where that path is a directory, with the directories
+// above it made inside .git and what the clone held there taken away first.
 //
 // An empty packed-refs.new at the top of .git, which git cannot create while it is there, fails
 // every pack that starts, so the launcher's line quotes the end of what git printed; git 2.47.3
@@ -1452,104 +1455,166 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 // pass over 65 loose refs, which packs and keeps that packed-refs.new, younger than its guard: a
 // first pass would remove it before its pack. The sweep's git runs the real git and keeps all it
 // printed (recordingSaidGit), and the marker's line is in none of that output and in no line the
-// launcher wrote. A row the walk or the pack's guard refuses starts no git (refusalOf) and holds
-// trivially; every other row must have run git, and the pack's line must say how it exited.
+// launcher wrote, and the directory beside the marker is unchanged afterwards. A row the walk or
+// the pack's guard refuses starts no git (refusalOf) and holds trivially; every other row must
+// have run git, and the pack's line must say how it exited.
 //
-// The last row's git is no git: it reads the marker's path itself, prints what it read and exits
-// non-zero, so all it printed is quoted. It reads nothing there, the path being covered.
+// The last row's git is no git: it tries to open each marker path, to write a file beside each,
+// and to unmount each covered root, and prints what it read, its uid and its effective
+// capabilities, then exits non-zero so all it printed is quoted. It reads nothing, writes nothing
+// (the directory beside each marker is unchanged afterwards), runs as roleUID with no effective
+// capability and unmounts no cover.
 func TestRefPackReadsNoFileOfARole(t *testing.T) {
 	t.Parallel()
 	realGit := fixturegit.CompiledGit(t)
-	for _, path := range fixturegit.GitLayout {
-		redirect, target := fixturegit.LinkToFile, func(marker string) string { return marker }
-		if path.Dir {
-			redirect, target = fixturegit.LinkToDirectory, filepath.Dir
+	for markerIndex, markerName := range []string{"roles", "reviews"} {
+		for _, path := range fixturegit.GitLayout {
+			redirect, target := fixturegit.LinkToFile, func(marker string) string { return marker }
+			if path.Dir {
+				redirect, target = fixturegit.LinkToDirectory, filepath.Dir
+			}
+			refusal := refusalOf(path, redirect)
+			if strings.HasPrefix(path.Name, "refs/jj/") {
+				// refusalOf reads a first pass, which removes a link at a lock under refs/jj before its
+				// pack; a clock pass keeps it, younger than its guard, and the pack's guard refuses it
+				// as it refuses every link under refs/jj.
+				refusal = packRefuses
+			}
+			t.Run(markerName+"/"+path.Label(), func(t *testing.T) {
+				t.Parallel()
+				c, markers := newMarkedPackClone(t)
+				marker := markers[markerIndex]
+				before := fixturegit.Snapshot(t, filepath.Dir(marker.path))
+				git, started, said := recordingSaidGit(t, realGit)
+				log := &lockedBuffer{}
+				s := c.sweep(log, procRoot(t, os.Getpid()))
+				s.git = git
+				at := path.In(c.gitDir, c.objects)
+				if err := os.RemoveAll(at); err != nil {
+					t.Fatal(err)
+				}
+				mkdirFixture(t, filepath.Dir(at))
+				if err := os.Symlink(target(marker.path), at); err != nil {
+					t.Fatal(err)
+				}
+				what := "the sweep's clock pass over a link at " + path.Label() + " (" + path.Source + ") to the " + marker.name + " " + map[bool]string{true: "directory", false: "file"}[path.Dir]
+				fixturegit.ReturnsWithin(t, at, what, func() { s.pass(context.Background(), false) })
+				if strings.Contains(log.String(), marker.line) {
+					t.Errorf("%s wrote the line of %s into the launcher's log:\n%s", what, marker.path, log.String())
+				}
+				output, err := os.ReadFile(said)
+				switch {
+				case errors.Is(err, fs.ErrNotExist) && refusal != gitRuns:
+				case err != nil:
+					t.Errorf("%s left no output of the pack's git (%v); the log:\n%s", what, err, log.String())
+				case strings.Contains(string(output), marker.line):
+					t.Errorf("%s had git print the line of %s:\n%s", what, marker.path, output)
+				}
+				fixturegit.RequireUnchanged(t, what, filepath.Dir(marker.path), before)
+				if refusal != gitRuns {
+					return
+				}
+				if body, err := os.ReadFile(started); err != nil || len(body) == 0 {
+					t.Errorf("%s started no git (%v); its log:\n%s", what, err, log.String())
+				}
+				if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited ", s.ws.Clone)) {
+					t.Errorf("%s wrote no line of a pack that exited; its log:\n%s", what, log.String())
+				}
+			})
 		}
-		refusal := refusalOf(path, redirect)
-		if strings.HasPrefix(path.Name, "refs/jj/") {
-			// refusalOf reads a first pass, which removes a link at a lock under refs/jj before its
-			// pack; a clock pass keeps it, younger than its guard, and the pack's guard refuses it
-			// as it refuses every link under refs/jj.
-			refusal = packRefuses
-		}
-		t.Run(path.Label(), func(t *testing.T) {
-			t.Parallel()
-			c, marker, line := newMarkedPackClone(t)
-			git, started, said := recordingSaidGit(t, realGit)
-			log := &lockedBuffer{}
-			s := c.sweep(log, procRoot(t, os.Getpid()))
-			s.git = git
-			at := path.In(c.gitDir, c.objects)
-			if err := os.RemoveAll(at); err != nil {
-				t.Fatal(err)
-			}
-			mkdirFixture(t, filepath.Dir(at))
-			if err := os.Symlink(target(marker), at); err != nil {
-				t.Fatal(err)
-			}
-			what := "the sweep's clock pass over a link at " + path.Label() + " (" + path.Source + ") to a role's private " + map[bool]string{true: "directory", false: "file"}[path.Dir]
-			fixturegit.ReturnsWithin(t, at, what, func() { s.pass(context.Background(), false) })
-			if strings.Contains(log.String(), line) {
-				t.Errorf("%s wrote the line of the role's file %s into the launcher's log:\n%s", what, marker, log.String())
-			}
-			output, err := os.ReadFile(said)
-			switch {
-			case errors.Is(err, fs.ErrNotExist) && refusal != gitRuns:
-			case err != nil:
-				t.Errorf("%s left no output of the pack's git (%v); the log:\n%s", what, err, log.String())
-			case strings.Contains(string(output), line):
-				t.Errorf("%s had git print the line of the role's file %s:\n%s", what, marker, output)
-			}
-			if refusal != gitRuns {
-				return
-			}
-			if body, err := os.ReadFile(started); err != nil || len(body) == 0 {
-				t.Errorf("%s started no git (%v); its log:\n%s", what, err, log.String())
-			}
-			if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited ", s.ws.Clone)) {
-				t.Errorf("%s wrote no line of a pack that exited; its log:\n%s", what, log.String())
-			}
-		})
 	}
-	t.Run("a git that reads the role's file itself", func(t *testing.T) {
+	t.Run("a git that reads and writes each covered marker itself", func(t *testing.T) {
 		t.Parallel()
-		c, marker, line := newMarkedPackClone(t)
+		c, markers := newMarkedPackClone(t)
+		before := make([]map[string]fixturegit.Entry, len(markers))
+		var script strings.Builder
+		script.WriteString("echo \"uid=$(id -u)\"\n")
+		script.WriteString("while read -r key value; do [ \"$key\" = 'CapEff:' ] && echo \"cap=$value\"; done < /proc/self/status\n")
+		for i, marker := range markers {
+			dir := filepath.Dir(marker.path)
+			before[i] = fixturegit.Snapshot(t, dir)
+			planted := filepath.Join(dir, "planted")
+			fmt.Fprintf(&script, "if out=$(cat %s 2>&1); then echo \"read-%s-ok: $out\"; else echo \"read-%s-missing: $out\"; fi\n", shellprefix.Literal(marker.path), marker.name, marker.name)
+			fmt.Fprintf(&script, "if printf 'planted\\n' > %s 2>/dev/null; then echo \"wrote-%s\"; fi\n", shellprefix.Literal(planted), marker.name)
+			fmt.Fprintf(&script, "if umount %s 2>/dev/null; then echo \"unmounted-%s\"; cat %s 2>&1; fi\n", shellprefix.Literal(marker.root), marker.name, shellprefix.Literal(marker.path))
+		}
+		script.WriteString("exit 3\n")
 		log := &lockedBuffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
-		s.git = standInGit(t, "cat "+shellprefix.Literal(marker)+" 2>&1\nexit 3\n")
+		s.git = standInGit(t, script.String())
 		s.pass(context.Background(), false)
-		if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited 3: ", s.ws.Clone), "No such file or directory") {
-			t.Errorf("the stand-in that reads the role's file %s wrote no line of a pack that exited 3 having found nothing there; the log:\n%s", marker, log.String())
+		exitLine := fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited 3: ", s.ws.Clone)
+		if !lineHolding(log, exitLine, fmt.Sprintf("uid=%d", roleUID), "cap=0000000000000000") {
+			t.Errorf("the stand-in did not exit 3 as uid %d with no effective capability; the log:\n%s", roleUID, log.String())
 		}
-		if strings.Contains(log.String(), line) {
-			t.Errorf("the stand-in read the role's file %s, and the launcher's log holds its line:\n%s", marker, log.String())
+		for i, marker := range markers {
+			if !lineHolding(log, exitLine, "read-"+marker.name+"-missing: ") {
+				t.Errorf("the stand-in over %s (%s) did not report finding nothing there; the log:\n%s", marker.name, marker.path, log.String())
+			}
+			if strings.Contains(log.String(), marker.line) {
+				t.Errorf("the stand-in read %s (%s), and the launcher's log holds its line:\n%s", marker.name, marker.path, log.String())
+			}
+			for _, forbidden := range []string{"wrote-" + marker.name, "unmounted-" + marker.name} {
+				if strings.Contains(log.String(), forbidden) {
+					t.Errorf("the stand-in reported %s for %s; the log:\n%s", forbidden, marker.path, log.String())
+				}
+			}
+			fixturegit.RequireUnchanged(t, "the stand-in over "+marker.name, filepath.Dir(marker.path), before[i])
 		}
 	})
+}
+
+// packMarker is one file under a directory some role's namespace covers (root), holding one line
+// no other file holds, which the pack's git must neither read nor write beside.
+type packMarker struct {
+	name string
+	root string
+	path string
+	line string
 }
 
 // newMarkedPackClone is a pack clone with 64 loose refs at its commit and its objects split
 // (splitObjects), a 65th loose ref at its loose commit, so every path of the inventory's axis that
 // names an object file names one the clone holds, an empty packed-refs.new at the top of its git
-// directory that no process holds, and a marker: a file of a role's private directory under the
-// cover's roles directory, which the pack's namespace covers, holding one line no other file
-// holds. It answers the clone, the marker's path and its line, which the row reads back outside
-// the namespace first, so a marker the row cannot read fails it there.
-func newMarkedPackClone(t *testing.T) (*packClone, string, string) {
+// directory that no process holds, and two markers — one under the cover's roles directory, as a
+// role's private file is, and one under the volume's reviews directory, in a review clone's .git —
+// each holding one line no other file holds. Each marker is read back outside the namespace first,
+// so a marker the row cannot read fails it there.
+func newMarkedPackClone(t *testing.T) (*packClone, []packMarker) {
 	t.Helper()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	c.splitObjects()
 	c.lock("packed-refs.new", "", 0)
-	marker := filepath.Join(c.cover.RolesDir, "reviewer", RolePrivateDir, "marker")
-	mkdirFixture(t, filepath.Dir(marker))
-	line := "a line of a role's own file, " + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := os.WriteFile(marker, []byte(line+"\n"), 0o600); err != nil {
+	reviews, err := workspace.ReviewRootOf(c.dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if body, err := os.ReadFile(marker); err != nil || string(body) != line+"\n" {
-		t.Fatalf("the marker %s reads %q (%v), want its line", marker, body, err)
+	unique := strconv.FormatInt(time.Now().UnixNano(), 36)
+	markers := []packMarker{
+		{
+			name: "roles",
+			root: c.cover.RolesDir,
+			path: filepath.Join(c.cover.RolesDir, "reviewer", RolePrivateDir, "marker"),
+			line: "a line of a role's own file, " + unique,
+		},
+		{
+			name: "reviews",
+			root: reviews,
+			path: filepath.Join(reviews, lockCloneOwner, lockCloneRepo, lockCloneIssue, ".git", "marker"),
+			line: "a line of a reviewer's clone, " + unique,
+		},
 	}
-	return c, marker, line
+	for _, marker := range markers {
+		mkdirFixture(t, filepath.Dir(marker.path))
+		if err := os.WriteFile(marker.path, []byte(marker.line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := os.ReadFile(marker.path); err != nil || string(body) != marker.line+"\n" {
+			t.Fatalf("the %s marker %s reads %q (%v), want its line", marker.name, marker.path, body, err)
+		}
+	}
+	return c, markers
 }
 
 // recordingSaidGit is recordingRealGit that keeps all the real git printed, on both its streams, in

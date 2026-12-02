@@ -420,15 +420,15 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 }
 
 // The command line the launcher runs its pack's init with is read by `legion launcher pack-refs`
-// whole (launcher.PackRefsArgv, which answers what packLaunch builds): the cover, the clone, the
-// status descriptor and git's argv after -- all reach the refusal of a process that is not the
-// init of a PID namespace of its own, where a flag the command did not register would end it with
-// its usage. Every refusal is a failure before git started, so each exits
-// launcher.PackRefsSetupFailedExit, the one status the launcher reads as a pack that did not
+// whole (launcher.PackRefsArgv, which answers what packLaunch builds): the cover, the reviews
+// directory, the clone, the status descriptor and git's argv after -- all reach the refusal of a
+// process that is not the init of a PID namespace of its own, where a flag the command did not
+// register would end it with its usage. Every refusal is a failure before git started, so each
+// exits launcher.PackRefsSetupFailedExit, the one status the launcher reads as a pack that did not
 // start. `legion launcher --help` does not offer it. The controls are the launcher's own command
-// lines for a clone given as a relative path, a status descriptor of none and no git argv, each
-// refused by name before that check, so every flag and the argv are read and not merely parsed
-// past.
+// lines for a reviews directory or a clone given as a relative path, a status descriptor of none
+// and no git argv, each refused by name before that check, so every flag and the argv are read and
+// not merely parsed past.
 func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -440,17 +440,19 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 		},
-		Clone: "/legion/repos/github.com/acme/widgets", StatusFD: 3,
+		ReviewsDir: "/legion/reviews",
+		Clone:      "/legion/repos/github.com/acme/widgets", StatusFD: 3,
 		Argv: []string{"git", "--git-dir=/legion/repos/github.com/acme/widgets/.git", "--no-pager", "pack-refs", "--include", "refs/jj/*"},
 	}
-	relative, noStatus, noGit := pack, pack, pack
-	relative.Clone, noStatus.StatusFD, noGit.Argv = "widgets", 0, nil
+	relativeReviews, relativeClone, noStatus, noGit := pack, pack, pack, pack
+	relativeReviews.ReviewsDir, relativeClone.Clone, noStatus.StatusFD, noGit.Argv = "reviews", "widgets", 0, nil
 	for _, tc := range []struct {
 		name, says string
 		cfg        launcher.PackRefsConfig
 	}{
 		{"the launcher's own command line", "pack-refs: not the init of a PID namespace of its own", pack},
-		{"a relative clone", `pack-refs: the clone "widgets" is no absolute path`, relative},
+		{"a relative reviews directory", `pack-refs: the reviews directory "reviews" is no absolute path`, relativeReviews},
+		{"a relative clone", `pack-refs: the clone "widgets" is no absolute path`, relativeClone},
 		{"no status descriptor", "pack-refs: status descriptor 0 is not one the launcher passes", noStatus},
 		{"no git argv", "usage: legion launcher pack-refs", noGit},
 	} {

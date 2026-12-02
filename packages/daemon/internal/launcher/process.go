@@ -176,7 +176,9 @@ func (g *pidGuard) done(pid int) {
 
 // starter is start and done as a procgroup.Starter, for the launcher's own children that run
 // through a package that takes one: the leak-check install's run of the check
-// (leakguard.InstallServed). Its start takes the guard's lock alone, as start does.
+// (leakguard.InstallServed), a single-role launcher's workspace read (readWith) and each pack's
+// init (gitLockSweep.pack, through procgroup.Run). Its start takes the guard's lock alone, as
+// start does.
 func (g *pidGuard) starter() procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		pid, err := g.start(cmd)

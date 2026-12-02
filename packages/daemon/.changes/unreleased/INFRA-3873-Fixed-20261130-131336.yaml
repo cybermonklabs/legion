@@ -7,8 +7,10 @@ body: |-
     14.5 to 20 s. The pack starts no program the clone's configuration names: it runs with no hook,
     no fsmonitor, no pager and no lazy fetch (`GIT_NO_LAZY_FETCH=1`), since every role can write
     the clone's configuration, and with `core.sharedRepository=false` and git's own lock
-    timeouts pinned. Its git runs in a namespace of its own built over the cover of a role's
-    namespace, so a path a role plants in the clone reaches no file that role could not read. It
+    timeouts pinned. Its git runs in a namespace of its own that covers every directory some
+    role's namespace covers (each role's private directories and the volume's reviews directory),
+    in a nested unprivileged user namespace that holds no capability over those covers, so a path
+    a role plants in the clone reaches no file that role could not reach itself. It
     does not start while a path git resolves for a write or a removal leads outside the clone's
     git directory (a symlink at `.git/refs`, `.git/refs/jj` or under it, a `packed-refs` that is
     not a regular file, a `commondir`, or a ref storage other than `files`), or while `HEAD`,

@@ -14,19 +14,23 @@ import (
 
 // The git of the sweep's pack (gitpack.go), in namespaces of its own. The launcher is the roles
 // container's PID 1, which sees every role's private, state and agent-secrets directories, the
-// pod's shared config home and the container's own temporary directories, while every role can
-// write the clone git reads. A symlink a role puts where git reads a file (objects/info/alternates
-// among them) has git read the file the link names, and git prints part of what it reads in its
-// errors, which the pack's line carries into the container's log, which every role reads. So git
-// runs where a path a role planted in the clone reaches no file the role could not read itself,
-// whatever git reads and whichever release of git the image carries: in a user, mount, PID and IPC
-// namespace of its own (roleNamespaceAttr), covered as the cache trimmer's deleter's is
-// (containDeletions), over the one cover the launcher builds for its roles (roleCoverFor, given to
-// the sweep where it is built). Every directory a role's own namespace replaces is an empty
-// filesystem there but /proc, a procfs of the namespace's own, and /legion, where the clone is, is
-// as the container mounted it. The layout guard before the start (workspace.PackRefsCommand) is a
-// bound of its own: it keeps git off the links and fifos git is known to follow or wait on, which
-// write and wait where this namespace would not stop them.
+// pod's shared config home, the container's own temporary directories and the volume's reviews
+// directory (where the reviewer's own clone sits, which every role but the reviewer covers), while
+// every role can write the clone git reads. A symlink a role puts where git reads a file
+// (objects/info/alternates among them) has git read the file the link names, and git prints part
+// of what it reads in its errors, which the pack's line carries into the container's log, which
+// every role reads. So git runs where a path a role planted in the clone reaches no file the role
+// could not read itself, whatever git reads and whichever release of git the image carries: in a
+// user, mount, PID and IPC namespace of its own (applyRoleNamespace), covered through the one
+// function the launcher's workspace read uses (containEveryRoleCover: containDeletions over the
+// launcher's one cover of its roles, roleCoverFor, plus coverReviews over the volume's reviews
+// directory), with git itself started in the role's own unprivileged user namespace nested in it
+// (enterRoleUserNamespace), where those covers are locked so git holds no capability over them.
+// Every directory some role's namespace covers is an empty filesystem there, /proc is a procfs of
+// the namespace's own, and the rest of /legion, where the clone is, is as the container mounted
+// it. The layout guard before the start (workspace.PackRefsCommand) is a bound of its own: it
+// refuses what leads a write or a removal outside the git directory, and a HEAD, config or
+// objects/info/alternates that is no regular file; git's other waits end at the pack's time bound.
 //
 // The namespace's init is this binary, `legion launcher pack-refs` (PackRefs), and git is its
 // child, never the init itself. The kernel delivers a signal an ancestor namespace sends to a PID
@@ -60,16 +64,18 @@ const PackRefsSetupFailedExit = RoleInitSetupFailedExit
 const packStatusFD = 3
 
 // PackRefsConfig is `legion launcher pack-refs`'s resolved flags: the cover its namespace is built
-// over, the clone git runs in, the descriptor it reports git's wait status on, and git's argv, the
-// program and the arguments workspace.PackRefsCommand answers. Stdout and Stderr are the streams
-// git writes to, the ones this process was given: the launcher's buffer of what the pack printed.
+// over, the volume's reviews directory covered beside it, the clone git runs in, the descriptor it
+// reports git's wait status on, and git's argv, the program and the arguments
+// workspace.PackRefsCommand answers. Stdout and Stderr are the streams git writes to, the ones
+// this process was given: the launcher's buffer of what the pack printed.
 type PackRefsConfig struct {
 	RoleCover
-	Clone    string    `json:"clone"`
-	StatusFD int       `json:"statusFd"`
-	Argv     []string  `json:"argv"`
-	Stdout   io.Writer `json:"-"`
-	Stderr   io.Writer `json:"-"`
+	ReviewsDir string    `json:"reviewsDir"`
+	Clone      string    `json:"clone"`
+	StatusFD   int       `json:"statusFd"`
+	Argv       []string  `json:"argv"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
 }
 
 func (c PackRefsConfig) validate() error {
@@ -77,6 +83,8 @@ func (c PackRefsConfig) validate() error {
 		return err
 	}
 	switch {
+	case !filepath.IsAbs(c.ReviewsDir):
+		return fmt.Errorf("pack-refs: the reviews directory %q is no absolute path", c.ReviewsDir)
 	case !filepath.IsAbs(c.Clone):
 		return fmt.Errorf("pack-refs: the clone %q is no absolute path", c.Clone)
 	case c.StatusFD < packStatusFD:
@@ -89,16 +97,17 @@ func (c PackRefsConfig) validate() error {
 
 // packLaunch is the command line and the extra environment that run one pack's init: this binary's
 // own hidden subcommand, with the cover on the command line from the one table role-init's, the
-// deleter's and the workspace read's are written from (RoleCover.flags), then the clone, the status
-// descriptor and, after --, git's argv. The sweep takes it where it is built (newGitLockSweep). A
-// test replaces it with its re-entrant helper, since a test binary is not `legion`.
+// deleter's and the workspace read's are written from (RoleCover.flags), then the reviews
+// directory, the clone, the status descriptor and, after --, git's argv. The sweep takes it where
+// it is built (newGitLockSweep). A test replaces it with its re-entrant helper, since a test binary
+// is not `legion`.
 var packLaunch = func(cfg PackRefsConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
 	}
 	argv = append([]string{self, "launcher", PackRefsSubcommand}, cfg.flags()...)
-	argv = append(argv, "--clone", cfg.Clone, "--status-fd", strconv.Itoa(cfg.StatusFD), "--")
+	argv = append(argv, "--reviews-dir", cfg.ReviewsDir, "--clone", cfg.Clone, "--status-fd", strconv.Itoa(cfg.StatusFD), "--")
 	return append(argv, cfg.Argv...), nil, nil
 }
 
@@ -119,11 +128,13 @@ var packForwarded = []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT,
 
 // PackRefs is `legion launcher pack-refs`'s body: the init of the namespaces one pack runs git in.
 // It refuses to run anywhere but as the init of a PID namespace of its own, which is what the
-// launcher starts it as: run by hand, git would read the clone with nothing covered. It covers what
-// the deleter's namespace covers (containDeletions), stands in the clone, starts git as its child,
-// with the environment this process was started with, cfg's streams and no input, passes each
-// signal of packForwarded it is sent on to git, and once git has ended reports git's own wait
-// status on cfg's status descriptor.
+// launcher starts it as: run by hand, git would read the clone with nothing covered. It covers
+// every directory some role's namespace covers through the containment the workspace read uses
+// (containEveryRoleCover), stands in the clone, starts git as its child in a nested unprivileged
+// user namespace (enterRoleUserNamespace) so git holds no capability over the covers, with the
+// environment this process was started with, cfg's streams and no input, passes each signal of
+// packForwarded it is sent on to git, and once git has ended reports git's own wait status on
+// cfg's status descriptor.
 //
 // Every error it returns is a failure before git started, which the command exits
 // PackRefsSetupFailedExit for. Once git has started it returns nil; a report it could not write it
@@ -138,14 +149,18 @@ func PackRefs(cfg PackRefsConfig) error {
 	}
 	// Handled before the namespace is set up, so a stop that comes meanwhile is held here and
 	// passed on to git as soon as git has started, rather than ending this process, whose end would
-	// end git by SIGKILL. A stop before this reaches `legion`'s main, whose context this body does
-	// not read: git then starts without it, and the stop's SIGKILL a grace later ends git.
+	// end git by SIGKILL. A stop before `legion`'s main registers for SIGTERM (or before this call
+	// in a process whose main does not) is either dropped by the kernel before the Go runtime
+	// installs its handlers, or ends the init through the runtime's default handler without a
+	// report although git never started (packEnd); a stop between main's registration and this
+	// call cancels main's context, which this body does not read, so git starts without it and the
+	// stop's SIGKILL a grace later ends git.
 	caught := make(chan os.Signal, len(packForwarded))
 	signal.Notify(caught, packForwarded...)
 	defer signal.Stop(caught)
 	// git never inherits the launcher's status pipe: this process alone reports git's end.
 	syscall.CloseOnExec(cfg.StatusFD)
-	if err := containDeletions(cfg.RoleCover); err != nil {
+	if err := containEveryRoleCover(cfg.RoleCover, cfg.ReviewsDir); err != nil {
 		return fmt.Errorf("pack-refs: %w", err)
 	}
 	// By its path, once the covers are there: the clone is on the volume, which no cover hides.
@@ -159,7 +174,11 @@ func PackRefs(cfg PackRefsConfig) error {
 	// its SIGTERM twice can run its cleanup twice, the second time over a lock a role's git took
 	// after the first (a shell's TERM trap did, in 3 of 12 runs of the stand-in that plays git's
 	// handler). The stop's SIGKILL ends this process, and the kernel ends git with the namespace.
+	// git also starts in the role's own unprivileged user namespace nested in this init's
+	// (enterRoleUserNamespace), where the covers this init mounted are locked so git holds no
+	// capability over them and can neither unmount nor remount one.
 	git.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	enterRoleUserNamespace(0)(git.SysProcAttr)
 	if err := git.Start(); err != nil {
 		return fmt.Errorf("pack-refs: start %s: %w", cfg.Argv[0], err)
 	}
@@ -187,21 +206,31 @@ func PackRefs(cfg PackRefsConfig) error {
 	return nil
 }
 
-// reportPackStatus writes git's wait status to the launcher's pipe as role-init writes its shim's
-// (reportStatus): the 32 bits a syscall.WaitStatus is, which parseStatus reads back.
+// reportPackStatus writes git's wait status to the launcher's pipe through writeWaitStatus, the
+// one writer role-init's reportStatus calls too.
 func reportPackStatus(cfg PackRefsConfig, state *os.ProcessState) {
 	status, ok := state.Sys().(syscall.WaitStatus)
 	if !ok {
 		cfg.say("pack-refs: %s ended with no wait status to report (%T)", cfg.Argv[0], state.Sys())
 		return
 	}
-	file := os.NewFile(uintptr(cfg.StatusFD), "pack status")
+	writeWaitStatus(cfg.StatusFD, "pack status", status, func(format string, args ...any) {
+		cfg.say("pack-refs: "+format, args...)
+	})
+}
+
+// writeWaitStatus writes status to the launcher's status pipe at fd in the format parseStatus
+// reads back — the 32 bits a syscall.WaitStatus is, as decimal — closes the descriptor and reports
+// any failure through logf. Both namespace inits (reportStatus and reportPackStatus) write through
+// it so both speak the one format parseStatus reads.
+func writeWaitStatus(fd int, name string, status syscall.WaitStatus, logf func(format string, args ...any)) {
+	file := os.NewFile(uintptr(fd), name)
 	if file == nil {
-		cfg.say("pack-refs: no status pipe at descriptor %d", cfg.StatusFD)
+		logf("no status pipe at descriptor %d", fd)
 		return
 	}
 	if _, err := fmt.Fprintf(file, "%d", uint32(status)); err != nil {
-		cfg.say("pack-refs: report the wait status of %s: %v", cfg.Argv[0], err)
+		logf("report %s: %v", name, err)
 	}
 	_ = file.Close()
 }

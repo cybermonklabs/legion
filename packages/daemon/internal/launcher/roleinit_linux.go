@@ -34,18 +34,27 @@ import (
 // outside that nested namespace.
 const roleUID = 1000
 
-// roleNamespaceAttr clones a generation into the role's own user, mount, PID and IPC namespaces,
-// with the launcher's own user mapped to root inside them, so role-init can mount there while
-// nothing it does reaches the container or another role. gVisor supports exactly these flags
-// (pkg/sentry/kernel/task_clone.go, SupportedCloneFlags).
+// applyRoleNamespace sets the user, mount, PID and IPC namespace fields on attr — mapping the
+// launcher's own user to root inside them, with setgroups off, so the namespace's init can mount
+// there while nothing it does reaches the container or another role — leaving every other field
+// attr already carries (such as the process-group fields procgroup.Configure sets) untouched.
+// gVisor supports exactly these clone flags (pkg/sentry/kernel/task_clone.go, SupportedCloneFlags).
+func applyRoleNamespace(attr *syscall.SysProcAttr) error {
+	attr.Cloneflags |= syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC
+	attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
+	attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}
+	attr.GidMappingsEnableSetgroups = false
+	return nil
+}
+
+// roleNamespaceAttr clones a generation into the role's own user, mount, PID and IPC namespaces
+// in a process group of its own (applyRoleNamespace).
 func roleNamespaceAttr() (*syscall.SysProcAttr, error) {
-	return &syscall.SysProcAttr{
-		Setpgid:                    true,
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}, nil
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	if err := applyRoleNamespace(attr); err != nil {
+		return nil, err
+	}
+	return attr, nil
 }
 
 // roleInit is `legion launcher role-init`'s body: the namespaces' setup, then the shim as this
@@ -602,12 +611,13 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 }
 
 // enterRoleUserNamespace writes into a child's process attributes the role's own unprivileged user
-// namespace, nested in role-init's: the image's unprivileged user (roleUID) mapped to host, the
-// uid the child's parent runs as (0, role-init's own, in a role's namespaces), and setgroups off.
-// The child holds no capability outside that namespace, so every mount role-init made — the covers
-// over the roles directory, the home mounts and each other role's reviews directory — is locked to
-// it: it can neither unmount nor remount one. The role's shim starts in it (runRoleShim), and so
-// does every git and jj of the reviewer's own clone's provisioning (roleWorkspace).
+// namespace, nested in its init's: the image's unprivileged user (roleUID) mapped to host, the uid
+// the child's parent runs as (0, the init's own, in a contained namespace), and setgroups off. The
+// child holds no capability outside that namespace, so every mount the init made — the covers over
+// the roles directory, the home mounts and the reviews directory — is locked to it: it can neither
+// unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git and jj
+// of the reviewer's own clone's provisioning (roleWorkspace), every jj of the workspace read
+// (nestedReadStarter), and the git of the sweep's ref pack (PackRefs).
 func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	return func(attr *syscall.SysProcAttr) {
 		attr.Cloneflags |= syscall.CLONE_NEWUSER
@@ -753,23 +763,16 @@ var roleInitDropped = []os.Signal{
 	syscall.SIGSYS, syscall.SIGSTKFLT, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGSEGV,
 }
 
-// reportStatus writes the shim's own wait status to the launcher's pipe, so the daemon is told
-// the role's exit code and signal rather than its namespace init's. It writes the status as the
-// 32 bits a syscall.WaitStatus is, which is the width parseStatus reads back.
+// reportStatus writes the shim's own wait status to the launcher's pipe through writeWaitStatus,
+// so the daemon is told the role's exit code and signal rather than its namespace init's.
 func reportStatus(cfg RoleInitConfig, state *os.ProcessState) {
 	status, ok := state.Sys().(syscall.WaitStatus)
 	if !ok {
 		return
 	}
-	file := os.NewFile(uintptr(cfg.StatusFD), "role status")
-	if file == nil {
-		roleLogf(cfg, "role-init: no status pipe at descriptor %d", cfg.StatusFD)
-		return
-	}
-	if _, err := fmt.Fprintf(file, "%d", uint32(status)); err != nil {
-		roleLogf(cfg, "role-init: report the shim's status: %v", err)
-	}
-	_ = file.Close()
+	writeWaitStatus(cfg.StatusFD, "role status", status, func(format string, args ...any) {
+		roleLogf(cfg, "role-init: "+format, args...)
+	})
 }
 
 // roleLogf writes one line of role-init's own to cfg.Stderr, through the URL rule
@@ -1029,10 +1032,9 @@ func privateMounts() error {
 // this process's mounts held to itself, then an empty filesystem over every path a role's own
 // namespace replaces, a procfs of its own PID namespace where a role is given one, and its
 // working directory at the root of its own namespace. /legion is left as the container mounted
-// it, since the deletions are made there. Two more of the launcher's own processes are put there by
-// it, for the same reason: its workspace read, which covers more on top (containWorkspaceRead),
-// and the init of the git lock sweep's pack (PackRefs, packrefs.go), where a link a role planted in
-// the clone that git reads through reaches, at every path of the list, the same empty filesystem.
+// it, since the deletions are made there. containEveryRoleCover builds on this for the launcher
+// children that run tools over the issue's workspace or clone (WorkspaceRead and PackRefs),
+// adding the reviews cover on top so they share one list of covers.
 //
 // It is built from the one list a role's namespace is built from (RoleCover.replaced, which says
 // what is in it and what is not) under the same clone flags the role generations run under
@@ -1080,26 +1082,39 @@ func containDeletions(cover RoleCover) error {
 	return nil
 }
 
-// containWorkspaceRead is the launcher's workspace read of dir put where it sees no more than a
-// role sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every
-// path a role's namespace covers, the roles directory and every launcher token in it among them,
-// and gives the process a procfs of its own PID namespace; then the volume's reviews directory
-// beside dir, which every role's namespace but the reviewer's covers apart (coverReviews), since
-// the read needs the workspace alone and a program jj runs must not write the reviewer's clone;
-// and then a home of the read's own on an empty filesystem of its own (workspaceReadHome), which it
-// answers. /legion is otherwise left as the container mounted it, since the workspace is there.
-// Every jj of the read then starts in the role's own unprivileged user namespace
-// (nestedReadStarter), where these covers are locked.
-func containWorkspaceRead(cover RoleCover, dir string) (string, error) {
+// containEveryRoleCover puts a launcher child that runs a tool over the issue's workspace or
+// clone — the workspace read (WorkspaceRead, through containWorkspaceRead) and the init of the
+// git lock sweep's pack (PackRefs, packrefs.go) — where it sees no directory that any role's
+// namespace covers: every path a role's namespace replaces (containDeletions, which holds this
+// namespace's mounts private, covers RoleCover.replaced, mounts this PID namespace's /proc and
+// stands at `/`), and the volume's reviews directory (reviews, where non-empty, through
+// coverReviews), which every role's namespace but the reviewer's covers apart. Both callers enter
+// this one function so both share one list of covers; /legion is otherwise left as the container
+// mounted it, and each caller starts its tool in the role's own unprivileged user namespace nested
+// in it (enterRoleUserNamespace), where those covers are locked.
+func containEveryRoleCover(cover RoleCover, reviews string) error {
 	if err := containDeletions(cover); err != nil {
-		return "", err
+		return err
 	}
+	if reviews != "" {
+		if err := coverReviews(reviews); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// containWorkspaceRead is the launcher's workspace read of dir put where it sees no directory any
+// role's namespace covers (containEveryRoleCover: every path a role's namespace replaces, plus the
+// volume's reviews directory beside dir), with a home of the read's own on an empty filesystem of
+// its own (workspaceReadHome), which it answers. Every jj of the read then starts in the role's
+// own unprivileged user namespace (nestedReadStarter), where these covers are locked.
+func containWorkspaceRead(cover RoleCover, dir string) (string, error) {
 	// A workspace outside a state directory's layout has no reviews directory beside it, and the
 	// read's guards refuse it (workspace.GuardJJ).
-	if root, err := workspace.ReviewRootOf(dir); err == nil {
-		if err := coverReviews(root); err != nil {
-			return "", err
-		}
+	reviews, _ := workspace.ReviewRootOf(dir)
+	if err := containEveryRoleCover(cover, reviews); err != nil {
+		return "", err
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {

@@ -35,10 +35,13 @@ import (
 // which fails later writes of the roles' git and jj; the sweep's 15-minute rule would leave them
 // that long, so the pass the pack ran in removes them itself (cleanUpAfter).
 //
-// git runs in namespaces of its own, whose view of the container hides every role's private
-// directories as a role's own namespace does, as the child of an init of its own that reports how
-// git ended (packrefs.go): a path a role planted in the clone reaches no file the role could not
-// read itself, so the end of what git printed, which the pack's line quotes, holds nothing of one.
+// git runs in namespaces of its own, whose view of the container covers every directory some
+// role's namespace covers — every path a role's namespace replaces and the volume's reviews
+// directory, through the containment the workspace read uses — as the child of an init of its own
+// in a nested unprivileged user namespace where those covers are locked, with the init reporting
+// how git ended (packrefs.go): a path a role planted in the clone reaches no file the role could
+// not read itself and writes no reviewer's clone, so the end of what git printed, which the pack's
+// line quotes, holds nothing of one.
 
 // gitPackThreshold is the loose count under refs/jj at which a clock pass packs. It is in the
 // range Gitaly, GitLab's git service, packs at for a packed-refs of 100 kB to 1 MB, about 1,000 to
@@ -111,13 +114,14 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // The command is workspace.PackRefsCommand's, asked for right before the start, so the layout
 // guard holds the clone at that start; the program is the sweep's git. git runs as the child of
 // the pack's init, `legion launcher pack-refs` (packLaunch, PackRefs), which the sweep starts in a
-// user, mount, PID and IPC namespace of its own (roleNamespaceAttr) built over the sweep's cover,
-// with git's argv, its environment and the clone, through the sweep's start, the launcher's pid
-// guard (newGitLockSweep), in a process group of its own that git is in too, whose stop at its
-// bound's end is SIGTERM to the group, then SIGKILL after procgroup.StopGrace where the group is
-// still there (procgroup.Configure): git's handler removes its own lock files on the SIGTERM, one
-// of the five signals it is set for, and none runs on the SIGKILL (diedUnhandled). The init passes
-// on every one of the five it is sent, and the SIGKILL that ends it ends git with its namespace.
+// user, mount, PID and IPC namespace of its own (applyRoleNamespace) built over the sweep's cover
+// and the volume's reviews directory (workspace.ReviewRootOf), with git's argv, its environment
+// and the clone, through the sweep's start, the launcher's pid guard (newGitLockSweep), in a
+// process group of its own whose stop at its bound's end is SIGTERM to the group, then SIGKILL
+// after procgroup.StopGrace where the group is still there (procgroup.Configure): git's handler
+// removes its own lock files on the SIGTERM, one of the five signals it is set for, and none runs
+// on the SIGKILL (diedUnhandled). The init passes on every one of the five it is sent to git, and
+// the SIGKILL that ends it ends git with its namespace.
 // How git ended is the init's report of git's own wait status (packEnd), not the init's end: the
 // init exits 0 after it reports, whichever way git ended.
 //
@@ -173,13 +177,16 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		// (workspace.KeepPackDirectories).
 		err = workspace.KeepPackDirectories(s.ws)
 	}
-	var attr *syscall.SysProcAttr
+	var reviews string
 	if err == nil {
-		attr, err = roleNamespaceAttr()
+		reviews, err = workspace.ReviewRootOf(s.ws.Dir)
 	}
 	var argv, extra []string
 	if err == nil {
-		argv, extra, err = s.launch(PackRefsConfig{RoleCover: s.cover, Clone: dir, StatusFD: packStatusFD, Argv: append([]string{s.git}, args...)})
+		argv, extra, err = s.launch(PackRefsConfig{
+			RoleCover: s.cover, ReviewsDir: reviews, Clone: dir, StatusFD: packStatusFD,
+			Argv: append([]string{s.git}, args...),
+		})
 	}
 	var status, write *os.File
 	if err == nil {
@@ -190,20 +197,23 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		return
 	}
 	defer status.Close()
-	// What the cleanup after a stop reads ownership from (leftByPack): the moment of the start and
-	// packed-refs as it stood right before it.
-	started, packedBefore := s.now(), lstatOrNil(filepath.Join(gitDir, "packed-refs"))
 	cmd := exec.CommandContext(packCtx, argv[0], argv[1:]...)
 	cmd.Env = mergeEnv(os.Environ(), slices.Concat(env, extra))
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	cmd.ExtraFiles = []*os.File{write}
+	// The process group is the init's, so Configure's stop reaches the init, which passes the stop's
+	// SIGTERM on to git, running in a group of its own inside the namespace so that it gets it once
+	// (PackRefs).
 	killed := procgroup.Configure(cmd)
-	// Configure's attributes are the process group its stop signals; the namespaces' clone keeps
-	// them, so the group is the init's, and the init passes the stop on to git, which runs in a
-	// group of its own inside the namespace so that it gets it once (PackRefs).
-	attr.Setpgid, attr.Pgid = cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Pgid
-	cmd.SysProcAttr = attr
+	if err := applyRoleNamespace(cmd.SysProcAttr); err != nil {
+		_ = write.Close()
+		failed("did not start: %q", err.Error())
+		return
+	}
+	// What the cleanup after a stop reads ownership from (leftByPack): the moment of the start and
+	// packed-refs as it stood right before it.
+	started, packedBefore := s.now(), lstatOrNil(filepath.Join(gitDir, "packed-refs"))
 	err = procgroup.Run(cmd, s.start)
 	// The init and git, the only holders of the write end, are gone with the namespace, so the read
 	// ends at what the init wrote once this copy is closed.
@@ -315,15 +325,21 @@ func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended
 // of one jj ref write, which jj holds for the length of that write and which the /proc read and a
 // clock pass's second read keep: a pack a SIGTERM stopped 1.5 s in was measured to leave one.
 //
-// Four rare cases defeat this. git can create packed-refs.lock in the instant the SIGTERM comes,
+// Six rare cases defeat this. git can create packed-refs.lock in the instant the SIGTERM comes,
 // before its handler knows the file: the pack's own lock then stays 15 minutes. A role can rewrite
 // packed-refs after the read of packedBefore and before the pack takes its lock, and a signal
 // outside the five then end the pack: the pack's own lock then stays 15 minutes. A signal outside
 // the five that the launcher did not send can end the pack in its 1 s wait for a role's lock,
-// which the role then holds past the second read: the role's lock can then go. And a SIGKILL can
-// end the pack's init before it started git, which reads as git's death by SIGKILL (packEnd): a
-// role's lock taken after the start can then go. The /proc read stays in each case, so a lock a
-// process holds open stays.
+// which the role then holds past the second read: the role's lock can then go. A SIGKILL can end
+// the pack's init before it started git, which reads as git's death by SIGKILL (packEnd): a role's
+// lock taken after the start can then go. A stop's SIGTERM can also land after the init's Go
+// runtime installs its handlers and before PackRefs calls signal.Notify (or before main registers
+// for SIGTERM), ending the init on its own with no report although git never started, which
+// packEnd reads as git's death by SIGKILL so a role's lock taken after the start can go. And a
+// stop's SIGKILL can land after git died by the forwarded SIGTERM and before the init wrote its
+// report (PackRefs): git's handler has already removed its own files, yet the unreported end reads
+// as git's death by SIGKILL so a role's lock taken in that gap can go. The /proc read stays in
+// each case, so a lock a process holds open stays.
 func leftByPack(paths []string, gitDir string, started time.Time, packedBefore fs.FileInfo, packedRefs bool) []string {
 	since := started.Add(-gitPackMargin)
 	packed := lstatOrNil(filepath.Join(gitDir, "packed-refs"))
@@ -368,12 +384,15 @@ func diedUnhandled(status syscall.WaitStatus) bool {
 // Where the init reported git's wait status, that status (parseStatus, which reads role-init's
 // report of its shim the same way). Where it reported none and exited PackRefsSetupFailedExit, or
 // has no end at all because it never started, git never started: nil. Every other end of an init
-// that reported nothing — the stop's SIGKILL after procgroup.StopGrace, the kernel's out-of-memory
-// kill, or any other end of its own — is a death of git by SIGKILL, which is how the kernel ends
-// every process of a PID namespace whose init has ended. An init ended so before it started git
-// leaves the cleanup the SIGKILL's rule all the same, under which a packed-refs.lock a role took
-// after the pack's start, beside a packed-refs as the start found it, reads as the pack's
-// (leftByPack).
+// that reported nothing — the stop's SIGKILL after procgroup.StopGrace (including one that lands
+// after git died by the forwarded SIGTERM and before the init wrote its report), a stop's SIGTERM
+// that ends the init's Go runtime before PackRefs calls signal.Notify with no report although git
+// never started, the kernel's out-of-memory kill, or any other end of its own — is read as a death
+// of git by SIGKILL, which is how the kernel ends every process of a PID namespace whose init has
+// ended. An init ended so before it started git, or after git died by SIGTERM and before its
+// report was written, leaves the cleanup the SIGKILL's rule all the same, under which a
+// packed-refs.lock a role took after the pack's start, beside a packed-refs as the start found it,
+// reads as the pack's (leftByPack).
 func packEnd(state *os.ProcessState, reported []byte) *syscall.WaitStatus {
 	if status := parseStatus(reported); status != nil {
 		return status
