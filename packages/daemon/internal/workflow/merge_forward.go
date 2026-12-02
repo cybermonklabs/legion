@@ -711,23 +711,23 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
 
-// MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
-// key to role is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull
+// MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue key
+// to role is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull
 // request the record holds for it. It returns the issue and that pull request, with why a message
 // of step to role about the merge forward asked of head is no longer to be delivered
-// (leftMergeForwardAt), "" while it is. deployment is the roles of a step the engine that writes
-// these rows holds (Engine.Deployment), which the daemon's outbox takes from that engine, so this
-// rule and that engine judge a role by one deployment; in this release the daemon's engine holds
-// Legion's own roles alone (Config.Deployment). An issue the record does not hold is a nil issue,
-// no pull request and no reason. The daemon's executor is its one caller: it reads the rule in one
-// transaction at each attempt of a row, just before it delivers (the daemon's mergeForwardMessage),
-// so the executor judges each queued row by this rule, and no row outlives the state it was written
-// for. The workflow calls neither this nor leftMergeForwardAt: it writes these rows only in states
-// the rule accepts. The rule is kept beside mergeForward and mergeForwardLanded, which write the
-// rows, mergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops
-// the ask they are about, since it restates their states for a row already queued. It is exported
-// for that executor. The pull request is its row alone (record.Store.PullRequestRow): the executor
-// names its repository and writes nothing of it.
+// (leftMergeForwardAt), "" while it is. deployment is the roles of a step the running engine holds
+// (Engine.Deployment), which the daemon's outbox takes from that engine, so a row a daemon wrote
+// before a restart is judged by the deployment of the daemon that runs now. An issue the record
+// does not hold is a nil issue, no pull request and no reason. The daemon's executor is its one
+// caller: it reads the rule in one transaction at each attempt of a row, just before it delivers
+// (the daemon's mergeForwardMessage), so the executor judges each queued row by this rule, and no
+// row outlives the state it was written for. The workflow calls neither this nor
+// leftMergeForwardAt: it writes these rows only in states the rule accepts. The rule is kept beside
+// mergeForward and mergeForwardLanded, which write the rows, mergeForwardWorker, which picks the
+// worker they tell, and clearMergeForward, which drops the ask they are about, since it restates
+// their states for a row already queued. It is exported for that executor. The pull request is its
+// row alone (record.Store.PullRequestRow): the executor names its repository and writes nothing of
+// it.
 func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, role claim.Role, step record.MergeForwardStep, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

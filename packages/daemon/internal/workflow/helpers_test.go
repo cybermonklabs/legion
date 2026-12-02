@@ -92,8 +92,8 @@ func mergingEngine() *Engine {
 
 // mergingEngineAt is mergingEngine with its clock at now. Its deployment defines the roles these
 // tests' plans name (deploymentRoles), as a Config that sets them gives an engine, so a step of one
-// of them is no role the deployment lost; the daemon's engine holds Legion's own roles alone in
-// this release (Config.Deployment).
+// of them is no role the deployment lost (Config.Deployment says what the daemon gives its
+// engine).
 func mergingEngineAt(now time.Time) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
