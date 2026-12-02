@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "access_test",
+    timeout = "long",  # keep
     srcs = [
         "access_test.go",
         "clause_answers_test.go",

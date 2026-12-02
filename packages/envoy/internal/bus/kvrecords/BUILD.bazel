@@ -21,6 +21,9 @@ go_test(
         "kvrecords_walk_test.go",
         "rotation_test.go",
     ],
+    data = [
+        "//packages/envoy/infra:README.md",  # keep
+    ],
     embed = [":kvrecords"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",

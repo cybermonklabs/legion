@@ -1,10 +1,78 @@
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
+# the plan's D9 image target. Its data are the Dockerfile, the .dockerignore that shapes the
+# context (the root's), and every source a COPY, ADD or RUN bind mount of the Dockerfile reads, a
+# directory by its tree, so a change to any of them reaches this target;
+# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The job keeps its
+# step for the push: the same workflow pushes release.yaml's images, and that step's provenance,
+# metadata and cache settings guard what a release pins. This target runs the same build (the
+# context, the Dockerfile, the platform, the four build arguments) with no output, so it proves
+# the build; after the push, on the job's builder (--test_env=HOME), it reads that build's cache.
+# The unit passes the build arguments with --test_env, as the step computes them: the built
+# commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
+# an input no file holds) and the two plugin versions.
+# keep
+step_test(
+    name = "worker_image",
+    timeout = "eternal",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        "packages/daemon/docker/worker.Dockerfile",
+        "--platform",
+        "linux/amd64",
+        "--provenance=false",
+        "--build-arg",
+        "LEGION_REVISION",
+        "--build-arg",
+        "LEGION_CONTRACT_ORDER",
+        "--build-arg",
+        "PI_LEGION_VERSION",
+        "--build-arg",
+        "PI_ENVOY_VERSION",
+        ".",
+    ],
+    data = [
+        "docker/worker.Dockerfile",
+        # packages/daemon, its docker/ directory among it.
+        ":tree",
+        "//:.dockerignore",
+        "//:.omp-pin",
+        # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
+        # workspace manifest the install stage copies.
+        "//:bun_install_inputs",
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:all_files",
+        "//packages/envoy:tree",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:daemon-contract.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -19,16 +87,19 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs, whose install-jj and tool-fallback steps read the Dockerfile's pins.
 # keep
 exports_files(
     [
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/workspace:__pkg__",
     ],
 )
 
@@ -41,6 +112,49 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/envoy/internal/dispatch/testlimits:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/jj",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/git",
+    ],
+    visibility = [
+        "//packages/daemon/internal/workspace:__pkg__",
+    ],
+)
+
+# The image's wrappers and installs, which the leak guard's tests read beside its own copies of
+# them (internal/leakguard/wrappers_test.go).
+# keep
+filegroup(
+    name = "files_docker_all",
+    srcs = glob(["docker/**"]),
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+)
+
+# The Claude Code install the image pins, which the capability and sandbox tests hold the image
+# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
+# keep
+filegroup(
+    name = "files_docker_claude_code_all",
+    srcs = glob(["docker/claude-code/**"]),
+    visibility = [
+        "//packages/daemon/internal/capabilities:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 
@@ -167,23 +281,29 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go the test job installs from it (.github/scripts, scripts).
+# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), for the
+# harnesses that run the Go the test job installs from it (.github/scripts, scripts), and for the
+# step targets of //.github/ci/jobs, whose setup-go reads it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and a cache key
+# of the step targets of //.github/ci/jobs.
 # keep
 exports_files(
     ["go.sum"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+    ],
 )
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh builds with the

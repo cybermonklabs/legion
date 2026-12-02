@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "storetest",
@@ -98,6 +98,17 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
+# its xid window rows judge their gaps.
+# keep
+go_test_part(
+    name = "storetest_alone_test",
+    of = "storetest_test",
+    args = [],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = ["exclusive"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -77,6 +77,10 @@ go_test(
         "testhelpers_test.go",
         "workspace_test.go",
     ],
+    data = [
+        "//packages/daemon:docker/git",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+    ],
     embed = [":workspace"],
     deps = [
         "//packages/daemon/internal/clock",

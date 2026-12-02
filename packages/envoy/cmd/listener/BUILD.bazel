@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
     name = "listener_lib",
@@ -98,6 +99,7 @@ go_binary(
 
 go_test(
     name = "listener_test",
+    timeout = "eternal",  # keep
     srcs = [
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
@@ -385,6 +387,11 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
+    # The race legs' second group, and every test no group names (test_groups.bzl).
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
@@ -396,6 +403,14 @@ go_test(
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
     ],
     embed = [":listener_lib"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # forced-order.sh's run of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bus",
@@ -450,6 +465,7 @@ go_test(
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_google_uuid//:uuid",
@@ -458,6 +474,17 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# The race legs' first group of the package's tests (test_groups.bzl); listener_test runs the rest.
+# keep
+go_test_part(
+    name = "listener_group1_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[0]),
     ],
 )
 

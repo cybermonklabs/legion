@@ -248,6 +248,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/store:__pkg__",
     ],
 )
 

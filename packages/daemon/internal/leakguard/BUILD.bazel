@@ -83,6 +83,7 @@ go_test(
         "wrappers_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/daemon:files_docker_all",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
     ],

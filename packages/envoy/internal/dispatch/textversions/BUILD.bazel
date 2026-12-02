@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestAStandbyTakesAFreeHoldWithNoNotification",
+    "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds",
+]
 
 go_library(
     name = "textversions",
@@ -41,7 +48,13 @@ go_test(
         "reread_plan_test.go",
         "reread_test.go",
     ],
-    data = glob(["testdata/**"]),
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
     embed = [":textversions"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -67,4 +80,16 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "textversions_alone_test",
+    of = "textversions_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

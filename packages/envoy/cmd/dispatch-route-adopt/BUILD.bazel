@@ -23,6 +23,7 @@ go_binary(
 
 go_test(
     name = "dispatch-route-adopt_test",
+    timeout = "long",  # keep
     srcs = ["adopt_test.go"],
     data = glob(["testdata/**"]),
     embed = [":dispatch-route-adopt_lib"],

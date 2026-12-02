@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
+
 	"github.com/sjawhar/legion/daemon/internal/startwalk"
 )
 
@@ -119,7 +121,7 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 		// another package the launcher calls.
 		plant(t, overlay, "../leakguard/install.go", "procgroup.Err(procgroup.Run(cmd, start))",
 			"procgroup.Err(cmd.Run())")
-		planted, err := filepath.Abs("planted_starts.go")
+		planted, err := filepath.Abs(filepath.Join(testcheckout.Dir(t), "planted_starts.go"))
 		if err != nil {
 			t.Fatal(err)
 		}

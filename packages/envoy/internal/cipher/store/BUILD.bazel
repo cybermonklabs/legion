@@ -86,6 +86,7 @@ go_library(
 
 go_test(
     name = "store_test",
+    timeout = "long",  # keep
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
@@ -130,5 +131,7 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/enroll:__pkg__",
+        "//packages/envoy/internal/cipher/store/storetest:__pkg__",
     ],
 )

@@ -9,8 +9,16 @@ go_test(
     ],
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # The image the tests run (ENVOY_SMOKE_IMAGE), which its unit builds before them: a change
+        # to an input of the image reaches these tests too.
+        "//packages/envoy:smoke_image",  # keep
         "//packages/envoy/internal/smoke/systemroots",  # keep
     ],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

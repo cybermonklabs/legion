@@ -10,10 +10,22 @@ build --symlink_prefix=/
 
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH
+# A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
+# test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
+# an absolute path, and exports it only if that HOME came in the environment, so the empty value
+# puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
+# The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
+# runner's HOME passes --test_env=HOME on its own command line.
+test --test_env=HOME=
 test --test_output=errors
 
 # CI runs each reached test once in each run: no result is read back from a cache (D12).
 test:ci --nocache_test_results
+# Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
+# test's events (go tool test2json reads them back) and its test.xml every test, passed and
+# skipped ones too: the steps after a run that count skips (database-skips.sh --report) and
+# store-form passes (backend-count.sh) read them, as they read go test -json today.
+test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
 # only where the job sets it.
@@ -34,6 +46,10 @@ test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH
 test:ci --test_env=GOPROXY
+# go/build, which the source importer of a type-checking test runs, finds the go command under
+# GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
+# a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
+test:ci --test_env=GOROOT
 
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race

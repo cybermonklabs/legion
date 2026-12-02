@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentSecretsModules is every module the agent-secrets binary links, by path without its
@@ -319,7 +320,7 @@ func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 func requireModules(t *testing.T, what, dir string, want []string, env ...string) {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}", ".")
-	list.Dir = dir
+	list.Dir = testcheckout.In(t, dir)
 	list.Env = append(os.Environ(), env...)
 	out, err := list.Output()
 	if err != nil {

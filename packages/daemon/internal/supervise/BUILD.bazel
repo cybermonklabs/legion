@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# keep
+TABLE_PINS = [
+    "TestNoTwoEventTypesShareAKind",
+    "TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState",
+]
 
 go_library(
     name = "supervise",
@@ -184,7 +191,21 @@ go_test(
         "working_copy_test.go",
         "writefirst_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(TABLE_PINS),
+    ],  # keep
+    data = [
+        "//packages/daemon/internal/claudebridge:all_files",  # keep
+        "//packages/daemon/internal/runtime:all_files",  # keep
+        "//packages/daemon/internal/stream:all_files",  # keep
+    ],
     embed = [":supervise"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -206,6 +227,16 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "supervise_table_pins_test",
+    of = "supervise_test",
+    args = [
+        "-test.run",
+        anchored(TABLE_PINS),
     ],
 )
 

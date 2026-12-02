@@ -71,3 +71,15 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
+# of //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "compose-2.12.2_test.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)

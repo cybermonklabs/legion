@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -259,9 +259,11 @@ go_test(
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
+        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
+        "//packages/daemon/internal/workflow:all_files",  # keep
         "//scripts/e2e/lib:github-apps.sh",  # keep
     ],
     embed = [":api"],
@@ -313,6 +315,23 @@ go_test(
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
+)
+
+# The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked
+# with the contract entries' order, which that unit stamps (--stamp, bazel/go/contract-order-status.sh).
+# Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
+# keep
+go_test_part(
+    name = "api_merge_order_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
+            "TestTheRecordSetIsOneRecordPerAnswerPerContract",
+        ]),
+    ],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # Files the tests of other packages read, each named in the data of that test.

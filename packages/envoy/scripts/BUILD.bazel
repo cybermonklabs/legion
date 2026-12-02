@@ -1,5 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of packages/envoy/scripts (dispatch://INFRA-6699's plan, D8), one
 # harness_test per *.test.sh that a job runs today. Each holds this directory's files (:files)
@@ -58,12 +58,17 @@ harness_test(
     data = [":files"],
 )
 
-# Job envoy-go-checks: "Exit test for approve-check.sh (its steps library alone; no stack)".
+# Job envoy-go-checks: "Exit test for approve-check.sh (its steps library alone; no stack)". A case
+# holds each patch under approve/ (the controls approve-check.sh builds) to name only files this
+# tree holds: the broker's minted-token and DPoP sources and Dispatch's API server.
 harness_test(
     name = "approve_check_test",
     src = "approve-check.test.sh",
     data = [
         ":files",
+        "//packages/envoy/internal/cipher/oauth:all_files",
+        "//packages/envoy/internal/cipher/proxy:all_files",
+        "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/scripts/approve:all_files",
     ],
 )
@@ -357,7 +362,10 @@ exports_files(
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
-    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+    ],
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest).
@@ -366,9 +374,210 @@ exports_files(
     visibility = ["//tools/models/internal/manifest:__pkg__"],
 )
 
+# Files the Go tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/pg-url.json",
+        "lib/ca-policy.jq",
+        "lib/legacy-subjects-gate-callout-publishers.json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/pgdsn:__pkg__",
+    ],
+)
+
+# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+# forced-order.sh copies nats-server out of the module cache, patches it with
+# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
+# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
+# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# keep
+harness_test(
+    name = "forced_order_daemon_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/daemon",
+        "./internal/testnats/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
+    name = "forced_order_linked_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "./internal/testnats/hooktest/",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
+    name = "forced_order_v2_10_29_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.10.29",
+        "./internal/testnats/hooktest/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The packages the forced-order runs compile, with every package their tests import.
+# keep
+go_srcs(
+    name = "forced_order_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/daemon/internal/testnats:testnats_test",
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
+    ],
+)
+
+# Job envoy-go, unit natslive-plain: "Prove the hub behind the NATS auth service on the local stack
+# (callout-check.sh)". dev-stack.sh builds the stack's eight commands with the host go and runs
+# them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox.
+# Its data is those commands' sources (go_srcs) and the scripts it sources.
+# keep
+harness_test(
+    name = "callout_check_stack_test",
+    timeout = "long",
+    src = "callout-check.sh",
+    checkout = True,
+    data = [
+        ":callout_check_go_srcs",
+        ":files",
+        "//:go_work",
+        "//scripts/e2e/lib:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The eight commands dev-stack.sh --callout builds.
+# keep
+go_srcs(
+    name = "callout_check_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/natsprobe",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# Files the step targets of //.github/ci/jobs read (the two-build job's build script, the files
+# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
+# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# keep
+exports_files(
+    [
+        "build-dispatch-build.sh",
+        "corpus-copy.sh",
+        "dev-postgres.sh",
+        "legacy-subjects-gate.sh",
+        "legacy-subjects-purge.sh",
+        "lib/pg-url.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)
+
+# Job dispatch-two-builds: its half that builds an earlier release from git history (the plan's
+# D9: no-sandbox, and no-cache, since its input is a commit, not a file), its steps "Build the
+# previous build" and "Build the first-rollout build", which dispatch-two-builds-same runs as "Build
+# this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs the step's command from the
+# checkout: build-dispatch-build.sh builds the commit the unit names (--test_env=PREVIOUS_COMMIT,
+# FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from the release tags) from a git
+# archive of it, into the directory the unit names (DISPATCH_PREVIOUS_BUILD,
+# DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may already hold whole. Its one file
+# input is the script, which the job's _steps target holds too, so a change to it runs the whole
+# job; the job's unit runs these before the two-build tests that read the directories.
+[
+    step_test(
+        name = name,
+        timeout = "eternal",
+        command = [
+            "packages/envoy/scripts/build-dispatch-build.sh",
+            "--commit",
+            "$${%s}" % commit,
+            "--out",
+            "$${%s}" % out,
+        ],
+        data = ["build-dispatch-build.sh"],
+        tags = [
+            "no-cache",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for name, commit, out in [
+        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD"),
+        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
+    ]
+]

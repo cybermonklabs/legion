@@ -1,4 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
+    "TestAWriteIsEmbeddedOnItsNotification",
+    "TestReserveTokensSharesItsBudgetAcrossConnections",
+    "TestScanPassReturnsWhenThePendingRowsFallDue",
+    "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
+]
 
 go_library(
     name = "embedqueue",
@@ -29,6 +39,7 @@ go_library(
 
 go_test(
     name = "embedqueue_test",
+    timeout = "long",  # keep
     srcs = [
         "active_test.go",
         "call_bound_test.go",
@@ -49,7 +60,16 @@ go_test(
         "queue_test.go",
         "recount_gap_draw_test.go",
     ],
-    data = glob(["testdata/**"]),
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//:files_docs_all",  # keep
+        "//docs/site:all_files",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//skills:tree",  # keep
+    ],
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
@@ -77,6 +97,18 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "embedqueue_alone_test",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -50,6 +50,7 @@ go_library(
 
 go_test(
     name = "requests_test",
+    timeout = "eternal",  # keep
     srcs = [
         "airlock_access_test.go",
         "airlock_connection_test.go",

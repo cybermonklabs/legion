@@ -7,6 +7,8 @@ go_library(
         "itf.go",
         "quint.go",
     ],
+    # The Quint pins readQuintPins reads, for every test that replays a model.
+    data = ["//:.github/ci-tools.yaml"],  # keep
     importpath = "github.com/sjawhar/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [

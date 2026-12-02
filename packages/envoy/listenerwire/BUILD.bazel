@@ -31,7 +31,15 @@ go_test(
         "//packages/envoy/loadtest/listenerclient",  # keep
     ],
     embed = [":listenerwire"],
-    deps = ["//packages/envoy/internal/wirecheck"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/wirecheck",
+        "//packages/envoy/testcheckout",
+    ],
 )
 
 # The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts

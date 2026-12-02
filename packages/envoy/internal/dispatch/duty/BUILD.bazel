@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestHoldExpiryMatchesTheDatabaseClock",
+    "TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail",
+]
 
 go_library(
     name = "duty",
@@ -38,6 +45,10 @@ go_test(
         "ticker_test.go",
         "woken_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     embed = [":duty"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -54,4 +65,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "duty_alone_test",
+    of = "duty_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

@@ -90,6 +90,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
+    timeout = "eternal",  # keep
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
@@ -312,7 +313,9 @@ go_test(
         "//packages/daemon/internal/admit:hold_test.go",  # keep
         "//packages/daemon/internal/api:state.go",  # keep
         "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
+        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep
+        "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
     deps = [

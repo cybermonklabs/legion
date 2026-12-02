@@ -183,6 +183,11 @@ var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this test binary carries no path for brokertokentest.go")
 	}
+	if !filepath.IsAbs(file) {
+		// A Bazel build names the file from the workspace root, which is $TEST_WORKSPACE of the
+		// test's runfiles.
+		file = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), file)
+	}
 	return os.ReadFile(filepath.Join(filepath.Dir(file), "..", "testdata", "narrowed-answers.json"))
 })
 

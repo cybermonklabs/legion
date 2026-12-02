@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The bodies a reader's browser tab froze on (sjawhar/legion#2519) are read here through the
@@ -389,7 +390,13 @@ const countedLeftOut = "github.com/yuin/goldmark/extension"
 // outside the standard library it imports, directly or through another (go list -deps), but
 // countedLeftOut.
 func countedPackages() ([]string, error) {
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".").Output()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	list := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
+	list.Dir = dir
+	out, err := list.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing the packages this one imports: %w", err)
 	}
@@ -447,6 +454,9 @@ func countedBinary(t *testing.T) string {
 		}
 		binary := filepath.Join(countedBuild.dir, "counted.test")
 		build := exec.Command("go", "test", "-c", "-o", binary, "-covermode="+mode, "-coverpkg="+strings.Join(packages, ","), ".")
+		if build.Dir, countedBuild.err = testcheckout.Find(); countedBuild.err != nil {
+			return
+		}
 		if out, err := build.CombinedOutput(); err != nil {
 			countedBuild.err = fmt.Errorf("building this package's tests with coverage counters: %v\n%s", err, out)
 			return

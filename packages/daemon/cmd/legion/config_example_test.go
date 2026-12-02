@@ -519,6 +519,11 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 	if !ok {
 		t.Fatal("locate command test source")
 	}
+	if !filepath.IsAbs(source) {
+		// A Bazel build names the file from the workspace root, which is $TEST_WORKSPACE of the
+		// test's runfiles.
+		source = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), source)
+	}
 	example, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../../deploy/kubernetes/daemon/legion.yaml.example"))
 	if err != nil {
 		t.Fatal(err)

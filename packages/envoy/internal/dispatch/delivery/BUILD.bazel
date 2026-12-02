@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "delivery",
@@ -70,6 +70,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
+    timeout = "eternal",  # keep
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",
@@ -204,6 +205,20 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
+# their prefix, so a row added later lands here.
+# keep
+go_test_part(
+    name = "delivery_alone_test",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        "^TestXidWindow",
+    ],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = ["exclusive"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

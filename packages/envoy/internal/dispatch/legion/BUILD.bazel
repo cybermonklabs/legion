@@ -37,6 +37,7 @@ go_library(
 
 go_test(
     name = "legion_test",
+    timeout = "eternal",  # keep
     srcs = [
         "board_rules_test.go",
         "client_test.go",

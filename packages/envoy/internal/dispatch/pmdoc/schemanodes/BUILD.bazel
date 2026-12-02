@@ -24,6 +24,9 @@ go_test(
         "read_snapshot_test.go",
         "store_names_test.go",
     ],
+    data = [
+        "//packages/envoy/cmd/dispatch:all_files",  # keep
+    ],
     embed = [":schemanodes"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",

@@ -27,6 +27,9 @@ go_test(
         "main_test.go",
         "mirror_test.go",
     ],
+    data = [
+        "//packages/daemon/internal/intake:all_files",  # keep
+    ],
     embed = [":blockers"],
     deps = [
         "//packages/daemon/internal/dispatch",

@@ -34,6 +34,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
+        "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
     embed = [":capabilities"],
     deps = [

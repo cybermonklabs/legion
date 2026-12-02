@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "admit_test",
+    timeout = "eternal",  # keep
     srcs = [
         "accepted_ancestor_line_test.go",
         "admission_block_test.go",
@@ -153,8 +154,15 @@ go_test(
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
+        "//packages/daemon/internal/record:all_files",  # keep
+        "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":admit"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

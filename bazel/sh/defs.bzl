@@ -1,9 +1,9 @@
-"""harness_test: one shell harness (a *.test.sh) as a test target (dispatch://INFRA-6699's plan, D8).
+"""The shell test macros (dispatch://INFRA-6699's plan, D8, D9 and D21).
 
-The target is named after the harness's file, with each - and . as _ (check-workflow-files.test.sh
-is check_workflow_files_test), in the BUILD.bazel of the harness's own directory. It holds
-//:bazel_pins in its data, as every test target does (D14); data holds the scripts and fixtures
-the harness reads.
+harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
+harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
+in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its data, as every test
+target does (D14); data holds the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -14,6 +14,17 @@ The harness runs through a runner of this package, with the harness itself in da
   index of the whole checkout, the node_modules that bun install wrote there): it runs from the
   checkout's root, outside the sandbox, and its data still names every file it reads.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
+
+step_test: one step of a job that cannot run in the sandbox (D9: a browser leg, the docs build, an
+image build, the Lean build), as that step runs it today: its command, from its working directory
+of the checkout (checkout.sh), on the runner with the services and tools the job's earlier steps
+set up. It is tagged no-sandbox, and its data names every file the command reads, which is what
+the tool hashes.
+
+job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read (D21): the local
+actions it uses, the scripts its steps run and the files those read in turn, each in data.
+job-steps.sh checks each of them: an action parses and names files that exist, a shell script
+passes bash -n, a Python script compiles.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -68,5 +79,45 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
         tags = tags,
+        **kwargs
+    )
+
+def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
+    """A job's step, run from the checkout outside the sandbox.
+
+    Args:
+      name: what the step runs, in snake_case.
+      command: the step's command and its arguments, run with directory as its working
+        directory; checkout.sh's ${NAME} and @<path> arguments stand for a variable the unit passes
+        and for the words of a file.
+      directory: the step's working-directory, from the root.
+      data: every file the command reads or runs.
+      tags: the target's tags; no-sandbox among them.
+      **kwargs: passed to sh_test.
+    """
+    if "no-sandbox" not in tags:
+        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:checkout.sh"],
+        data = data + ["//:bazel_pins"],
+        args = ["--in", directory, "--"] + command,
+        tags = tags,
+        **kwargs
+    )
+
+def job_steps_test(name, data, **kwargs):
+    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job> (D21).
+
+    Args:
+      name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
+      data: each local action the job's steps use (its filegroup of what it reads), each script
+        the steps run, and each file those read in turn.
+      **kwargs: passed to sh_test.
+    """
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:job-steps.sh"],
+        data = data + ["//:bazel_pins"],
         **kwargs
     )

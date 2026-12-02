@@ -160,3 +160,21 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
+# //.github/ci/jobs, and the port holder the browser legs of //packages/dispatch and the docs site's
+# build (//docs/site:build) start.
+# keep
+exports_files(
+    [
+        "bridge-tunnel.sh",
+        "held-port.py",
+        "kind-sandbox.sh",
+        "nats-image.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)

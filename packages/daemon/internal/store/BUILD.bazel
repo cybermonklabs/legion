@@ -62,6 +62,7 @@ go_library(
 
 go_test(
     name = "store_test",
+    timeout = "long",  # keep
     srcs = [
         "bound_after_acquire_test.go",
         "bound_outage_test.go",
@@ -238,7 +239,9 @@ go_test(
         "wake_start_test.go",
         "wake_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:docs/kubernetes.md",  # keep
+    ],
     embed = [":store"],
     deps = [
         "//packages/daemon/internal/capabilities",

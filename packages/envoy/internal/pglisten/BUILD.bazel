@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = ["TestTheListenerReplacesAHalfOpenConnection"]
 
 go_library(
     name = "pglisten",
@@ -18,6 +22,10 @@ go_test(
         "listener_test.go",
         "parallel_rule_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     embed = [":pglisten"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
@@ -28,4 +36,16 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "pglisten_alone_test",
+    of = "pglisten_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

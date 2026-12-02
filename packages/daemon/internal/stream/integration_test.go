@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -230,8 +232,12 @@ func buildLegion(t *testing.T) string {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		out, err := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
-			"github.com/sjawhar/legion/daemon/cmd/legion").CombinedOutput()
+		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
+			"github.com/sjawhar/legion/daemon/cmd/legion")
+		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
+			return
+		}
+		out, err := build.CombinedOutput()
 		if err != nil {
 			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
 		}

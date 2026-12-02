@@ -11,6 +11,9 @@ go_library(
 go_test(
     name = "pgdsn_test",
     srcs = ["pgdsn_test.go"],
+    data = [
+        "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
+    ],
     embed = [":pgdsn"],
     deps = [
         "@com_github_jackc_pgx_v5//pgconn",

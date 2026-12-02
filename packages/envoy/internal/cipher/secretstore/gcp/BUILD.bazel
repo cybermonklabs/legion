@@ -1,4 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
+    "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudSettingsReadIsBestEffort",
+    "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt",
+    "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild",
+    "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline",
+    "TestTheMetadataServerIsPresentWhenItYieldsAToken",
+    "TestWithNoSourceTheRefusalNamesEverySource",
+]
 
 go_library(
     name = "gcp",
@@ -65,7 +79,13 @@ go_test(
         "writes_test.go",
         "x509_test.go",
     ],
-    data = glob(["testdata/**"]),
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipherclient:all_files",  # keep
+    ],
     embed = [":gcp"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -106,4 +126,16 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "gcp_alone_test",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

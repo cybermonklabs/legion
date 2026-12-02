@@ -1,4 +1,22 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
+    "TestExecLearnsOfAGrantAfterAFullHold",
+    "TestExecLearnsOfTheGrantWithinASecond",
+    "TestIdentity",
+]
+
+# The store-form rows whose passes envoy-go's skips unit counts on each backend (backend-count.sh).
+# keep
+BACKEND_COUNT = [
+    "TestEverySecretFormNamesTheSourceItUses",
+    "TestNoSecretFormAsksTheBrokerForACredential",
+    "TestTheChainSkipsAbsenceAndStopsOnABrokenSource",
+    "TestUseCommandOutsideASessionReachesTheMachineSource",
+]
 
 go_library(
     name = "cipher_lib",
@@ -213,6 +231,7 @@ go_binary(
 
 go_test(
     name = "cipher_test",
+    timeout = "long",  # keep
     srcs = [
         "airlock_redact_linux_test.go",
         "airlock_test.go",
@@ -338,11 +357,22 @@ go_test(
         "waits_test.go",
         "writer_options_test.go",
     ],
+    # The alone and backend-count rows are cipher_alone_test's and cipher_backend_count_test's.
+    args = [
+        "-test.skip",
+        anchored(ALONE + BACKEND_COUNT),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":cipher",  # keep
         "//packages/envoy/cmd/cipherd",  # keep
+        "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -384,6 +414,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/retry",
@@ -485,6 +516,32 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "cipher_alone_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "cipher_backend_count_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(BACKEND_COUNT),
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

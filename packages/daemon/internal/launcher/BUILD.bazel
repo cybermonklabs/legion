@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "launcher",
@@ -63,6 +63,7 @@ go_library(
 
 go_test(
     name = "launcher_test",
+    timeout = "eternal",  # keep
     srcs = [
         "childstarts_test.go",
         "claude_test.go",
@@ -117,8 +118,14 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep
+        "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",
@@ -141,6 +148,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sys//unix",
@@ -157,6 +165,17 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# keep
+go_test_part(
+    name = "launcher_norace_test",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

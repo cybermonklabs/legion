@@ -74,6 +74,9 @@ go_test(
         "subject_index_test.go",
         "topic_matcher_test.go",
     ],
+    data = [
+        "//packages/contracts:fixtures/subject-project.json",  # keep
+    ],
     embed = [":store"],
     deps = [
         "//packages/envoy/internal/bus",

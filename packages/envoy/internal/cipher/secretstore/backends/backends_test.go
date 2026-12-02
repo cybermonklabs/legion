@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
@@ -110,7 +111,9 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 // module answers the path and the root directory of the module this package is in.
 func module(t *testing.T) (path, root string) {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-f", "{{.Module.Path}} {{.Module.Dir}}", ".").Output()
+	list := exec.Command("go", "list", "-f", "{{.Module.Path}} {{.Module.Dir}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list .: %v", err)
 	}

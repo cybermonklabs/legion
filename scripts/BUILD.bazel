@@ -1,5 +1,38 @@
 load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job daemon-go, unit legs: "Stage 1 live proof" (`bash scripts/e2e/stage1-skeleton.sh`). It builds
+# the daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots
+# it on the job's Postgres (LEGION_E2E_PG_DSN) with tmux, in the checkout: no-sandbox. Its data is
+# legion's sources (go_srcs) and the files its lines read.
+# keep
+harness_test(
+    name = "stage1_skeleton_test",
+    timeout = "long",
+    src = "e2e/stage1-skeleton.sh",
+    checkout = True,
+    data = [
+        "daemon-contract.sh",
+        ":stage1_go_srcs",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/daemon/internal/api:all_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The daemon's legion, which stage1-skeleton.sh builds.
+# keep
+go_srcs(
+    name = "stage1_go_srcs",
+    deps = ["//packages/daemon/cmd/legion"],
+)
 
 # Job test: "Test the daemon contract order script (a scratch repository)" (`bash
 # scripts/daemon-contract-order.test.sh`). Every case reads a scratch git repository of its own.
@@ -92,7 +125,8 @@ filegroup(
 
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
-# pack writes into its manifest (daemon-contract.sh).
+# pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
+# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
 exports_files(
     [
         "daemon-contract.sh",
@@ -101,8 +135,10 @@ exports_files(
     ],
     visibility = [
         "//packages/claude-envoy:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
@@ -119,7 +155,8 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (.github/scripts/check-ci-images.sh reads their image references).
 exports_files(
     [
         "e2e/README.md",
@@ -127,6 +164,7 @@ exports_files(
         "e2e/stage4b-sandbox-tree.sh",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
@@ -136,4 +174,35 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
+# files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
+# image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
+# :smoke_image).
+# keep
+exports_files(
+    [
+        "assemble-third-party-notices.sh",
+        "daemon-contract-order.sh",
+        "e2e/burstable-kind.sh",
+        "e2e/claude-backend-sandbox.sh",
+        "e2e/claude-backend-tmux.sh",
+        "e2e/controller-start-tmux.sh",
+        "e2e/controller-sweep-kind.sh",
+        "e2e/dispatch-user-turns.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/parked-decision-devbox.sh",
+        "e2e/share-volumes-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/stage2-tmux-supervision.sh",
+        "e2e/stage4a-sandbox-runtime.sh",
+        "e2e/verifiers-staging-token.sh",
+        "go-third-party-notices.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
 )

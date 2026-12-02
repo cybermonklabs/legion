@@ -1,0 +1,39 @@
+# The directory of the envoy module's commands, a package only for the aggregate of its packages
+# below, which the tests that read every command's source hold (bazel/tree-aggregates.sh).
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/cmd/architecture-check:all_files",
+        "//packages/envoy/cmd/ci-report:all_files",
+        "//packages/envoy/cmd/cipher:all_files",
+        "//packages/envoy/cmd/cipher-devrelay:all_files",
+        "//packages/envoy/cmd/cipher-helper:all_files",
+        "//packages/envoy/cmd/cipher-refgen:all_files",
+        "//packages/envoy/cmd/cipherd:all_files",
+        "//packages/envoy/cmd/dev-oidc-issuer:all_files",
+        "//packages/envoy/cmd/dev-proxy-stands:all_files",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-route-adopt:all_files",
+        "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/cmd/mcp:all_files",
+        "//packages/envoy/cmd/merge-window:all_files",
+        "//packages/envoy/cmd/natsprobe:all_files",
+        "//packages/envoy/cmd/natstail:all_files",
+        "//packages/envoy/cmd/spec-check:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

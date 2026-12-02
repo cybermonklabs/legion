@@ -14,6 +14,8 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/bus/kvrecords:__pkg__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
 
@@ -47,12 +49,16 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the steps of the
+# envoy-infra jobs read (setup-go, a cache key), for their step targets (//.github/ci/jobs).
 # keep
 exports_files(
     [
         "go.mod",
         "go.sum",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+    ],
 )

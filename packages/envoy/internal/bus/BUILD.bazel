@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "bus",
@@ -226,6 +226,17 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# keep
+go_test_part(
+    name = "bus_norace_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
 )
 

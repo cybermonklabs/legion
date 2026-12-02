@@ -32,3 +32,16 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
+
+# Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps
+# run, and the image pin the pull step reads.
+# keep
+exports_files(
+    [
+        "one-collection.sh",
+        "seaweedfs.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)

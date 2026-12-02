@@ -34,7 +34,9 @@ go_test(
         "shadows_test.go",
         "undated_writes_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
     deps = [
         ":asof",
         "//packages/envoy/internal/dispatch/model",

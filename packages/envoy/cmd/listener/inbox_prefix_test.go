@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // natsModule is the import path of nats.go, whose package function NewInbox names an inbox under
@@ -29,6 +31,7 @@ const envoyModule = "github.com/sjawhar/envoy"
 func packageInboxCalls(t *testing.T) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{"\t"}}{{.Dir}}{{"\t"}}{{join .GoFiles " "}}`, ".")
+	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError

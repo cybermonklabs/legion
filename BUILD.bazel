@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package (dispatch://INFRA-6699's plan, D7), and
 # CI's first job runs `bazel run //:gazelle -- -mode=diff` (D15): a Go change whose BUILD.bazel
@@ -190,6 +191,16 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The prose under docs/ that is this package's (docs/site is its own), which the embedding queue's
+# coverage-scale test loads as its corpus (internal/dispatch/embedqueue/coverage_scale_test.go,
+# repositoryProse), with //docs/site:all_files and //skills:tree.
+# keep
+filegroup(
+    name = "files_docs_all",
+    srcs = glob(["docs/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -197,7 +208,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (the release-path and notices checks of lint).
 # keep
 exports_files(
     [
@@ -206,6 +218,7 @@ exports_files(
         "deploy/kubernetes/daemon/legion.yaml.example",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
     ],
@@ -271,13 +284,16 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (.github/scripts/check-ci-images.sh reads its image references).
 # keep
 exports_files(
     [
         "docs/kubernetes.md",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon/internal/store:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
@@ -294,13 +310,15 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (dispatch-browser-latest-blobs.sh reads the workflow).
 # keep
 exports_files(
     [
         ".github/workflows/dispatch-browser.yaml",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
     ],
@@ -332,7 +350,8 @@ exports_files(
     ],
 )
 
-# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it.
+# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
+# and the step targets of //.github/ci/jobs, whose steps read the same files.
 # keep
 exports_files(
     [
@@ -350,7 +369,79 @@ exports_files(
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
+# target), the image targets' context files (.dockerignore, which shapes the root context, and
+# .omp-pin, which the worker image copies), and actionlint's configuration
+# (//.github/scripts:actionlint).
+# keep
+exports_files(
+    [
+        ".claude-code-pin",
+        ".dockerignore",
+        ".github/actionlint.yaml",
+        ".github/agent-secrets-client-targets.json",
+        ".github/ci-notes/ci-job-daemon-go.md",
+        ".github/envoy-infra-targets.json",
+        ".github/go-legs.yaml",
+        ".github/workflows/ci-job-envoy-smoke.yaml",
+        ".github/workflows/ci-job-tool-fallback.yaml",
+        ".github/workflows/private-names.yaml",
+        ".omp-pin",
+        "docs/plans/2026-10-14-dispatch-gcp-plan.md",
+        "docs/plans/2026-10-14-envoy-infra-plan.md",
+        "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
+        "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
+# the plan's D9 image target, in this package because .github/docker is the build's whole context
+# and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would move the
+# published row's recipe. Its data are the context, whose one file is the Dockerfile; the
+# Dockerfile copies nothing out of it. The job keeps its step for the push: that step runs only
+# when the recipe's hash is not the published image's label (a registry read no file holds), and
+# its digest and label feed the record step. This target runs the same build (the context, the
+# Dockerfile, the platform) with no output whenever a change reaches it, so it proves the build;
+# on the job's builder (--test_env=HOME) the push that follows reads its cache.
+step_test(
+    name = "browser_image",
+    timeout = "moderate",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/docker/browser.Dockerfile",
+        "--platform",
+        "linux/amd64",
+        "--provenance=false",
+        ".github/docker",
+    ],
+    data = [":github_docker"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
+# keep
+filegroup(
+    name = "deploy_kubernetes",
+    srcs = glob(["deploy/kubernetes/**"]),
+    visibility = ["//docs/site:__pkg__"],
 )
 
 # The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
@@ -379,6 +470,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//.github/actions:all_files",
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
@@ -402,6 +494,7 @@ filegroup(
         "//.github/actions/pull-test-images:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
+        "//.github/ci/jobs:all_files",
         "//.github/scripts:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
@@ -531,6 +624,7 @@ filegroup(
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
         "//packages/envoy/clitest:all_files",
+        "//packages/envoy/cmd:all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",
@@ -650,6 +744,7 @@ filegroup(
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",
+        "//packages/envoy/internal/dispatch:all_files",
         "//packages/envoy/internal/dispatch/access:all_files",
         "//packages/envoy/internal/dispatch/accesslog:all_files",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest:all_files",
@@ -844,6 +939,7 @@ filegroup(
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
+        "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
@@ -888,23 +984,32 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the test that runs it (textcheck_go_list_test).
+# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), the
+# steps of //.github/ci/jobs that check every checksum is committed, and the worker image's build,
+# which copies them.
 # keep
 exports_files(
     [
         "go.work",
         "go.work.sum",
     ],
-    visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), and the tool
-# list the harnesses of .github/scripts read.
+# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
+# list the harnesses of .github/scripts read, and the steps of //.github/ci/jobs, whose install
+# actions read it.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

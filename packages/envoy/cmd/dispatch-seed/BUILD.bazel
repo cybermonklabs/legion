@@ -62,6 +62,9 @@ go_test(
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
     ],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
     embed = [":dispatch-seed_lib"],
     deps = [
         "//packages/envoy/internal/dispatch/answerswindow",

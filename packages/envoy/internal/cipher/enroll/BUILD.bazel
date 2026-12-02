@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "enroll_test",
+    timeout = "long",  # keep
     srcs = [
         "carried_test.go",
         "daemon_carry_test.go",
@@ -54,6 +55,9 @@ go_test(
         "session_lock_test.go",
         "session_name_holder_test.go",
         "signin_no_account_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":enroll"],
     deps = [

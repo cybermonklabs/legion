@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // builds is the directory Run made for this test process's binaries, empty until Run has made it.
@@ -66,8 +67,8 @@ func Run(run func() int) int {
 	return code
 }
 
-// Build builds the main package in the test's working directory, its own command's, into a binary
-// named name.
+// Build builds the main package of the test's own directory (testcheckout.Dir), its own
+// command's, into a binary named name.
 func Build(t testing.TB, name string) string {
 	t.Helper()
 	return BuildCommand(t, Command{Name: name})
@@ -83,9 +84,9 @@ func BuildStamped(t testing.TB, name, commit string) string {
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
-// runs in (the test's working directory when empty), Target what it builds ("." when empty), Flags
-// the flags before the target, and Env the whole environment of the go command (the process's
-// when nil).
+// runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
+// relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
+// target, and Env the whole environment of the go command (the process's when nil).
 type Command struct {
 	Name   string
 	Dir    string
@@ -175,10 +176,21 @@ func runBuild(c Command, overlay string) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
+	source, err := testcheckout.Find()
+	if err != nil {
+		return "", err.Error()
+	}
 	cmd := exec.Command("go", args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
+	// The checkout's directory of the test's own package, and a Dir relative to it.
+	cmd.Dir, cmd.Env = source, c.Env
+	if c.Dir != "" {
+		cmd.Dir = c.Dir
+		if !filepath.IsAbs(c.Dir) {
+			cmd.Dir = filepath.Join(source, c.Dir)
+		}
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
 	}
 	return binary, ""
 }

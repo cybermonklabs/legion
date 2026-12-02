@@ -26,6 +26,11 @@ go_test(
         "second_prefix_test.go",
         "writer_contract_test.go",
     ],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -35,6 +40,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/testcheckout",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_smithy_go//:smithy-go",

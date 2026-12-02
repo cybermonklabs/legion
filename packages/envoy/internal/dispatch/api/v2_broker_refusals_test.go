@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -216,7 +217,7 @@ type brokerReference struct {
 // go/ast and runs none of it, so no broker has to run to say what it answers.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	module, err := filepath.Abs(testcheckout.In(t, filepath.Join("..", "..", "..")))
 	if err != nil {
 		t.Fatal(err)
 	}

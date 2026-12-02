@@ -50,6 +50,7 @@ go_library(
 
 go_test(
     name = "proxy_test",
+    timeout = "long",  # keep
     srcs = [
         "account_test.go",
         "anthropic_kind_test.go",

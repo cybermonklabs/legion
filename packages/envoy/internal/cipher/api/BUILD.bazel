@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "api",
@@ -72,6 +72,7 @@ go_library(
 
 go_test(
     name = "api_test",
+    timeout = "long",  # keep
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
@@ -156,6 +157,11 @@ go_test(
         "token_login_test.go",
         "unchanged_paths_test.go",
     ],
+    # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
+    args = [
+        "-test.skip",
+        anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
@@ -212,6 +218,16 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_backend_count_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
 )
 

@@ -1,4 +1,19 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestABatchCutOffInFlightKeepsItsOrder",
+    "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
+    "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
+    "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
+    "TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded",
+    "TestAnOutboxThatLosesNATSReleasesThePublisher",
+    "TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther",
+    "TestOnlyOneOutboxPublishesAtATime",
+    "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
+    "TestTheOutboxDoesNotScanWhileIdle",
+]
 
 go_library(
     name = "outbox",
@@ -49,6 +64,7 @@ go_library(
 
 go_test(
     name = "outbox_test",
+    timeout = "eternal",  # keep
     srcs = [
         "answer_parties_test.go",
         "ask_opened_test.go",
@@ -121,6 +137,10 @@ go_test(
         "unpinned_role_unresolved_test.go",
         "window_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     data = [
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
     ],
@@ -164,4 +184,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_alone_test",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

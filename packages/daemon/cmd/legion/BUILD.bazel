@@ -211,8 +211,14 @@ go_test(
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
+        "//packages/daemon:docker/jj",  # keep
     ],
     embed = [":legion_lib"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -274,6 +280,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clitest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

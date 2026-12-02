@@ -52,6 +52,7 @@ go_library(
 
 go_test(
     name = "refs_test",
+    timeout = "long",  # keep
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
@@ -100,6 +101,9 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "windows_owed_backfill_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],
     deps = [

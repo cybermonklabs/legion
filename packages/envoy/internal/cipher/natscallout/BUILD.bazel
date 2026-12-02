@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "natscallout",
@@ -69,7 +69,15 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
+    data = [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+    ],
     embed = [":natscallout"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
     ] + select({
@@ -100,6 +108,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -137,6 +146,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -174,6 +184,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -211,6 +222,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -248,6 +260,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -285,6 +298,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -322,6 +336,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -359,6 +374,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -396,6 +412,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -433,6 +450,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -470,6 +488,7 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -482,4 +501,21 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
+# The legs' natscallout_test runs it too, as today's leg does.
+# keep
+go_test_part(
+    name = "natscallout_alone_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
 )

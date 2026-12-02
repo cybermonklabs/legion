@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
 
 go_library(
     name = "legionagents",
@@ -27,6 +31,10 @@ go_test(
         "project_test.go",
         "store_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     embed = [":legionagents"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -34,4 +42,16 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "legionagents_alone_test",
+    of = "legionagents_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

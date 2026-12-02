@@ -1,8 +1,9 @@
 load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Job docs: "Typecheck the docs site" (`bun run typecheck`: contracts' gen-api.ts, then tsc over
 # tsconfig.tools.json's scripts, generators and media scripts). The site's build and its
-# screenshots are the docs job's own target (the plan's D9), not a package step of this file.
+# screenshots are the docs job's own target (the plan's D9), :build below.
 bun_script_test(
     name = "typecheck",
     data = glob(
@@ -17,6 +18,56 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
+    ],
+)
+
+# Job docs: the site's build and its screenshots, the plan's D9 target (docs-site.yaml's job
+# build): "Build the Dispatch dashboard the screenshots show" (`bun run build:web` in
+# packages/dispatch), "Take the screenshots" (`bun run docs:media`, which boots Dispatch on the e2e
+# harness against the job's Postgres, DATABASE_URL) and "Build the docs site" (`bun run
+# docs:build`, whose generator builds six Go commands with the host go, then the listing of the
+# notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
+# read what it writes there, as today. Its data are the files today's docs gate
+# (.github/ci-gates/docs.py, 70 lines) names, each as a label: this directory (its own outputs
+# left out: dist, .astro, media/.work), the install, the web app's target, the six commands'
+# go_binary targets (each a whole Go closure the gate spelled as closures and parsed
+# directories), and the files of other packages the generator and the screenshot harness read.
+step_test(
+    name = "build",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "(cd packages/dispatch && bun run build:web) && bun run docs:media && bun run docs:build && " +
+        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
+    ],
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        "//:bun_install_inputs",
+        "//:deploy_kubernetes",
+        "//.github/scripts:repo-paths.sh",
+        "//packages/contracts:api_documents",
+        "//packages/daemon/cmd/legion",
+        "//packages/dispatch:build",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/cipher-refgen",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//scripts/e2e/lib:held-port.py",
+        "//skills:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -75,4 +126,16 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
+# of //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "media/walkthroughs/legion-operator/record-casts.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
 )

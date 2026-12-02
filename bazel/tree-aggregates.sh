@@ -25,13 +25,16 @@ esac
 # The directories some test reads whole, "" being the repository; each is a Bazel package.
 TREES=(
   ""
+  .github/actions
   packages/cipher-client
   packages/claude-envoy
   packages/daemon
   packages/envoy
   packages/envoy-client
+  packages/envoy/cmd
   packages/envoy/infra
   packages/envoy/internal/cipher/proxyrules
+  packages/envoy/internal/dispatch
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
   packages/envoy/internal/fold

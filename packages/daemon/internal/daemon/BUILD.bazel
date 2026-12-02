@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -173,6 +174,7 @@ go_library(
 
 go_test(
     name = "daemon_test",
+    timeout = "eternal",  # keep
     srcs = [
         "addressing_owner_test.go",
         "admission_boot_bound_test.go",
@@ -700,6 +702,12 @@ go_test(
         "workflow_test.go",
         "workspace_dir_test.go",
     ],
+    # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
+    # job's tests are daemon_plugin_pack_test's.
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//:bun.lock",  # keep
         "//:package.json",  # keep
@@ -712,7 +720,10 @@ go_test(
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+        "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
         "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
+        "//packages/daemon/internal/supervise:all_files",  # keep
+        "//packages/daemon/internal/workflow:all_files",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/pi-envoy:tree",  # keep
@@ -728,6 +739,11 @@ go_test(
         "//skills:tree",  # keep
     ],
     embed = [":daemon"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -843,6 +859,51 @@ go_test(
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
+    ],
+)
+
+# The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
+# keep
+go_test_part(
+    name = "daemon_group1_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[0]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "daemon_group2_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[1]),
+    ],
+)
+
+# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
+# packed plugins.
+# keep
+go_test_part(
+    name = "daemon_plugin_pack_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(PLUGIN_PACK),
+    ],
+)
+
+# The step-models-chain job's live tests, which only --config=e2e compiles.
+# keep
+go_test_part(
+    name = "daemon_step_models_chain_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(STEP_MODELS_CHAIN),
+        "-test.v",
     ],
 )
 

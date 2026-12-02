@@ -18,7 +18,8 @@ exports_files(
 )
 
 # The module files go.work names, for the test that runs go list (textcheck_go_list_test) and
-# for //:go_work, and the go.mod the model manifest's test validates.
+# for //:go_work, the go.mod the model manifest's test validates, and the two a cache key of the
+# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs).
 # keep
 exports_files(
     [
@@ -27,6 +28,7 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

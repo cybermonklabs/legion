@@ -1,4 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -45,6 +46,7 @@ filegroup(
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
         "//packages/envoy/clitest:all_files",
+        "//packages/envoy/cmd:all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",
@@ -164,6 +166,7 @@ filegroup(
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",
+        "//packages/envoy/internal/dispatch:all_files",
         "//packages/envoy/internal/dispatch/access:all_files",
         "//packages/envoy/internal/dispatch/accesslog:all_files",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest:all_files",
@@ -358,6 +361,7 @@ filegroup(
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
+        "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
@@ -369,22 +373,150 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work and the harnesses of .github/scripts that read it or run its Go too.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
+# targets of //.github/ci/jobs, whose setup-go reads it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the
+# architecture-check and spec-check actions read (//.github/ci/jobs).
 # keep
 exports_files(
     ["go.sum"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# Files the step targets of //.github/ci/jobs read: the Dockerfiles a job's build step names, and
+# the compose files .github/scripts/check-ci-images.sh reads image references out of.
+# keep
+exports_files(
+    [
+        "deploy/compose/dispatch.acceptance.compose.yml",
+        "deploy/compose/single-node.compose.yml",
+        "docker/Dockerfile",
+        "docker/merge-window.Dockerfile",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Job merge-window-image: its step "Build the merge window worker's image"
+# (.github/workflows/ci-job-merge-window-image.yaml), the plan's D9 image target, which runs that
+# step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
+# runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
+# so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
+# source: the two notices scripts, go.mod and go.sum, and the three directories the command's
+# build reads, which the command's go_binary declares (the non-test Go files of each, the files
+# the .dockerignore keeps), so a test file of them reaches no image build.
+# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile.
+# keep
+step_test(
+    name = "merge_window_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--load",
+        "--provenance=false",
+        "--tag",
+        "$${MERGE_WINDOW_IMAGE}",
+        "--file",
+        "packages/envoy/docker/merge-window.Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/merge-window.Dockerfile",
+        "go.mod",
+        "go.sum",
+        "//:.dockerignore",
+        "//packages/envoy/cmd/merge-window",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
+# (.github/workflows/ci-job-envoy-smoke.yaml), the plan's D9 image target, which runs that step's
+# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
+# the smoke test and the held-port image read. The job publishes nothing, so this target is the
+# job's build; its unit runs it before the tests that read the image, which hold it in their data
+# (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
+# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
+# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# keep
+step_test(
+    name = "smoke_image",
+    timeout = "eternal",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--load",
+        "--provenance=false",
+        "--tag",
+        "$${ENVOY_SMOKE_IMAGE}",
+        "--file",
+        "packages/envoy/docker/Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/Dockerfile",
+        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
+        # internal/dispatch/pmdoc/schema/blocks.json among it.
+        ":tree",
+        "//:.dockerignore",
+        # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
+        # workspace manifest the web stage copies.
+        "//:bun_install_inputs",
+        "//packages/contracts:all_files",
+        "//packages/dispatch:all_files",
+        "//packages/proof-editor:tree",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:third-party-notices.ts",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
+)
+
+# The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
+# builds them for the legs, and the multiprocess and embedder jobs build the server), and the
+# connection-limit command four of its jobs go run: the go_binary targets the legs of
+# //packages/dispatch name in their data (the plan's D9), so a change to the server's Go reaches
+# them. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# keep
+filegroup(
+    name = "dispatch_e2e_binaries",
+    srcs = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/internal/cipher/ciphertest/requestseed",
+        "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each

@@ -6,6 +6,10 @@ ignore_directories([
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
+    # What airlock-lean's lake build writes beside its sources
+    # (//packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
+    # leaves the package's files as they were.
+    "packages/envoy/internal/cipher/proxyrules/lean/.lake",
     # Go modules whose tests no job runs (dispatch://INFRA-6699's plan, D7).
     "docs/research/temporal-evaluation-2026-11/prototype",
     "scripts/nats-census",

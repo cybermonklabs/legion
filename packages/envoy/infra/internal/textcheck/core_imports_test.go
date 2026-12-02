@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestCoreAndTheListenerAgreeOnAnAllowedHost (infra/core/allowed_hosts_agreement_test.go) imports
@@ -31,7 +33,7 @@ func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
 func moduleDeps(t *testing.T, pattern string) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pattern)
-	list.Dir = filepath.Join("..", "..")
+	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
 	out, err := list.CombinedOutput()
 	require.NoError(t, err, string(out))
 	return strings.Fields(string(out))

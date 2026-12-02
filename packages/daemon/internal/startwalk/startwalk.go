@@ -35,6 +35,8 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // processStarts are the standard library's ways to start a process. A call of one of them outside
@@ -72,6 +74,14 @@ type Root struct {
 // namespaces and a shim's subreaper exist only there, so the walk reads that build whatever the
 // host builds for.
 func Walk(dir string, overlay map[string][]byte, roots ...Root) ([]Start, error) {
+	if !filepath.IsAbs(dir) {
+		// The checkout's directory of the test's package, where the go command finds its module.
+		base, err := testcheckout.Find()
+		if err != nil {
+			return nil, err
+		}
+		dir = filepath.Join(base, dir)
+	}
 	cfg := &packages.Config{Mode: packages.LoadAllSyntax, Dir: dir, Overlay: overlay,
 		Env: append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0")}
 	var paths []string
@@ -144,15 +154,17 @@ func Walk(dir string, overlay map[string][]byte, roots ...Root) ([]Start, error)
 // test's control plants the starts its walk must name with it.
 func Plant(t testing.TB, overlay map[string][]byte, file, anchor, replacement string, imports ...string) {
 	t.Helper()
-	path, err := filepath.Abs(file)
-	if err != nil {
-		t.Fatal(err)
+	path := file
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(testcheckout.Dir(t), file)
 	}
 	source, planted := overlay[path]
 	if !planted {
-		if source, err = os.ReadFile(file); err != nil {
+		read, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
+		source = read
 	}
 	text := string(source)
 	switch {

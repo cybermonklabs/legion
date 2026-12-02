@@ -36,6 +36,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -99,7 +101,11 @@ func standins(t *testing.T) (legion, omp string) {
 			if name == "legion" {
 				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
 			}
-			if out, err := exec.Command("go", append(args, source)...).CombinedOutput(); err != nil {
+			build := exec.Command("go", append(args, source)...)
+			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
+				return
+			}
+			if out, err := build.CombinedOutput(); err != nil {
 				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
 				return
 			}

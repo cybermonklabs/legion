@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
     name = "store",
@@ -852,6 +853,7 @@ go_library(
 
 go_test(
     name = "store_test",
+    timeout = "eternal",  # keep
     srcs = [
         "agent_artifacts_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
@@ -962,6 +964,11 @@ go_test(
         "user_threads_migrations_test.go",
         "writebatch_test.go",
     ],
+    # The race legs' second group, and every test no group names (test_groups.bzl).
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0]),
+    ],  # keep
     data = [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
@@ -1000,6 +1007,17 @@ go_test(
     ],
 )
 
+# The race legs' first group of the package's tests (test_groups.bzl); store_test runs the rest.
+# keep
+go_test_part(
+    name = "store_group1_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[0]),
+    ],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
@@ -1007,5 +1025,12 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/internal/dispatch/asof:__pkg__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/internal/dispatch/textversions:__pkg__",
     ],
 )

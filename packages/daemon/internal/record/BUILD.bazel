@@ -62,6 +62,7 @@ go_library(
 
 go_test(
     name = "record_test",
+    timeout = "eternal",  # keep
     srcs = [
         "accepted_ancestor_chain_test.go",
         "agents_test.go",

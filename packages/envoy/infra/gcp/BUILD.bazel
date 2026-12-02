@@ -142,8 +142,14 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":gcp"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",

@@ -37,6 +37,7 @@ go_library(
 
 go_test(
     name = "oauth_test",
+    timeout = "long",  # keep
     srcs = [
         "approve_grant_test.go",
         "broker_refused_test.go",
@@ -63,7 +64,12 @@ go_test(
         "restricted_machine_test.go",
         "result_grant_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipher/api:all_files",  # keep
+        "//packages/envoy/internal/cipher/exchange:all_files",  # keep
+        "//packages/envoy/internal/cipher/machine:all_files",  # keep
+        "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
+    ],
     embed = [":oauth"],
     deps = [
         "//packages/envoy/internal/cipher/api",

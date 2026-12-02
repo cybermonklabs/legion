@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # The package's `test` script is three `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test) and the harness lane
@@ -120,6 +121,164 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _LANE_DATA,
+    # The web app's target, which the docs site's build names in its data (the plan's D9).
+    visibility = ["//docs/site:__pkg__"],
+)
+
+# The browser suite's legs (dispatch-browser.yaml), the plan's D9 targets: one a leg of each of
+# today's matrices and one a job of a single leg, each running that leg's step from this
+# directory of the checkout, outside the sandbox, in its job's container or on its runner with the
+# Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
+# what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and the web
+# sources), the web app's target (:build), the Go server's go_binary targets, the install, and
+# the files of other packages the suite opens; a leg's suite script beside it. The unit passes
+# what the steps take from the job (--test_env): DISPATCH_E2E_PG_CONNECTIONS, which the binaries
+# job reads today and the legs take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP, which the
+# suite scripts read the placed binaries and write their reports under; the file store's address;
+# DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_STALL_DIR for the docker-backed legs.
+filegroup(
+    name = "e2e_data",
+    testonly = True,
+    srcs = [
+        ":all_files",
+        ":build",
+        "//:bun_install_inputs",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+# The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
+# .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
+# Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
+# later lands in some leg with no edit here.
+_SHARDS = 6
+
+[
+    step_test(
+        name = "e2e_%s_shard_%d" % (
+            lane.replace("-", "_"),
+            shard,
+        ),
+        timeout = "eternal",
+        command = [
+            "../../.github/scripts/dispatch-browser-shard-suite.sh",
+            str(shard),
+            lane,
+            "$${DISPATCH_E2E_PG_CONNECTIONS}",
+            str(_SHARDS),
+        ],
+        data = [
+            ":e2e_data",
+            "//.github/scripts:dispatch-browser-samples.sh",
+            "//.github/scripts:dispatch-browser-shard-suite.sh",
+        ],
+        directory = "packages/dispatch",
+        tags = [
+            "cpu:4",
+            "no-sandbox",
+        ],
+    )
+    for lane in [
+        "full",
+        "pull-request",
+        "references",
+    ]
+    for shard in range(
+        1,
+        _SHARDS + 1,
+    )
+]
+
+# The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
+[
+    step_test(
+        name = "e2e_" + project.replace("-", "_"),
+        timeout = "moderate",
+        command = [
+            "../../.github/scripts/dispatch-browser-alone-suite.sh",
+            project,
+            "$${DISPATCH_E2E_PG_CONNECTIONS}",
+        ],
+        data = [
+            ":e2e_data",
+            "//.github/scripts:dispatch-browser-alone-suite.sh",
+            "//.github/scripts:dispatch-browser-samples.sh",
+        ],
+        directory = "packages/dispatch",
+        tags = ["no-sandbox"],
+    )
+    for project in [
+        "chromium-alone",
+        "chromium-bus",
+        "firefox-alone",
+        "webkit-alone",
+    ]
+]
+
+# The multiprocess job (the full lane): "Browser-test dispatch dashboard against two server
+# processes", then "Browser-test a sign-in across two server processes", against the harness's
+# Postgres in Docker.
+step_test(
+    name = "e2e_multiprocess",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "bun run e2e:multiprocess:run && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
+# counting embedder", against the harness's Postgres in Docker.
+step_test(
+    name = "e2e_embedder",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "run",
+        "e2e:embedder:run",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
+# Playwright in the pinned container (e2e/visual-run.sh).
+step_test(
+    name = "e2e_visual",
+    timeout = "moderate",
+    command = [
+        "../../.github/scripts/dispatch-browser-visual-suite.sh",
+        "$${DISPATCH_E2E_PG_CONNECTIONS}",
+    ],
+    data = [
+        ":e2e_data",
+        "//.github/scripts:dispatch-browser-visual-suite.sh",
+    ],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
@@ -177,4 +336,17 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads, and
+# the visual run .github/scripts/check-ci-images.sh reads an image reference out of.
+# keep
+exports_files(
+    [
+        "e2e/tools/leg-rows.ts",
+        "e2e/visual-run.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
 )

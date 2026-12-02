@@ -22,6 +22,11 @@ go_test(
     name = "envoy-infra_test",
     srcs = ["main_test.go"],
     embed = [":envoy-infra_lib"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",

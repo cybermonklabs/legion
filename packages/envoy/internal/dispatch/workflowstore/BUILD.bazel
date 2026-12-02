@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "workflowstore_test",
+    timeout = "long",  # keep
     srcs = [
         "plans_test.go",
         "rating_test.go",

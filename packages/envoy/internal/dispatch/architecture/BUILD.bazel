@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# keep
+ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 
 go_library(
     name = "architecture",
@@ -39,6 +43,10 @@ go_test(
         "ticker_lease_test.go",
         "ticker_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     data = [
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
@@ -65,4 +73,16 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "architecture_alone_test",
+    of = "architecture_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
 )

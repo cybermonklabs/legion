@@ -12,10 +12,15 @@
 #                              its inline job; each config its bazel-config names is a config of
 #                              .bazelrc, and each config of .bazelrc but ci is named by a job;
 #                              each pattern of bazel-targets matches at least one test target.
-#   every-step-file-declared   I1. For each such job, each local action its steps use, each
-#                              file under .github/scripts/ its steps run, and each tracked path
-#                              the lines of those actions and scripts name, is a source file of
-#                              //.github/ci/jobs:<job>_steps (plan D21).
+#   every-step-file-declared   I1. For each such job, and each other job that has a _steps target,
+#                              each local action its steps use, each file under .github/scripts/
+#                              its steps run, each tracked file a step's with: names, and each
+#                              tracked path the code lines of those actions and scripts name (a
+#                              path built from $GITHUB_ACTION_PATH or $script_dir joined to the
+#                              file's own directory; comment lines left out; a Python script's
+#                              imports of the modules beside it) is a source file of
+#                              //.github/ci/jobs:<job>_steps (plan D21). A test file (*.test.sh,
+#                              *.test.ts, *_test.go) is its test target's input (I2), not a step's.
 #   every-test-file-in-a-target I2: bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory: the script's --check mode
@@ -157,12 +162,22 @@ def bazelrc_configs():
 # --- what a job's steps read (plan D21) ---------------------------------------------------------
 
 TOKEN = re.compile(r"[A-Za-z0-9_.@%+/-]+")
+# The words a step or script builds a path from its own directory with: an action's
+# $GITHUB_ACTION_PATH (or ${{ github.action_path }}), and a script's $script_dir, which every
+# script here sets to its own directory (script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)).
+OWN_DIRECTORY = re.compile(
+    r"\$\{\{\s*github\.action_path\s*\}\}|\$\{GITHUB_ACTION_PATH\}|\$GITHUB_ACTION_PATH\b|\$\{script_dir\}|\$script_dir\b"
+)
 
 
-def named_paths(text):
-    """Each tracked file a text names: the longest end of a path-like word, cut at a slash, that
-    git tracks (so ../../.github/scripts/x.py and $GITHUB_ACTION_PATH/../../../go.mod name
-    .github/scripts/x.py and go.mod), or a tracked dot-file at the root named alone."""
+def named_paths(text, directory=None):
+    """Each tracked file a text names. A path built from the text's own directory (directory, for
+    an action's or a script's own lines) is joined to it, so $GITHUB_ACTION_PATH/../../scripts/x.sh
+    in .github/actions/a/action.yml names .github/scripts/x.sh. Any other path-like word names
+    the longest end of it, cut at a slash, that git tracks (so ../../.github/scripts/x.py names
+    .github/scripts/x.py), and a tracked dot-file at the root named alone names itself."""
+    if directory is not None:
+        text = OWN_DIRECTORY.sub(lambda _: directory, text)
     found = set()
     for match in TOKEN.finditer(text):
         word = match.group(0).rstrip(".")
@@ -170,7 +185,7 @@ def named_paths(text):
             if word.startswith(".") and word in TRACKED:
                 found.add(word)
             continue
-        candidates = [word] + [word[at + 1 :] for at, char in enumerate(word) if char == "/"]
+        candidates = [os.path.normpath(word)] + [word[at + 1 :] for at, char in enumerate(word) if char == "/"]
         for candidate in candidates:
             candidate = candidate.removeprefix("./")
             if candidate in TRACKED:
@@ -179,9 +194,15 @@ def named_paths(text):
     return found
 
 
+def without_comments(text):
+    """A shell text less its comment lines: a comment says what a file is for, not what it reads."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def code_text(path):
     """The lines of a script that are code: a comment line says what a file is for, not what it
-    reads. Python is read as its string constants, less each docstring."""
+    reads. Python is read as its string constants, less each docstring, and the module file of
+    each import that is a file beside it (bun_test_run.py imports bun_test_record)."""
     text = Path(path).read_text(errors="replace")
     if path.endswith(".py"):
         import ast
@@ -191,14 +212,23 @@ def code_text(path):
         except SyntaxError:
             return text
         docstrings = set()
+        imported = []
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
             if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
                 docstrings.add(id(body[0].value))
+            if isinstance(node, ast.Import):
+                imported += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                imported.append(node.module)
+        modules = [os.path.join(os.path.dirname(path), name.replace(".", "/") + ".py") for name in imported]
         return "\n".join(
-            node.value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+            [
+                node.value
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+            ]
+            + [module for module in modules if module in TRACKED]
         )
     if path.endswith((".yml", ".yaml")):
         try:
@@ -207,7 +237,7 @@ def code_text(path):
             return text
     if path.endswith((".md", ".txt")):
         return ""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return without_comments(text)
 
 
 def step_text(document):
@@ -222,9 +252,10 @@ def step_text(document):
         for step in holder_.get("steps") or []:
             if not isinstance(step, dict):
                 continue
-            for key in ("run", "uses"):
-                if isinstance(step.get(key), str):
-                    parts.append(step[key])
+            if isinstance(step.get("run"), str):
+                parts.append(without_comments(step["run"]))
+            if isinstance(step.get("uses"), str):
+                parts.append(step["uses"])
             for key in ("with", "env"):
                 if isinstance(step.get(key), dict):
                     parts += [str(value) for value in step[key].values()]
@@ -233,8 +264,9 @@ def step_text(document):
 
 def inner_jobs(path, caller):
     """The jobs of a called workflow that run for this caller: a job whose if: compares an input
-    with values none of which is the caller's value for that input runs for another caller."""
-    given = {key: str(value) for key, value in (caller.get("with") or {}).items()}
+    with values none of which is the caller's value for that input runs for another caller. A
+    value the caller computes (${{ ... }}) may be any of them, so it skips no job."""
+    given = {key: str(value) for key, value in (caller.get("with") or {}).items() if "${{" not in str(value)}
     for name, job in (load(path).get("jobs") or {}).items():
         condition = str(job.get("if") or "")
         skip = False
@@ -259,6 +291,9 @@ def job_steps(job):
 
 
 STEP_FILES: dict[str, dict[str, str]] = {}
+# A test file is the input of the test target that runs it (I2 holds each to one), not a step
+# file: a step that runs a harness or a bun test today runs that target after the cut-over.
+TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$")
 
 
 def step_files(name):
@@ -269,7 +304,7 @@ def step_files(name):
     queue: list[str] = []
 
     def add(path, reason):
-        if path not in why:
+        if path not in why and not TEST_FILE.search(path):
             why[path] = reason
             if path.startswith((".github/scripts/", ".github/actions/")):
                 queue.append(path)
@@ -285,12 +320,17 @@ def step_files(name):
             add_action(uses[2:].rstrip("/"), f"its steps use {uses}")
         run = step.get("run")
         if isinstance(run, str):
-            for path in named_paths(run):
+            for path in named_paths(without_comments(run)):
                 if path.startswith(".github/scripts/") or path in SHELL_PINS:
                     add(path, "a step runs or reads it")
+        # A with: value that names a file hands it to the action (pull-test-images' consts) or keys
+        # a cache on it (hashFiles of a toolchain pin): the step reads it.
+        for value in (step.get("with") or {}).values() if isinstance(step.get("with"), dict) else ():
+            for path in named_paths(str(value)):
+                add(path, f"a step's with: names it ({uses or 'run'})")
     while queue:
         path = queue.pop()
-        for named in named_paths(code_text(path)):
+        for named in named_paths(code_text(path), os.path.dirname(path)):
             add(named, f"{path} names it")
         if path.endswith(("action.yml", "action.yaml")):
             for step in (load(path).get("runs") or {}).get("steps") or []:
@@ -341,7 +381,10 @@ def every_job_has_a_class():
 def every_step_file_declared():
     package, error = query("//.github/ci/jobs:all")
     declared = set(package or [])
-    for name in modelled:
+    # A job ci-ok exempts may still be modelled (dispatch-references, plan D9): its _steps target,
+    # where one exists, holds its steps' files as a selected job's does.
+    others = [name for name in jobs if name not in modelled and f"//.github/ci/jobs:{name}_steps" in declared]
+    for name in modelled + others:
         target = f"//.github/ci/jobs:{name}_steps"
         if target not in declared:
             problems.append(f"{name}: no target {target} holds the files its own steps read ({error or 'no such target'})")

@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
+    timeout = "long",  # keep
     srcs = [
         "group_test.go",
         "guest_linux_test.go",

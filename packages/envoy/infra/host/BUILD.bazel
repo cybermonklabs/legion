@@ -28,9 +28,18 @@ go_test(
         "live_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",  # keep
+        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which their unit builds
+        # before them: a change to an input of the image reaches these tests too.
+        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
     ],
     embed = [":host"],
+    # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",

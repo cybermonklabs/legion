@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
     name = "api",
@@ -715,6 +716,7 @@ go_library(
 
 go_test(
     name = "api_test",
+    timeout = "eternal",  # keep
     srcs = [
         "a_new_issue_always_has_an_assignee_test.go",
         "access_log_bench_test.go",
@@ -1432,6 +1434,11 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
+    # The race legs' third group, and every test no group names (test_groups.bzl).
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0] + GROUPS[1]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1463,6 +1470,11 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1574,6 +1586,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -1586,6 +1599,120 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@org_golang_x_sync//semaphore",
+    ],
+)
+
+# The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# keep
+go_test_part(
+    name = "api_group1_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[0]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_group2_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[1]),
+    ],
+)
+
+# The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
+# bound and every xid window row, by its prefix, so a row added later lands here.
+# keep
+go_test_part(
+    name = "api_alone_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
+    ],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements (envoy-go's
+# pg-stat unit passes its DISPATCH_TEST_DATABASE_URL).
+# keep
+go_test_part(
+    name = "api_pg_stat_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
+            "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
+            "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
+            "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
+        ]),
+    ],
+)
+
+# The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
+# files, alone on a runner.
+# keep
+go_test_part(
+    name = "api_claim_model_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheClaimModelsRulesAreTheSQLsRules",
+            "TestTheMentionSenderClaimModel",
+        ]),
+        "-test.v",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The source guards text-checks runs (ci-job-text-checks.yaml), most in //go:build !race files.
+# keep
+go_test_part(
+    name = "api_source_guards_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestCopyLockComesBeforeEveryPendingRowAndEvent",
+            "TestCopyLockOrderGuardFollowsTheLockTakers",
+            "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
+            "TestEveryReviewReadOrdersByReviewOrder",
+            "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
+            "TestEveryRouteThatWritesADocumentChecksItsWriter",
+            "TestNoForUpdateOnOwnerTables",
+            "TestNoServerPackageImportsTheFixtureWriters",
+            "TestNoV2HandlerReadsTheRawQuery",
+            "TestOneExpressionDecidesWhoWaitsInOneSpelling",
+            "TestOnlyQueueReviewWritesReviews",
+            "TestOnlyTheBrokerInsertsEvents",
+            "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
+            "TestOnlyTheIssuePatchWritesTheRoute",
+            "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
+            "TestTheDecisionBlockGuardSeesWhatItGuards",
+            "TestTheGuardReadsABodyStringOffARequestType",
+            "TestTheJudgedWriterGuardSeesAPlantedWriter",
+            "TestTheKeyedWriteGuardSeesWhatItGuards",
+            "TestTheReviewOrderGuardReadsBothOrders",
+            "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
+            "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
+            "TestTheRouteWriterGuardSeesAPlantedWriter",
+            "TestTheSpecWriterExemptionsStillHold",
+            "TestTheSpecWriterGuardSeesAPlantedWriter",
+        ]),
     ],
 )
 

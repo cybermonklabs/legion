@@ -60,3 +60,16 @@ go_test(
         "//tools/quality/internal/testgit",
     ],
 )
+
+# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
+# //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "shellcheck.go",
+        "sqruff.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
