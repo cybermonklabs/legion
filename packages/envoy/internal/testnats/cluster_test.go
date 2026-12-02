@@ -64,7 +64,11 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 	cluster.Servers[leader].Stop(t)
 	cluster.AwaitReady(t)
 	AwaitStreamLeader(t, js, "THREE", cluster.Name(leader))
-	ack, err := js.Publish("three.after", []byte("after"))
+	// The new leader can be named before the client's server again routes the stream's interest
+	// (the stopped member held it, and the client may have reconnected), so the publish can have no
+	// responder: send it again, as the first one is. nats.go resends only a request no responder
+	// took (ErrNoResponders), which stored nothing, so a resend cannot store the message twice.
+	ack, err := js.Publish("three.after", []byte("after"), natsgo.RetryWait(250*time.Millisecond), natsgo.RetryAttempts(int(left(t)/(250*time.Millisecond))))
 	if err != nil {
 		t.Fatalf("publish with member %s stopped: %v", cluster.Name(leader), err)
 	}
