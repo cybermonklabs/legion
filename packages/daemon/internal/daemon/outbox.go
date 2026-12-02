@@ -5776,15 +5776,19 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod, by the start's own fence (roleWaitsForItsPod), and nil where the fence tells nothing. The
 // issue's claims are read as the walk groups them (podUpdateGroups), with the hold a project's
-// pause has on the pod (store.Store.PausePodHoldOf), and where the walk owns the pod (walkOwnsPod
-// answers other than walkOwnsNoPod) the fence tells nothing, since the walk decides the wait and
-// tells of it where anything is told.
-// Where the walk does not own the pod, no round can open: under no idle release the wait is told
-// as one nothing ends until an operator acts (podWaitWithNoReleaseWords); with the release on, a
-// decline of the pod that stands (pods.IdleDecline.Stands, read over the same claims, declineView)
-// holds the pod against that release too (workflow's noRoleDiskHold, LeftPodClose), and the wait
-// is told with what the decline found and what ends it (podWaitDeclinedWords); otherwise the idle
-// release of a pod no claim holds (releaseUnownedPod) ends the wait, and nothing is told.
+// pause has on the pod (store.Store.PausePodHoldOf), and whether that hold holds the pod is read
+// by the walk's own rule (podHolds.held): a hold that stands over a pod that nothing needs any more
+// (the store's unusedPausePod) holds nothing, for the walk as for the fence. Where the walk owns
+// the pod (walkOwnsPod answers other than walkOwnsNoPod) the fence tells nothing, since the walk
+// decides the wait and tells of it where anything is told.
+// Where the walk does not own the pod, a pod under such an unused hold among them, no round can
+// open: under no idle release the wait is told as one nothing ends until an operator acts
+// (podWaitWithNoReleaseWords); with the release on, a decline of the pod that stands
+// (pods.IdleDecline.Stands, read over the same claims, declineView) holds the pod against that
+// release too (workflow's noRoleDiskHold, LeftPodClose), and the wait is told with what the
+// decline found and what ends it (podWaitDeclinedWords); otherwise the idle release of a pod no
+// claim holds (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and
+// nothing is told.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
@@ -5792,11 +5796,15 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	}
 	_, byIssue := r.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
-	_, held, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
+	hold, stands, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	if ownership, _ := walkOwnsPod(group, held); ownership != walkOwnsNoPod {
+	var holds podHolds
+	if stands {
+		holds = podHolds{hold}
+	}
+	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
 		return nil, nil
 	}
 	if !r.idleReleases {

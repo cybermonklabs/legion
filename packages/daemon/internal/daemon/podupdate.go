@@ -339,7 +339,9 @@ type podHolds []store.PausePodHold
 // held is whether a hold that stands on the pod still keeps it now: the pod is not read as unused
 // (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still needs a held pod,
 // and awaited reads more holds as unused). A round over such a pod waits, and no round opens over
-// it. A hold that stands over an unused pod (unused) is not held.
+// it. A hold that stands over an unused pod (unused) is not held. The walk reads a hold by it
+// (roundClock.held), and so does the fence of a start that waits on the pod, over the hold
+// store.Store.PausePodHoldOf reads (the outbox's podlessWaitNotice), so both read one rule.
 func (h podHolds) held() bool {
 	for _, hold := range h {
 		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() {
@@ -4658,14 +4660,15 @@ const (
 )
 
 // walkOwnsPod is how the walk owns the pod of the issue whose claims are group, as the walk groups
-// them (podUpdateGroups), where held is whether a project's pause holds that pod (roundClock.held;
-// the start's fence reads store.Store.PausePodHoldOf), and the pod the claims record, "" for any
-// ownership but walkOwnsRecordedPod. Where it owns the pod, reconcileIssuePodUpdate decides what
-// becomes of a wait on the pod and is the one that tells the controller of it. It is the one
-// statement of that rule, and the walk and the fence of a start that waits on its pod (the
-// outbox's podlessWaitNotice) both read it, so that no wait is told twice and no notice of the
-// fence names an end the walk does not make. Where more than one case holds, the first of these
-// decides: two pods, a pod a claim records, a round open over a pod no claim records, the hold.
+// them (podUpdateGroups), where held is whether a project's pause holds that pod by podHolds.held
+// (the walk's roundClock.held; the start's fence reads it over store.Store.PausePodHoldOf), and
+// the pod the claims record, "" for any ownership but walkOwnsRecordedPod. Where it owns the pod,
+// reconcileIssuePodUpdate decides what becomes of a wait on the pod and is the one that tells the
+// controller of it. It is the one statement of that rule, and the walk and the fence of a start
+// that waits on its pod (the outbox's podlessWaitNotice) both read it, so that no wait is told
+// twice and no notice of the fence names an end the walk does not make. Where more than one case
+// holds, the first of these decides: two pods, a pod a claim records, a round open over a pod no
+// claim records, the hold.
 func walkOwnsPod(group []supervise.Claim, held bool) (podOwnership, string) {
 	pod, split := groupPod(group)
 	switch {

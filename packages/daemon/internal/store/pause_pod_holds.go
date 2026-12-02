@@ -71,14 +71,14 @@ const (
 type PausePodHold struct {
 	ID    int64
 	Pause int64
-	// UnusedSince is, as PausePodHoldsSince reads it, the end of the latest pause of the project
-	// since the hold's own (holdEnded) where the hold still stands and its pod is unused
-	// (unusedPausePod), and zero otherwise. PausePodHoldsSince fills it, and internal/daemon's
-	// podHolds.awaited sets it on the daemon's copy of a hold only launches waiting on the pod's
-	// own round keep (from ClaimsOnlySince); every other read of a hold leaves it zero. An update
-	// round counts such a hold as keeping its pod up to that moment alone (internal/daemon's
-	// heldUntil), and replaces the pod only over a read of every head of its disk that found it
-	// clean (internal/daemon's podHolds.unused).
+	// UnusedSince is, as PausePodHoldsSince and PausePodHoldOf read it (holdUnusedSince), the end
+	// of the latest pause of the project since the hold's own (holdEnded) where the hold still
+	// stands and its pod is unused (unusedPausePod), and zero otherwise. Those two reads fill it,
+	// and internal/daemon's podHolds.awaited sets it on the daemon's copy of a hold only launches
+	// waiting on the pod's own round keep (from ClaimsOnlySince); every other read of a hold leaves
+	// it zero. An update round counts such a hold as keeping its pod up to that moment alone
+	// (internal/daemon's heldUntil), and replaces the pod only over a read of every head of its
+	// disk that found it clean (internal/daemon's podHolds.unused).
 	UnusedSince time.Time
 	// Project is the pause's project, the Dispatch key.
 	Project string
@@ -127,7 +127,8 @@ type PausePodHold struct {
 	ControllerTold  bool
 }
 
-const pausePodHoldColumns = `id, pause_id, project, issue, held_at, ended_at, coalesce(ended_why, '')`
+// pausePodHoldColumns is a hold `h`'s own columns, as scanPausePodHold reads them.
+const pausePodHoldColumns = `h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, '')`
 
 // scanPausePodHold reads a row that selects pausePodHoldColumns, and then each column of extra
 // into its destination: the reads of the roles a hold's pause still owes a launch select those
@@ -219,14 +220,27 @@ func validPausePodHoldEnd(issue string, end PausePodHoldEnd) error {
 }
 
 // PausePodHoldOf is the hold that stands on issue's pod under project's pauses, and whether one
-// does. project is the Dispatch key.
+// does, with its UnusedSince read as PausePodHoldsSince reads it (holdUnusedSince). project is the
+// Dispatch key. The fence of a start that waits on the pod (internal/daemon's podlessWaitNotice)
+// reads it, and reads the hold as holding the pod by the update round's own rule
+// (internal/daemon's podHolds.held): a hold over a pod that nothing needs any more (unusedPausePod)
+// holds nothing, so the walk owns no pod by it, and the fence's own rules tell the wait: under no
+// idle release, or with a decline of the pod standing, the fence tells it; with the release on and
+// no decline, the release of the pod ends the wait, and nothing is told.
 func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (PausePodHold, bool, error) {
 	var h PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var unused *time.Time
 		var err error
-		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds
-			where project = $1 and issue = $2 and ended_at is null`, project, issue))
-		return err
+		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+`, `+holdUnusedSince+`
+			from project_pause_pod_holds h
+			join project_pauses p on p.id = h.pause_id
+			where h.project = $1 and h.issue = $2 and h.ended_at is null`, project, issue), &unused)
+		if err != nil {
+			return err
+		}
+		h.UnusedSince = orZero(unused)
+		return nil
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PausePodHold{}, false, nil
@@ -357,9 +371,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
 				o.owed_roles, l.let_out,
-				case when h.ended_at is null and p.ended_at is not null
-					and `+unusedPausePod("lower(h.project)", "h.issue")+`
-					then `+holdEnded+` end,
+				`+holdUnusedSince+`,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
 					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
 					then `+holdEnded+` end,
@@ -429,6 +441,15 @@ const holdsPauses = `(r.pause_id = h.pause_id or (h.ended_at is null and r.pause
 // that stands keeps its pod at least until no pause of the project stands (unusedPausePod), so it
 // counts on to that moment, whichever pause ended last.
 const holdEnded = `(select max(latest.ended_at) from project_pauses latest where latest.project = h.project and latest.id >= h.pause_id)`
+
+// holdUnusedSince is, over a hold `h` and its own pause `p` (project_pauses joined on h.pause_id),
+// the moment from which nothing needs the hold's pod any more (PausePodHold.UnusedSince): the
+// latest pause's end (holdEnded) where the hold stands, its pause ended and the pod is unused
+// (unusedPausePod), and null otherwise. PausePodHoldsSince and PausePodHoldOf read it, so the
+// update round and the fence of a start that waits on the pod read one rule.
+var holdUnusedSince = `case when h.ended_at is null and p.ended_at is not null
+		and ` + unusedPausePod("lower(h.project)", "h.issue") + `
+		then ` + holdEnded + ` end`
 
 // EndLivePausePodHold ends, at at for the reason end, the hold that stands on issue's pod where a
 // role of the pod is live, or where the hold's pauses still owe a launch in the pod and owe it

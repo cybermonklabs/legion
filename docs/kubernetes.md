@@ -4677,7 +4677,8 @@ under no idle release, or while a decline of the pod stands, which holds it agai
 A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
 The resume of a project's pause ends the pause's hold of the pod where a role of the pod is live, or where every role the pause still owes a launch in the pod is one the pod was built without, since no such launch can run in it (`endLiveHolds`);
 the update round or the idle release then reads the workspace before it replaces the pod.
-A hold that still stands after its pause ended holds the round back too, and the sweep tells the controller of each waiting role once (`tellPauseHeldWait`), reading the pod by the issue where no claim records it.
+A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too, and the sweep tells the controller of each waiting role once (`tellPauseHeldWait`), reading the pod by the issue where no claim records it, so the start's fence tells nothing of that wait.
+A hold over a pod that nothing needs any more holds nothing back, for the sweep and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:

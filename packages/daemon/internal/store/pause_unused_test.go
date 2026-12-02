@@ -15,12 +15,20 @@ import (
 
 // unusedHoldOf is the one hold PausePodHoldsSince reads for the root issue's pod, read at an hour
 // past pausedAt, with the idle view of the same pod (idleViewOf): the round clock's and the
-// unowned release's reading of unusedPausePod.
+// unowned release's reading of unusedPausePod. It holds the third reading, the hold that stands
+// as PausePodHoldOf reads it for the fence of a start that waits on the pod (internal/daemon's
+// podlessWaitNotice), to the round clock's UnusedSince, so every test that reads the rule through
+// it reads all three readers of it. The control is PausePodHoldOf leaving UnusedSince zero.
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
-	holds, err := st.PausePodHoldsSince(context.Background(), "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+	ctx := context.Background()
+	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
+	}
+	if of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !stands || of.ID != holds[0].ID || !of.UnusedSince.Equal(holds[0].UnusedSince) {
+		t.Fatalf("PausePodHoldOf = %+v, %t, %v; want hold %d standing, unused since %s as PausePodHoldsSince reads it",
+			of, stands, err, holds[0].ID, holds[0].UnusedSince)
 	}
 	return holds[0], idleViewOf(t, st, rootIssue)
 }

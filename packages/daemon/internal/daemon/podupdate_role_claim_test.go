@@ -417,11 +417,16 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksEndsAtTheResume(t *
 }
 
 // A start of the checker waits on a pod that an ended pause's hold keeps, on an issue whose claims
-// are all retired: podUpdateGroups leaves retired claims out, so the issue has no group; with a
-// hold standing, walkOwnsPod answers walkOwnsHeldPod and the start's fence tells nothing
+// are all retired: podUpdateGroups leaves retired claims out, so the issue has no group. The pause
+// held the start, which is still queued (outbox.held_by_pause), so the pod is still needed (the
+// store's unusedPausePod) and the hold still holds it (podHolds.held), for the walk and for the
+// start's fence alike: walkOwnsPod answers walkOwnsHeldPod and the start's fence tells nothing
 // (podlessWaitNotice); and the walk visits the issue too so tellPodlessPauseHeldWait tells the
-// controller once, over two sweeps, though no live claim stands on the issue. The control is the
-// walk visiting only the issues that have a group of claims, which tells that wait nothing.
+// controller once, over two sweeps, though no live claim stands on the issue. The controls are the
+// walk visiting only the issues that have a group of claims, and the walk reading every standing
+// hold as unused (roundClock.held answering false); each tells that wait nothing.
+// TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence is the same issue with
+// nothing that needs the pod.
 func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired})
@@ -431,6 +436,14 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	endLegionPause(t, rig.pool, held, rig.clock.Now())
 
 	rig.startWaits(checkerRole, "")
+	// The pause held the checker's start, and the resume marked it so, as it marks each row the
+	// pause held (record.Postgres.MarkPauseHeldRows): the row is still queued.
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set held_by_pause = $2 where id = $1`, rig.startRow(checkerRole).ID, held); err != nil {
+		t.Fatalf("mark the checker's start held by pause %d: %v", held, err)
+	}
+	if hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || !stands || !hold.UnusedSince.IsZero() {
+		t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod the held start still needs", hold, stands, err)
+	}
 	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the checker's start answered %v, want a wait for the pod that tells nobody", err)
@@ -442,6 +455,80 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
 	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}); told != want {
 		t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
+	}
+}
+
+// A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
+// claims are all retired, and nothing needs the pod any more: no pause stands, no claim may run, no
+// row a pause held is queued and no pause owes a launch (the store's unusedPausePod). The hold
+// holds nothing (podHolds.held), for the walk and for the start's fence alike, so the walk owns no
+// pod (walkOwnsNoPod): it does not visit the issue and tells nothing, and the fence's own rules
+// tell the wait, once over two tries and two sweeps. Under no idle release the fence tells that
+// the start waits until an operator acts (podWaitWithNoReleaseWords); with the release on and a
+// decline of the pod standing it tells what the decline found (podWaitDeclinedWords); with the
+// release on and no decline it tells nothing, since the release of a pod no claim holds ends the
+// wait. This rig runs no idle release: the release is the fence's setting at each try
+// (outbox.idleReleases, fenceTry), so each case sets it, and the walk reads none of it. The control
+// is the fence reading every standing hold as held (podlessWaitNotice passing stands to
+// walkOwnsPod, the code before this fix), which tells nobody under no idle release or behind the
+// decline.
+func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		idleReleases bool
+		declined     bool
+	}{
+		{name: "under no idle release"},
+		{name: "with the idle release on and a decline of the pod standing", idleReleases: true, declined: true},
+		{name: "with the idle release on", idleReleases: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podBuiltBeforeChecker(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired})
+			held := openLegionPause(t, rig.pool, rig.clock.Now())
+			holdLegionPod(t, rig.st, held, podUpdateIssue, rig.clock.Now())
+			rig.clock.advance(time.Minute)
+			ended := rig.clock.Now()
+			endLegionPause(t, rig.pool, held, ended)
+			if tc.declined {
+				declineWriters[0].write(rig, ended)
+			}
+			if hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || !stands || !hold.UnusedSince.Equal(ended) {
+				t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod unused since the pause's end %s", hold, stands, err, ended)
+			}
+
+			rig.startWaits(checkerRole, "")
+			row := rig.startRow(checkerRole)
+			for _, attempt := range []string{"first", "second"} {
+				var err error
+				row, err = rig.fenceTry(row, checkerRole, tc.idleReleases)
+				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+					t.Fatalf("the %s try of the checker's start answered %v, want a wait for the pod", attempt, err)
+				}
+				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); told == (tc.idleReleases && !tc.declined) {
+					t.Fatalf("the %s try answered %v, a wait whose text marks the controller told = %t, want %t", attempt, err, told, !told)
+				}
+			}
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.sweepsSettled(2)
+
+			if tc.idleReleases && !tc.declined {
+				rig.wantPodWaitToldNothing("two tries and two sweeps where the idle release of the pod ends the wait")
+				return
+			}
+			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole)
+			if tc.declined {
+				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
+				if err != nil {
+					t.Fatalf("read the decline of the pod: %v", err)
+				}
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, declined, false)
+			}
+			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
+				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
+			}
+		})
 	}
 }
 
