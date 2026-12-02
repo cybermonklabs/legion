@@ -61,9 +61,11 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //     the slot stands the start is due, and it holds the pod as any start does.
 //
 // A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
-// claim the row names (record.HookPrompt.Claim), else the claim that works the step of the row's
-// role, as record.WorkerClaim gives it — the issue does not have, or whose claim failed, was
-// retired or was suspended for any cause but an idle release (heldMessageForNoClaimThisPodAnswers).
+// claim the daemon's executor of its kind delivers it to: for a hook prompt the claim the row names
+// (record.HookPrompt.Claim), else its role's own claim, and for a phase-ended message the claim
+// that works the step of its role, as record.WorkerClaim gives it — the issue does not have, or
+// whose claim failed, was retired or was suspended for any cause but an idle release
+// (heldMessageForNoClaimThisPodAnswers).
 // Such a claim comes back only by a start or a resume, the operator's or the controller's, and
 // either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
 // ends undelivered once its hour has passed,
@@ -94,16 +96,19 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
-// starting, or was suspended by an idle release, of the one claim the row is for: the claim the row
-// names (record.HookPrompt.Claim, which the daemon's executor delivers to), else the claim
-// record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
-// row runs a step of the plan (step_task set), else the role's own claim, whose token names the
-// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
-// that claim is on now. A phase-ended row names no claim. A claim takes the role of each step its
-// agent runs, so a claim on the row's role need not be the claim the row reaches: a row whose
-// role's own claim has failed holds no pod, though a keyed agent's claim on that role runs. The
-// phases table keys a row by issue
-// and role, so the subquery reads one row at most. The claims it reads are the issue's own
+// starting, or was suspended by an idle release, of the one claim the row is for, which is the
+// claim the daemon's executor of the row's kind delivers it to. A hook prompt is for the claim it
+// names (record.HookPrompt.Claim), else its role's own claim (the daemon's hookPrompt,
+// record.ClaimOrOwn), whose token names the role's own agent (claim.NewToken,
+// `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on now and whichever
+// claim works the role's step: the workflow names a prompt's claim wherever it is not that token
+// (its fireHook). A phase-ended message names no claim, and is for the claim record.WorkerClaim
+// gives its role (the daemon's phaseEnded): the claim of the role's phases row while that row runs
+// a step of the plan (step_task set), else the role's own claim. A claim takes the role of each
+// step its agent runs, so a claim on the row's role need not be the claim the row reaches: a hook
+// prompt that names no claim holds no pod once its role's own claim has failed, though a keyed
+// agent's claim works that role's step and runs. The phases table keys a row by issue and role, so
+// the subquery reads one row at most. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
@@ -114,8 +119,9 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce(outbox.payload->>'claim', (select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				and p.step_task <> '' and p.claim <> ''),
+		and c.token = coalesce(outbox.payload->>'claim',
+			case when outbox.kind = 'phase_ended' then (select p.claim from phases p where p.issue = outbox.issue
+				and p.role = outbox.payload->>'role' and p.step_task <> '' and p.claim <> '') end,
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
