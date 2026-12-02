@@ -1,0 +1,8 @@
+Description: the negative control of the added-patch header rule
+ This patch's header names no upstream commit, no CVE and no upstream report, so
+ apply-patches.sh must refuse it and fail the tar stage before it builds anything.
+---
+--- /dev/null
++++ b/legion-header-control
+@@ -0,0 +1 @@
++control
