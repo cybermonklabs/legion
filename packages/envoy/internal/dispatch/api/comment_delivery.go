@@ -113,6 +113,7 @@ type sendOutcome struct {
 	envelopeID  *string
 	duplicate   bool
 	queued      bool
+	kept        bool
 	failure     string
 	roleNotKept bool
 }
@@ -184,7 +185,7 @@ func (s *server) sendResolvedDelivery(
 	if send.Duplicate {
 		return sendOutcome{duplicate: true, queued: queued}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
 }
 
 // routeRole is the role route names, for a route to a role ("role:<role>"), and "" for every

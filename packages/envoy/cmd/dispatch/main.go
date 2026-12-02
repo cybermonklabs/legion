@@ -1037,17 +1037,26 @@ func main() {
 	// parent status fix, before which nothing writes.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	// The outbox runs both with NATS (full publisher + delivery intent relay) and without NATS
+	// (relay-only loop under the same dispatch-outbox hold, publishing no events). When NATS is
+	// disabled, outboxPublisher passed to /healthz stays nil so outbox_publisher still reports
+	// false. outboxStopped closes once Run returns so shutdown waits for it before closing the pool.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, below), so it reads the writer from here once that has
-	// happened, and a post before it fails and is tried again on the post's own back-off.
+	// The API server's writer of an issue message (outbox.Deps.PostIssueMessage) and its delivery
+	// intent relay (outbox.Deps.Intents). The outbox starts before the API server is registered
+	// (routes.New, below), so both read from atomic pointers once that has happened.
 	var postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	var relayIntent atomic.Pointer[func(context.Context, model.DeliveryIntent, func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)]
+	intentRelay := outbox.IntentRelayFunc(func(
+		ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error,
+	) (model.IntentOutcome, error) {
+		relay := relayIntent.Load()
+		if relay == nil {
+			return model.IntentOutcome{}, errors.New("the API server is not registered yet")
+		}
+		return (*relay)(ctx, intent, fence)
+	})
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -1059,12 +1068,13 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxPool, err := database.Pool.Outbox()
+	if err != nil {
+		slog.Error("dispatch: open the events outbox's pool", "error", err)
+		os.Exit(1)
+	}
+	var runningOutbox *outbox.Outbox
 	if natsClient != nil {
-		outboxPool, err := database.Pool.Outbox()
-		if err != nil {
-			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
-		}
 		// One reader of the role and session buckets serves both: a role route's holder is read
 		// straight from the buckets on the bus client's connection, with no watcher, and judged
 		// by the windows this deployment gave its listeners (roleHolderWindows).
@@ -1077,6 +1087,7 @@ func main() {
 			RoleClaims: holders,
 			Sessions:   holders,
 			KeptLanes:  natsClient,
+			Intents:    intentRelay,
 			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 				post := postSystemMessage.Load()
 				if post == nil {
@@ -1088,12 +1099,20 @@ func main() {
 			RoleForwardsHeld: outboxRoleForwardsHeld,
 			Metrics:          met,
 		})
-		outboxStopped = make(chan struct{})
-		go func() {
-			defer close(outboxStopped)
-			outboxPublisher.Run(ctx)
-		}()
+		runningOutbox = outboxPublisher
+	} else {
+		runningOutbox = outbox.New(outbox.Deps{
+			Store:   &store.Store{Pool: outboxPool},
+			Broker:  broker,
+			Listen:  database.Pool.Listener,
+			Intents: intentRelay,
+		})
 	}
+	outboxStopped = make(chan struct{})
+	go func() {
+		defer close(outboxStopped)
+		runningOutbox.Run(ctx)
+	}()
 
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
@@ -1481,7 +1500,9 @@ func main() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
-	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
+	if background.RelayIntent != nil {
+		relayIntent.Store(&background.RelayIntent)
+	}
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on

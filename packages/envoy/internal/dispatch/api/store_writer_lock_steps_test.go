@@ -13,8 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,7 +94,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			ownerLockStep(store.IssueOwner(rig.issue))),
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
-		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(),
+		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(), rig.relayIntentSettle(),
 		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
 		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
 	} {
@@ -303,6 +305,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			answered := decodeMentionedComment(t, postMentionedComment(t, r.handler, r.issue, map[string]any{
 				"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 			}))
+			r.settleIntents(t, answered.ID)
 			settledCommentDeliveries(t, r.database, answered.ID)
 			// The attempt's settle made the node of s1, the session it reached. The attempt is
 			// pinned here to a session no write has recorded, and failed, as a send to a session
@@ -415,6 +418,78 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 					}
 					if settled.State != model.DeliveryStateSent {
 						return fmt.Errorf("the attempt settled %s, want %s", settled.State, model.DeliveryStateSent)
+					}
+					return nil
+				},
+			}
+		},
+	}
+}
+
+// relayIntentSettle is the settle of a delivery intent (settleRelayIntent), called once the relay
+// has its listener answer: it takes the receipt's owner lock (LockOwners), updates the attempt row,
+// and in one batch appends the receipt, states the reached session's node under it
+// (graphstore.QueueReached over graphstore.LatestEvent), settles delivery_intents, and notifies
+// dispatch_delivery_settled.
+func (r *storeWriterRig) relayIntentSettle() storeWriter {
+	return storeWriter{
+		name:  "settleRelayIntent",
+		steps: r.settleSteps(),
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			session := r.fresh("lock-steps-session")
+			var claimed time.Time
+			var mode string
+			if err := r.database.Pool.QueryRow(ctx, `
+				update comment_deliveries
+				set state = 'pending', envelope_id = null, error = null, session_id = $2, claimed_at = now()
+				where comment_id = $1 and target = 'session:s1' and attempt = 1
+				returning claimed_at, delivery
+			`, r.mentioned, session).Scan(&claimed, &mode); err != nil {
+				t.Fatalf("leave the mention's attempt pending at session %s: %v", session, err)
+			}
+			var intentID string
+			if err := r.database.Pool.QueryRow(ctx, `
+				insert into delivery_intents (
+					post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id, claimed_at
+				)
+				values ('comment', $1, 'session:s1', 1, $2, 's1', 'mention', $3, $4, $5)
+				on conflict (post_kind, post_id, target, attempt)
+				do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
+				returning id::text
+			`, r.mentioned, "issue:"+r.issue, mode, model.CommentMentionIdempotencyKey(r.mentioned, "session:s1", mode), claimed).Scan(&intentID); err != nil {
+				t.Fatalf("leave the mention's delivery intent pending: %v", err)
+			}
+			comment, err := r.direct.loadComment(ctx, r.database.Pool, r.mentioned)
+			if err != nil {
+				t.Fatalf("load the mentioned comment: %v", err)
+			}
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			envelope := "lock-steps-envelope"
+			attempt := model.CommentDelivery{
+				CommentID: comment.ID, Target: "session:s1", Attempt: 1, Delivery: mode, SessionID: &session,
+			}
+			return storeWriterRun{
+				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
+				write: func() error {
+					outcome, err := r.direct.settleRelayIntent(ctx, relaySettleInput{
+						intent: model.DeliveryIntent{
+							ID: intentID, PostKind: model.IntentPostComment, PostID: comment.ID,
+							Target: "session:s1", Attempt: 1,
+						},
+						claim:           attemptClaim{attempt: 1, claimedAt: claimed},
+						intentState:     model.IntentSent,
+						attemptState:    model.DeliveryStateSent,
+						envelopeID:      &envelope,
+						updateAttempt:   true,
+						receipt:         commentDeliveryReceipt(comment, actor, attempt),
+						answeredComment: &comment,
+						answeredActor:   actor,
+					}, nil)
+					if err != nil {
+						return err
+					}
+					if !outcome.Settled || outcome.State != model.IntentSent {
+						return fmt.Errorf("the intent settled %+v, want settled sent", outcome)
 					}
 					return nil
 				},
@@ -1076,6 +1151,7 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
 	call      http.Handler
 	direct    *server
@@ -1113,11 +1189,11 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{
-		handler: handler, database: database,
+		handler: handler, database: database, served: served,
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
@@ -1134,16 +1210,39 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, rig.issue, map[string]any{
 		"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	settledCommentDeliveries(t, database, mentioned.ID)
 	rig.mentioned = mentioned.ID
 	rig.message = createIssueMessage(t, handler, rig.issue, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 	}, "alice")
+	// Settle the setup mention and message through the relay, then stop the relay so no
+	// background outbox interferes with the lock-step subtests.
+	rig.settleIntents(t, mentioned.ID, rig.message.ID)
+	settledCommentDeliveries(t, database, mentioned.ID)
 	rig.ask = decodeBody[model.Ask](t, created(t, "open the ask the follows follow", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Who follows the lock steps?"}, "alice"))).ID
 	created(t, "request the approval of the spec the renewals renew", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": sessionActor()}))
 	return rig
+}
+
+// settleIntents runs a one-shot relay until every intent of posts has settled, then stops it so
+// no background outbox interferes with the lock-step subtests.
+func (r *storeWriterRig) settleIntents(t *testing.T, posts ...string) {
+	t.Helper()
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	relayStopped := make(chan struct{})
+	go func() {
+		defer close(relayStopped)
+		outbox.New(outbox.Deps{
+			Store:   r.database,
+			Broker:  events.NewBroker(),
+			Listen:  r.database.Pool.Listener,
+			Intents: outbox.IntentRelayFunc(r.served.background().RelayIntent),
+		}).Run(relayCtx)
+	}()
+	awaitIntentsSettled(t, r.database, posts...)
+	stopRelay()
+	<-relayStopped
 }
 
 // fresh is a name no run has used.

@@ -63,7 +63,7 @@ func newIntentRig(t *testing.T, project string, listener *readAsBeforeListener, 
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, project, "Deliveries read as before", "before")
 	return &intentRig{
-		readAsBeforeRig: &readAsBeforeRig{handler: handler, database: database, listener: listener, clock: fake, issue: issue.Key},
+		readAsBeforeRig: &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key},
 		served:          served,
 		listened:        listened,
 	}

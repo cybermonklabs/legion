@@ -264,8 +264,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	// never count as one the publisher holds.
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
-	// The publisher is one of the process's transaction openers, so its context carries the
+	if o.deps.Publisher != nil {
+		wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+	}
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
 	// rather than left to deadlock the pool (store.ErrNestedAcquire).
 	publishing := store.WithTransactionTracking(ctx)
@@ -369,9 +370,9 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		}
 		var lapse clock.Timer
 		var lapsed <-chan time.Time
-		if o.deps.Publisher.Connected() {
+		if o.deps.Publisher == nil || o.deps.Publisher.Connected() {
 			wait := holdRetry
-			if o.answering() {
+			if o.deps.Publisher == nil || o.answering() {
 				var hold *duty.Hold
 				hold, wait = o.tryHold(ctx)
 				if hold != nil {
@@ -520,7 +521,20 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	end := o.serve(ctx, hold)
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		o.keepIntentClaimsRenewed(renewCtx, hold)
+	}()
+	var end holdEnd
+	if o.deps.Publisher == nil {
+		end = o.serveRelayOnly(ctx, hold)
+	} else {
+		end = o.serve(ctx, hold)
+	}
+	stopRenew()
+	<-renewDone
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
@@ -616,6 +630,13 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 				case end.natsLost:
 					return natsLost
 				}
+				fullIntents, failedIntents, fencedIntents := o.relayDueIntents(ctx, hold)
+				if ctx.Err() != nil {
+					return stopping
+				}
+				if fencedIntents {
+					return holdLost
+				}
 				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
 				if ctx.Err() != nil {
 					return stopping
@@ -630,8 +651,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 				if silent {
 					return natsLost
 				}
-				failedPass = failedPass || failedExpiries
-				due, expiriesDue = fullPass || fullExpiries, false
+				failedPass = failedPass || failedExpiries || failedIntents
+				due, expiriesDue = fullIntents || fullPass || fullExpiries, false
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
@@ -721,6 +742,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
 	deps.lanes.afterGateWait = o.afterGateWait
+	deps.afterIntentSend = o.afterIntentSend
+	deps.afterIntentSettle = o.afterIntentSettle
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
 	// is the process's, still tells a stop from an end of this scan's own making.
 	batches, endBatches := context.WithCancel(ctx)
@@ -858,13 +881,10 @@ func (l *lanes) reserve(read func(inFlight []string) ([]pendingEvent, bool, erro
 	}
 	pending, stopped, err = read(inFlight)
 	for _, item := range pending {
-		if item.owner != "" {
-			l.inFlight[item.owner] = struct{}{}
-		}
+		l.inFlight[item.owner] = struct{}{}
 	}
 	return pending, stopped, len(inFlight) > 0, err
 }
-
 // release gives owner's lane back, telling the scan nothing: a batch that gives its lanes back as
 // it ends is read by the scan as the batch it returns, and a wake there would have the scan read
 // again at once what a batch that stopped for NATS just released.
@@ -938,9 +958,13 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			   and next_attempt_at is not null
 			   and (payload ->> 'pending') is distinct from 'true'),
 			(select min(next_attempt_at) from comment_fallback_copies
-			 where settled_at is null and next_attempt_at is not null)
+			 where settled_at is null and next_attempt_at is not null),
+			(select min(next_attempt_at) from delivery_intents
+			 where state = 'pending' and next_attempt_at is not null),
+			(select min(claimed_at) + make_interval(secs => $1) from delivery_intents
+			 where state = 'pending' and claimed_at is not null)
 		) - now()) * 1000000)::bigint
-	`).Scan(&micros); err != nil {
+	`, intentClaimRenewEvery.Seconds()).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}

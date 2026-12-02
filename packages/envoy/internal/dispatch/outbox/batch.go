@@ -9,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -72,6 +75,18 @@ type destination struct {
 	waiting       bool
 	heldAsARow    bool
 	forward       *roleForward
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
+	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent targets a role (resolveRoleHolders), empty otherwise.
+	intent       *model.DeliveryIntent
+	intentHolder string
+	// postIntentComment is non-empty on a non-intent copy of a comment event that has delivery
+	// intents (D4): when this copy reaches its turn on the chain behind the intent, sendChains
+	// evaluates decidePostIntentCopy to skip it if a mention ended sent/queued for the session or
+	// key it under the failed mention's key.
+	postIntentComment string
+	// intentSkipped is set on a postIntentComment copy skipped because the mention landed.
+	intentSkipped bool
 }
 
 // ownerTopicKey is the destination key of an owner's topic family (destinationKey).
@@ -103,6 +118,9 @@ func destinationKey(subject string) string {
 // that route by (planChains, resolveRoleHolders). A role route with no holder known - its claim
 // could not be read, or churned - is keyed on its role topic.
 func (d destination) key() string {
+	if d.intent != nil {
+		return intentKey(*d.intent, d.intentHolder)
+	}
 	if d.forward != nil && d.forward.holder != "" {
 		return contracts.LegacyAgentSubject(d.forward.holder)
 	}
@@ -225,7 +243,7 @@ type chainSend struct {
 // for the hold's deadline, and it is not a role route reached with nothing to send
 // (roleForward.skip), which delivers nothing to anyone.
 func (s *chainSend) sent() bool {
-	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
+	skipped := (s.dest.forward != nil && s.dest.forward.skip != "") || s.dest.intentSkipped
 	return s.state != unsent && s.state != held && !s.fenced && !skipped
 }
 
@@ -367,7 +385,7 @@ func planChains(events []*batchEvent) []*chain {
 	blocked := map[string]map[string]blocker{}
 	unknown := map[string][]unknownSessions{}
 	for _, event := range events {
-		if event.failure != nil || event.owner == "" {
+		if event.failure != nil || (event.owner == "" && len(event.destinationsOf) == 0) {
 			continue
 		}
 		if byOwner[event.owner] == nil {
@@ -492,7 +510,7 @@ func planChains(events []*batchEvent) []*chain {
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
-func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*chain, settled func(owner string)) {
+func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -528,6 +546,11 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
+		if send.dest.intent != nil {
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent)
+			inflight = append(inflight, c)
+			return
+		}
 		routed := send.event.item
 		if send.standIn != nil {
 			routed = *send.standIn
@@ -535,6 +558,33 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		routed.Topic = send.dest.subject
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
+		}
+		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
+		// mention attempts right now, after any mention intent ahead of it on this chain settled.
+		if send.dest.postIntentComment != "" && send.standIn == nil {
+			sessionID := ""
+			if send.dest.forward != nil {
+				sessionID = send.dest.forward.holder
+			} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
+				sessionID = id
+			}
+			if sessionID != "" {
+				skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID)
+				if err != nil {
+					send.answer = failedAnswer(err)
+					inflight = append(inflight, c)
+					return
+				}
+				if skip {
+					send.dest.intentSkipped = true
+					send.answer = failedAnswer(nil)
+					inflight = append(inflight, c)
+					return
+				}
+				if key != "" {
+					routed.DedupeKey = key
+				}
+			}
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:

@@ -174,6 +174,9 @@ type Deps struct {
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
 	// leaves none out of its read and takes no lock.
 	lanes *lanes
+	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
+	afterIntentSend   func(model.DeliveryIntent)
+	afterIntentSettle func(model.DeliveryIntent)
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -336,6 +339,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	lanesHeld := map[string]struct{}{}
 	for _, event := range events {
 		if event.owner == "" {
+			lanesHeld[""] = struct{}{}
 			continue
 		}
 		if _, ok := byOwner[event.owner]; !ok {
@@ -435,7 +439,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// the lanes go back with no wake: the scan stops after a blocked batch, and the wake an
 	// owner settled early gives would have it read the released events again at once.
 	settleOwner := func(owner string) {
-		if ctx.Err() != nil {
+		if owner == "" || ctx.Err() != nil {
 			return
 		}
 		for _, event := range byOwner[owner] {
@@ -478,7 +482,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			settleOwner(owner)
 		}
 	}
-	sendChains(ctx, deps, window, chains, settleOwner)
+	sendChains(ctx, deps, hold, holder, window, chains, settleOwner)
 
 	connectionFailed := false
 	// probeFailed is the answer of a keep whose handover already probed this window's connection
@@ -703,6 +707,10 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		}
 		key := dest.key()
 		switch {
+		case dest.intent != nil:
+			if role := intentRole(*dest.intent); role != "" {
+				key = contracts.RoleTopicPrefix + role
+			}
 		case dest.role != "":
 			key = dest.subject
 		case key == ownerTopicKey:
@@ -1116,7 +1124,14 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	var resolvable []*batchEvent
 	want := newWanted()
 	for _, event := range events {
-		if event.failure != nil || event.owner == "" {
+		if event.failure != nil {
+			continue
+		}
+		if event.owner == "" {
+			if isTargetedMessageEvent(event.event) {
+				resolvable = append(resolvable, event)
+				_, _ = eventDestinations(ctx, deps, event, want)
+			}
 			continue
 		}
 		item, err := envelope(event.event, event.slug)
@@ -1133,7 +1148,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
-	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
 	if err := deps.lanes.statement(func() error {
@@ -1172,7 +1186,12 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
-	failed         []error
+	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
+	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
+	// non-intent copies of the comment go on their chain behind the intent and decide
+	// skip/dedupeKey in sendChains.
+	hasIntents bool
+	failed     []error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1209,6 +1228,15 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
+	if d.hasIntents && d.comment.id != "" {
+		d.addDestination(destination{
+			subject:           contracts.LegacyAgentSubject(sessionID),
+			label:             label,
+			id:                id,
+			postIntentComment: d.comment.id,
+		})
+		return
+	}
 	if d.leftToMention(sessionID) {
 		return
 	}
@@ -1247,6 +1275,15 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
+	if d.hasIntents && d.comment.id != "" {
+		d.addDestination(destination{
+			subject:           contracts.LegacyAgentSubject(sessionID),
+			label:             label,
+			id:                id,
+			postIntentComment: d.comment.id,
+		})
+		return
+	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -1297,24 +1334,55 @@ func (d *destinations) err(cause error) error {
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
+func isTargetedMessageEvent(event model.Event) bool {
+	return (event.Type == "message.created" || event.Type == "message.answered") &&
+		payloadString(event.Payload, "target") != ""
+}
+
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
-	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
+	targeted := isTargetedMessageEvent(event)
+	var eventIntents []eventIntent
+	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
+		eventIntents = look.intentsOfEvent(event.ID)
+	}
+	d.hasIntents = len(eventIntents) > 0
+	if (event.Type == "comment.created" || (event.Type == "comment.edited" && d.hasIntents)) && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
 		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
-		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
-			return d, err
+		if !d.hasIntents {
+			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
+				return d, err
+			}
 		}
 	}
 	ownerTopic := item.item.Topic
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
-	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
+	if ownerTopic != "" {
+		d.add(ownerTopic, "publish owner topic", ownerTopic)
+	}
+	// Add one destination per pending attempt-1 delivery intent of this event that is not
+	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
+	// session chain the intent goes first and other copies follow behind it (D4).
+	for _, ei := range eventIntents {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+			continue
+		}
+		intentCopy := ei.intent
+		d.addDestination(destination{
+			subject: intentSubject(intentCopy.ID),
+			label:   "relay delivery intent",
+			id:      intentCopy.ID,
+			intent:  &intentCopy,
+		})
+	}
+	if ownerTopic == "" {
+		return d, d.err(nil)
+	}
 	if event.Notify && !targeted {
-		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
+		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
 				return d, d.err(err)
 			}
@@ -1370,9 +1438,15 @@ func addRoute(d *destinations, route *string) error {
 // named by label and id, with the mentions of a new comment its copy is keyed by, as addRoute
 // states. Every other event has no mention to key by, and its copy carries none.
 func (d *destinations) addRole(role, label, id string) {
-	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+	dest := destination{
+		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
-		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
+		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
+	}
+	if d.hasIntents && d.comment.id != "" {
+		dest.postIntentComment = d.comment.id
+	}
+	d.addDestination(dest)
 }
 
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and

@@ -220,18 +220,28 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 	var routed []string
 	seen := map[string]struct{}{}
+	wantRole := func(role string) {
+		if role == "" {
+			return
+		}
+		if _, ok := resolved[role]; ok {
+			return
+		}
+		if _, ok := seen[role]; !ok {
+			seen[role] = struct{}{}
+			routed = append(routed, role)
+		}
+	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok || dest.role == "" {
+			if _, ok := event.delivered[dest.subject]; ok {
 				continue
 			}
-			if _, ok := resolved[dest.role]; ok {
+			if dest.intent != nil {
+				wantRole(intentRole(*dest.intent))
 				continue
 			}
-			if _, ok := seen[dest.role]; !ok {
-				seen[dest.role] = struct{}{}
-				routed = append(routed, dest.role)
-			}
+			wantRole(dest.role)
 		}
 	}
 	if len(routed) > 0 {
@@ -247,6 +257,14 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 		// destination.heldAsARow, planChains).
 		for index := range event.destinationsOf {
 			dest := &event.destinationsOf[index]
+			if dest.intent != nil {
+				if role := intentRole(*dest.intent); role != "" {
+					if result, ok := resolved[role]; ok && result.err == nil && result.resolution.Holder != "" {
+						dest.intentHolder = result.resolution.Holder
+					}
+				}
+				continue
+			}
 			result, ok := resolved[dest.role]
 			if !ok {
 				continue
@@ -254,6 +272,12 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
+			if dest.postIntentComment != "" {
+				// D4: for an event that has delivery intents, no mentionPending wait, no
+				// comment_fallback_copies row, no unnamedForwardBound wait; the forward goes on
+				// its holder's chain behind the intent and decides its skip/key in sendChains.
+				continue
+			}
 			if roleCopyWaitsForAMention(event, *dest) {
 				dest.waiting = true
 				event.mentionPending = true

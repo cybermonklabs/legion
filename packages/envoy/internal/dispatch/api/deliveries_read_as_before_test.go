@@ -22,7 +22,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -271,6 +273,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	for _, settled := range []*readAsBeforeRig{rig, timeouts, unconfigured} {
 		awaitNoPendingAttempt(t, settled)
 	}
+	assertReadAsBeforeIntentStates(t, rows)
 
 	var entries []readAsBeforeEntry
 	reads := map[*readAsBeforeRig]readAsBeforeCommentReads{}
@@ -356,23 +359,72 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 }
 
-// awaitNoPendingAttempt waits until no delivery attempt of the posts rig wrote is pending, and
-// every one of them has an attempt: the attempts the outcome rows read are settled. At the base
-// the posts' own senders settle them: a comment's mention the in-process mention sender, after
-// the create answered, and a targeted message the request's own send, before it answered. On a
-// rig whose server runs on a fake clock each poll first moves that clock through the waits the
-// senders are in while the stand-in holds a call (stepListenerWaits).
-//
-// Step W4 of dispatch://INFRA-7343's plan changes this helper, and only it: from W4 no request
-// sends, and the helper runs the outbox's relay over the rig's database until no attempt of the
-// rig's posts is pending, in place of this wait.
+// awaitNoPendingAttempt runs the outbox's relay over rig's database until no delivery attempt and
+// no delivery intent of the posts rig wrote is pending (dispatch://INFRA-7343, plan v9 W4).
+// Intents that back off on transport or take-over retries are aged past their retry window and
+// made due on each poll so every outcome row reaches its settled state promptly without waiting
+// 24 hours on wall time.
 func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 	t.Helper()
-	testwait.Until(t, "no delivery attempt of the rig's posts to be pending", func() (string, bool) {
+	if rig.served == nil {
+		t.Fatal("readAsBeforeRig has no server to relay delivery intents")
+	}
+	requireRelay(t, rig.served)
+	outboxClock := clocktest.New(time.Now())
+	deps := outbox.Deps{
+		Store:   rig.database,
+		Broker:  events.NewBroker(),
+		Listen:  rig.database.Pool.Listener,
+		Intents: outbox.IntentRelayFunc(rig.served.background().RelayIntent),
+		Clock:   outboxClock,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(deps).Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	allPosts := slices.Concat(rig.comments, rig.messages)
+	testwait.Until(t, "no delivery attempt or intent of the rig's posts to be pending", func() (string, bool) {
 		if rig.clock != nil {
 			stepListenerWaits(rig.clock, &rig.listener.calls)
 		}
-		var pending, unattempted int
+		// Advance any pending intent that has already been tried once past the 24-hour retry
+		// bound and make it due so transport and take-over retries settle to their final state.
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update delivery_intents
+			set created_at = created_at - interval '25 hours',
+			    next_attempt_at = now()
+			where post_id = any($1::uuid[])
+			  and state = 'pending'
+			  and attempt_count >= 1
+			  and next_attempt_at is not null
+		`, allPosts); err != nil {
+			t.Fatalf("advance backed-off delivery intents: %v", err)
+		}
+		if rig.clock != nil {
+			// On a fake-clock rig (the receipt-timeout rig), also move the server's clock past
+			// the 24-hour bound once a try has recorded its failure, so relayNow sees it past
+			// the bound.
+			var backedOff int
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select count(*) from delivery_intents
+				where post_id = any($1::uuid[]) and state = 'pending' and attempt_count >= 1
+			`, allPosts).Scan(&backedOff); err == nil && backedOff > 0 {
+				rig.clock.Advance(25 * time.Hour)
+			}
+		}
+		outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return now, false
+			}
+			return slices.MaxFunc(armed, func(a, b time.Time) int { return a.Compare(b) }), true
+		})
+		var pending, unattempted, pendingIntents int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
 			select
 				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending') +
@@ -380,13 +432,82 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 				(select count(*) from unnest($1::uuid[]) as c(id)
 				 where not exists (select from comment_deliveries d where d.comment_id = c.id)) +
 				(select count(*) from unnest($2::uuid[]) as m(id)
-				 where not exists (select from message_deliveries d where d.message_id = m.id))
-		`, rig.comments, rig.messages).Scan(&pending, &unattempted); err != nil {
+				 where not exists (select from message_deliveries d where d.message_id = m.id)),
+				(select count(*) from delivery_intents where post_id = any($3::uuid[]) and state = 'pending')
+		`, rig.comments, rig.messages, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
 			t.Fatalf("read the rig's pending attempts: %v", err)
 		}
-		return fmt.Sprintf("%d attempts pending, %d posts with no attempt", pending, unattempted),
-			pending == 0 && unattempted == 0
+		return fmt.Sprintf("%d attempts pending, %d posts with no attempt, %d intents pending", pending, unattempted, pendingIntents),
+			pending == 0 && unattempted == 0 && pendingIntents == 0
 	})
+}
+
+// assertReadAsBeforeIntentStates checks delivery_intents.state per outcome row outside the golden
+// file (dispatch://INFRA-7343, plan v9 requirement trace R2: "the listener's answer sets the
+// intent's state").
+func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
+	t.Helper()
+	wantStates := map[string][]string{
+		"a mention answered 200 connected":                                                                 {model.IntentSent},
+		"a role mention whose holder answered 200 connected":                                               {model.IntentSent},
+		"a mention answered 200 no_receiver":                                                               {model.IntentSent},
+		"a mention of a stopped session answered 200 stopped":                                              {model.IntentQueued},
+		"a mention answered 200 duplicate":                                                                 {model.IntentSent},
+		"a mention of a stopped session answered 200 duplicate":                                            {model.IntentQueued},
+		"a role mention answered 202 kept by the role-marked send":                                         {model.IntentKept},
+		"a mention of a session the listener has no record of, past the take-over window":                  {model.IntentFailed},
+		"a mention whose send the listener answered 404 no live session, past the take-over window":        {model.IntentFailed},
+		"a mention answered a listener outage 503, past the take-over window":                              {model.IntentFailed},
+		"a mention answered 503 maybe_stored, past the take-over window":                                   {model.IntentFailed},
+		"a mention answered 403 for its delivery mode":                                                     {model.IntentFailed},
+		"a mention of a session that does not advertise its delivery mode":                                 {model.IntentFailed},
+		"a mention answered 400 by the listener":                                                           {model.IntentFailed},
+		"a role mention answered 404 role_not_kept past the role holder wait":                              {model.IntentFailed},
+		"a mention whose comment was deleted before its send":                                              {model.IntentFailed},
+		"a mention's older attempt whose mention a Retry's attempt delivered":                              {model.IntentRefused, model.IntentSent},
+		"a direct message answered 200 connected":                                                          {model.IntentSent},
+		"a role message whose holder answered 200 connected":                                               {model.IntentSent},
+		"a direct message answered 200 no_receiver":                                                        {model.IntentSent},
+		"a direct message to a stopped session answered 200 stopped":                                       {model.IntentQueued},
+		"a direct message answered 200 duplicate":                                                          {model.IntentSent},
+		"a direct message to a stopped session answered 200 duplicate":                                     {model.IntentQueued},
+		"a role message answered 202 kept by the role-marked send":                                         {model.IntentKept},
+		"a direct message to a session the listener has no record of, queued by Dispatch itself":           {model.IntentQueued},
+		"a direct message whose send the listener answered 404 no live session, queued by Dispatch itself": {model.IntentQueued},
+		"a direct message asking for a running session the listener has no record of, past the take-over window": {model.IntentFailed},
+		"a direct message answered a listener outage 503, past the take-over window":                       {model.IntentFailed},
+		"a direct message answered 503 maybe_stored, past the take-over window":                            {model.IntentFailed},
+		"a direct message answered 403 for its delivery mode":                                              {model.IntentFailed},
+		"a direct message to a session that does not advertise its delivery mode":                          {model.IntentFailed},
+		"a direct message asking for a running session answered 409 the session is stopped":                {model.IntentFailed},
+		"a direct message answered 400 by the listener":                                                    {model.IntentFailed},
+		"a role message answered 404 role_not_kept past the role holder wait":                              {model.IntentFailed},
+		"an issue message deleted before its send":                                                         {model.IntentFailed},
+		"a message's older attempt sent after a Retry's attempt of the same mode landed":                   {model.IntentSent, model.IntentSent},
+		"a direct message whose send the listener never answered, past the take-over window":               {model.IntentFailed},
+		"a mention whose send the listener never answered, past the take-over window":                      {model.IntentFailed},
+		"a mention on a server with no listener configured":                                                {model.IntentFailed},
+		"an issue message to a session on a server with no listener configured":                            {model.IntentFailed},
+	}
+	for _, row := range rows {
+		want, ok := wantStates[row.name]
+		if !ok {
+			t.Errorf("no expected delivery_intents.state declared for row %q", row.name)
+			continue
+		}
+		postID := row.comment
+		if postID == "" {
+			postID = row.message
+		}
+		intents := intentsOf(t, row.rig.database, postID)
+		got := make([]string, len(intents))
+		for i, intent := range intents {
+			got[i] = intent.State
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: delivery_intents.state = %v, want %v", row.name, got, want)
+		}
+	}
 }
 
 // requireTheSessionMentionAnswerAsRecorded holds the comment create's 201 answer for a session:
@@ -625,6 +746,7 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 type readAsBeforeRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	listener *readAsBeforeListener
 	clock    *clocktest.Fake
 	issue    string
@@ -658,11 +780,10 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	if fake != nil {
 		options.clock = fake
 	}
-	handler, database, _ := newTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, project, "Deliveries read as before", "before")
-	return &readAsBeforeRig{handler: handler, database: database, listener: listener, clock: fake, issue: issue.Key}
+	return &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key}
 }
-
 // mention posts a comment of body on the rig's issue mentioning target, and answers its id and
 // the create's answer.
 func (rig *readAsBeforeRig) mention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {

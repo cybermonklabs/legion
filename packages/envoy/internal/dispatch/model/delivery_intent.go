@@ -84,7 +84,20 @@ const (
 	IntentRefused = "refused"
 )
 
+// DeliverySettledChannel is the Postgres LISTEN/NOTIFY channel the relay notifies at the end of
+// its settle transaction with the settled intent's id, so requests waiting for a message create or
+// a Retry to settle wake at once (dispatch://INFRA-7343, Decision 4).
+const DeliverySettledChannel = "dispatch_delivery_settled"
+
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
-// relay settled it, or a failure the outbox backs the intent off for and tries again. Its fields
-// are the relay's (api's relayIntent, which outbox.Deps.Intents calls).
-type IntentOutcome struct{}
+// relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
+// failure (Retry true, Error the last error text) that the outbox backs the intent off for and
+// tries again. When Settled and Retry are both false, the intent is waiting on another sender
+// (for example, an attempt another sender claimed after a lapse) and left pending without
+// counting a failure.
+type IntentOutcome struct {
+	Settled bool
+	State   string
+	Retry   bool
+	Error   string
+}

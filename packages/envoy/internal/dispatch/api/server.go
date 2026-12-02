@@ -956,8 +956,11 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 // background is the Background of a registered server, which Register answers and a test of a
 // server register built reads.
 func (s *server) background() Background {
-	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+	return Background{
+		Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries,
+		EventHead: s.eventFeedHead, EventHorizon: s.horizon,
+		PostSystemMessage: s.postSystemMessage, RelayIntent: s.relayIntent,
+	}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process

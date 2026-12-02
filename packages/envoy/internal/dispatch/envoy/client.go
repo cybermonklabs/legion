@@ -287,6 +287,7 @@ type SendResult struct {
 	Recipient  string
 	Duplicate  bool
 	State      string
+	Kept       bool
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -1110,7 +1111,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
 	}
-	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient}, nil
+	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true}, nil
 }
 
 // sendTransportError classifies what stopped a send from being answered. Only a request this

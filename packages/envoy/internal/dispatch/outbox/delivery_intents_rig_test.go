@@ -10,7 +10,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -71,10 +73,14 @@ func relayAPI(t *testing.T, database *store.Store, broker *events.Broker, listen
 		t.Fatalf("parse agent token: %v", err)
 	}
 	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	tokenFile := filepath.Join(t.TempDir(), "envoy-account-token")
+	if err := os.WriteFile(tokenFile, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch's test account token: %v", err)
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
-		EnvoyURL: listener, OutboxPublishes: outboxPublishes,
+		EnvoyURL: listener, EnvoyAccountTokenFile: tokenFile, OutboxPublishes: outboxPublishes,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
