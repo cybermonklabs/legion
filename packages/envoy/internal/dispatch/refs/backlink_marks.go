@@ -128,7 +128,8 @@ func sortedColumns(columns ...string) []string {
 // number of rows the update changed: the multiset difference, both ways, over those columns. A
 // window over the two sides, partitioned by the counted columns, finds them by one sort of the
 // statement's rows, null-safe and with no join of the two sides, whose comparison would have to
-// be `is not distinct from` and so could not be hashed.
+// be `is not distinct from` and so could not be hashed. The update reads them once, as the CTE
+// moved, which both of the mark's lists read.
 func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 	columns := slices.Concat(relation.counted, relation.named)
 	side := func(alias, table, sign string) string {
@@ -142,17 +143,17 @@ func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 	for i, column := range relation.counted {
 		partition[i] = "w." + column
 	}
-	moved := "(select s." + strings.Join(columns, ", s.") + "\n" +
+	moved := "    with moved as (select s." + strings.Join(columns, ", s.") + "\n" +
 		"        from (select w.*, pg_catalog.sum(w.side) over (partition by " + strings.Join(partition, ", ") + ") as moved\n" +
 		"              from (" + side("o", "old_rows", "1") + "\n" +
 		"                    union all " + side("n", "new_rows", "-1") + ") w) s\n" +
-		"        where s.moved <> 0)"
+		"        where s.moved <> 0)\n"
 	var b strings.Builder
 	b.WriteString("\nbegin\n")
 	b.WriteString("  if tg_op = 'INSERT' then\n")
 	b.WriteString(backlinkMarkStatement(relation, "new_rows", "insert"))
 	b.WriteString("  elsif tg_op = 'UPDATE' then\n")
-	b.WriteString(backlinkMarkStatement(relation, moved, "update"))
+	b.WriteString(moved + backlinkMarkStatement(relation, "moved", "update"))
 	b.WriteString("  else\n")
 	b.WriteString(backlinkMarkStatement(relation, "old_rows", "delete"))
 	b.WriteString("  end if;\n")
@@ -165,27 +166,39 @@ func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 }
 
 // backlinkMarkStatement is the insert of one mark of op over rows, the statement's changed rows of
-// relation aliased r: every name each row gives, one row of named for each, then the mark of the
-// issues and the node pairs among them, inserted only where it holds one.
+// relation aliased r, inserted only where it holds a name: the issues, the issue names of every
+// row, and the node pairs, the node names of every row, each list read in a pass of its own over
+// rows. A pass reads only the names of its own list, so no row of names is materialized for the
+// other list to filter out again: over the 1,000 block_refs rows a document version of 1,000
+// links deletes, the trigger took 0.8 to 1.0 ms with a pass per list, where one CTE of every
+// name, which both lists read, took 2.5 to 2.6 ms (EXPLAIN ANALYZE's trigger time, each delete
+// in a transaction of its own, each plan cached).
 func backlinkMarkStatement(relation backlinkMarkedRelation, rows, op string) string {
-	var names []string
-	for _, issue := range relation.issues {
-		names = append(names, "("+guarded(issue)+", null, null)")
+	issues := "'{}'::text[]"
+	if len(relation.issues) > 0 {
+		values := make([]string, len(relation.issues))
+		for i, issue := range relation.issues {
+			values[i] = "(" + guarded(issue) + ")"
+		}
+		issues = "array(select distinct n.issue collate \"C\"\n" +
+			"                   from " + rows + " r cross join lateral (values " + strings.Join(values, ", ") + ") n (issue)\n" +
+			"                   where n.issue is not null order by 1)"
 	}
-	for _, node := range relation.nodes {
-		names = append(names, "(null, "+node.kind+", "+guarded(node)+")")
+	nodes := "'[]'::jsonb"
+	if len(relation.nodes) > 0 {
+		values := make([]string, len(relation.nodes))
+		for i, node := range relation.nodes {
+			values[i] = "(" + node.kind + ", " + guarded(node) + ")"
+		}
+		nodes = "(select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')\n" +
+			"                  from (select distinct n.kind collate \"C\" as kind, n.id collate \"C\" as id\n" +
+			"                        from " + rows + " r cross join lateral (values " + strings.Join(values, ", ") + ") n (kind, id)\n" +
+			"                        where n.id is not null) p)"
 	}
-	return "    with named (issue, node_kind, node_id) as (\n" +
-		"      select n.issue, n.node_kind, n.node_id\n" +
-		"      from " + rows + " r\n" +
-		"      cross join lateral (values\n" +
-		"        " + strings.Join(names, ",\n        ") + ") n (issue, node_kind, node_id))\n" +
-		"    insert into public.backlink_marks (relation, op, issues, nodes)\n" +
+	return "    insert into public.backlink_marks (relation, op, issues, nodes)\n" +
 		"    select tg_table_name, '" + op + "', m.issues, m.nodes\n" +
-		"    from (select array(select distinct issue collate \"C\" from named where issue is not null order by 1) as issues,\n" +
-		"                 (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')\n" +
-		"                  from (select distinct node_kind collate \"C\" as kind, node_id collate \"C\" as id\n" +
-		"                        from named where node_id is not null) p) as nodes) m\n" +
+		"    from (select " + issues + " as issues,\n" +
+		"                 " + nodes + " as nodes) m\n" +
 		"    where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;\n"
 }
 

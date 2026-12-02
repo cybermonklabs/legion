@@ -215,61 +215,51 @@ create table public.backlink_count_reports (
 -- Each relation's mark, as refs.backlinkMarkFunction writes it from refs.backlinkMarkedRelations.
 -- Each branch reads the transition tables its trigger names; plpgsql plans a statement only when
 -- it first runs it, so a branch another trigger takes is never planned against tables it lacks.
--- An update's marked rows are the old and the new rows of each value of the counted columns whose
--- number of rows the update changed, found by one sort of the two sides partitioned by those
--- columns: null-safe, and with no join of the two sides, whose `is not distinct from` could not be
--- hashed.
+-- The mark's two lists, the issues and the node pairs, are each read in a pass of their own over
+-- the changed rows. An update's marked rows are the old and the new rows of each value of the
+-- counted columns whose number of rows the update changed, found by one sort of the two sides
+-- partitioned by those columns: null-safe, and with no join of the two sides, whose
+-- `is not distinct from` could not be hashed.
 create function public.backlink_mark_artifacts() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (r.issue_key, null, null),
-        (null, 'artifact', r.ref_key),
-        (null, 'artifact-id', r.id::text)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (r.issue_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('artifact', r.ref_key), ('artifact-id', r.id::text)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.id, s.issue_key, s.ref_key
+    with moved as (select s.id, s.issue_key, s.ref_key
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.id, w.issue_key, w.ref_key) as moved
               from (select 1 as side, o.id, o.issue_key, o.ref_key from old_rows o
                     union all select -1 as side, n.id, n.issue_key, n.ref_key from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (r.issue_key, null, null),
-        (null, 'artifact', r.ref_key),
-        (null, 'artifact-id', r.id::text)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (r.issue_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('artifact', r.ref_key), ('artifact-id', r.id::text)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (r.issue_key, null, null),
-        (null, 'artifact', r.ref_key),
-        (null, 'artifact-id', r.id::text)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (r.issue_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('artifact', r.ref_key), ('artifact-id', r.id::text)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -282,50 +272,42 @@ create function public.backlink_mark_ask_block_refs() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.ask_id, s.block_id, s.from_node, s.to_id, s.to_kind
+    with moved as (select s.ask_id, s.block_id, s.from_node, s.to_id, s.to_kind
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.ask_id, w.block_id, w.from_node, w.to_id, w.to_kind) as moved
               from (select 1 as side, o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
                     union all select -1 as side, n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('ask_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -338,50 +320,36 @@ create function public.backlink_mark_ask_blocks() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (null, 'ask_block', r.node_id),
-        (null, 'ask_block_key', r.ask_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('ask_block', r.node_id), ('ask_block_key', r.ask_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.ask_id, s.block_id, s.position, s.node_id
+    with moved as (select s.ask_id, s.block_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.ask_id, w.block_id, w.position) as moved
               from (select 1 as side, o.ask_id, o.block_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.ask_id, n.block_id, n.position, n.node_id from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (null, 'ask_block', r.node_id),
-        (null, 'ask_block_key', r.ask_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('ask_block', r.node_id), ('ask_block_key', r.ask_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (null, 'ask_block', r.node_id),
-        (null, 'ask_block_key', r.ask_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('ask_block', r.node_id), ('ask_block_key', r.ask_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -394,50 +362,42 @@ create function public.backlink_mark_block_refs() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.artifact_id, s.from_node, s.kind, s.node_address, s.node_kind, s.to_id, s.to_kind, s.to_types
+    with moved as (select s.artifact_id, s.from_node, s.kind, s.node_address, s.node_kind, s.to_id, s.to_kind, s.to_types
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.artifact_id, w.from_node, w.kind, w.node_address, w.node_kind, w.to_id, w.to_kind, w.to_types) as moved
               from (select 1 as side, o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
                     union all select -1 as side, n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -450,50 +410,42 @@ create function public.backlink_mark_comment_block_refs() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.block_id, s.comment_id, s.from_node, s.to_id, s.to_kind
+    with moved as (select s.block_id, s.comment_id, s.from_node, s.to_id, s.to_kind
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.comment_id, w.from_node, w.to_id, w.to_kind) as moved
               from (select 1 as side, o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
                     union all select -1 as side, n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('comment_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -506,50 +458,36 @@ create function public.backlink_mark_comment_blocks() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (null, 'comment_block', r.node_id),
-        (null, 'comment_block_key', r.comment_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('comment_block', r.node_id), ('comment_block_key', r.comment_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.block_id, s.comment_id, s.position, s.node_id
+    with moved as (select s.block_id, s.comment_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.comment_id, w.position) as moved
               from (select 1 as side, o.block_id, o.comment_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.comment_id, n.position, n.node_id from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (null, 'comment_block', r.node_id),
-        (null, 'comment_block_key', r.comment_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('comment_block', r.node_id), ('comment_block_key', r.comment_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (null, 'comment_block', r.node_id),
-        (null, 'comment_block_key', r.comment_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('comment_block', r.node_id), ('comment_block_key', r.comment_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -562,47 +500,36 @@ create function public.backlink_mark_document_blocks() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (null, 'block', r.node_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('block', r.node_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.node_id, s.type
+    with moved as (select s.node_id, s.type
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.node_id, w.type) as moved
               from (select 1 as side, o.node_id, o.type from old_rows o
                     union all select -1 as side, n.node_id, n.type from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (null, 'block', r.node_id)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('block', r.node_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (null, 'block', r.node_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('block', r.node_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -615,50 +542,42 @@ create function public.backlink_mark_graph_nodes() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.kind = 'issue' then r.id end, null, null),
-        (null, r.kind, r.id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values (r.kind, r.id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.attributes, s.id, s.kind, s.made_by, s.state, s.visibility
+    with moved as (select s.attributes, s.id, s.kind, s.made_by, s.state, s.visibility
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.attributes, w.id, w.kind, w.made_by, w.state, w.visibility) as moved
               from (select 1 as side, o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
                     union all select -1 as side, n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.kind = 'issue' then r.id end, null, null),
-        (null, r.kind, r.id)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values (r.kind, r.id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.kind = 'issue' then r.id end, null, null),
-        (null, r.kind, r.id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values (r.kind, r.id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -671,50 +590,42 @@ create function public.backlink_mark_graph_tuples() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.asserted, s.from_id, s.from_kind, s.kind, s.seq, s.to_id, s.to_kind
+    with moved as (select s.asserted, s.from_id, s.from_kind, s.kind, s.seq, s.to_id, s.to_kind
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.asserted, w.from_id, w.from_kind, w.kind, w.seq, w.to_id, w.to_kind) as moved
               from (select 1 as side, o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
                     union all select -1 as side, n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -727,50 +638,42 @@ create function public.backlink_mark_issue_links() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.kind = 'blocked_by' then r.target_key end, null, null),
-        (null, 'issue', r.issue_key)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('issue', r.issue_key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.issue_key, s.kind, s.target_key
+    with moved as (select s.issue_key, s.kind, s.target_key
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.issue_key, w.kind, w.target_key) as moved
               from (select 1 as side, o.issue_key, o.kind, o.target_key from old_rows o
                     union all select -1 as side, n.issue_key, n.kind, n.target_key from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.kind = 'blocked_by' then r.target_key end, null, null),
-        (null, 'issue', r.issue_key)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('issue', r.issue_key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.kind = 'blocked_by' then r.target_key end, null, null),
-        (null, 'issue', r.issue_key)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('issue', r.issue_key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -783,53 +686,42 @@ create function public.backlink_mark_issues() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (r.key, null, null),
-        (r.parent_key, null, null),
-        (null, 'issue', r.key)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('issue', r.key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.key, s.parent_key
+    with moved as (select s.key, s.parent_key
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.key, w.parent_key) as moved
               from (select 1 as side, o.key, o.parent_key from old_rows o
                     union all select -1 as side, n.key, n.parent_key from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (r.key, null, null),
-        (r.parent_key, null, null),
-        (null, 'issue', r.key)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (r.key), (r.parent_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('issue', r.key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (r.key, null, null),
-        (r.parent_key, null, null),
-        (null, 'issue', r.key)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (r.key), (r.parent_key)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('issue', r.key)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -842,50 +734,42 @@ create function public.backlink_mark_message_block_refs() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.block_id, s.from_node, s.message_id, s.to_id, s.to_kind
+    with moved as (select s.block_id, s.from_node, s.message_id, s.to_id, s.to_kind
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.from_node, w.message_id, w.to_id, w.to_kind) as moved
               from (select 1 as side, o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
                     union all select -1 as side, n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, 'message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('message_block', case when r.to_kind <> 'issue' then r.from_node end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -898,50 +782,36 @@ create function public.backlink_mark_message_blocks() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (null, 'message_block', r.node_id),
-        (null, 'message_block_key', r.message_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values ('message_block', r.node_id), ('message_block_key', r.message_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.block_id, s.message_id, s.position, s.node_id
+    with moved as (select s.block_id, s.message_id, s.position, s.node_id
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.message_id, w.position) as moved
               from (select 1 as side, o.block_id, o.message_id, o.position, o.node_id from old_rows o
                     union all select -1 as side, n.block_id, n.message_id, n.position, n.node_id from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (null, 'message_block', r.node_id),
-        (null, 'message_block_key', r.message_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values ('message_block', r.node_id), ('message_block_key', r.message_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (null, 'message_block', r.node_id),
-        (null, 'message_block_key', r.message_id::text || '/' || r.block_id)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select '{}'::text[] as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values ('message_block', r.node_id), ('message_block_key', r.message_id::text || '/' || r.block_id)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
@@ -954,50 +824,42 @@ create function public.backlink_mark_refs() returns trigger
 language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from new_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from new_rows r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from (select s.from_id, s.from_kind, s.kind, s.to_id, s.to_kind
+    with moved as (select s.from_id, s.from_kind, s.kind, s.to_id, s.to_kind
         from (select w.*, pg_catalog.sum(w.side) over (partition by w.from_id, w.from_kind, w.kind, w.to_id, w.to_kind) as moved
               from (select 1 as side, o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
                     union all select -1 as side, n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0) r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
+        where s.moved <> 0)
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from moved r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   else
-    with named (issue, node_kind, node_id) as (
-      select n.issue, n.node_kind, n.node_id
-      from old_rows r
-      cross join lateral (values
-        (case when r.to_kind = 'issue' then r.to_id end, null, null),
-        (null, r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (issue, node_kind, node_id))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'delete', m.issues, m.nodes
-    from (select array(select distinct issue collate "C" from named where issue is not null order by 1) as issues,
+    from (select array(select distinct n.issue collate "C"
+                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
+                   where n.issue is not null order by 1) as issues,
                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
-                  from (select distinct node_kind collate "C" as kind, node_id collate "C" as id
-                        from named where node_id is not null) p) as nodes) m
+                  from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+                        from old_rows r cross join lateral (values (r.from_kind, case when r.to_kind <> 'issue' then r.from_id end)) n (kind, id)
+                        where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
