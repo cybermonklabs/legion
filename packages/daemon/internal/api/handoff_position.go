@@ -40,15 +40,13 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the issue stands in, by the rule the workflow reads and raises a role's row by):
-// the row of the step role works there or its place nearest it, since the run of each step a role
-// runs keeps a row of its own and the implementer's retro one beside its step's, and the role's one
-// row for an issue with no plan rows. The routes read from it the phase entry the role's current
-// phase is on (record.PhaseRow.Entry, 0 on a row no start has stamped) and whether the start that
-// raised it moved the issue back (record.PhaseRow.EntryMovedBack), whether the row records its
-// completion of that phase (record.PhaseRow.Completed, which the owed route reads and the
-// completion route does not), and, of the implementer's row, the handoff record it last named for
-// a file-backed phase (record.PhaseRow.LastHandoff). p holds an issue.
+// and the phase the issue stands in, by the rule of record.RoleRowAt). The routes read from it the
+// phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
+// stamped) and whether the start that raised it moved the issue back
+// (record.PhaseRow.EntryMovedBack), whether the row records its completion of that phase
+// (record.PhaseRow.Completed, which the owed route reads and the completion route does not), and,
+// of the implementer's row, the handoff record it last named for a file-backed phase
+// (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, record.StandsAt(*p.issue))
 }

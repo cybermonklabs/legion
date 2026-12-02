@@ -3552,13 +3552,10 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is role's phases row of issue where its task stands (roleRowIn), stamped with the issue
-// and the role, and the zero row stamped with them and the step it would be of where the record
-// holds none: every caller that writes the row back writes the row the role's next entry raises,
-// and a caller that only reads it reads the zero value of each field. The run of each step a role
-// runs keeps a row of its own, the implementer's retro one beside its step's, so the walk decides
-// which: the role's step where the task stands, else its place nearest it. An issue with no plan
-// rows reads the role's one row. issue is the record as the caller read it in tx.
+// phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
+// stamped with the issue and the role, also where the record holds none: every caller that writes
+// the row back writes the row the role's next entry raises, and a caller that only reads it reads
+// the zero value of each field. issue is the record as the caller read it in tx.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
