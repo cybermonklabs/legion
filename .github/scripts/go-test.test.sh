@@ -37,8 +37,10 @@
 # once-then-pass, the twice and the TestMain cases there: .github/scripts/testdata/ci-ok-retries/
 # holds them for ci-ok-retries.test.sh, whose README names the command.
 #
-# Needs go (with cgo, for the -race case), gotestsum, jq, python3, git and strace (6.6 or later,
-# with setpriv, for the traced cases), and fails naming any that is missing. Run from anywhere:
+# Needs go (with cgo, for the -race case), gotestsum, jq, python3 and git, and fails naming any that
+# is missing. The traced cases need the real tracer too (sudo, cgroup v2, the pinned bpftrace and
+# BTF) and run only where it is; CI runs them in ci.yaml's test job, which installs the pinned
+# bpftrace (.github/actions/install-bpftrace). Run from anywhere:
 # .github/scripts/go-test.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -50,11 +52,11 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
 
 missing=()
-for tool in go gotestsum jq python3 git strace setpriv; do
+for tool in go gotestsum jq python3 git; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-  check "go, gotestsum, jq, python3, git, strace and setpriv are on PATH; missing: ${missing[*]}" false
+  check "go, gotestsum, jq, python3 and git are on PATH; missing: ${missing[*]}" false
   summary "go-test.sh"
 fi
 
@@ -68,6 +70,7 @@ repo="$work/repo"
 module="$repo/packages/envoy"
 mkdir -p "$repo/.github/scripts" "$module/scripts"
 cp "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$script_dir/race_memory.py" "$script_dir/go-test-trace.sh" \
+  "$script_dir/go-test-trace.bt" \
   "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" "$script_dir/go_test_steps.py" \
   "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$script_dir/go-cpu-exec.py" "$repo/.github/scripts/"
 cp -R "$script_dir/testdata/go-test/." "$module/"
@@ -80,6 +83,16 @@ go_test="$repo/.github/scripts/go-test.sh"
 fixture=example.com/gotestfixtures
 # The fixture module is its own module: no go.work around the temporary directory takes it in.
 export GOWORK=off
+
+# tracer_available: a runner with passwordless sudo, cgroup v2, the pinned bpftrace and BTF, where
+# the traced cases run; false in a pod with no BPF, where they are skipped and named.
+tracer_available() {
+  sudo -n true 2>/dev/null &&
+    [ -e /sys/fs/cgroup/cgroup.controllers ] &&
+    [ -r /sys/kernel/btf/vmlinux ] &&
+    command -v bpftrace >/dev/null 2>&1 &&
+    { local v; v=$(bpftrace --version 2>&1) && [[ "$v" =~ 0\.(2[7-9]|[3-9][0-9])\. || "$v" =~ [1-9]\.[0-9]+\. ]]; }
+}
 
 # run_case <case> <event> <command...>: runs the command from the fixture module on a
 # GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY and GO_TEST_JSONFILE
@@ -414,6 +427,7 @@ check "a GO_TEST_JSONFILE that does not end in .jsonl exits 2" "$(is "$status" 2
 run_case refuse-retry merge_group env GO_TEST_RETRY=sometimes "$go_test" go test -count=1 ./once/
 check "a GO_TEST_RETRY that is neither on nor off exits 2" "$(is "$status" 2)"
 
+if tracer_available; then
 echo "case: a traced test that fails once and then passes passes its step in a merge group"
 # go-test-trace.sh in front of the test binary keeps the binary's exit, so gotestsum reads the
 # first attempt's failure, reruns the test and reads its pass, as untraced.
@@ -487,6 +501,9 @@ check "ran the test once" "$(is "$(attempts timeout-trace timeout)" 1)"
 check "prints the timeout's panic" "$(contains "$out" 'panic: test timed out after 5s')"
 check "says the panic aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had a suspected panic')"
 check "the record names the binary's exit 2" "$(is "$(record timeout-trace timeout 1 | jq -r .end)" "exited 2")"
+else
+  echo "skip: the traced cases need the real tracer (sudo, cgroup v2, the pinned bpftrace and BTF); this machine has none, so CI runs them"
+fi
 
 run_case refuse-trace merge_group env GO_TEST_TRACE=sometimes "$go_test" go test -count=1 ./once/
 check "a GO_TEST_TRACE that is neither on nor off exits 2" "$(is "$status" 2)"

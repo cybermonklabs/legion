@@ -168,6 +168,8 @@ jobs:
       # Every go test of the legs runs under .github/scripts/go-test.sh, forced-order.sh's too.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -449,6 +451,8 @@ jobs:
       # The race step's go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

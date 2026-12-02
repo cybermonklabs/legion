@@ -5568,33 +5568,32 @@ def package_attribution(session: Session, data, files: list, expander: Expander,
 
 
 # ---------------------------------------------------------------- traced reads
-# What each Go test binary of a CI job read of the repository, seen by the strace that
-# .github/scripts/go-test-trace.sh runs it under, and the check that holds each such read to
-# package_attribution's map (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). Two modes of
-# this file run them, apart from check-ci-filters.sh's: `reads-parse`, which reads one run's
-# strace log as strace writes it and prints the run's record, and `reads-check`, the step of
-# .github/actions/go-test-events-upload that reads a job's records.
-
-TRACE_PID_LINE = re.compile(r"^(\d+)\s+(.*)$")
-TRACE_CALL = re.compile(r"^([a-z_][a-z0-9_]*)\((.*)$", re.S)
-TRACE_RESUMED = re.compile(r"^<\.\.\. ([a-z_][a-z0-9_]*) resumed>(.*)$", re.S)
-TRACE_UNFINISHED = " <unfinished ...>"
-TRACE_EXITED = re.compile(r"^\+\+\+ (?:exited with (\d+)|killed by (SIG[A-Z0-9+]+)(?: \(core dumped\))?) \+\+\+$")
-TRACE_PROCESS = re.compile(r"^(?:\+\+\+ .* \+\+\+|--- .* ---)$")
-TRACE_RETURN = re.compile(r"^\s*=\s*(.*)$", re.S)
-TRACE_STRING = re.compile(r'^"((?:[^"\\]|\\.)*)"(?:\.\.\.)?$', re.S)
-TRACE_DESCRIPTOR = re.compile(r"^(AT_FDCWD|-?\d+)(?:<(.*)>)?$", re.S)
-TRACE_DECORATED = re.compile(r"^(\d+)(?:<(.*)>)?(?:\s.*)?$", re.S)
-TRACE_WRITE_FLAGS = re.compile(r"\bO_(?:WRONLY|RDWR|CREAT|TRUNC)\b")
-# The calls of nearly every line - a dynamic loader's and a walk's opens and stats - read by one
-# regex rather than trace_split's walk of each character: the name, the directory descriptor and
-# the path -y decorates it with, the name the call is given, and the argument after it where that
-# is flags (an open's). A line it does not take whole goes the long way.
-TRACE_FAST = re.compile(r'^(openat|newfstatat|fstatat64|statx|faccessat|faccessat2|readlinkat)\((AT_FDCWD|\d+)'
-                        r'(?:<([^>]*)>)?, "((?:[^"\\]|\\.)*)"(?:, ([A-Z0-9_|]+))?')
-TRACE_RETURNED = re.compile(r"^(\d+)<([^>]*)>$")
-TRACE_ESCAPES = {"n": b"\n", "t": b"\t", "r": b"\r", "v": b"\v", "f": b"\f", "a": b"\a", "b": b"\b",
-                 "\\": b"\\", '"': b'"', "'": b"'"}
+# What each Go test binary of a CI job read of the repository, seen by the bpftrace that
+# .github/scripts/go-test-trace.sh keys on the binary's own cgroup, and the check that holds each
+# such read to package_attribution's map (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
+# Two modes of this file run them, apart from check-ci-filters.sh's: `reads-parse`, which reads one
+# binary's slice of the tracer's event stream and prints the run's record, and `reads-check`, the
+# step of .github/actions/go-test-events-upload that reads a job's records.
+#
+# THE EVENT STREAM. go-test-trace.bt prints one line per event the kernel's hooks see for a
+# process of the binary's cgroup, tab-separated, each line a kind letter and its fields, the paths
+# absolute as the kernel resolved them (path() on a struct path), so this reader needs no
+# working-directory or descriptor tracking. go-test-trace.sh hands this reader its binary's slice,
+# the lines of its own cgroup between the canary mark and the end mark, with the cgroup field
+# stripped:
+#   O <pid> <w> <path>   an open; w is 1 where its flags write (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC).
+#   S <pid> <path>       a stat (security_inode_getattr, which every stat flavour reaches).
+#   A <pid> <path>       an access check (the path faccessat walked).
+#   L <pid> <path>       a readlink (the symbolic link whose target is read).
+#   X <pid> <path>       an exec: the program a process runs, and the program a record names for
+#                        each read the process makes after it (the basename of its last exec).
+#   F <ppid> <cpid>      a fork: a child that runs none of its own execs is named by its parent's.
+#   T <pid> <path>       a truncate: a write of the path.
+#   U <pid> <path>       an unlink: a write of the path.
+#   R <pid> <old> <new>  a rename: a write of both paths.
+#   H <pid> <path>       a link or a symbolic link: a write of the new path.
+# A line of any other shape is counted and kept (up to TRACE_SAMPLES of them), never dropped.
+TRACE_EVENT = re.compile(r"^([A-Z])\t(.*)$", re.S)
 # How many unresolved lines a record names, and how many misses per package the check names.
 TRACE_SAMPLES = 20
 # The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
@@ -5638,94 +5637,19 @@ def trace_left_out(package: str, path: str, program: str, through: frozenset) ->
     return None
 
 
-def trace_unescape(text: str) -> str:
-    """A string as strace prints it, its escapes undone: \\n and the other C escapes, \\ooo octal
-    and \\xhh, each a byte, so a path whose bytes are not printable comes back as those bytes,
-    decoded as git's names are (UTF-8, surrogateescape)."""
-    if "\\" not in text:
-        return text
-    out = bytearray()
-    i = 0
-    while i < len(text):
-        char = text[i]
-        if char != "\\" or i + 1 == len(text):
-            out += char.encode("utf-8", "surrogateescape")
-            i += 1
-            continue
-        nxt = text[i + 1]
-        if nxt in TRACE_ESCAPES:
-            out += TRACE_ESCAPES[nxt]
-            i += 2
-        elif nxt == "x" and re.match(r"[0-9a-fA-F]", text[i + 2:i + 3]):
-            digits = re.match(r"[0-9a-fA-F]{1,2}", text[i + 2:]).group(0)
-            out.append(int(digits, 16))
-            i += 2 + len(digits)
-        elif nxt in "01234567":
-            digits = re.match(r"[0-7]{1,3}", text[i + 1:]).group(0)
-            out.append(int(digits, 8) & 0xFF)
-            i += 1 + len(digits)
-        else:
-            out += nxt.encode("utf-8", "surrogateescape")
-            i += 2
-    return out.decode("utf-8", "surrogateescape")
-
-
-def trace_split(tail: str):
-    """(the arguments, the text after `=`) of a call's text after its `(`, the arguments split at
-    the commas outside a string, a `[...]`, a `{...}`, a `(...)` and a descriptor's `<path>`; or
-    (None, None) where the text does not close its parenthesis."""
-    args, start, depth, i, n = [], 0, 0, 0, len(tail)
-    while i < n:
-        char = tail[i]
-        if char == '"':
-            i += 1
-            while i < n and tail[i] != '"':
-                i += 2 if tail[i] == "\\" else 1
-        elif char == "<" and i and (tail[i - 1].isdigit() or tail[i - 1] == "D"):
-            # -y's decoration of a descriptor or of AT_FDCWD, whose `>` strace escapes inside it.
-            close = tail.find(">", i)
-            if close < 0:
-                return None, None
-            i = close
-        elif char in "([{":
-            depth += 1
-        elif char in "]}":
-            depth -= 1
-        elif char == ")":
-            if depth == 0:
-                args.append(tail[start:i].strip())
-                after = TRACE_RETURN.match(tail[i + 1:])
-                return args, (after.group(1).strip() if after else None)
-            depth -= 1
-        elif char == "," and depth == 0:
-            args.append(tail[start:i].strip())
-            start = i + 1
-        i += 1
-    return None, None
-
-
-def trace_string(arg) -> str | None:
-    match = TRACE_STRING.match(arg or "")
-    return trace_unescape(match.group(1)) if match else None
-
-
 class Trace:
-    """What one strace log of go-test-trace.sh says, read a line at a time (feed) in the order
-    strace wrote it: every read of a tracked file and the program that made it, the paths written,
-    each process's end, and the lines no path could be read from.
+    """What one binary's slice of go-test-trace.sh's event stream says, read a line at a time
+    (feed) in the order the kernel's hooks saw it: every read of a tracked file and the program
+    that made it, the paths written, and the lines no event could be read from.
 
     A read is a path inside `root` that `tracked` holds (git ls-files), outside `.git/`, that a
-    call opened, stat-ed, checked with access, read the link of or executed, and that no process of
-    the trace wrote: an open with O_WRONLY, O_RDWR, O_CREAT or O_TRUNC, a creat, a truncate, either
-    side of a rename, the new name of a link or a symbolic link, an unlink. A call that failed
-    reads nothing. A relative name is read against the directory descriptor -y decorates (the
-    process's working directory for AT_FDCWD), else, for a call that takes no descriptor, against
-    the working directory this reader keeps per process: the last one -y showed it, or its chdir or
-    fchdir, shared with the processes a clone made with CLONE_FS and copied into the others. An
-    open's returned descriptor, which -y decodes as the file the kernel opened, is read too. The
-    program a read is named by is the last execve of its process before it, else its parent's at
-    the clone, else `program`. A line that names no path this reads is counted and kept (up to
-    TRACE_SAMPLES of them), never dropped.
+    process of the binary's cgroup opened, stat-ed, checked with access or read the link of or
+    executed, and that no process of the cgroup wrote: an open whose flags write, a truncate,
+    either side of a rename, the new name of a link or a symbolic link, an unlink. Every path the
+    kernel gives is absolute, resolved through its symbolic links, so no name is read against a
+    working directory. The program a read is named by is the last exec of its process before it,
+    else its parent's at the fork, else `program`. A line that names no path this reads is counted
+    and kept (up to TRACE_SAMPLES of them), never dropped.
 
     Every process's read of a path is kept until the end, each by the program it ran then, so a
     path is the test's where any of its reads is (trace_left_out): one git stat-ed before the
@@ -5740,15 +5664,12 @@ class Trace:
         self.package = package
         self.lines = self.resolved = self.unresolved = 0
         self.samples: list = []
-        self.exits: dict = {}  # pid -> "exited N" or "killed SIGNAME", from its `+++` line
-        self.fs: dict = {}  # tid -> [its working directory, or None], one list per CLONE_FS group
-        self.parent: dict = {}  # tid -> (the tid that cloned it, the line of that clone)
-        self.execs = defaultdict(list)  # tid -> [(line, program)] of each execve it made
-        # repository path -> {(tid, how many execves that tid had made): the line of its first read
+        self.parent: dict = {}  # pid -> (the pid that forked it, the line of that fork)
+        self.execs = defaultdict(list)  # pid -> [(line, program)] of each exec it made
+        # repository path -> {(pid, how many execs that pid had made): the line of its first read
         # then}, one entry for each program that read the path
         self.reads: dict = {}
         self.written: set = set()
-        self.pending: dict = {}  # tid -> the first half of a call strace split around another's
         self.executed: set = set()  # the tracked files a process of the trace executed
         self.candidates = self.named(command)
 
@@ -5787,204 +5708,65 @@ class Trace:
         line = raw.rstrip("\n")
         if not line.strip():
             return
-        # A call strace split around another process's is two lines, counted together where the
-        # second half reads the first: resolved or not as the whole call is.
-        self.halves = 1
         try:
             known = self.record(line)
         except (ValueError, IndexError, KeyError, RecursionError):
             known = False
-        if known is False:
-            self.miss(line, self.halves)
-        elif known:
-            self.resolved += self.halves
+        if known:
+            self.resolved += 1
+        else:
+            self.miss(line)
 
-    def miss(self, line: str, count: int = 1) -> None:
-        self.unresolved += count
+    def miss(self, line: str) -> None:
+        self.unresolved += 1
         if len(self.samples) < TRACE_SAMPLES:
             self.samples.append(line if len(line) <= 400 else line[:400] + "...")
 
-    def record(self, line: str):
-        """True for a line read whole, None for the first half of a split call, False for one no
-        path or process could be read from."""
-        match = TRACE_PID_LINE.match(line)
+    def record(self, line: str) -> bool:
+        """True for an event read whole, False for a line no path or process could be read from."""
+        match = TRACE_EVENT.match(line)
         if not match:
             return False
-        tid, rest = int(match.group(1)), match.group(2)
-        if TRACE_PROCESS.match(rest):
-            ended = TRACE_EXITED.match(rest)
-            if ended:
-                self.exits[tid] = f"exited {ended.group(1)}" if ended.group(1) else f"killed {ended.group(2)}"
-            return True
-        if rest.endswith(TRACE_UNFINISHED):
-            self.pending[tid] = rest[:-len(TRACE_UNFINISHED)]
-            return None
-        resumed = TRACE_RESUMED.match(rest)
-        if resumed:
-            first = self.pending.pop(tid, None)
-            self.halves = 1 if first is None else 2
-            if first is None or not first.startswith(resumed.group(1) + "("):
+        kind, parts = match.group(1), match.group(2).split("\t")
+        if kind == "F":
+            if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
                 return False
-            rest = first + resumed.group(2)
-        fast = TRACE_FAST.match(rest)
-        if fast:
-            known = self.fast(tid, fast, rest)
-            if known is not None:
-                return known
-        call = TRACE_CALL.match(rest)
-        if not call:
-            return False
-        args, result = trace_split(call.group(2))
-        if args is None or result is None:
-            return False
-        if result.startswith(("-1", "?")):
-            return True  # a call that failed reads nothing
-        return self.call(tid, call.group(1), args, result)
-
-    def fast(self, tid: int, match, rest: str):
-        """A line TRACE_FAST took: True or False as record() answers, or None for one to read the
-        long way (a decoration that is no path, a line whose result it cannot find)."""
-        name, fd, decoration, text, flags = match.groups()
-        equals = rest.rfind(" = ")
-        if equals < 0:
-            return None
-        result = rest[equals + 3:].strip()
-        if result.startswith(("-", "?")):
+            self.parent[int(parts[1])] = (int(parts[0]), self.lines)
             return True
-        if decoration is not None:
-            base = trace_unescape(decoration)
-            if not base.startswith("/"):
-                return None
-            if fd == "AT_FDCWD":
-                self.cell(tid)[0] = base
-        else:
-            base = self.cell(tid)[0] if fd == "AT_FDCWD" else None
-        path = self.joined(base, trace_unescape(text))
-        if name != "openat":
-            return self.touched(tid, path, False)
-        returned = TRACE_RETURNED.match(result)
-        opened = trace_unescape(returned.group(2)) if returned else None
-        return self.opened_paths(tid, path, opened, bool(flags and TRACE_WRITE_FLAGS.search(flags)))
-
-    def call(self, tid: int, name: str, args: list, result: str) -> bool:
-        a = args + [""] * (5 - len(args))
-        if name in ("open", "creat"):
-            return self.opened(tid, None, a[0], result, name == "creat" or bool(TRACE_WRITE_FLAGS.search(a[1])))
-        if name in ("openat", "openat2"):
-            return self.opened(tid, a[0], a[1], result, bool(TRACE_WRITE_FLAGS.search(a[2])))
-        if name in ("stat", "lstat", "stat64", "lstat64", "access", "readlink"):
-            return self.touched(tid, self.resolve(tid, None, a[0]), False)
-        if name in ("newfstatat", "fstatat64", "statx", "faccessat", "faccessat2", "readlinkat"):
-            return self.touched(tid, self.resolve(tid, a[0], a[1]), False)
-        if name in ("execve", "execveat"):
-            path = self.resolve(tid, None, a[0]) if name == "execve" else self.resolve(tid, a[0], a[1])
-            if path is None:
+        if not parts[0].isdigit():
+            return False
+        pid = int(parts[0])
+        if kind == "O":
+            if len(parts) != 3 or parts[1] not in ("0", "1") or not parts[2].startswith("/"):
                 return False
-            self.execs[tid].append((self.lines, posixpath.basename(path)))
+            self.note(pid, parts[2], parts[1] == "1")
+            return True
+        if kind == "R":
+            if len(parts) != 3 or not (parts[1].startswith("/") and parts[2].startswith("/")):
+                return False
+            self.note(pid, parts[1], True)
+            self.note(pid, parts[2], True)
+            return True
+        if len(parts) != 2 or not parts[1].startswith("/"):
+            return False
+        path = parts[1]
+        if kind == "X":
+            self.execs[pid].append((self.lines, posixpath.basename(path)))
             executed = self.tracked_at(path)
             if executed is not None:
                 self.executed.add(executed)
-            return self.touched(tid, path, False)
-        if name in ("chdir", "fchdir"):
-            path = self.resolve(tid, None, a[0]) if name == "chdir" else self.descriptor_path(tid, a[0])
-            if path is None:
-                return False
-            self.cell(tid)[0] = path
+            self.note(pid, path, False)
             return True
-        if name in ("clone", "clone3", "fork", "vfork"):
-            if not result.isdigit():
-                return False
-            child, flags = int(result), ",".join(args)
-            self.parent[child] = (tid, self.lines)
-            if "CLONE_FS" in flags or "CLONE_THREAD" in flags:
-                self.fs[child] = self.cell(tid)
-            elif self.fs.get(child, [None])[0] is None:
-                self.fs[child] = [self.cell(tid)[0]]
+        if kind in ("S", "A", "L"):
+            self.note(pid, path, False)
             return True
-        if name in ("truncate", "truncate64", "unlink"):
-            return self.touched(tid, self.resolve(tid, None, a[0]), True)
-        if name == "unlinkat":
-            return self.touched(tid, self.resolve(tid, a[0], a[1]), True)
-        if name == "rename":
-            return self.both(tid, self.resolve(tid, None, a[0]), self.resolve(tid, None, a[1]))
-        if name in ("renameat", "renameat2"):
-            return self.both(tid, self.resolve(tid, a[0], a[1]), self.resolve(tid, a[2], a[3]))
-        if name in ("link", "symlink"):
-            return self.touched(tid, self.resolve(tid, None, a[1]), True)
-        if name == "linkat":
-            return self.touched(tid, self.resolve(tid, a[2], a[3]), True)
-        if name == "symlinkat":
-            return self.touched(tid, self.resolve(tid, a[1], a[2]), True)
+        if kind in ("T", "U", "H"):
+            self.note(pid, path, True)
+            return True
         return False
 
-    def opened(self, tid: int, dirfd, name, result: str, write: bool) -> bool:
-        returned = TRACE_DECORATED.match(result)
-        opened = trace_unescape(returned.group(2)) if returned and returned.group(2) else None
-        return self.opened_paths(tid, self.resolve(tid, dirfd, name), opened, write)
-
-    def opened_paths(self, tid: int, path, opened, write: bool) -> bool:
-        """An open: the path it names, and the path -y decodes the descriptor it returned as,
-        which is the file the kernel opened (a symbolic link's target, a relative path's whole)."""
-        opened = opened if opened and opened.startswith("/") else None
-        if path is None and opened is None:
-            return False
-        for each in dict.fromkeys(p for p in (path, opened) if p):
-            self.note(tid, each, write)
-        return True
-
-    def both(self, tid: int, first, second) -> bool:
-        if first is None or second is None:
-            return False
-        self.note(tid, first, True)
-        self.note(tid, second, True)
-        return True
-
-    def touched(self, tid: int, path, write: bool) -> bool:
-        if path is None:
-            return False
-        self.note(tid, path, write)
-        return True
-
-    def cell(self, tid: int) -> list:
-        return self.fs.setdefault(tid, [None])
-
-    def descriptor_path(self, tid: int, arg: str):
-        """The directory a descriptor argument names: the path -y decorates it with, which also
-        tells the process's working directory where it is AT_FDCWD; else, for an undecorated
-        AT_FDCWD, the working directory this reader has for the process."""
-        match = TRACE_DESCRIPTOR.match(arg or "")
-        if not match:
-            return None
-        if match.group(2) is not None:
-            path = trace_unescape(match.group(2))
-            if not path.startswith("/"):
-                return None
-            if match.group(1) == "AT_FDCWD":
-                self.cell(tid)[0] = path
-            return path
-        return self.cell(tid)[0] if match.group(1) == "AT_FDCWD" else None
-
-    def resolve(self, tid: int, dirfd, name):
-        """The absolute path a call names: its name where that is absolute, else the name read
-        against the directory descriptor or, for a call that takes none (dirfd None), against the
-        process's working directory; None where that directory is unknown."""
-        text = trace_string(name)
-        if text is None:
-            return None
-        return self.joined(self.cell(tid)[0] if dirfd is None else self.descriptor_path(tid, dirfd), text)
-
-    @staticmethod
-    def joined(base, text: str):
-        if not text.startswith("/"):
-            if base is None:
-                return None
-            if not text:
-                return base
-            text = posixpath.join(base, text)
-        path = posixpath.normpath(text)
-        return path[1:] if path.startswith("//") else path
-
-    def note(self, tid: int, path: str, write: bool) -> None:
+    def note(self, pid: int, path: str, write: bool) -> None:
+        path = posixpath.normpath(path)
         relative = self.relative(path)
         if relative is None or relative == ".git" or relative.startswith(".git/"):
             return
@@ -5994,28 +5776,24 @@ class Trace:
             readers = self.reads.get(relative)
             if readers is None:
                 readers = self.reads[relative] = {}
-            readers.setdefault((tid, len(self.execs.get(tid, ()))), self.lines)
+            readers.setdefault((pid, len(self.execs.get(pid, ()))), self.lines)
 
-    def program_at(self, tid: int, line: int, depth: int = 0) -> str:
-        """The program a process ran when it made the call on `line`."""
-        for at, program in reversed(self.execs.get(tid, ())):
+    def program_at(self, pid: int, line: int, depth: int = 0) -> str:
+        """The program a process ran when it made the event on `line`."""
+        for at, program in reversed(self.execs.get(pid, ())):
             if at <= line:
                 return program
-        if tid in self.parent and depth < 256:
-            parent, at = self.parent[tid]
+        if pid in self.parent and depth < 256:
+            parent, at = self.parent[pid]
             return self.program_at(parent, at, depth + 1)
         return self.program
 
     def result(self) -> dict:
-        """The record: the counts of lines, the unresolved ones (a first half of a call whose
-        second half never came among them), each path a read of the test's read, with the program
-        of the first such read (trace_left_out says which reads are not the test's), the count of
-        the other paths read, by the kind of their first read (left_out), the -exec programs'
-        files (through: those Trace.named names that a process executed), and the tracked paths
-        written."""
-        for half in self.pending.values():
-            self.miss(f"{half}{TRACE_UNFINISHED}")
-        self.pending = {}
+        """The record: the counts of lines, the unresolved ones (a line no path could be read
+        from), each path a read of the test's read, with the program of the first such read
+        (trace_left_out says which reads are not the test's), the count of the other paths read, by
+        the kind of their first read (left_out), the -exec programs' files (through: those
+        Trace.named names that a process executed), and the tracked paths written."""
         through = self.candidates & self.executed
         reads: dict = {}
         left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
@@ -6023,8 +5801,8 @@ class Trace:
             if path in self.written:
                 continue
             kinds = []
-            for (tid, _), line in sorted(readers.items(), key=lambda reader: reader[1]):
-                program = self.program_at(tid, line)
+            for (pid, _), line in sorted(readers.items(), key=lambda reader: reader[1]):
+                program = self.program_at(pid, line)
                 kind = trace_left_out(self.package, path, program, through)
                 if kind is None:
                     reads[path] = program
@@ -6048,15 +5826,14 @@ def trace_tracked(root: str) -> set:
 
 
 def reads_parse(argv: list) -> int:
-    """`reads-parse --root ROOT --package DIR --attempt N --program NAME --pid-file FILE --end FILE
-    -- COMMAND...`: reads one run's strace log on standard input, as strace writes it, and prints
-    the run's record as JSON: the package, the attempt, the command (its first word's base name
-    and the rest), the counts of lines, the unresolved lines, each read of the test's with the
-    program that made it, the reads left out as no test's, counted by kind (trace_left_out), and
-    the tracked paths written. COMMAND is the wrapper's own, run from the package's directory, as
-    this reader is: Trace.named reads the -exec programs in it. It writes to --end how the
-    process --pid-file names ended, `exited N` or `killed SIGNAME`, which go-test-trace.sh passes
-    on as the test binary's own end."""
+    """`reads-parse --root ROOT --package DIR --attempt N --program NAME --end STRING -- COMMAND...`:
+    reads one binary's slice of go-test-trace.sh's event stream on standard input and prints the
+    run's record as JSON: the package, the attempt, the command (its first word's base name and the
+    rest), whether the record is complete, the binary's end as the wrapper read it (STRING, `exited
+    N` or `killed SIGNAME`, else empty for none), the counts of lines, the unresolved lines, each
+    read of the test's with the program that made it, the reads left out as no test's, counted by
+    kind (trace_left_out), and the tracked paths written. COMMAND is the wrapper's own, run from the
+    package's directory, as this reader is: Trace.named reads the -exec programs in it."""
     options: dict = {}
     rest = list(argv)
     while rest and rest[0] != "--":
@@ -6064,22 +5841,16 @@ def reads_parse(argv: list) -> int:
             break
         options[rest[0][2:]] = rest[1]
         rest = rest[2:]
-    wanted = {"root", "package", "attempt", "program", "pid-file", "end"}
+    wanted = {"root", "package", "attempt", "program", "end"}
     if set(options) != wanted or not rest or rest[0] != "--":
         print("ci_filter_coverage.py: usage: reads-parse --root ROOT --package DIR --attempt N --program NAME "
-              "--pid-file FILE --end FILE -- COMMAND...", file=sys.stderr)
+              "--end STRING -- COMMAND...", file=sys.stderr)
         return 2
     command = rest[1:]
     trace = Trace(options["root"], trace_tracked(options["root"]), options["program"], options["package"], command)
     for raw in sys.stdin.buffer:
         trace.feed(raw.decode("utf-8", "surrogateescape"))
-    try:
-        pid = int(Path(options["pid-file"]).read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        pid = None
-    end = trace.exits.get(pid) if pid is not None else None
-    if end:
-        Path(options["end"]).write_text(end + "\n")
+    end = options["end"] or None
     shown = [posixpath.basename(command[0]), *command[1:]] if command else []
     print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": shown,
                       "complete": True, "end": end, **trace.result()}, indent=1, sort_keys=True))

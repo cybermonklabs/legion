@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # .github/scripts/go-test-trace.sh
 #
-# go test's -exec program on a runner: it runs one test binary under strace and keeps a record of
-# every tracked file of the repository the binary, or any process under it (bash, bun, `go run`,
-# git), read, but for the reads that are not the test's (below).
+# go test's -exec program on a runner: it runs one test binary in a cgroup of its own, keyed to the
+# bpftrace .github/scripts/go-test.sh starts once for the run (go-test-trace.bt), and keeps a record
+# of every tracked file of the repository the binary, or any process under it (bash, bun, `go run`,
+# git), read, but for the reads that are not the test's (below). Unlike the strace trace it replaces,
+# bpftrace stops no process, so a traced test keeps the timing, the signals and the setuid sudo it
+# has untraced.
 # .github/actions/go-test-events-upload holds the records to the files the changes job's filters
 # attribute to each package's tests (`ci_filter_coverage.py reads-check`), so a read that no
 # //ci:reads line of the test file declares fails the job by name
@@ -12,105 +15,74 @@
 #   go-test-trace.sh PROGRAM [ARGUMENT]...
 #   go-test-trace.sh --preflight
 #
-# .github/scripts/go-test.sh hands it to every go test it runs on a runner, as `-exec
-# go-test-trace.sh`, or in front of the -exec program the step's command or GOFLAGS names already,
-# and runs --preflight first. go test runs it as `go-test-trace.sh [that program...] <test binary>
-# <flags>` from the package's directory (cmd/go/internal/test/test.go, runTestActor), so it traces
-# the test binary, the program in front of it and every process under them, and never the go
-# command or the compiler. go test caches no result of a run with -exec, so every package's tests
-# run and are traced.
+# go-test.sh hands it to every go test it runs on a runner, as `-exec go-test-trace.sh`, or in front
+# of the -exec program the step's command or GOFLAGS names already, and runs --preflight first, after
+# it has the tracer ready. go test runs it as `go-test-trace.sh [that program...] <test binary>
+# <flags>` from the package's directory (cmd/go/internal/test/test.go, runTestActor), so the binary,
+# the program in front of it and every process under them run in the cgroup, and never the go command
+# or the compiler. go test caches no result of a run with -exec, so every package's tests run traced.
 #
-# THE RECORD is GO_TEST_READS_DIR/<the package's directory>/<n>.json, its directory relative to
-# the checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so a
-# rerun of a package keeps the first attempt's record beside its own. GO_TEST_READS_DIR is the
-# `reads` directory that go-test.sh sets beside the run's jsonfile, else
+# THE RECORD is GO_TEST_READS_DIR/<the package's directory>/<n>.json, its directory relative to the
+# checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so a rerun
+# of a package keeps the first attempt's record beside its own. GO_TEST_READS_DIR is the `reads`
+# directory that go-test.sh sets beside the run's jsonfile, else
 # ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events/reads. The file is claimed empty before the binary
-# starts and holds the record once the trace has ended: ci_filter_coverage.py reads-parse reads
-# strace's log from a FIFO as strace writes it, so no log is kept, and writes the record (the
-# repository files the test read, each with the program that read it, the counts of lines,
-# resolved and not, the lines it could not resolve, and the count of the reads that were not the
-# test's, by kind). An empty record is a run whose trace never ended, which the check names.
+# starts and holds the record once the binary's slice of the stream is complete:
+# ci_filter_coverage.py reads-parse reads the slice and writes the record (the repository files the
+# test read, each with the program that read it, the counts of lines, resolved and not, the lines it
+# could not resolve, and the count of the reads that were not the test's, by kind). An empty record
+# is a run whose stream was never finished, which the check names.
 #
-# THE READS THAT ARE NOT THE TEST'S, which the record leaves out and counts by kind
-# (ci_filter_coverage.py's trace_left_out; .github/ci-notes/ci.md#the-trace-of-each-go-test-binary
-# says why this reader applies them, not the check). A path that a read of none of these kinds read
-# too is the test's, named by the program of that read:
-#   - a read by git. git reads its index and objects, and stats or hashes each work-tree file to
-#     compare it with the index: what the test uses is git's output, and its own reads of the files
-#     git names are counted as any read is. packages/daemon/internal/textcheck's
-#     credential_argument_test.go declares `//ci:reads ** !docs/plans/** !docs/superpowers/**` and
-#     reads no file of docs/plans, but the git ls-files it runs stats those files.
-#   - a read by the go command of a `_test.go` file, or of a `go.mod` of a module that is not the
-#     package's own. go/build opens every .go file of each directory it loads, to read the file's
-#     build constraints and imports, and reads the go.mod of each nested module it walks past to
-#     skip it: a build compiles none of the test files a tag leaves out, and reads no file of
-#     another module. The go command's other reads are counted: non-test .go files, the package's
-#     own module files, embedded files; and a file the compiler or the test binary read too is
-#     kept by that read, so a .go file the run's compile holds is counted.
-#   - a read of the file of an -exec program this script starts the binary through, such as
-#     GOFLAGS' go-cpu-exec.py, which go-test.sh puts behind this script: its execve reads the
-#     file, and then the interpreter its `#!` line names opens it. The programs are the tracked
-#     files that the words of this script's command before the test binary (the first word whose
-#     base name ends in `.test`) name and a process of the trace executed. Every other read the
-#     program makes is counted, the files it is handed among them.
+# THE TRACER, AND THIS WRAPPER'S CGROUP. go-test.sh starts one bpftrace for the whole run, before
+# gotestsum, under a parent cgroup of the run, and passes this wrapper the parent cgroup, the event
+# stream and the two marker paths through the environment (GO_TEST_TRACE_PARENT, GO_TEST_TRACE_STREAM,
+# GO_TEST_TRACE_MARKER, GO_TEST_TRACE_ENDMARKER). For each test binary this wrapper:
+#   - makes a cgroup of its own under the parent (sudo mkdir) and starts the binary in it: a launcher
+#     the wrapper moves into the cgroup (sudo, cgroup.procs) opens the marker, which registers the
+#     cgroup with the tracer and prints the canary line for it; the wrapper waits to see that canary
+#     in the stream, within CANARY seconds, before it lets the binary exec, else it fails the record;
+#   - runs the binary, keeping its exit status, its signal forwarding, its ignored signals and its
+#     timeouts (THE BINARY KEEPS ITS EXIT, below), and grace-kills the processes it leaves through the
+#     cgroup (cgroup.kill);
+#   - once the cgroup holds no process, marks its end in the stream (a helper of the cgroup opens the
+#     end marker), waits until the tracer has written that end, within END seconds, and writes the
+#     record from its cgroup's events between the two marks; then it removes the cgroup.
+# go-test.sh stops the tracer after gotestsum and fails the run where the tracer died or lost an event.
 #
-# THE CALLS TRACED, and why each is in. strace stops the tracee on these alone (--seccomp-bpf), so
-# the trace costs a stop per listed call and nothing for any other:
-#   open, openat, openat2, creat     the file's bytes are read, or written by the flags; -y decodes
-#                                    the descriptor returned as the path the kernel opened.
-#   stat, lstat, stat64, lstat64, newfstatat, fstatat64, statx
-#                                    a test that stats a file depends on it as one that opens it
-#                                    does: a `-f` check, a walk's file filter, a size or a mode.
-#   access, faccessat, faccessat2    the same, for whether a file is there or runnable.
-#   readlink, readlinkat             the target a tracked symbolic link holds.
-#   execve, execveat                 the program file a process runs, and the program a record
-#                                    names for each read the process makes after it.
-#   chdir, fchdir                    the working directory a relative name of a call that takes
-#                                    no directory descriptor (x86_64's stat, access, readlink and
-#                                    execve, which bash and bun make) is read against.
-#   clone, clone3, fork, vfork       the process tree: which program a thread or a child that runs
-#                                    none of its own reads for, and the working directory it
-#                                    starts in, shared under CLONE_FS and copied otherwise.
-#   truncate, truncate64, rename, renameat, renameat2, link, linkat, symlink, symlinkat, unlink,
-#   unlinkat                         a write of the path, after which the test's read of it is
-#                                    of its own output, no read of the repository.
-# And why the others are out: a call on a descriptor (read, mmap, fstat, getdents64, sendfile)
-# reads a file an open already counted, and getdents64 lists a directory, of which git tracks no
-# entry; chmod, chown, utimensat, the xattr calls and statfs read no file's bytes; mkdir and rmdir
-# make or remove a directory; inotify_add_watch reads nothing until an open does. The list is a
-# regex, so strace matches the names the host's architecture has: arm64 has no open, stat or
-# access, and x86_64 no fstatat64.
+# THE CALLS COVERED, and how. The tracer's hooks give absolute paths the kernel resolved through its
+# symbolic links (path() on a struct path), so this reader needs no working-directory or descriptor
+# tracking. go-test-trace.bt's header says which kernel hook covers each read and which the kernel's
+# path() allowlist leaves uncovered:
+#   open, openat, openat2, creat     security_file_open: the file's bytes are read, or written by its
+#                                    flags (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC).
+#   stat, lstat, statx, newfstatat   security_inode_getattr, which every stat flavour reaches.
+#   execve, execveat                 sched_process_exec: the program a process runs, which names each
+#                                    read it makes after it.
+#   clone, clone3, fork, vfork       sched_process_fork: the process tree, so a child that runs none
+#                                    of its own execs is named by its parent's program.
+#   truncate, truncate64             vfs_truncate: a write of the path.
+# access, readlink, unlink, rename, link and symlink reach no hook of the kernel's path() allowlist
+# that bears a struct path, so the tracer renders no absolute path for them and emits none; a file a
+# test access()es or readlink()s is opened or stat-ed too, and a tracked file it renames, links or
+# unlinks is rare and, where it writes one through open or truncate, covered (go-test-trace.bt's
+# header). git's opens and stats are dropped in the kernel, the first of the
+# reader's trace_left_out rules, so git's flood keeps no event off the ring buffer.
 #
-# THE FLAGS. -f follows every process and thread; -y decodes each descriptor, AT_FDCWD among them
-# (strace 5.15 and later), as its path; -e status=successful drops a call that failed, so a path
-# probed and not there is no read; -q keeps attaches out of the log while each process's
-# `+++ exited` line stays; -e signal=!SIGCHLD,SIGCONT,SIGURG,SIGWINCH leaves out the signals that
-# end no process, the SIGURG Go's scheduler preempts with among them, and keeps each `+++ killed
-# by` line, which strace writes only for a signal of that set: those two lines are how the
-# binary's end is read;
-# --seccomp-bpf stops the tracee on the listed calls alone; --kill-on-exit (strace 6.6 and later)
-# kills every tracee when strace ends, since a tracee strace left would run on with a filter that
-# fails every listed call. --preflight and every run fail naming strace where it is missing or
-# older than 6.6: a job whose runner lacks it fails, and never runs a test untraced. GitHub's
-# ubuntu-24.04 and ubuntu-24.04-arm images carry Ubuntu's strace 6.8, and no step installs it.
+# THE BINARY KEEPS ITS EXIT, ITS SIGNALS AND ITS TIMEOUTS. The launcher writes its own pid and execs
+# the binary in its place, so the binary's pid is this wrapper's own child: it waits on it and exits
+# with its status, or kills itself with the signal that killed it. go test's last-ditch kill sends the
+# -exec program SIGQUIT, and an interrupt or a cancel sends SIGINT, SIGTERM or SIGHUP; this wrapper
+# forwards each to the binary, which dumps its goroutines and exits as it would untraced. A signal this
+# wrapper's parent left ignored stays ignored for the binary, as it would untraced, and no other is:
+# bash starts a background command with SIGINT and SIGQUIT ignored, which `env --default-signal` takes
+# back. A binary that ends while a process it started still runs would keep that process reading the
+# repository unseen, so GRACE seconds after the binary is gone this wrapper kills the cgroup
+# (cgroup.kill), says so, and exits with the binary's status.
 #
-# THE BINARY KEEPS ITS EXIT, ITS SIGNALS AND ITS TIMEOUTS. strace starts the binary through a
-# one-line sh that writes its own pid and execs the binary in its place, so the binary's pid is
-# known and its descriptors are the ones it had. This script exits with the binary's status, or
-# kills itself with the signal that killed the binary, read from the binary's `+++` line of the
-# trace. go test's last-ditch kill sends the -exec program SIGQUIT, and an interrupt or a cancel
-# sends SIGINT, SIGTERM or SIGHUP; strace ignores all four while it writes a log, so this script
-# sends each one on to the binary, which dumps its goroutines and exits as it would untraced. A
-# signal this script's parent left ignored stays ignored for the binary, as it would untraced, and
-# no other is: bash starts a background command with SIGINT and SIGQUIT ignored, which `env
-# --default-signal` takes back. Where this script is killed outright, strace, which setpriv's
-# --pdeathsig kills with it, takes the binary with it (--kill-on-exit). A binary that ends while a
-# process it started still runs would keep strace, and so go test, waiting for that process,
-# where untraced go test goes on; so GRACE seconds after the binary is gone this script kills
-# strace and the processes still traced with it, says so, and exits with the binary's status.
-#
-# Exits as the binary did; 1 naming what is missing where strace or setpriv is, the record cannot
-# be claimed or strace cannot start the binary; 2 on a usage error.
+# Exits as the binary did; 1 naming what is missing where the tracer is not set up, sudo, the pinned
+# bpftrace, cgroup v2 or BTF is missing, or the cgroup or the record cannot be made; 2 on a usage
+# error. A canary or an end mark not seen in its bound leaves the record empty and names the cause, so
+# the job fails at reads-check and no record is written from a partial stream.
 set -uo pipefail
 
 usage() {
@@ -118,26 +90,53 @@ usage() {
   exit 2
 }
 
-# preflight: strace on PATH, at least 6.6, and setpriv, or a line that names what is missing.
+# The pinned bpftrace is at least this version: older bpftrace, and the images' own 0.20.2, refuse
+# path() on these kernels. .github/ci-tools.yaml pins the version installed.
+BPFTRACE_MIN=0.27.1
+
+# version_ge A B: true where version A (dotted, up to three numbers) is at least B.
+version_ge() {
+  local a b i
+  IFS=. read -r -a a <<<"${1%%[!0-9.]*}"
+  IFS=. read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    local x=${a[i]:-0} y=${b[i]:-0}
+    [[ "$x" =~ ^[0-9]+$ ]] || x=0
+    if [ "$x" -gt "$y" ]; then return 0; fi
+    if [ "$x" -lt "$y" ]; then return 1; fi
+  done
+  return 0
+}
+
+# preflight: passwordless sudo, cgroup v2, the pinned bpftrace and BTF, or a line per thing missing.
 preflight() {
-  strace=$(type -P strace) || {
-    echo "::error::go-test-trace.sh: strace is not on PATH; a Go test of a CI job runs under it so its reads of the repository can be checked (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)" >&2
-    return 1
-  }
-  local version
-  version=$("$strace" -V 2>&1) || true
-  if ! [[ "$version" =~ version\ ([0-9]+)\.([0-9]+) ]]; then
-    echo "::error::go-test-trace.sh: \`$strace -V\` names no version: ${version:0:200}" >&2
-    return 1
+  local bad=0 note="(.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)"
+  if ! sudo -n true 2>/dev/null; then
+    echo "::error::go-test-trace.sh: passwordless sudo is not available; the tracer runs bpftrace as root and moves each test binary into a cgroup with it $note" >&2
+    bad=1
   fi
-  if [ "${BASH_REMATCH[1]}" -lt 6 ] || { [ "${BASH_REMATCH[1]}" -eq 6 ] && [ "${BASH_REMATCH[2]}" -lt 6 ]; }; then
-    echo "::error::go-test-trace.sh: strace ${BASH_REMATCH[1]}.${BASH_REMATCH[2]} at $strace is older than 6.6, which --kill-on-exit needs" >&2
-    return 1
+  if [ ! -e /sys/fs/cgroup/cgroup.controllers ]; then
+    echo "::error::go-test-trace.sh: /sys/fs/cgroup is not a cgroup v2 mount; each test binary is traced in a cgroup of its own $note" >&2
+    bad=1
   fi
-  setpriv=$(type -P setpriv) || {
-    echo "::error::go-test-trace.sh: setpriv (util-linux) is not on PATH; it kills strace with this script" >&2
-    return 1
-  }
+  local bpftrace version
+  if ! bpftrace=$(type -P bpftrace); then
+    echo "::error::go-test-trace.sh: bpftrace is not on PATH; .github/actions/install-bpftrace installs the version .github/ci-tools.yaml pins $note" >&2
+    bad=1
+  else
+    version=$("$bpftrace" --version 2>&1) || true
+    if [[ "$version" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] && version_ge "${BASH_REMATCH[1]}" "$BPFTRACE_MIN"; then
+      :
+    else
+      echo "::error::go-test-trace.sh: bpftrace at $bpftrace is \`$version\`, not the pinned $BPFTRACE_MIN or later, which path() needs on these kernels $note" >&2
+      bad=1
+    fi
+  fi
+  if [ ! -r /sys/kernel/btf/vmlinux ]; then
+    echo "::error::go-test-trace.sh: /sys/kernel/btf/vmlinux is not readable; bpftrace needs the kernel's BTF to attach its hooks $note" >&2
+    bad=1
+  fi
+  return "$bad"
 }
 
 [ $# -gt 0 ] || usage "no program is given"
@@ -147,12 +146,18 @@ if [ "$1" = --preflight ]; then
   exit
 fi
 
-# The signals ignored when this script started, which the binary inherits ignored, as it would
-# untraced; read before any trap below, since bash reports a signal ignored on entry as `''`.
-reset=()
-for sig in INT QUIT; do
-  [ "$(trap -p "$sig")" = "trap -- '' SIG$sig" ] || reset+=("$sig")
+# The tracer go-test.sh started and the scratch it shares with this wrapper. Unset means the tracer
+# was never set up, which fails closed: no test runs with no trace of it.
+for var in GO_TEST_TRACE_PARENT GO_TEST_TRACE_STREAM GO_TEST_TRACE_MARKER GO_TEST_TRACE_ENDMARKER; do
+  [ -n "${!var:-}" ] || {
+    echo "::error::go-test-trace.sh: $var is unset; go-test.sh sets it when it starts the tracer, so the tracer is not running and this binary would run untraced (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)" >&2
+    exit 1
+  }
 done
+parent=$GO_TEST_TRACE_PARENT
+stream=$GO_TEST_TRACE_STREAM
+marker=$GO_TEST_TRACE_MARKER
+endmarker=$GO_TEST_TRACE_ENDMARKER
 
 preflight || exit 1
 
@@ -175,23 +180,89 @@ until (set -C && : >"$records/$attempt.json") 2>/dev/null; do
 done
 record="$records/$attempt.json"
 
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-fifo="$scratch/trace"
-pidfile="$scratch/pid"
-mkfifo "$fifo" "$scratch/tick"
-# The shell's own descriptors, which no child holds: a FIFO no one writes, which the loop below
-# waits on between its looks, and the binary's standard error, kept while the shell's own is
-# dropped from the start of strace to its end: bash names there a background job a signal ended,
-# and the binary's end is said below, once.
-exec {tick}<>"$scratch/tick" {stderr}>&2
+# The cgroup of this binary, under the run's parent cgroup, named so no two wrappers of the run share
+# one. Its id, the inode of its directory, is the cgroup id the tracer prints each event with.
+cgroup="$parent/b-$$-$attempt"
+sudo mkdir "$cgroup" 2>/dev/null || {
+  echo "::error::go-test-trace.sh: $package: cannot make its cgroup $cgroup; the tracer is not set up for this run" >&2
+  exit 1
+}
+cgid=$(stat -c %i "$cgroup") || {
+  echo "::error::go-test-trace.sh: $package: cannot read the id of its cgroup $cgroup" >&2
+  sudo rmdir "$cgroup" 2>/dev/null || true
+  exit 1
+}
 
-# The reader, a child of this script and none of strace's, so it outlives a strace this script
-# kills, and this script waits for it.
-PYTHONDONTWRITEBYTECODE=1 python3 "$here/ci_filter_coverage.py" reads-parse --root "$root" \
-  --package "$package" --attempt "$attempt" --program "${1##*/}" --pid-file "$pidfile" \
-  --end "$scratch/end" -- "$@" <"$fifo" >"$record" {tick}<&- {stderr}>&- &
-reader=$!
+scratch=$(mktemp -d)
+cleanup() {
+  rm -rf "$scratch"
+  sudo rmdir "$cgroup" 2>/dev/null || true
+}
+trap cleanup EXIT
+pidfile="$scratch/pid"
+gate="$scratch/gate"
+mkfifo "$gate"
+# A read-write open of the gate FIFO, so a write to it never waits for a reader. The launcher reads
+# each go-ahead from it on fd 3.
+exec {gatefd}<>"$gate"
+
+# The signals ignored when this wrapper started, which the binary inherits ignored, as it would
+# untraced; read before any trap below, since bash reports a signal ignored on entry as `''`.
+reset=()
+for sig in INT QUIT; do
+  [ "$(trap -p "$sig")" = "trap -- '' SIG$sig" ] || reset+=("$sig")
+done
+defaults=()
+[ "${#reset[@]}" -eq 0 ] || defaults=("--default-signal=$(IFS=,; echo "${reset[*]}")")
+
+# seen PATTERN BOUND OFFSET: waits up to BOUND tenths of a second for a line of the stream, from
+# byte OFFSET on, to match the extended regex PATTERN; true where it appears, false where the bound
+# passes. Reading from OFFSET keeps each binary to its own slice of the one run-long stream.
+seen() {
+  local pattern=$1 bound=$2 off=$3 i=0
+  while [ "$i" -lt "$bound" ]; do
+    tail -c +"$off" "$stream" 2>/dev/null | grep -Eq -- "$pattern" && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+CANARY=100  # tenths of a second to wait for the canary before failing the record
+END=100     # tenths of a second to wait for the end mark before failing the record
+GRACE=100   # hundredths of a second after the binary is gone before the cgroup is killed
+
+# The launcher: it writes its own pid, waits for the wrapper to move it into the cgroup (the first
+# go-ahead), opens the marker, which registers the cgroup and prints the canary, waits for the wrapper
+# to see that canary (the second go-ahead), then execs the binary in its place, in the cgroup.
+# shellcheck disable=SC2016 # $$, $1, $2 and $@ are the launcher's own
+env -u GO_TEST_READS_DIR "${defaults[@]}" /bin/sh -c \
+  'printf "%s\n" "$$" >"$1"; IFS= read -r _ <&3; : <"$2"; IFS= read -r _ <&3; shift 2; exec "$@"' \
+  sh "$pidfile" "$marker" "$@" 3<&"$gatefd" &
+binary=$!
+
+# Wait for the launcher's pid, then move it into the cgroup and let it open the marker.
+while [ ! -s "$pidfile" ] && kill -0 "$binary" 2>/dev/null; do sleep 0.01; done
+# The stream's size before the marker open, so the canary, the end wait and the slice read only this
+# binary's own bytes - never again all that the binaries before it wrote - and a mark of a recycled
+# cgroup id before this offset is no mark of this binary's.
+start=1
+if [ -s "$pidfile" ] && printf '%s\n' "$binary" | sudo tee "$cgroup/cgroup.procs" >/dev/null 2>&1; then
+  start=$(( $(stat -c %s "$stream" 2>/dev/null || echo 0) + 1 ))
+  printf '\n' >&"$gatefd"
+  if seen "^$cgid"$'\t'"M"$'\t' "$CANARY" "$start"; then
+    traced=true
+  else
+    traced=false
+    echo "::error::go-test-trace.sh: $package: the tracer's canary for cgroup $cgid never reached the stream within $((CANARY / 10)) s; its record is left empty, so reads-check fails the job (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)" >&2
+  fi
+else
+  traced=false
+  echo "::error::go-test-trace.sh: $package: could not move its test binary into cgroup $cgid; its record is left empty, so reads-check fails the job (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)" >&2
+fi
+# Let the binary exec whether or not the tracer took it: an untraced run still gives gotestsum the
+# test's result, and the empty record fails the job at reads-check.
+printf '\n' >&"$gatefd"
 
 pending=()
 for sig in INT TERM QUIT HUP; do
@@ -199,56 +270,83 @@ for sig in INT TERM QUIT HUP; do
   trap "pending+=($sig)" "$sig"
 done
 
-calls='open|openat|openat2|creat|stat|lstat|stat64|lstat64|newfstatat|fstatat64|statx|access|faccessat|faccessat2|readlink|readlinkat|execve|execveat|chdir|fchdir|clone|clone3|fork|vfork|truncate|truncate64|rename|renameat|renameat2|link|linkat|symlink|symlinkat|unlink|unlinkat'
-defaults=()
-[ "${#reset[@]}" -eq 0 ] || defaults=("--default-signal=$(IFS=,; echo "${reset[*]}")")
-exec 2>/dev/null
-# shellcheck disable=SC2016 # $$, $1 and $@ are the inner sh's
-"$setpriv" --pdeathsig KILL -- env -u GO_TEST_READS_DIR "${defaults[@]}" "$strace" -f -y -q --seccomp-bpf --kill-on-exit \
-  -e 'signal=!SIGCHLD,SIGCONT,SIGURG,SIGWINCH' -e status=successful -e trace="/^($calls)\$" -o "$fifo" -- \
-  /bin/sh -c 'printf "%s\n" "$$" >"$1" && shift && exec "$@"' sh "$pidfile" "$@" 2>&"$stderr" {tick}<&- {stderr}>&- &
-tracer=$!
-
-# GRACE seconds, in hundredths, after the binary is gone before strace is killed with what it left.
-GRACE=100
-binary=""
-gone=0
-killed=false
-while kill -0 "$tracer"; do
-  [ -n "$binary" ] || { [ -s "$pidfile" ] && read -r binary <"$pidfile"; } || true
-  if [ -n "$binary" ]; then
-    while [ "${#pending[@]}" -gt 0 ]; do
-      kill -s "${pending[0]}" "$binary" 2>/dev/null || true
-      pending=("${pending[@]:1}")
-    done
-    if ! kill -0 "$binary" 2>/dev/null; then
-      gone=$((gone + 5))
-      if [ "$gone" -gt "$GRACE" ]; then
-        kill -s KILL "$tracer" 2>/dev/null || true
-        killed=true
-      fi
-    fi
-  fi
-  read -r -t 0.05 -u "$tick" _ || true
+# Wait for the binary, forwarding each signal this wrapper is sent. wait returns 128+n when a trapped
+# signal interrupts it; the binary is gone only where a wait that is not so interrupted returns, or
+# where it is no longer alive.
+status=0
+while :; do
+  wait "$binary"; status=$?
+  while [ "${#pending[@]}" -gt 0 ]; do
+    kill -s "${pending[0]}" "$binary" 2>/dev/null || true
+    pending=("${pending[@]:1}")
+  done
+  [ "$status" -gt 128 ] && kill -0 "$binary" 2>/dev/null && continue
+  break
 done
-traced=0
-wait "$tracer" || traced=$?
-exec 2>&"$stderr" {stderr}>&-
-# A reader still waiting for strace to open the FIFO, which a strace that never started never
-# did, is let go: an open for reading and writing never waits.
-: 1<>"$fifo"
-wait "$reader" || echo "::error::go-test-trace.sh: $package: the reader of the trace failed, so attempt $attempt's record is unfinished" >&2
-
-end=""
-[ ! -s "$scratch/end" ] || read -r end <"$scratch/end"
-if [ "$killed" = true ]; then
-  echo "go-test-trace.sh: $package: the test binary ended and processes it started still ran $((GRACE / 100)) s later; they were killed with the tracer" >&2
+if [ "$status" -le 128 ]; then
+  end="exited $status"
+else
+  end="killed SIG$(kill -l "$((status - 128))" 2>/dev/null || echo "$((status - 128))")"
 fi
+
+# Grace: the processes the binary left run on in the cgroup. Wait GRACE hundredths for the cgroup to
+# empty, then kill what is left with it.
+killed=false
+waited=0
+while grep -q '^populated 1$' "$cgroup/cgroup.events" 2>/dev/null; do
+  if [ "$waited" -gt "$GRACE" ]; then
+    echo 1 | sudo tee "$cgroup/cgroup.kill" >/dev/null 2>&1 || true
+    killed=true
+    break
+  fi
+  sleep 0.05
+  waited=$((waited + 5))
+done
+if [ "$killed" = true ]; then
+  echo "go-test-trace.sh: $package: the test binary ended and processes it started still ran $((GRACE / 100)) s later; they were killed with the cgroup" >&2
+fi
+
+# Mark the end of this cgroup's slice: a helper of the cgroup opens the end marker, which the tracer
+# prints the end line for. Then wait until that line reaches the stream.
+complete=false
+if [ "$traced" = true ]; then
+  endpid="$scratch/endpid"
+  # shellcheck disable=SC2016 # $$, $1 and $2 are the helper's own
+  /bin/sh -c 'printf "%s\n" "$$" >"$1"; IFS= read -r _ <&3; : <"$2"' \
+    sh "$endpid" "$endmarker" 3<&"$gatefd" &
+  helper=$!
+  while [ ! -s "$endpid" ] && kill -0 "$helper" 2>/dev/null; do sleep 0.01; done
+  if [ -s "$endpid" ] && printf '%s\n' "$helper" | sudo tee "$cgroup/cgroup.procs" >/dev/null 2>&1; then
+    printf '\n' >&"$gatefd"
+    seen "^$cgid"$'\t'"E"$'\t' "$END" "$start" && complete=true
+  fi
+  wait "$helper" 2>/dev/null || true
+  if [ "$complete" != true ]; then
+    echo "::error::go-test-trace.sh: $package: the tracer's end mark for cgroup $cgid never reached the stream within $((END / 10)) s; its record is left empty, so reads-check fails the job (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary)" >&2
+  fi
+fi
+
+# Write the record from this cgroup's slice: its lines between the canary mark and the end mark, with
+# the cgroup field stripped, fed to the reader. Never from a partial stream: an incomplete slice
+# leaves the record empty, which the check names.
+if [ "$complete" = true ]; then
+  tail -c +"$start" "$stream" 2>/dev/null |
+    awk -F'\t' -v g="$cgid" '
+      $1 != g { next }
+      $2 == "M" { on = 1; next }
+      $2 == "E" { on = 0; next }
+      on { sub(/^[^\t]*\t/, ""); print }
+    ' |
+    PYTHONDONTWRITEBYTECODE=1 python3 "$here/ci_filter_coverage.py" reads-parse --root "$root" \
+      --package "$package" --attempt "$attempt" --program "${1##*/}" --end "$end" -- "$@" >"$record" ||
+    { echo "::error::go-test-trace.sh: $package: the reader of the trace failed, so attempt $attempt's record is unfinished" >&2; : >"$record"; }
+fi
+
+# Exit as the binary did: its status, or kill this wrapper with the signal that killed it.
 case "$end" in
-  "exited "*) exit "${end#exited }" ;;
   "killed SIG"*)
     sig=${end#killed SIG}
-    rm -rf "$scratch"
+    cleanup
     trap - EXIT INT TERM QUIT HUP
     trap - "$sig" 2>/dev/null || true
     ulimit -c 0
@@ -256,6 +354,4 @@ case "$end" in
     exit $((128 + $(kill -l "$sig")))
     ;;
 esac
-# No end of the binary in the trace: strace's own status, which names the binary's where strace
-# ran it and its own failure where it could not.
-exit "$traced"
+exit "$status"

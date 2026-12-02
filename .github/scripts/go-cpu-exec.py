@@ -4,7 +4,7 @@
 go runs `<this> <binary> <args...>` in the package's directory for each test binary it runs
 (`go test -exec=<this>`, or GOFLAGS=-exec=<this>) and for the program of `go run -exec`; where
 .github/scripts/go-test.sh traces a go test, go runs its go-test-trace.sh, which runs that same
-command under strace (go-test.sh's header says how). This wrapper runs the binary unchanged: its
+command in a cgroup keyed to the run's bpftrace (go-test.sh's header says how). This wrapper runs the binary unchanged: its
 arguments, its environment, its stdin, stdout and stderr, its directory and the signals its caller
 left ignored are the binary's own, and SIGINT, SIGTERM, SIGQUIT and SIGHUP sent to the wrapper are
 passed on to it. Then it writes one JSON row for the binary into the record directory: the

@@ -89,23 +89,26 @@
 # read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
 # (above), is what stops the rerun.
 #
-# Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs under strace, through go test's
-# -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
-# -exec program already, that program behind the wrapper in the same value, at its place. go takes
-# a command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS
-# does, FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec):
-# envoy-go's jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the
-# wrapper starts go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a
-# row of the class `test` (docs/testing.md, "The CPU time of each test binary"), as untraced. The
-# wrapper records what the binary and every process under it read of the repository in the `reads`
-# directory beside the jsonfile (GO_TEST_READS_DIR), which the job's artifact uploads and
-# .github/actions/go-test-events-upload holds to the filters
-# (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). The binary's status, signals and
-# timeouts pass through the wrapper as they stand, so gotestsum, the retry and the jsonfile read the
-# run as before. Before gotestsum runs, `go-test-trace.sh --preflight` fails the step naming
-# strace where it is missing or older than 6.6, so a runner without it runs no test untraced.
-# GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on, on any machine: a
-# harness whose fixture repository is no checkout of this one, as go-test.test.sh's, sets off.
+# Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs in a cgroup of its own, keyed to
+# one bpftrace this script starts for the whole run before gotestsum (go-test-trace.bt), through go
+# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
+# -exec program already, that program behind the wrapper in the same value, at its place. go takes a
+# command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS does,
+# FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec): envoy-go's
+# jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the wrapper starts
+# go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a row of the class
+# `test` (docs/testing.md, "The CPU time of each test binary"). The wrapper records what the binary
+# and every process under it read of the repository in the `reads` directory beside the jsonfile
+# (GO_TEST_READS_DIR), which the job's artifact uploads and .github/actions/go-test-events-upload
+# holds to the filters (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
+# process, so the binary's status, signals, timeouts and timing are as they are untraced, and
+# gotestsum, the retry and the jsonfile read the run as before. Before it starts the tracer, this
+# script runs `go-test-trace.sh --preflight`, which fails the step naming sudo, cgroup v2, the pinned
+# bpftrace or BTF where one is missing, so a runner without them runs no test untraced; after
+# gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run
+# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on,
+# on any machine: a harness whose fixture repository is no checkout of this one, as go-test.test.sh's,
+# sets off.
 #
 # It exits with the status of what it ran - gotestsum's, or under --race-memory race_memory.py's,
 # which is gotestsum's where that failed, 2 where RACE_MEM_LIMIT_KB is no number of kB, else 1
@@ -116,6 +119,79 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
+
+# The tracer this script starts for the run, its scratch and the cgroups under it, and the retry's
+# throwaway go directory, all torn down on exit. Declared before the cleanup trap, under set -u.
+as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
+
+# stop_tracer: ends the run's bpftrace, reads its stderr for a lost-event count (which fails the run
+# closed), kills and removes the run's cgroups and the tracer's scratch. Idempotent.
+stop_tracer() {
+  if [ -n "$tracer" ]; then
+    if kill -0 "$tracer" 2>/dev/null; then
+      sudo kill -INT "$tracer" 2>/dev/null || true
+      wait "$tracer" 2>/dev/null || true
+    fi
+    if [ -n "$trace_stderr" ] && grep -qiE 'lost [0-9]+ events|total lost event count' "$trace_stderr" 2>/dev/null; then
+      echo "::error::go-test.sh: the tracer (bpftrace) lost events, so a read may have gone unseen; the run fails closed ($(grep -iE 'lost' "$trace_stderr" | tr '\n' ' '))" >&2
+      trace_fail=1
+    fi
+    tracer=""
+  fi
+  if [ -n "$trace_parent" ] && [ -d "$trace_parent" ]; then
+    for leaf in "$trace_parent"/*/; do
+      [ -d "$leaf" ] || continue
+      echo 1 | sudo tee "$leaf/cgroup.kill" >/dev/null 2>&1 || true
+      sudo rmdir "$leaf" 2>/dev/null || true
+    done
+    sudo rmdir "$trace_parent" 2>/dev/null || true
+    trace_parent=""
+  fi
+  [ -z "$tracer_scratch" ] || { rm -rf "$tracer_scratch"; tracer_scratch=""; }
+}
+
+cleanup() {
+  stop_tracer
+  [ -z "$as_go" ] || rm -rf "$as_go"
+}
+trap cleanup EXIT
+
+# start_tracer: starts one bpftrace for the run under a parent cgroup of its own, waits for its ready
+# line within 30 s, and exports the parent cgroup, the stream and the two marker paths for the
+# wrapper of each test binary. Returns 1 naming the cause where it cannot start or is not ready.
+start_tracer() {
+  tracer_scratch=$(mktemp -d)
+  trace_stream="$tracer_scratch/stream"
+  trace_stderr="$tracer_scratch/stderr"
+  : >"$trace_stream"
+  : >"$trace_stderr"
+  trace_marker="$tracer_scratch/marker"; : >"$trace_marker"
+  trace_endmarker="$tracer_scratch/endmarker"; : >"$trace_endmarker"
+  trace_parent="/sys/fs/cgroup/gotest-$$-$RANDOM"
+  sudo mkdir "$trace_parent" 2>/dev/null || {
+    echo "::error::go-test.sh: cannot make the run's parent cgroup $trace_parent; the trace needs cgroup v2 and sudo (go-test-trace.sh --preflight)" >&2
+    trace_parent=""
+    return 1
+  }
+  sudo bpftrace -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" >"$trace_stream" 2>"$trace_stderr" &
+  tracer=$!
+  local i=0
+  until grep -q 'go-test-trace.bt: ready' "$trace_stream" 2>/dev/null; do
+    if ! kill -0 "$tracer" 2>/dev/null; then
+      echo "::error::go-test.sh: the tracer (bpftrace) exited before it was ready: $(tr '\n' ' ' <"$trace_stderr")" >&2
+      tracer=""
+      return 1
+    fi
+    if [ "$i" -ge 300 ]; then
+      echo "::error::go-test.sh: the tracer (bpftrace) was not ready within 30 s: $(tr '\n' ' ' <"$trace_stderr")" >&2
+      return 1
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  export GO_TEST_TRACE_PARENT="$trace_parent" GO_TEST_TRACE_STREAM="$trace_stream" \
+         GO_TEST_TRACE_MARKER="$trace_marker" GO_TEST_TRACE_ENDMARKER="$trace_endmarker"
+}
 
 # The go build and test flags that take a value as the next argument when written without `=`
 # (`go help build`, `go help testflag`). Every other flag is a boolean, or written `-flag=value`.
@@ -306,7 +382,6 @@ if [ "$retry" = true ]; then
   real_go=$(command -v go) ||
     { echo "::error::go-test.sh: go is not on PATH" >&2; exit 1; }
   as_go=$(mktemp -d)
-  trap 'rm -rf "$as_go"' EXIT
   # shellcheck disable=SC2016 # "$@" is the arguments gotestsum gives that go, expanded there
   printf '#!/usr/bin/env bash\nPATH=%q exec %q --as-go %q "$@"\n' "$PATH" "$here/${BASH_SOURCE[0]##*/}" "$real_go" >"$as_go/go"
   chmod +x "$as_go/go"
@@ -316,6 +391,9 @@ why="the retry is $state (GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME:-}, GO_TEST_RETR
 command=(gotestsum --format standard-verbose --jsonfile "$jsonfile" "${retry_flags[@]}" --packages "${packages[*]}" -- "${flags[@]}")
 [ "$race_memory" = false ] || command=("$here/race_memory.py" "${command[@]}")
 echo "go-test.sh: $why${dir:+, from $dir}: ${command[*]}"
+if [ "$trace" = true ]; then
+  start_tracer || { echo "::error::go-test.sh: the tracer did not start, so no test runs traced; the step fails" >&2; exit 1; }
+fi
 
 ran=0
 if [ -n "$dir" ]; then
@@ -324,6 +402,10 @@ else
   PATH=$path "${command[@]}" || ran=$?
 fi
 status=$ran
+if [ "$trace" = true ]; then
+  stop_tracer
+  [ -z "$trace_fail" ] || { [ "$status" -ne 0 ] || status=1; }
+fi
 
 if [ ! -s "$jsonfile" ]; then
   echo "::error::go-test.sh: gotestsum wrote no jsonfile at $jsonfile (exit $ran), so no attempt of any package can be read" >&2

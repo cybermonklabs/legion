@@ -1,0 +1,110 @@
+#!/usr/bin/env bpftrace
+/*
+ * .github/scripts/go-test-trace.bt
+ *
+ * The tracer .github/scripts/go-test-trace.sh keys on each Go test binary's own cgroup. Unlike
+ * strace, it stops no process: the kernel's hooks see each read and the program draws the event
+ * off the ring buffer, so a traced test behaves as it does untraced.
+ *
+ * .github/scripts/go-test.sh starts one for its whole run, before gotestsum, as
+ *
+ *   bpftrace -B line go-test-trace.bt MARKER ENDMARKER >STREAM 2>STDERR
+ *
+ * and waits for the BEGIN line ("go-test-trace.bt: ready") before it runs a test. MARKER and
+ * ENDMARKER are two paths of the run's scratch. For each test binary go-test-trace.sh makes a
+ * cgroup of its own under a parent of the run, starts the binary in it, and registers it by having
+ * a process of the cgroup open MARKER: this program sets @traced[cgroup] on that open and prints
+ * the canary line for the cgroup, which must reach the wrapper before the binary starts. Every
+ * other probe prints only for a @traced cgroup, each line prefixed with the cgroup id, so the
+ * wrapper reads its binary's slice by that id, between the canary mark and the end mark. When a
+ * process of the cgroup opens ENDMARKER the program prints the end line and forgets the cgroup.
+ *
+ * `-B line` keeps the output line-buffered, so the wrapper reads each event whole as it is written.
+ *
+ * THE EVENTS, and how each covers a read strace's -exec trace covered. The paths are absolute, as
+ * the kernel resolved them through its symbolic links (path() on a struct path), so the reader
+ * (ci_filter_coverage.py's Trace) needs no working-directory or descriptor tracking.
+ *   security_file_open      an open: the file's bytes are read, or written by its flags (O_WRONLY,
+ *                           O_RDWR, O_CREAT, O_TRUNC). path(file->f_path) is the file the kernel
+ *                           opened. Covers open, openat, openat2, creat.
+ *   security_inode_getattr  a stat: path(path). This one hook is reached by stat, lstat, statx,
+ *                           newfstatat and fstatat and their 32-bit flavours alike.
+ *   vfs_truncate            a truncate: path(path). A write of the path.
+ *   sched_process_exec      an exec: the program a process runs, which names each read the process
+ *                           makes after it. Covers execve, execveat.
+ *   sched_process_fork      a fork: the process tree, so a child that runs none of its own execs is
+ *                           named by its parent's program. Covers clone, clone3, fork, vfork.
+ *
+ * THE READS NOT COVERED, and why. The verifier allows path() only on the struct path of a small
+ * allowlist of hooks (the kernel's btf_allowlist_d_path: security_file_open, security_inode_getattr,
+ * vfs_truncate and a few more). access, readlink, unlink, rename, link and symlink reach no hook of
+ * that allowlist that bears a struct path, so this program cannot render an absolute path for them,
+ * and does not emit them. A file a test access()es or readlink()s is in practice opened or stat-ed
+ * too, so the open or the stat covers it; a tracked file a test rename()s, link()s or unlink()s is
+ * rare, and a write of it through open(O_TRUNC|O_WRONLY|O_CREAT) or truncate() is covered above. The
+ * reader keeps its A, L, U, R and H event kinds for a recorded stream and a later decision; this
+ * program emits none, and names which call it could not cover and why.
+ *
+ * git's opens and stats are dropped here, in the kernel (comm == "git"), the first of the reader's
+ * trace_left_out rules: git reads its index and objects and stats every work-tree file, which the
+ * record never keeps, and dropping them keeps git's flood off the ring buffer so a whole Go job
+ * loses no event. The reader's git rule still stands for a recorded stream that holds git's events.
+ *
+ * A write to cgroup.procs, MARKER and ENDMARKER are the wrapper's own, under the run's scratch and
+ * the cgroup filesystem, not the repository, so the reader passes over them.
+ */
+
+BEGIN
+{
+	printf("go-test-trace.bt: ready\n");
+}
+
+fentry:security_file_open
+{
+	$p = path(args.file->f_path);
+	if ($p == str($1)) {
+		@traced[cgroup] = 1;
+		printf("%lu\tM\t%d\n", cgroup, pid);
+		return;
+	}
+	if ($p == str($2)) {
+		printf("%lu\tE\t%d\n", cgroup, pid);
+		delete(@traced[cgroup]);
+		return;
+	}
+	if (!@traced[cgroup] || comm == "git") {
+		return;
+	}
+	$flags = args.file->f_flags;
+	$w = (($flags & 3) || ($flags & 0x40) || ($flags & 0x200)) ? 1 : 0;
+	printf("%lu\tO\t%d\t%d\t%s\n", cgroup, pid, $w, $p);
+}
+
+fentry:security_inode_getattr
+/@traced[cgroup] && comm != "git"/
+{
+	printf("%lu\tS\t%d\t%s\n", cgroup, pid, path(args.path));
+}
+
+fentry:vfs_truncate
+/@traced[cgroup]/
+{
+	printf("%lu\tT\t%d\t%s\n", cgroup, pid, path(args.path));
+}
+
+tracepoint:sched:sched_process_exec
+/@traced[cgroup]/
+{
+	printf("%lu\tX\t%d\t%s\n", cgroup, pid, str(args.filename));
+}
+
+tracepoint:sched:sched_process_fork
+/@traced[cgroup]/
+{
+	printf("%lu\tF\t%d\t%d\n", cgroup, args.parent_pid, args.child_pid);
+}
+
+END
+{
+	clear(@traced);
+}

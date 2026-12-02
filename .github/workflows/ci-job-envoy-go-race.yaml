@@ -103,6 +103,9 @@ jobs:
       # The race step's go test and forced-order.sh's run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-race, restored only: the race objects of this lane's packages and the modules
       # they need, which ci-caches.yaml's envoy-race job builds on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family

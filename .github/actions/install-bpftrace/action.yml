@@ -1,0 +1,34 @@
+name: Install bpftrace
+description: >-
+  Installs the pinned bpftrace, the tracer each Go test binary runs under on a runner
+  (.github/scripts/go-test-trace.bt, .github/scripts/go-test-trace.sh), and puts it on PATH for the
+  job's later steps, before the one on PATH the runner image ships (0.20.2, which refuses path() on
+  these kernels).
+
+  The `bpftrace` row of .github/ci-tools.yaml, or its `bpftrace-aarch64` row on an arm64 runner,
+  names the version, the one sha256 of the whole release binary that both sources are checked
+  against, and the second source this install reads when GitHub's release assets do not serve the
+  bytes: the copy in ghcr.io/cybermonklabs/legion/ci.
+runs:
+  using: composite
+  steps:
+    - name: Install bpftrace
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=bpftrace ;;
+          aarch64 | arm64) row=bpftrace-aarch64 ;;
+          *)
+            echo "::error::install-bpftrace: .github/ci-tools.yaml holds no bpftrace row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        mkdir -p "$RUNNER_TEMP/bpftrace"
+        ci_tools_fetch "$row" "$RUNNER_TEMP/bpftrace/bpftrace"
+        chmod +x "$RUNNER_TEMP/bpftrace/bpftrace"
+        echo "$RUNNER_TEMP/bpftrace" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bpftrace/bpftrace" --version

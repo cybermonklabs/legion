@@ -1805,7 +1805,7 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 ## The CPU time of each test binary
 
 Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
-A `go test` that `.github/scripts/go-test.sh` runs on a runner also runs each test binary under the trace (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary), whose `-exec` on the command line go takes over GOFLAGS', so go-test.sh puts go-cpu-exec.py behind the trace's wrapper in that one value: go runs `go-test-trace.sh`, which runs go-cpu-exec.py under strace, which runs the test binary, and the row is the test binary's, in the class `test` below.
+A `go test` that `.github/scripts/go-test.sh` runs on a runner also runs each test binary under the trace (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary), whose `-exec` on the command line go takes over GOFLAGS', so go-test.sh puts go-cpu-exec.py behind the trace's wrapper in that one value: go runs `go-test-trace.sh`, which runs go-cpu-exec.py in the binary's cgroup, keyed to the run's bpftrace, which runs the test binary, and the row is the test binary's, in the class `test` below.
 go-cpu-exec.py runs the binary unchanged and exits as it did, and then writes one JSON row for it.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
@@ -1813,7 +1813,7 @@ So a reader of the test events reads only the artifact's top-level `*.jsonl` fil
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
 `self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
-`go_pid` names the process that started the wrapper: the `go` process, so the rows of one `go test` call share it, or, under the trace, the strace that `go-test-trace.sh` starts for that one binary.
+`go_pid` names the process that started the wrapper: the `go` process, so the rows of one `go test` call share it, or, under the trace, the `go-test-trace.sh` that runs that one binary.
 A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
 
 A row is in one class, tested in this order:
@@ -1855,7 +1855,7 @@ So no binary of these jobs takes a secret in its arguments.
 A Go test that reads a tracked file its package's build does not hold names it in a `//ci:reads <glob> <test>` line at the top of its test file, whatever reads it: the test's own code, a program it starts (bash, bun, `go run`, git), or a walk whose filter runs at run time.
 The changes job computes each job's filter from those lines, so a read no line names starts no job when the file changes.
 check-ci-filters.sh's rule 29 finds the reads the test's source names.
-Every Go job of CI finds the rest: go-test.sh runs each test binary under strace (`.github/scripts/go-test-trace.sh`), and the job's upload of its go test events (`.github/actions/go-test-events-upload`) then fails naming each traced read the filters do not attribute to the package that made it, with the line to add.
+Every Go job of CI finds the rest: go-test.sh runs each test binary in a cgroup under its bpftrace tracer (`.github/scripts/go-test-trace.sh`), and the job's upload of its go test events (`.github/actions/go-test-events-upload`) then fails naming each traced read the filters do not attribute to the package that made it, with the line to add.
 A line in a gate file of `.github/ci-gates`, or in another package's test file, does not stand in for the test file's own.
 .github/ci-notes/ci.md#the-trace-of-each-go-test-binary says what the trace sees and what it does not.
 

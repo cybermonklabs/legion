@@ -89,6 +89,9 @@ jobs:
       # The race step runs its go test under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-race, restored only, as envoy-go-race restores it: it holds this job's race test
       # binary's objects and its modules, where go-envoy held the modules alone.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family

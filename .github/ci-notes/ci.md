@@ -245,9 +245,10 @@ Rule 29 reads a test's source for the files it reads,
 so it cannot see a path that a program the test starts reads (bash, bun, `go run`, git),
 nor a walk whose file filter runs at run time.
 Each Go job's own run sees those.
-On a runner, .github/scripts/go-test.sh hands go test `-exec go-test-trace.sh`,
-which runs the test binary under strace
-and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed,
+On a runner, .github/scripts/go-test.sh starts one bpftrace for its run (`.github/scripts/go-test-trace.bt`) before gotestsum,
+and hands go test `-exec go-test-trace.sh`,
+which runs the test binary in a cgroup of its own, keyed to that tracer, stopping no process,
+and records each tracked file the binary or any process under it opened, stat-ed or executed, and the writes that make a path its own output,
 but for the reads that are not the test's (below).
 Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary:
 envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, so each of their test binaries runs under the trace and writes its CPU row
@@ -302,7 +303,7 @@ named by the program of that read.
   So does a compiler's or the test binary's read of a file the go command read too,
   so a `.go` file the run's compile holds is counted even where the go command opened it first.
 - A read of the file of an -exec program the wrapper starts the binary through:
-  the execve of go-cpu-exec.py reads it, and then python3, which its `#!` line has env run.
+  the exec of go-cpu-exec.py names it, and then python3, which its `#!` line has env run.
   The programs (the record's `through`) are the tracked files that the words of the wrapper's command before the test binary name
   and a process of the trace executed.
   Every other read the program makes counts, the files it is handed among them.
@@ -313,22 +314,26 @@ so a path git stat-ed before the test opened it stays the test's.
 The reader alone has what names an -exec program: the command's words, and the directory and the PATH they are read against.
 And a record of a test whose git stats the whole tree holds the test's own reads alone.
 
-strace comes with GitHub's runner images, 6.8 on ubuntu-24.04-arm
-(.github/scripts/dispatch-browser-run-reads.test.sh says where that was read)
-and on ubuntu-24.04 by Ubuntu's noble image manifest, which the runner images build on.
-No step installs it.
-go-test.sh fails the step naming strace where it is missing or older than 6.6 (`--kill-on-exit`),
-so a runner without it runs no test untraced.
+The runner images ship bpftrace 0.20.2, which refuses path() on these kernels,
+so each Go job installs the pinned bpftrace (`.github/actions/install-bpftrace`, `.github/ci-tools.yaml`) ahead of it on PATH.
+go-test.sh runs `go-test-trace.sh --preflight` before it starts the tracer,
+which fails the step naming sudo, cgroup v2, the pinned bpftrace or BTF where one is missing,
+so a runner without them runs no test untraced;
+after gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run passes on a partial trace.
 
-The cost, measured in a 2-processor agent pod on 2026-12-02.
-The map took 6.3 s and 8.5 s of two generations of 220 s and 238 s:
-460 tested packages, 55 shared read sets, 1.5 MB.
-packages/daemon/internal/textcheck's TestNoTextGivesACredentialAsACommandArgument,
-which reads every file of the repository, took 104.3 s untraced and 113.5 s traced;
-its trace was 47,392 lines, every one resolved, and its record 2.1 MB for 22,974 reads.
-The trace is read as strace writes it, and only the record is kept.
+The cost is near zero per binary, since bpftrace stops no process:
+a traced test keeps the timing, the signals and the setuid sudo it has untraced,
+which is why this trace replaced the strace one, whose ptrace stop changed what fifteen tests saw.
+One bpftrace runs for the whole run rather than one per binary, so its start cost is paid once.
+The kernel's hooks give absolute paths (path() on a struct path), so the reader resolves no name against a working directory;
+access, readlink, unlink, rename, link and symlink reach no hook that bears a struct path, so the tracer emits none,
+and a file a test access()es or readlink()s is opened or stat-ed too (go-test-trace.bt's header).
+git's opens and stats are dropped in the kernel, the first of the left-out rules,
+so git's flood of a tree-wide stat keeps no other event off the ring buffer;
+a lost-event count from bpftrace fails the run closed.
+The tracer's events are read into the record and nothing else is kept.
 go test caches no result of a run with `-exec`, so every package's tests run.
-Each test binary starts the trace's reader, a Python process of about 0.2 s.
+Each test binary's slice of the stream is read by a Python process of about 0.2 s.
 Every Go job's filter holds ci_filter_coverage.py and the modules it imports,
 so a change to the engine starts every Go job.
 
@@ -4019,9 +4024,9 @@ On a runner a go test that `.github/scripts/go-test.sh` runs also runs its binar
 ([the trace of each Go test binary](#the-trace-of-each-go-test-binary)), whose `-exec` goes on the
 command line, and go takes a command-line `-exec` over the one GOFLAGS gives it. So go-test.sh puts
 GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test: go runs
-`go-test-trace.sh`, which runs `go-cpu-exec.py` under strace, which runs the test binary. The
+`go-test-trace.sh`, which runs `go-cpu-exec.py` in the binary's cgroup, which runs the test binary. The
 row is the test binary's, of the class `test` (docs/testing.md, "The CPU time of each test
-binary"), as it is untraced; its `go_pid` is the strace the wrapper starts rather than go.
+binary"), as it is untraced; its `go_pid` is the wrapper (go-test-trace.sh) rather than go.
 `.github/scripts/go-test.test.sh` holds go-test.sh to that, with a copy that drops GOFLAGS' program.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
 (control 1's loop over four packages runs two of them four times each, and the loop over the two
