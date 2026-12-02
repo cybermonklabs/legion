@@ -1,6 +1,6 @@
 import {
-  commandFlagTable,
   COMMANDS_OUTSIDE_THE_SPECS,
+  commandFlagTable,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 

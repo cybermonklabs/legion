@@ -786,7 +786,7 @@ test("controller-p0 T45: every command in the captured agent-secrets help is cla
     "utf8"
   );
   const forms = new Set<string>();
-  for (const [, head, next] of help.matchAll(/^  agent-secrets (\S+)(?: (\S+))?/gm)) {
+  for (const [, head, next] of help.matchAll(/^ {2}agent-secrets (\S+)(?: (\S+))?/gm)) {
     if (head === undefined || head === "--version" || head === "NAME...") continue;
     forms.add(head);
     if (next !== undefined && /^[a-z][a-z0-9-]*$/.test(next)) forms.add(`${head} ${next}`);

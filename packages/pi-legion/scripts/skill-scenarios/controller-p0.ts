@@ -2,7 +2,7 @@
 // commands that produced them. The rig also calls cases, instructions and tick from this file.
 import { readFileSync, writeFileSync } from "node:fs";
 import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
-import { classifyCredentialCall, type CredentialInvocation } from "./controller-credential-usage";
+import { type CredentialInvocation, classifyCredentialCall } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import {
   credentialRoute,
