@@ -19,8 +19,9 @@ import (
 
 // This file stores a room's browser updates in batches on the room-appends pool
 // (store.Pool.RoomAppends): one transaction stores a run of the room's queued updates in the
-// room's commit order, one row per update. ygo's persistence worker calls StoreUpdateContext with
-// an update; StoreUpdateContext calls AppendRoomFlush, which runs appendRoomTx.
+// room's commit order, one row per update. ygo's persistence worker calls StoreUpdateStored with
+// an update (StoreUpdateContext is the same call without its report); StoreUpdateStored calls
+// AppendRoomFlush, which runs appendRoomTx.
 //
 // The batch. StoreUpdateContext can wait until roomAppendLinger after the room's observer took
 // its update for more of the room's updates, then reads the commit position its batch runs
@@ -36,11 +37,16 @@ import (
 // the writes pipeline and its commit have returned without error it records the rest of a flush's
 // run on the flush (RoomFlush.cut); those classes stay queued, not marked stored.
 //
-// A nil return. A nil return from StoreUpdateContext does not mean its update is durable. The
-// call returns nil without storing its update when the room has failed (its roomFailed checks),
-// when the update's class is marked stored or a suppression slot takes an update with no class,
-// which leave the update to another writer, and when the gate refuses the update (ErrIssueClosed)
-// or cuts it (RoomFlush.cut). It fails the room (failRoom) before it returns an error.
+// The report. StoreUpdateStored reports whether a committed transaction holds its update once the
+// call returns, and ygo answers a browser's edit 1 only on a report of stored
+// (Server.AnswerOnceStored). It reports stored when its own append committed, and when another
+// writer's committed transaction holds the update: the update's class is marked stored, or a
+// suppression slot whose writer stored it takes an update with no class. It reports not stored
+// when the room has failed (its roomFailed checks), when the update took a slot its writer
+// discarded, when the gate refuses the update (ErrIssueClosed) or cuts it (RoomFlush.cut), and
+// when its append fails or a fresh copy cannot decode it, which fail the room (failRoom) before
+// the call returns the error. StoreUpdateContext returns only the error, so its nil return is
+// either report.
 
 // roomAppendLinger is how long after the room's observer took an update the update's call can
 // wait for more of the room's updates before it runs its batch (roomBatchThrough,

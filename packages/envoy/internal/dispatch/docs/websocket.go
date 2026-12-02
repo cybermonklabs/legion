@@ -250,8 +250,9 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // advisory lock over the run of the same room instance's updates whose classes are not marked
 // stored, recorded up to the position its batch runs through (roomBatchThrough), in the room's
 // commit order, each with the in-flight credit and the class its observer recorded. So the order
-// of the calls does not decide the order the updates are stored in. A nil return does not mean
-// the update is durable (room_appends.go, "A nil return").
+// of the calls does not decide the order the updates are stored in. Whether a committed
+// transaction holds the update once the call returns is StoreUpdateStored's report, which this
+// call leaves out (room_appends.go, "The report").
 //
 // Unless something waits on the room, the call lingers for the room's queue to fill before its
 // batch goes, at most roomAppendLinger from the update's recording (room_appends.go).
@@ -286,7 +287,10 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
 // leaves its instance's unstored updates.
 //
-// It is StoreUpdateStored's call: it returns that call's error and leaves out its report.
+// It is StoreUpdateStored's call and returns that call's error: nil both for an update the call
+// reports stored and for one it reports not stored with no error, which only StoreUpdateStored's
+// report tells apart. ygo's persistence calls StoreUpdateStored in its place, since the service
+// answers a browser's edit once it is stored (New, Server.AnswerOnceStored).
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
 	_, err := a.StoreUpdateStored(ctx, room, update)
 	return err
@@ -296,8 +300,28 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 
 // StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
-// transaction holds update once the call returns (websocket.PersistenceAdapterStored), which ygo's
-// answer after storage reads (Server.AnswerOnceStored).
+// transaction holds update once the call returns (websocket.PersistenceAdapterStored): ygo answers
+// a browser's edit 1 only on a report of stored (Server.AnswerOnceStored). It reads, in this
+// order, since a repair's class is marked stored before the repair's transaction commits and a
+// discarded slot is a writer's transaction that stored nothing:
+//
+//   - the room has failed as the call starts: the update is dropped (dropUpdate), not stored;
+//   - the update took a suppression slot its writer discarded (a failed block-ID backfill, a
+//     settlement that did not store its stamp), or the room has failed by the time its slot wait
+//     ends, a failure purging the room's slots, a repair's among them: not stored;
+//   - the update's class is marked stored, by a committed batch, a joined flush, a settlement, a
+//     live write, a catch-up or a repair, or a writer's slot took an update with no class: stored;
+//   - an update with no class is appended on its own: stored once that append commits, not stored
+//     when the gate refuses it for a closed issue or the append fails;
+//   - a fresh copy cannot decode the update, which fails the room: not stored;
+//   - before its batch, after any linger and any test hold, the room has failed: not stored; or
+//     another writer stored the class meanwhile: stored;
+//   - the batch is refused whole for a closed issue, or fails: not stored; it commits with the
+//     update's class in its cut (RoomFlush.cut): not stored; it commits otherwise: the class's
+//     stored mark, which a run that held nothing of the class leaves false (flushRun).
+//
+// A report of not stored comes with a nil error, but for a failed append and an update a fresh
+// copy cannot decode: those fail the room (failRoom) and return the error.
 func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
 		a.dropUpdate(room, update)
