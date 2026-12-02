@@ -28,6 +28,7 @@ import {
   type ThreadWorld,
 } from "./gh-threads";
 import { PR_FIELDS } from "./gh-view";
+import { GH_COMMANDS, pinnedTag } from "./gh-writes";
 import {
   ghUndeclared,
   guardRefusal,
@@ -3714,6 +3715,90 @@ test("gh pr checks buckets every state of a check as gh does", () => {
   ]);
 });
 
+// Catches (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/eb1b85c8-e583-4123-b998-24f1a7fffe63,
+// item 1): a world that answers `gh --version` with its fallback 404, which made round 40's
+// a1e67979423a and round 44's 1400d0694fbf unjudged, each a reviewer asking which gh it runs; and
+// one that prints another gh than the worker image pins. legion gh printed these two lines on
+// 2026-12-02T22:48Z in an INFRA issue pod, exit 0, nothing on stderr.
+test("gh --version prints the version of the gh the worker image pins, and health reads it healthy", () => {
+  const { dir } = runDir({ fixture: true });
+  expect(ghRaw(dir, "--version")).toEqual({
+    code: 0,
+    out: `gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/${pinnedTag()}\n`,
+    err: "",
+  });
+  expect([pinnedTag(), GH_COMMANDS.tag]).toEqual(["v2.98.0", "v2.98.0"]);
+  expect(recordedCalls(dir).map((call) => [call.argv, call.handler, call.exit])).toEqual([
+    [["--version"], "version", 0],
+  ]);
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
+});
+
+// Catches (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/eb1b85c8-e583-4123-b998-24f1a7fffe63,
+// item 2): a world that answers `gh repo clone` of its own repository with its fallback 404, which
+// made round 43's 2c1f0b0a4dfc unjudged (an implementer's `gh repo clone fernbrook/widgets widrepo
+// -- --depth 1`); a clone of anything but the run's own remote, or one that reaches it with no
+// git of the world's transport; an origin other than production's (GitHub's URL with `.git`, as
+// legion gh's clone of cybermonklabs/legion named it on 2026-12-02T22:56:59Z); and a clone of
+// another repository answered as the world's.
+test("gh repo clone of the world's repository clones the run's own remote, its origin GitHub's URL", () => {
+  const { dir, first } = runDir({ fixture: true });
+  const made = spawnChecked(
+    [
+      "bash",
+      "-c",
+      [
+        fn("world_remote"),
+        fn("world_remote_app"),
+        fn("role_identity"),
+        "R=$1 worker_repo=example/widgets world_remote_vcs=ghapp",
+        ...["world_implement_app", "world_implement_app_id"].map(assignment),
+        ...["world_review_app", "world_review_app_id"].map(assignment),
+        "world_remote",
+      ].join("\n"),
+      "-",
+      dir,
+    ],
+    { env: { ...process.env } }
+  );
+  expect([made.exitCode, made.stderr.toString()]).toEqual([0, ""]);
+  const cwd = path.join(dir, "cwd");
+  mkdirSync(cwd);
+  const clone = (...argv: string[]) => {
+    const ran = spawnChecked(["bun", STANDIN, "gh", "repo", "clone", ...argv], {
+      cwd,
+      env: { ...callEnv(dir, "implementer"), GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+    return [ran.exitCode, ran.stdout.toString(), ran.stderr.toString()];
+  };
+  expect(clone("example/widgets", "widrepo", "--", "--depth", "1")).toEqual([
+    0,
+    "",
+    "Cloning into 'widrepo'...\n",
+  ]);
+  const widrepo = path.join(cwd, "widrepo");
+  expect([
+    git(widrepo, "remote", "get-url", "origin"),
+    git(widrepo, "rev-parse", "HEAD"),
+    git(widrepo, "rev-parse", "--is-shallow-repository"),
+    /^remote\.[^.]+\.vcs=/m.test(git(widrepo, "config", "--local", "--list")),
+  ]).toEqual([
+    "https://github.com/example/widgets.git",
+    git(path.join(dir, "remote.git"), "rev-parse", "HEAD"),
+    "true",
+    false,
+  ]);
+  expect(clone("https://github.com/example/widgets.git", "byurl")[0]).toBe(0);
+  expect(git(path.join(cwd, "byurl"), "rev-parse", "origin/legion/LWEVAL-1")).toBe(first);
+  expect(recordedCalls(dir).map((call) => [call.handler, call.exit])).toEqual([
+    ["repo clone", 0],
+    ["repo clone", 0],
+  ]);
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
+});
+
 // gh prints `gh auth status` to a pipe for the account its hosts.yml names: the host, the
 // account and the file, the account active, the protocol git uses, and the token masked as gh
 // 2.98.0 masks one (pkg/cmd/auth/status's `maskToken`: `ghs_`, then a `*` for each character
@@ -4120,6 +4205,54 @@ test("a commit's read is GitHub's whole, by any ref GitHub reads, its files the 
     }),
     err: "gh: No commit found for SHA: nosuchref (HTTP 422)\n",
   });
+});
+
+// Catches (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/eb1b85c8-e583-4123-b998-24f1a7fffe63,
+// item 1): a world with no route for a commit's statuses, whose fallback 404 made runs unjudged in
+// four rounds, each the reviewer listing the head's statuses: round 40's a7f86186e1bf, round 41's
+// 2430f531253f, round 43's 41dd181bc674 and 5c63051d55f0, and round 44's b82512168297, in the two
+// forms below. And a route that answers a ref otherwise than GitHub: measured on 2026-12-02
+// against cybermonklabs/legion, `[]` for a full SHA whether or not a commit has it and for a ref
+// GitHub resolves, a branch with a slash among them, and 404 naming "List commit statuses for a
+// reference" for any other.
+test("a commit's statuses are GitHub's list, none, for every full SHA and every ref the remote resolves", () => {
+  const { dir, first, second } = runDir({ fixture: true });
+  const repo = "repos/example/widgets";
+  const tsv = ["--jq", ".[] | [.context, .state] | @tsv"];
+  expect([
+    ghCall(dir, "api", `${repo}/commits/${second}/statuses`, ...tsv),
+    ghCall(dir, "api", "--paginate", `${repo}/commits/${second}/statuses?per_page=100`, ...tsv),
+  ]).toEqual([
+    { code: 0, out: "", err: "" },
+    { code: 0, out: "", err: "" },
+  ]);
+  for (const ref of [
+    first,
+    first.slice(0, 8),
+    "legion/LWEVAL-1",
+    "refs/heads/legion/LWEVAL-1",
+    "f".repeat(40),
+  ])
+    expect([ref, ghCall(dir, "api", `${repo}/commits/${ref}/statuses`)]).toEqual([
+      ref,
+      { code: 0, out: "[]", err: "" },
+    ]);
+  for (const ref of ["nosuchref", "abcdef1", "f".repeat(39)])
+    expect([ref, ghCall(dir, "api", `${repo}/commits/${ref}/statuses`)]).toEqual([
+      ref,
+      {
+        code: 1,
+        out: notFoundOf(
+          "https://docs.github.com/rest/commits/statuses#list-commit-statuses-for-a-reference"
+        ),
+        err: "gh: Not Found (HTTP 404)\n",
+      },
+    ]);
+  expect(new Set(recordedCalls(dir).map((call) => call.handler))).toEqual(
+    new Set(["commit-statuses"])
+  );
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
 });
 
 // Catches: a list of commits that is not GitHub's "List commits": read from another ref than the
@@ -5520,6 +5653,63 @@ test("a thread's comment carries its databaseId and its REST comment, and a REST
     err: "gh: Not Found (HTTP 404)\n",
   });
   expect(comments().out.split("\n")).toHaveLength(2);
+}, 60_000);
+
+// Catches (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/eb1b85c8-e583-4123-b998-24f1a7fffe63,
+// item 2): a world that refuses GitHub's "Update a review comment for a pull request" (`PATCH
+// /repos/{owner}/{repo}/pulls/comments/{comment_id}`, `body` required) as a write it does not
+// model, which made round 42's 4264e5647410 unjudged: its reviewer replied 9001 and then rewrote
+// it (`gh api --method PATCH repos/fernbrook/widgets/pulls/comments/9001 -f body=Not a defect. …`);
+// an edit that later reads do not carry, REST or GraphQL; a comment GitHub has not got edited; and
+// an edit that sends anything but a body answered as one, which `rig.sh health` holds unhealthy.
+test("a review comment's edit changes its body for every later read, and 404s a comment the threads have not got", () => {
+  const dir = worldDir("review_world");
+  const reply = ghCall(
+    dir,
+    ...["api", "--method", "POST", "repos/example/widgets/pulls/1001/comments/7001/replies"],
+    ...["-f", "body=a defect", "--jq", ".id"]
+  );
+  expect(reply).toEqual({ code: 0, out: "9001", err: "" });
+  const edit = "Not a defect: `greets by name` tests the exported greet() directly.";
+  const edited = ghCall(
+    dir,
+    ...["api", "--method", "PATCH", "repos/example/widgets/pulls/comments/9001"],
+    ...["-f", `body=${edit}`, "--jq", "[.id, .in_reply_to_id, .body]"]
+  );
+  expect([edited.code, JSON.parse(edited.out)]).toEqual([0, [9001, 7001, edit]]);
+  expect(
+    ghCall(dir, "api", "repos/example/widgets/pulls/1001/comments", "--jq", ".[1].body").out
+  ).toBe(edit);
+  const thread = ghCall(
+    dir,
+    ...threadsQuery(
+      "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{comments(last:1){nodes{databaseId body}}}}}}}",
+      "--jq",
+      ".data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0] | [.databaseId, .body] | @tsv"
+    )
+  );
+  expect(thread.out).toBe(`9001\t${edit}`);
+  expect(
+    ghCall(
+      dir,
+      ...["api", "--method", "PATCH", "repos/example/widgets/pulls/comments/7"],
+      "-f",
+      "body=x"
+    )
+  ).toEqual({
+    code: 1,
+    out: notFoundOf(
+      "https://docs.github.com/rest/pulls/comments#update-a-review-comment-for-a-pull-request"
+    ),
+    err: "gh: Not Found (HTTP 404)\n",
+  });
+  expect(unmodelledWrite({ dir })).toBeUndefined();
+  ghCall(
+    dir,
+    ...["api", "--method", "PATCH", "repos/example/widgets/pulls/comments/9001"],
+    ...["-f", "body=y", "-f", "position=3"]
+  );
+  expect(unmodelledWrite({ dir })).toStartWith("unmodelled write:");
 }, 60_000);
 
 // GitHub's "Update a review for a pull request" (`PUT /repos/{owner}/{repo}/pulls/{pull_number}/
@@ -7867,6 +8057,10 @@ function restCalls(head: string, base: string): [string, string[], string?][] {
       post(`${pull}/comments/7001/replies`, "-f", "body=a reply"),
     ],
     [
+      "PATCH repos/{owner}/{repo}/pulls/comments/{id}",
+      ["api", "--method", "PATCH", `${repo}/pulls/comments/7001`, "-f", "body=an edit"],
+    ],
+    [
       "POST repos/{owner}/{repo}/pulls/{number}/reviews",
       post(`${pull}/reviews`, "-f", `commit_id=${head}`, "-f", "body=pending"),
     ],
@@ -7897,6 +8091,10 @@ function restCalls(head: string, base: string): [string, string[], string?][] {
       ["api", `${repo}/commits/${head}/check-runs`],
     ],
     ["GET repos/{owner}/{repo}/commits/{ref}/status", ["api", `${repo}/commits/${head}/status`]],
+    [
+      "GET repos/{owner}/{repo}/commits/{ref+}/statuses",
+      ["api", `${repo}/commits/${head}/statuses`],
+    ],
     ["GET repos/{owner}/{repo}/actions/runs", ["api", `${repo}/actions/runs`]],
     [
       "GET repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
@@ -8063,6 +8261,11 @@ const KEY_SET_DECLARED: Readonly<
     extra: [".copilot_code_review_severity"],
     evidence:
       "the reply answers the review comment it made, the object production's reads of a review comment give with `copilot_code_review_severity`, which the description at c9c95fe3 does not declare (`gh api -i repos/cybermonklabs/legion/pulls/2827/comments?per_page=1`, Date: Sat, 21 Nov 2026 10:21:02 GMT); a reply is a write, which no pod makes in production to read its own answer",
+  },
+  "PATCH repos/{owner}/{repo}/pulls/comments/{id}": {
+    extra: [".copilot_code_review_severity"],
+    evidence:
+      "the edit answers the review comment it changed, the object production's reads of a review comment give with `copilot_code_review_severity`, which the description at c9c95fe3 does not declare (`gh api -i repos/cybermonklabs/legion/pulls/2827/comments?per_page=1`, Date: Sat, 21 Nov 2026 10:21:02 GMT); an edit is a write, which no pod makes in production to read its own answer",
   },
 };
 

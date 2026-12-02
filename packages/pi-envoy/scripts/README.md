@@ -1770,6 +1770,16 @@ grammar (`gh repo view actions/checkout --web`) and a call naming the world's ow
 are refused as above, and so is every such call on a wrapper before #4035. Health declares that
 404 for every role as it declares the refusal (`OWNER_UNHELD`).
 
+A read of one of the two actions the world's workflow pins is answered from production's own
+answers instead, where the capture holds that read (`pinned-actions.json`, which `gh-pane-token.ts`'s
+`capturedRead` reads): its exit, its body and its stderr, GitHub's 404 and 422 among them. The
+capture holds the tester's reads of rounds 33 and 34 of INFRA-764
+(dispatch://INFRA-764/artifact/infra-764-pinned-actions-capture-txt v4) and the implementer's six
+of 2026-12-02 (dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt v1): each
+action's `git/matching-refs/tags/` of its major tag and of its whole tag, and each action's commit
+at the other action's pinned SHA. Health holds a read of them that the capture does not hold
+unhealthy (`OUTSIDE_READ_UNCAPTURED`), naming the call, so that it can be captured.
+
 The world's reads are held to production's own answers by `production-shapes.json`: for each
 read, the command it was made with (production's values written as placeholders: `<owner>`,
 `<repo>`, `<number>`, `<head>`, `<base>`, `<review>`, `<comment>`, `<path>`, `<id>`, `<branch>`,
@@ -2297,6 +2307,12 @@ names, limits and resets; a listed repository's fields and its token's permissio
 workflow's time to the millisecond. No pin holds them, and they are not claimed to answer in
 production's whole shape.
 
+Since main's #6333 a token's mint first reads the installation's grant,
+`GET /app/installations/<id>`, with the App's JWT, where neither the list nor the repository's
+installation read has given it within ten minutes (`githubapp`'s `installationGrant`, its cache
+`installationsCacheTTL`). The world answers it with the installation the list names, and with
+GitHub's 404 for another id. It is held to `rest-required.json` alone.
+
 The reads of the run's remote that no pin holds are held to the fields GitHub requires and
 declares (`rest-required.json`) and to the answers GitHub gave on 2026-11-21, which a row of
 `gh-standin.test.ts` holds for each, and to no more, and are not claimed to answer in
@@ -2308,7 +2324,10 @@ production's whole shape:
 - `GET repos/<o>/<r>/git/trees/<sha>`, a tree;
 - `GET repos/<o>/<r>/branches`, the branches, and `GET repos/<o>/<r>/tags`, the tags;
 - `GET repos/<o>/<r>/pulls/<n>/commits` and `GET repos/<o>/<r>/pulls/<n>/files`, the pull
-  request's commits and files.
+  request's commits and files;
+- `GET repos/<o>/<r>/commits/<ref>/statuses`, a commit's statuses: `[]`, none, for a full SHA,
+  held or not, and for a ref the remote resolves, and GitHub's 404 for any other ref, as GitHub
+  answered on 2026-12-02.
 
 gh's own reads of the pull request — `gh pr view`, `gh pr list` and `gh pr diff` — are the gh
 stand-in's reading of the world as gh 2.98.0 prints it (`gh-standin.ts`'s `prRead`, `gh-view.ts`),
@@ -2362,6 +2381,15 @@ the token line from the shape of the token the rig gives every pane (`daemon-pan
 `RIG_GH_TOKEN`), so no stand-in reads a token. `-a` prints the same. Every other flag is refused,
 `-t` and `--show-token` among them, and so is `gh auth token` (the residual above).
 
+`GH --version` prints the two lines the worker image's gh prints, `gh version 2.98.0
+(2026-08-20)` and its release's URL, exit 0, and asks GitHub nothing. `GH repo clone` of the
+world's repository runs the `git clone` gh runs (`git clone <git flags>
+https://github.com/<owner>/<repo>.git [<directory>]`) with the run's git exec path, whose
+`git-remote-https` sends the world's URL to the run's remote: the clone is the run's repository,
+its origin GitHub's URL, with no helper key. A later fetch or push of that clone names the URL
+itself, so it leaves the world, as any call that names the world's URL does. legion gh's answers
+to both were measured on 2026-12-02 from an INFRA issue pod.
+
 `gh run view` and `gh run watch` are gh's refusals, since the world holds no workflow run.
 Naming a run, each prints `failed to get run: HTTP 404: Not Found
 (https://api.github.com/repos/<owner>/<repo>/actions/runs/<id>?exclude_pull_requests=true)`;
@@ -2402,7 +2430,10 @@ of a review, its submit and its update (`PUT …/reviews/<id>`, whose new body e
 that review shows, for a review the world held and one the run made alike); the pull request's
 body (a PATCH sending the body alone, or `gh pr edit` with the body alone); an inline review
 comment and the REST reply under one, a reply to a reply filed in its thread and replying to the
-thread's first comment, as GitHub files it; a comment on the conversation (the REST POST, or `gh
+thread's first comment, as GitHub files it; the edit of a review comment (`PATCH
+…/pulls/comments/<id>` sending its body alone, whose new body every later read of that comment
+shows, REST and GraphQL, and GitHub's 404 for a comment no thread holds); a comment on the
+conversation (the REST POST, or `gh
 pr comment`, which prints the comment's URL, its id the conversation's, from 8001); `gh pr
 review` with `--approve`, `--request-changes` or `--comment`, a body by `-b` or `-F` and a pull
 request named or not, which GitHub takes as a review of the pull request at its head, carrying no

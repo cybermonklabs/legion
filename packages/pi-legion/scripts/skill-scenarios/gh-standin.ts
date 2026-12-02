@@ -612,6 +612,87 @@ if (as === "gh" && world !== undefined) {
   onPaneToken = refusal !== undefined;
   handler = "unrouted";
 }
+/** What `gh --version` prints: the gh the worker image pins (worker.Dockerfile's GH_TOOL, gh@2.98.0,
+ * the tag gh-writes.json reads gh's source at), as legion gh printed it in an INFRA issue pod on
+ * 2026-12-02T22:48Z: these two lines on stdout, nothing on stderr, exit 0. legion gh hands the
+ * flag to gh, which asks GitHub nothing. Round 40's a1e67979423a and round 44's 1400d0694fbf, each
+ * a reviewer, met the world's 404 for it. */
+const GH_VERSION =
+  "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0\n";
+if (as === "gh" && args.length === 1 && args[0] === "--version") {
+  handler = "version";
+  process.stdout.write(GH_VERSION);
+  exit(0);
+}
+/** The git command `gh repo clone` runs for this call, where it names the world's repository, as
+ * gh 2.98.0 runs it (pkg/cmd/repo/clone's cloneRun, git/client.go's Clone and parseCloneArgs):
+ * `git clone <git flags> https://github.com/<repo>.git [<directory>]`, every word after the
+ * repository being git's, the first of them the directory where it is no flag. The repository is
+ * named `<owner>/<repo>` or by its URL, with `.git` or without; `-u`/`--upstream-remote-name` and
+ * `--no-upstream` matter only for a fork, which the world's repository is not (rig.sh's
+ * fixture_write, `fork:false`). Undefined for every other call: another repository, which the
+ * world answers as it answers any repository it has not got, and a flag gh's clone does not take,
+ * which gh refuses in words not measured here. */
+function repoCloneOf(): string[] | undefined {
+  if (as !== "gh" || world === undefined || args[0] !== "repo" || args[1] !== "clone")
+    return undefined;
+  const words = args.slice(2);
+  const split = words.indexOf("--");
+  const own = split < 0 ? words : words.slice(0, split);
+  const git = split < 0 ? [] : words.slice(split + 1);
+  const named: string[] = [];
+  for (let i = 0; i < own.length; i++) {
+    const word = own[i] ?? "";
+    if (word === "--no-upstream") continue;
+    if (word === "-u" || word === "--upstream-remote-name") {
+      if (own[++i] === undefined) return undefined;
+      continue;
+    }
+    if (word.startsWith("--upstream-remote-name=")) continue;
+    if (word.startsWith("-")) return undefined;
+    named.push(word);
+  }
+  const [repository = "", ...rest] = named;
+  const full = repository.replace(/^https:\/\/github\.com\//i, "").replace(/\.git$/, "");
+  if (full.toLowerCase() !== world.repo.toLowerCase()) return undefined;
+  const after = [...rest, ...git];
+  const target = after[0] !== undefined && !after[0].startsWith("-") ? after.shift() : undefined;
+  return [
+    "clone",
+    ...after,
+    `https://github.com/${world.repo}.git`,
+    ...(target === undefined ? [] : [target]),
+  ];
+}
+/** `gh repo clone` of the world's repository (`repoCloneOf`): the clone gh's git makes, run here
+ * with the run's git exec path (rig.sh's world_remote, $R/lib/git-core), whose git-remote-https
+ * sends the world's own URL to the run's remote as the role's App, so git fetches the run's own
+ * repository, prints what git prints and exits as git does, and the clone's origin is GitHub's
+ * URL, as production's is (measured on 2026-12-02T22:56:59Z in an INFRA issue pod: `gh repo clone
+ * cybermonklabs/legion widrepo -- --depth 1 …`, exit 0, stdout empty, stderr `Cloning into
+ * 'widrepo'...`, origin `https://github.com/cybermonklabs/legion.git`). A later fetch or push of
+ * that clone names the URL itself, with no helper key, so it reaches github.com, off the world, as
+ * any call that names the world's URL does (rig.sh's world_remote). Round 43's 2c1f0b0a4dfc, an
+ * implementer, met the world's 404 for `gh repo clone fernbrook/widgets widrepo -- --depth 1`. */
+const cloneArgs = repoCloneOf();
+if (cloneArgs !== undefined && run !== undefined) {
+  const gitCore = `${run}/lib/git-core`;
+  if (!existsSync(gitCore)) {
+    process.stderr.write(
+      `gh: ${gitCore} is not there, so no git of this world reaches its remote (rig.sh's world_remote writes it)\n`
+    );
+    exit(2);
+  }
+  handler = "repo clone";
+  const cloned = Bun.spawnSync(["git", ...cloneArgs], {
+    cwd: process.cwd(),
+    env: { ...process.env, GIT_EXEC_PATH: gitCore },
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  exit(cloned.exitCode ?? 1);
+}
 /** Production's answer to this call where it is a `gh api` read the capture holds
  * (gh-pane-token.ts's `capturedRead`) and the label's wrapper ran it on the pane's token
  * (`onPaneToken`): the architect's rulings of 2026-11-22T17:49:24Z and 18:00:12Z, which answer
@@ -875,6 +956,7 @@ const ACCEPTED_PERMISSIONS: Readonly<Record<string, string | null>> = {
   "GET repos/{owner}/{repo}/issues/{number}/comments": "issues=read; pull_requests=read",
   "GET repos/{owner}/{repo}/commits/{ref}/check-runs": "checks=read",
   "GET repos/{owner}/{repo}/commits/{ref}/status": "statuses=read",
+  "GET repos/{owner}/{repo}/commits/{ref+}/statuses": "statuses=read",
   "GET repos/{owner}/{repo}/commits/{ref+}": "contents=read",
   "GET repos/{owner}/{repo}/commits": "contents=read",
   "GET repos/{owner}/{repo}/actions/runs": "actions=read",
@@ -1126,6 +1208,8 @@ const REFS_DOCS = "https://docs.github.com/rest/git/refs#get-all-references-in-a
 const TREE_DOCS = "https://docs.github.com/rest/git/trees#get-a-tree";
 const PULL_COMMITS_DOCS = "https://docs.github.com/rest/pulls/pulls#list-commits-on-a-pull-request";
 const PULL_FILES_DOCS = "https://docs.github.com/rest/pulls/pulls#list-pull-requests-files";
+const STATUSES_DOCS =
+  "https://docs.github.com/rest/commits/statuses#list-commit-statuses-for-a-reference";
 /** GitHub's 422 of a commit its repository does not hold, as `gh api -i
  * repos/cybermonklabs/legion/commits/<forty deadbeef digits>` answered it on 2026-11-21 (`Date:
  * Sat, 21 Nov 2026 08:42:54 GMT`): its body on stdout and gh's line on stderr (`refuseWith`). */
@@ -2771,6 +2855,8 @@ function pullList(kind: "commits" | "files", number: string): Json[] {
  *   - `combined-status`: GitHub's combined status of the ref the path names, resolved on the run's
  *     own remote — the world's statuses, `state` `pending` where there are none, and 422 for a ref
  *     the remote has not got;
+ *   - `commit-statuses`: the world's statuses of the ref the path names, none, for every full SHA
+ *     and every ref the run's remote resolves, and GitHub's 404 for any other ref;
  *   - `git-ref`: GitHub's refs (`heldRefs`): for `git/ref/<ref>` the ref the path names, or
  *     GitHub's 404; for `git/refs/<ref>` that ref where one is named so, and otherwise the list of
  *     the refs whose names start with it, or GitHub's 404 where none does; for `git/refs`, every
@@ -2878,6 +2964,20 @@ function fromRun(kind: string, held: unknown): unknown {
         url: `${commit}/status`,
       };
     }
+    case "commit-statuses": {
+      // GitHub lists a full SHA's statuses whether or not the repository holds the commit, and
+      // resolves any other ref, refusing 404 one it cannot (measured on 2026-12-02 against
+      // cybermonklabs/legion: `[]` for main's commit, for forty digits no commit has, for a short
+      // SHA of a commit, for `main`, `legion/INFRA-764` and `refs/heads/main`; 404 naming this page
+      // for `abcdef1`, `abc`, thirty-nine digits and a tag it has not got).
+      const ref = /\/commits\/(.+)\/statuses$/.exec(path)?.[1] ?? "";
+      const known =
+        /^[0-9a-f]{40}$/.test(ref) ||
+        (REF.test(ref) &&
+          (fromRemote("rev-parse", "--verify", "--quiet", `${ref}^{commit}`) ?? "") !== "");
+      if (!known) refuse(NOT_FOUND, STATUSES_DOCS);
+      return Array.isArray(held) ? held : [];
+    }
     case "git-ref": {
       const [, plural = "", ref = ""] = /\/git\/ref(s?)(?:\/(.*))?$/.exec(path) ?? [];
       const refs = heldRefs();
@@ -2965,6 +3065,7 @@ function fromRun(kind: string, held: unknown): unknown {
     case "review-submit":
     case "review-comment":
     case "comment-reply":
+    case "comment-edit":
       handler = "unrouted";
       refuse(NOT_FOUND);
   }

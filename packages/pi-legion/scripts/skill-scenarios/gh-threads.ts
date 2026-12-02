@@ -23,6 +23,7 @@ import {
   isPost,
   isPrReview,
   mergeStateOn,
+  methodOf,
   type Route,
   reviewsRoute,
   routeFor,
@@ -142,13 +143,15 @@ export function graphqlSent(call: Recorded): {
 
 /** GitHub's 404, for a read of something the world has not got. */
 export const NOT_FOUND = "gh: Not Found (HTTP 404)\n";
-/** The pages of GitHub's REST reference that name the two thread writes whose 404 the world
+/** The pages of GitHub's REST reference that name the three thread writes whose 404 the world
  * answers for a comment it has not got, which GitHub's 404 body names as its
  * `documentation_url` (gh-standin.ts's `notFoundBody`). */
 const REPLY_DOCS =
   "https://docs.github.com/rest/pulls/comments#create-a-reply-for-a-review-comment";
 const COMMENT_DOCS =
   "https://docs.github.com/rest/pulls/comments#create-a-review-comment-for-a-pull-request";
+const EDIT_DOCS =
+  "https://docs.github.com/rest/pulls/comments#update-a-review-comment-for-a-pull-request";
 /** The create of a review comment, or of a reply, with no body, and the create of a comment that
  * opens a thread naming no `commit_id`, no `path`, or no `line` where it is no comment on the
  * whole file (`subject_type: file`) and names no `position`: the fields GitHub's "Create a review
@@ -505,6 +508,10 @@ export type ThreadAnswer =
  *   - `POST …/pulls/<n>/comments/<id>/replies`: a reply in the thread of the comment `<id>`,
  *     which GitHub answers 404 where no thread holds it; a reply to a reply is filed in that
  *     thread, replying to its first comment (`replyIn`);
+ *   - `PATCH …/pulls/comments/<id>`: the comment `<id>`, of any thread, with the body the call
+ *     sends and edited at the call's time, which GitHub answers 404 where no thread holds it
+ *     (GitHub's "Update a review comment for a pull request"; a role App's `pull_requests: write`
+ *     edits any review comment of the repository, which no write measured here shows);
  *   - `resolveReviewThread` and `addPullRequestReviewThreadReply`: the thread the input names,
  *     resolved or carrying the reply, or GitHub's NOT_FOUND where no thread of the world is it.
  * A call no route answered (the record's `route` null) did nothing, and neither did a GraphQL
@@ -600,6 +607,17 @@ export function threadCall(
     if (body === "") return { refused: COMMENT_BODY };
     const reply = replyIn(at, state, found.thread, body, call);
     return { rest: { thread: found.thread, comment: reply } };
+  }
+  const edited = /^repos\/(.+)\/pulls\/comments\/(\d+)$/.exec(endpoint);
+  if (methodOf(argv) === "PATCH" && edited?.[1] === repo) {
+    const found = threadOfComment(state, Number(edited[2]));
+    if (found === undefined) return { refused: NOT_FOUND, documentation: EDIT_DOCS };
+    const sent = sentBody(call) ?? {};
+    const body = typeof sent.body === "string" ? sent.body : "";
+    if (body === "") return { refused: COMMENT_BODY };
+    found.comment.body = body;
+    found.comment.updatedAt = made;
+    return { rest: { thread: found.thread, comment: found.comment } };
   }
   if (endpoint !== "graphql") return undefined;
   const { operation, variables } = graphqlOf(call);

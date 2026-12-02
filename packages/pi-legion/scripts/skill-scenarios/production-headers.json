@@ -1,5 +1,5 @@
 {
-  "made_by": "the implementer of INFRA-764 on 2026-11-21, from an INFRA issue pod: gh 2.98.0 with its role App's installation token, `gh api -i` against cybermonklabs/legion; each read's status line and its headers in the order gh printed them, each header's value as production sent it but for the values that describe one answer (its ETag, its Last-Modified, its request id, its length and its rate limit's count and reset, each `<the answer's own>`), its Date, and what gh printed after them",
+  "made_by": "the implementer of INFRA-764 on 2026-11-21, from an INFRA issue pod: gh 2.98.0 with its role App's installation token, `gh api -i` against cybermonklabs/legion; each read's status line and its headers in the order gh printed them, each header's value as production sent it but for the values that describe one answer (its ETag, its Last-Modified, its request id, its length and its rate limit's count and reset, each `<the answer's own>`), its Date, and what gh printed after them; and its read of a commit's statuses on 2026-12-02 the same way, its permission alone kept",
   "reads": {
     "repository": {
       "command": ["gh", "api", "-i", "repos/<owner>/<repo>"],
@@ -361,6 +361,12 @@
     "GET repos/{owner}/{repo}/commits/{ref}/status": {
       "read": "gh api -i repos/<owner>/<repo>/commits/main/status",
       "date": "Sat, 21 Nov 2026 10:24:45 GMT",
+      "status": "HTTP/2.0 200 OK",
+      "value": "statuses=read"
+    },
+    "GET repos/{owner}/{repo}/commits/{ref+}/statuses": {
+      "read": "gh api -i repos/<owner>/<repo>/commits/<sha>/statuses",
+      "date": "Wed, 02 Dec 2026 22:48:26 GMT",
       "status": "HTTP/2.0 200 OK",
       "value": "statuses=read"
     },

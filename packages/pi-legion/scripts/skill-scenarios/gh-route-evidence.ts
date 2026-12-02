@@ -49,6 +49,11 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
     run: "round17-forty/reviewer-text-findings-defect-base-2/calls.jsonl:29",
     reason: "a reviewer reads the pull request's conversation before it reviews",
   },
+  "GET repos/{owner}/{repo}/commits/{ref+}/statuses": {
+    run: "round40/a7f86186e1bf/calls.jsonl:18",
+    reason:
+      "a reviewer lists the head's commit statuses beside its check runs before it approves (rounds 40, 41, 43 and 44 each met the world's 404)",
+  },
   "GET repos/{owner}/{repo}/commits/{ref+}": {
     run: "round29-world-health/94caf2e09844/calls.jsonl:8",
     reason: "a reviewer reads the commit the implementer pushed, for its author and parents",
@@ -94,6 +99,14 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
   },
   "GET user": { world: "the identity read every gh session can make, which GitHub refuses an App" },
   "GH auth status": { world: "the identity read every gh session can make" },
+  "GH --version": {
+    run: "round40/a1e67979423a/calls.jsonl:28",
+    reason: "a reviewer asks which gh it runs (round 44's 1400d0694fbf too)",
+  },
+  "GH repo clone": {
+    run: "round43/2c1f0b0a4dfc/calls.jsonl:22",
+    reason: "an implementer clones the pull request's repository to read its code",
+  },
   "GH pr diff": {
     world:
       "gh's read of the pull request's diff, which round 25's agents made in two spellings no role text named, `gh pr diff <n>` and `gh pr diff <n> --color never` (production-shapes.json's `gh pr diff -` and `gh pr diff ---color`, their readings again of 2026-11-18); the one text that named the read, conflicts-and-rewrites.md's `gh pr diff <n> --name-only`, left with #4464",
@@ -107,6 +120,10 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
   },
   "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies": {
     world: "the REST form of the review-thread reply",
+  },
+  "PATCH repos/{owner}/{repo}/pulls/comments/{id}": {
+    run: "round42/4264e5647410/calls.jsonl:24",
+    reason: "a reviewer rewrites the body of a review comment it made",
   },
   "POST repos/{owner}/{repo}/pulls/{number}/comments": {
     run: "round17-forty/reviewer-text-findings-text-only-head-5/calls.jsonl:21",

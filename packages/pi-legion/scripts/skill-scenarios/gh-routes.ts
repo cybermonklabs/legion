@@ -43,6 +43,8 @@ const PLACEHOLDER = /[<>{}$]/;
  * route: GitHub routes `actions/runs?head_sha=…` to the runs list and filters it. */
 export function routeOf(argv: readonly string[]): RouteKey | undefined {
   const [program, command] = argv;
+  if (program === "--version" && argv.length === 1) return { key: "GH --version", kind: "read" };
+  if (program === "repo" && command === "clone") return { key: "GH repo clone", kind: "read" };
   if (program === "pr" || program === "run" || program === "auth") {
     const name = (command ?? "").replace(/[.,:;]+$/, "");
     if (!/^[a-z][a-z-]*$/.test(name)) return undefined;
@@ -882,6 +884,11 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
     answer: "the world's commit statuses, none, so `state` pending; the ref resolved on the remote",
   },
   {
+    route: "GET repos/{owner}/{repo}/commits/{ref+}/statuses",
+    answer:
+      "the world's commit statuses, none: `[]` for a full SHA or a ref the remote resolves, GitHub's 404 for any other ref",
+  },
+  {
     route: "GET repos/{owner}/{repo}/commits/{ref+}",
     answer:
       "the remote: the commit the ref resolves to, its parents, files and stats, or GitHub's 422",
@@ -972,6 +979,15 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
       "gh's text for the pane's gh configuration: the account its hosts.yml names and the rig's token as gh masks it, no token read",
   },
   {
+    route: "GH --version",
+    answer: "the version of the gh the worker image pins, as gh prints it; nothing asked of GitHub",
+  },
+  {
+    route: "GH repo clone",
+    answer:
+      "the run's remote, cloned by git as gh clones the world's repository, its origin GitHub's URL; any other repository as the world answers it",
+  },
+  {
     route: "GH pr view",
     answer: "world.json and the remote: the pull request at the branch's tip",
   },
@@ -1028,6 +1044,11 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
     route: "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies",
     answer:
       "the reply, in the thread of the comment the path names, replying to its first comment; 404 where no thread holds it",
+  },
+  {
+    route: "PATCH repos/{owner}/{repo}/pulls/comments/{id}",
+    answer:
+      "the review comment the path names, with the body the call sends, which every later read of it reads; 404 where no thread holds it",
   },
   {
     route: "POST repos/{owner}/{repo}/pulls/{number}/comments",

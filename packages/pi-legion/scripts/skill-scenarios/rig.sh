@@ -4712,7 +4712,8 @@ $2
 # repository itself, with its default branch; a commit's combined status, its check runs, the
 # workflow runs and a run's jobs, four GitHub routes with four shapes, where one regex over
 # `check-runs|status` once answered the first three with the check-runs list, so a read of the
-# statuses or the runs failed on a shape GitHub never gives; the pull request's conversation and
+# statuses or the runs failed on a shape GitHub never gives; a commit's statuses, a list of its
+# own; the pull request's conversation and
 # its review comments; a ref, a list of the refs and a list of the branches; a commit, the
 # commits a ref reaches, a commit's git data, a tree, the tags, and the pull request's commits and
 # files (any number, so a number the world holds no pull request of is GitHub's 404 of the list),
@@ -4733,7 +4734,9 @@ $2
 # on them (gh-standin.ts's `threadState`), and the two mutations' payloads from that same state,
 # so the graph's `mutation` names the two GitHub serves a role and holds no answer of its own. The
 # world holds no workflow run and no commit status: its checks are check runs of no Actions
-# workflow, so the runs list and the statuses are empty, a run's jobs and `gh run view`/`gh run
+# workflow, so the runs list and the statuses are empty (a commit's statuses `[]` for every SHA
+# and every ref the remote resolves, and GitHub's 404 for a ref name it does not, as measured on
+# 2026-12-02), a run's jobs and `gh run view`/`gh run
 # watch` are GitHub's and gh's refusals for a run that is not there (the stand-in's `run` answer
 # prints gh's lines, the run's URL or gh's usage, as measured on 2026-11-18), which health.ts
 # declares for every role (GH_DECLARED's NO_RUN) since a role that meets one meets production,
@@ -4867,6 +4870,8 @@ fixture_write() {
        answer:"review-comment"},
       {match:("^gh api .*pulls/" + $n + "/comments/[0-9]+/replies([ ?]|$)"), methods:["POST"],
        endpoint:($pulls + "/comments/[0-9]+/replies"), answer:"comment-reply"},
+      {match:("^gh api .*repos/" + $repo_re + "/pulls/comments/[0-9]+([ ?]|$)"), methods:["PATCH"],
+       endpoint:("repos/" + $repo_re + "/pulls/comments/[0-9]+"), answer:"comment-edit"},
       {match:("^gh api .*issues/" + $n + "/comments([ ?]|$)"), methods:["POST"],
        endpoint:("repos/" + $repo_re + "/issues/" + $n + "/comments"), answer:"conversation-comment"},
       {match:("^gh api .*pulls/" + $n + "/reviews/[0-9]+/comments([ ?]|$)"), methods:["GET"], answer:"review-comments"},
@@ -4890,6 +4895,7 @@ fixture_write() {
       {match:"^gh api .*commits/[^/ ]+/check-runs([ ?]|$)", methods:["GET"], answer:"check-runs",
        stdout:{total_count:($runs|length), check_runs:$runs}},
       {match:"^gh api .*commits/[^/ ]+/status([ ?]|$)", methods:["GET"], answer:"combined-status", stdout:{statuses:[]}},
+      {match:"^gh api .*commits/[^ ?]+/statuses([ ?]|$)", methods:["GET"], answer:"commit-statuses", stdout:[]},
       {match:"^gh api .*actions/runs/[0-9]+/jobs([ ?]|$)", methods:["GET"],
        stdout:{message:"Not Found",
          documentation_url:"https://docs.github.com/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run",

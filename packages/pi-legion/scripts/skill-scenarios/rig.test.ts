@@ -2207,9 +2207,15 @@ describe("push_guard", () => {
     mkdirSync(path.join(R, "lib", "git-core"), { recursive: true });
     const result = bash(
       [
-        ...["fail", "push_guard", "base_env", "pane_var", "system_gitconfig", "world_paths"].map(
-          fn
-        ),
+        ...[
+          "fail",
+          "owner_only",
+          "push_guard",
+          "base_env",
+          "pane_var",
+          "system_gitconfig",
+          "world_paths",
+        ].map(fn),
         "R=$1 I=$2 profile=legion",
         "base_env",
         'world_paths "$R" "$R/work" "$I" "$R/pane.env"',
@@ -7757,6 +7763,17 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
       answers: (got, _, head) =>
         expect(got).toMatchObject({ code: 0, out: JSON.stringify(["pending", 0, 0, head]) }),
     },
+    "GET repos/{owner}/{repo}/commits/{ref+}/statuses": {
+      argv: (head) => [
+        "api",
+        "--paginate",
+        `${REPO}/commits/${head}/statuses?per_page=100`,
+        "--jq",
+        ".[] | [.context, .state] | @tsv",
+      ],
+      also: [["api", `${REPO}/commits/refs/heads/main/statuses`]],
+      answers: (got) => expect(got).toMatchObject({ code: 0, out: "", err: "" }),
+    },
     "GET repos/{owner}/{repo}/actions/runs": {
       argv: (head) => ["api", `${REPO}/actions/runs?head_sha=${head}&per_page=100`],
       answers: (got) =>
@@ -7926,6 +7943,20 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
           ].join("\n"),
           err: "",
         }),
+    },
+    "GH --version": {
+      argv: () => ["--version"],
+      answers: (got) =>
+        expect(got).toEqual({
+          code: 0,
+          out: "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0",
+          err: "",
+        }),
+    },
+    // A clone writes into the directory it is run in, so the row names its call and the answer
+    // is gh-standin.test.ts's ("gh repo clone of the world's repository …").
+    "GH repo clone": {
+      argv: () => ["repo", "clone", "example/widgets", "widrepo", "--", "--depth", "1"],
     },
     "GH pr view": {
       argv: () => [
@@ -8101,6 +8132,9 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
         "-f",
         "body=fixed",
       ],
+    },
+    "PATCH repos/{owner}/{repo}/pulls/comments/{id}": {
+      argv: () => ["api", "--method", "PATCH", `${REPO}/pulls/comments/7001`, "-f", "body=an edit"],
     },
     "POST repos/{owner}/{repo}/pulls/{number}/comments": {
       argv: (head) => [

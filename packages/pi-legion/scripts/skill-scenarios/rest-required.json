@@ -5,6 +5,7 @@
   "routes": {
     "GET /app": "GET /app",
     "GET /app/installations": "GET /app/installations",
+    "GET /app/installations/{id}": "GET /app/installations/{installation_id}",
     "GET /installation/repositories": "GET /installation/repositories",
     "GET /rate_limit": "GET /rate_limit",
     "GET /repos/{owner}/{repo}": "GET /repos/{owner}/{repo}",
@@ -21,6 +22,7 @@
     "GET repos/{owner}/{repo}/branches/{branch}/protection": "GET /repos/{owner}/{repo}/branches/{branch}/protection",
     "GET repos/{owner}/{repo}/commits": "GET /repos/{owner}/{repo}/commits",
     "GET repos/{owner}/{repo}/commits/{ref+}": "GET /repos/{owner}/{repo}/commits/{ref}",
+    "GET repos/{owner}/{repo}/commits/{ref+}/statuses": "GET /repos/{owner}/{repo}/commits/{ref}/statuses",
     "GET repos/{owner}/{repo}/commits/{ref}/check-runs": "GET /repos/{owner}/{repo}/commits/{ref}/check-runs",
     "GET repos/{owner}/{repo}/commits/{ref}/status": "GET /repos/{owner}/{repo}/commits/{ref}/status",
     "GET repos/{owner}/{repo}/compare/{basehead+}": "GET /repos/{owner}/{repo}/compare/{basehead}",
@@ -43,6 +45,7 @@
     "GET repos/{owner}/{repo}/rulesets/{id}": "GET /repos/{owner}/{repo}/rulesets/{ruleset_id}",
     "GET repos/{owner}/{repo}/tags": "GET /repos/{owner}/{repo}/tags",
     "GET user": "GET /user",
+    "PATCH repos/{owner}/{repo}/pulls/comments/{id}": "PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}",
     "PATCH repos/{owner}/{repo}/pulls/{number}": "PATCH /repos/{owner}/{repo}/pulls/{pull_number}",
     "POST /app/installations/{id}/access_tokens": "POST /app/installations/{installation_id}/access_tokens",
     "POST repos/{owner}/{repo}/issues/{number}/comments": "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
@@ -69,6 +72,14 @@
         "items": {
           "ref": "installation"
         }
+      }
+    },
+    "GET /app/installations/{installation_id}": {
+      "operation_id": "apps/get-installation",
+      "status": 200,
+      "media": "application/json",
+      "schema": {
+        "ref": "installation"
       }
     },
     "GET /installation/repositories": {
@@ -240,6 +251,16 @@
       "media": "application/json",
       "schema": {
         "ref": "combined-commit-status"
+      }
+    },
+    "GET /repos/{owner}/{repo}/commits/{ref}/statuses": {
+      "operation_id": "repos/list-commit-statuses-for-ref",
+      "status": 200,
+      "media": "application/json",
+      "schema": {
+        "items": {
+          "ref": "status"
+        }
       }
     },
     "GET /repos/{owner}/{repo}/compare/{basehead}": {
@@ -440,6 +461,14 @@
             "ref": "public-user"
           }
         ]
+      }
+    },
+    "PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}": {
+      "operation_id": "pulls/update-review-comment",
+      "status": 200,
+      "media": "application/json",
+      "schema": {
+        "ref": "pull-request-review-comment"
       }
     },
     "PATCH /repos/{owner}/{repo}/pulls/{pull_number}": {
@@ -4426,6 +4455,39 @@
         "starred_at",
         "user_view_type"
       ]
+    },
+    "status": {
+      "required": [
+        "url",
+        "avatar_url",
+        "id",
+        "node_id",
+        "state",
+        "description",
+        "target_url",
+        "context",
+        "created_at",
+        "updated_at",
+        "creator"
+      ],
+      "keys": [
+        "url",
+        "avatar_url",
+        "id",
+        "node_id",
+        "state",
+        "description",
+        "target_url",
+        "context",
+        "created_at",
+        "updated_at",
+        "creator"
+      ],
+      "properties": {
+        "creator": {
+          "ref": "nullable-simple-user"
+        }
+      }
     },
     "tag": {
       "required": ["name", "node_id", "commit", "zipball_url", "tarball_url"],
