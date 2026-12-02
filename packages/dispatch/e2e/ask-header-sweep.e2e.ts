@@ -88,10 +88,10 @@ import { asUser } from "./users";
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
  *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
  *
- * Each project sweeps at its own size of control: the desktop's 32 px boxes, and the phone's
- * 44 px touch boxes, which every button is below `xl` (`web/src/styles.css`), 1280 px at the
- * browser's own 16 px default font, a tablet's width included. That is why the phone sweeps past
- * its own width, to 960 px: a header at a tablet's width has the phone's boxes.
+ * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
+ * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
+ * as on a phone (`web/src/styles.css`). At a 16 px default font `xl` is 1280 px, so the phone
+ * sweeps up to 960 px to cover a tablet-width header with the same touch boxes.
  *
  * One row holds the margin card at the widths the margin column draws it at alone, from its own
  * width at a 1280 px window up, for an agent asker with its role control and the widest times a

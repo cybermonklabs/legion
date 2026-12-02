@@ -288,10 +288,16 @@ async function readFirstLine(
 }
 
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, at every width of the body, with the asker
- *  and the time on one line, and the words under it across the row's whole width. `author` is the
- *  asker's name, or the asker's own element where its words are not known ahead. */
-async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
+ *  own above the words, from the words' left edge, with the words under it across the row's
+ *  whole width. The asker and the time share one line, except when the caller allows a long
+ *  name to give up its width and the body is narrower than 32rem. `author` is the asker's
+ *  name, or the asker's own element where its words are not known ahead. */
+async function expectRow(
+  body: Locator,
+  question: string,
+  author: string | Locator,
+  { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
+): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
   const asker =
@@ -334,20 +340,22 @@ async function expectRow(body: Locator, question: string, author: string | Locat
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
-  // The body's own box decides, as its container rule does (`@container/ask-body`): the content
-  // box of the root, against 32rem of the root's type.
-  const narrowBody = await body.evaluate((node) => {
-    const style = getComputedStyle(node);
-    const content =
-      node.clientWidth -
-      Number.parseFloat(style.paddingLeft) -
-      Number.parseFloat(style.paddingRight);
-    return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  });
-  if (narrowBody) return;
+  if (timeMayMoveUnderName) {
+    // The body's own box decides, as its container rule does (`@container/ask-body`): the content
+    // box of the root, against 32rem of the root's type.
+    const narrowBody = await body.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const content =
+        node.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    if (narrowBody) return;
+  }
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "in a body 32rem wide or wider the time opens a line of its own"
+    "the time opens a line of its own"
   ).toBe(true);
 }
 
@@ -410,6 +418,7 @@ async function expectOrdered(parts: readonly Locator[]): Promise<void> {
 // SLOW(>=2s): seed the real records and open each of the nine surfaces in turn.
 test("each surface draws the ask with the one ask body", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  test.setTimeout(120_000);
   const data = await seed();
   for (const surface of SURFACES) {
     await test.step(surface.name, async () => {
@@ -642,7 +651,7 @@ test("the first line stands above the question on every surface @phone", async (
         // carol's ask names her, the person her session acted for, beside the time.
         const asker = askerBesideTheTime(body);
         await expect(asker).toContainText(/carol/i);
-        await expectRow(body, shown.question, asker);
+        await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
