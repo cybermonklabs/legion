@@ -183,8 +183,11 @@ export function placeInStage(
 
 /** The box of each visible row's bullet, in document order, as `issue-page-g.ts`'s `rowLayouts`
  *  reads the rows: the bullet's column on a node that holds no other, and its fold control on
- *  one that does. That reader gives the left of the bullet's dot, which stands where every
- *  bullet's does, and not the edges of the box it stands in. */
+ *  one that does. That reader gives the middle of the bullet's mark, which stands where every
+ *  bullet's does, and not the edges of the box it stands in. The column is the row's first grid
+ *  column, centred on the bullet: 16 px on a phone with a mouse, which the bullet's own box fills,
+ *  and by touch 36 px, the fold control's box (dispatch://INFRA-6968's design part 4), where a
+ *  leaf's 16 px bullet stands in its middle. */
 export function bulletBoxes(
   page: Page
 ): Promise<{ readonly id: string; readonly left: number; readonly right: number }[]> {
@@ -193,12 +196,19 @@ export function bulletBoxes(
       [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)]
         .filter((row) => row.getClientRects().length > 0)
         .map((row) => {
-          const box = row.querySelector(selectors.nodeBullet)?.getBoundingClientRect();
-          return {
-            id: row.getAttribute("data-node-id") ?? "",
-            left: box?.left ?? -1,
-            right: box?.right ?? -1,
-          };
+          const bullet = row.querySelector(selectors.nodeBullet);
+          const box = bullet?.getBoundingClientRect();
+          const id = row.getAttribute("data-node-id") ?? "";
+          if (box === undefined) return { id, left: -1, right: -1 };
+          if (bullet?.matches("button") === true) return { id, left: box.left, right: box.right };
+          const grid = bullet?.parentElement;
+          const column =
+            grid === null || grid === undefined
+              ? box.width
+              : Number.parseFloat(getComputedStyle(grid).gridTemplateColumns.split(" ")[0] ?? "");
+          const half = (Number.isFinite(column) ? column : box.width) / 2;
+          const middle = (box.left + box.right) / 2;
+          return { id, left: middle - half, right: middle + half };
         }),
     SELECTORS
   );

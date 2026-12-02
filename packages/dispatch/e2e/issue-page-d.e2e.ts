@@ -127,12 +127,23 @@ async function boxOf(
 
 /** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
  *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. */
+ *  box or for a box under its first leaf. A box that does not scroll (`overflow-x: visible`, the
+ *  view row) is read by the boxes of the elements inside it: by touch a control's 44 px hit area
+ *  is a pseudo-element reaching 4 px past its 36 px box (dispatch://INFRA-6968's design part 4),
+ *  which `scrollWidth` counts though nothing scrolls to it, so the Filter control's icon form at
+ *  the row's right end would read as 4 px of content past the row. */
 async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => ({
-    client: element.clientWidth,
-    scroll: element.scrollWidth,
-  }));
+  const { client, scroll } = await locator.evaluate((element) => {
+    if (getComputedStyle(element).overflowX !== "visible") {
+      return { client: element.clientWidth, scroll: element.scrollWidth };
+    }
+    const left = element.getBoundingClientRect().left;
+    const right = [...element.querySelectorAll("*")].reduce(
+      (furthest, inside) => Math.max(furthest, inside.getBoundingClientRect().right),
+      left
+    );
+    return { client: element.clientWidth, scroll: Math.round(right - left) };
+  });
   expect(
     scroll,
     `${what} scrolls sideways: ${scroll} px of content in ${client} px`
@@ -682,12 +693,16 @@ test("the controls are toggles with an address each, one line at every width, an
 
     // At each of R10's widths, 390 px first, the row is one line, at most 35 px tall from
     // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
-    // its name.
+    // its name. By touch the row's controls are drawn 36 px tall (dispatch://INFRA-6968's design
+    // part 4): below 1280 px with 8 px above and below them, the prototype's `#viewbar`, so the
+    // one line is 52 px; from 1280 px the toggles' 2 px rule under them and the controls beside
+    // them 2 px up, so 38 px.
+    const touch = test.info().project.use.hasTouch === true;
     for (const width of PHONE_FIRST) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
       await assertPageFits(page);
-      const limit = width >= 1280 ? 35 : 51;
+      const limit = width >= 1280 ? (touch ? 38 : 35) : touch ? 52 : 51;
       await expect
         .poll(async () => (await rowControls(page)).height, {
           message: `the view row is over ${limit} px tall at ${width} px`,

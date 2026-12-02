@@ -227,7 +227,7 @@ async function expectActiveControl(page: Page, preset: Preset): Promise<void> {
 // reader is a control, and its number is the length of Dashboard's list. On the issue this row
 // seeds - one question, one decision to review, an approval request on the spec, a stale approval
 // of the Verification document and two unread threads: six items - a press, or Enter on the count,
-// from Conversation pushes Dashboard's address and puts the focus on the list's first item. Each
+// from Spec pushes Dashboard's address and puts the focus on the list's first item. Each
 // press after goes on to the next item, shows the next five past the fifth and comes round to the
 // first, the list showing its first five again, so every item the count counts is reached by
 // presses alone. An approval request alone, at the bare address that draws Dashboard, takes the
@@ -261,7 +261,11 @@ test("the count of what waits on the reader opens the first thing that waits @ph
         ]
       : [[390, "click"]]) as readonly (readonly [number, "click" | "Enter"])[]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      // The walk starts from Spec: Conversation draws every level open (dispatch://INFRA-6968's
+      // design part 5.1), so each unread thread's newest reply stands on the screen as the short
+      // issue loads, and the reader's dwell there reads it (`outline-thread-read.tsx`), which
+      // takes it off the count before a press.
+      await gotoIssue(page, `/issues/${seeded.key}/spec`);
       await expectLoadSettled(settling);
       await expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`);
       await pressCount(key);

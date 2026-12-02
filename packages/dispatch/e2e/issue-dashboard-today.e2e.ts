@@ -663,9 +663,6 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
     "data-statement-state",
     "unknown"
   );
-  await expect(card.locator("span[data-statement-state]")).toHaveText(
-    VERIFICATION_WORDS.states.unknown
-  );
   for (const id of ((await getIssueCoverage(seed.key)).requirements ?? []).map(
     (requirement) => requirement.block_id
   )) {
@@ -677,6 +674,16 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
       counted.met.ids.includes(id) ? "met" : /^(?:not_met|unknown)$/
     );
   }
+  // The statement's state word stands in Spec, at the right end of its first line; Verification's
+  // heading counts its checks' states and names no statement's own (dispatch://INFRA-6968's
+  // design parts 5.2 to 5.4, its part 6 row e.1 #14 to #17).
+  await openPreset(page, seed.key, "spec");
+  await expect(
+    page.locator(
+      `[data-issue-page] [data-spec-statement][data-node-id="${blockNodeId(specSlug, statement)}"] [data-spec-state]`
+    ),
+    `the Spec view does not draw ${statement} Unknown`
+  ).toHaveText(VERIFICATION_WORDS.states.unknown);
 });
 
 test("the agents at work are the roles that hold a claim, in the role words", async ({ page }) => {

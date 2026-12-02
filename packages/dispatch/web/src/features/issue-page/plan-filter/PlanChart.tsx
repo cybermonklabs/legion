@@ -753,10 +753,12 @@ function ChartRow({
           className={`min-w-0 flex-1 text-sm leading-5 ${wraps ? "break-words" : "overflow-hidden whitespace-nowrap"}`}
           data-plan-label=""
         >
+          {/* The step's place is a number of the plan's, as a count is, and no word of the
+              page's own. */}
           <span
             className={`mr-2 inline-block font-medium tabular-nums ${pageMutedText}`}
             style={{ minWidth: `${digits}ch` }}
-            {...pageChrome}
+            {...authorText}
           >
             {place.place}
           </span>
@@ -773,13 +775,28 @@ function ChartRow({
           data-plan-track=""
           {...pageChrome}
         >
-          {place.track}
+          <NumbersAsData words={place.track} />
         </span>
       </div>
       {opened && row.kind === "bar" ? (
         <OpenedStep bar={row} focused={focused} readings={readings} />
       ) : null}
     </div>
+  );
+}
+
+/** The page's words of a cell, "after 2, 5" or "after 3 steps", with each number in them marked
+ *  as the plan's data, as a count is, and the words around them as the page's own. */
+function NumbersAsData({ words }: { words: string }): ReactNode {
+  return words.split(/(\d+)/).map((part, at) =>
+    at % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place in the words alone.
+      <span key={at} {...authorText}>
+        {part}
+      </span>
+    ) : (
+      part
+    )
   );
 }
 

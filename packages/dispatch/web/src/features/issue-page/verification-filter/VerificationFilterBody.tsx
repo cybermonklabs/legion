@@ -80,6 +80,7 @@ import {
   FilterShownLine,
   FilterShownWords,
   filterShown,
+  filterShownText,
   stateIn,
   useOfferFilter,
   useStateOn,
@@ -1195,22 +1196,19 @@ function groupHead(line: VerificationIndexLine, children: number): GroupHead {
   };
 }
 
+/** A heading's counts as one run of text: "2 failed · 7 no result". */
+function countsText(head: GroupHead): string {
+  return head.counts
+    .map(({ count, word }) => `${count.toLocaleString()} ${word}`)
+    .join(` ${CONTROL_LABELS.target_separator} `);
+}
+
 /** A group's heading as the heading line under the view row takes it (`HeadingWords`): its counts
  *  as one part, which gives way whole where it does not fit beside the whole first line, as the
  *  group's own heading's counts do. */
 function headingWords(head: GroupHead): HeadingWords {
   return {
-    counts:
-      head.counts.length === 0
-        ? []
-        : [
-            {
-              key: "counts",
-              words: head.counts
-                .map(({ count, word }) => `${count.toLocaleString()} ${word}`)
-                .join(` ${CONTROL_LABELS.target_separator} `),
-            },
-          ],
+    counts: head.counts.length === 0 ? [] : [{ key: "counts", words: countsText(head) }],
     ...(head.lead === undefined ? {} : { lead: head.lead }),
     pageWords: head.pageWords,
     words: head.words,
@@ -1218,21 +1216,24 @@ function headingWords(head: GroupHead): HeadingWords {
 }
 
 /** The pixels a heading spends beside what it names: its own side padding and its link's, and the
- *  gap between its number and its first line. */
+ *  gap between its number and its first line, and between that line and its counts. */
 const HEADING_ROOM = { gap: 6, padding: 12 + 8 };
-/** The type of what a heading names, in `rem`: 14 px. */
+/** The type of what a heading names, and of its counts, in `rem`: 14 and 12 px. */
 const HEADING_REM = 0.875;
+const COUNTS_REM = 0.75;
 
 /**
  * A group's one-line heading (design part 5.3): a statement's number in bold and its first line,
  * cut at a word to the column's width (`oneLineCut`) with every reference in it named as the
  * outline names it (`referenceStandIns`), as a link to the statement in Spec (`to`); or the page's
  * words for the checks that serve none; then its counts, or while a state of the Filter menu is
- * on, what the view shows. The counts stand beside the whole first line where they fit, and give
- * way, to a line under it that is never drawn, where they do not, so the heading stays one line
- * and the name is cut last; the counts stay in the heading's text, so a reader of the page's text
- * hears them. It stands at the top of its group, and is the element whose passing under the view
- * row brings the heading line, which names the group in its place (`GROUP_HEADS`).
+ * on, what the view shows. The counts stand beside the whole first line where they fit, measured
+ * as the heading line under the view row measures them (`heading-line.tsx`); where they do not,
+ * they give way and the first line is cut to the whole width, so the heading stays one line and
+ * the name is cut last. Given way, the counts stay in the heading's text for a reader of the
+ * page's text, and are drawn nowhere, so no text of theirs lies over the group's first check. It
+ * stands at the top of its group, and is the element whose passing under the view row brings the
+ * heading line, which names the group in its place (`GROUP_HEADS`).
  */
 function GroupHeading({
   box,
@@ -1249,22 +1250,33 @@ function GroupHeading({
   shown: FilterShown | undefined;
   to: string | undefined;
 }): ReactNode {
-  const name = useMemo(() => {
+  const drawn = useMemo(() => {
     const references = referenceStandIns(lineNames);
     const text = head.pageWords ? head.words : references.standIn(head.words);
     const named = (line: string) => (head.pageWords ? line : references.named(line));
-    if (box === undefined) return named(drawnLine(firstLineOf(text)));
+    const whole = drawnLine(firstLineOf(text));
+    if (box === undefined) return { after: true, name: named(whole) };
     const lead =
       head.lead === undefined ? 0 : box.widthOf(head.lead, HEADING_REM, 600) + HEADING_ROOM.gap;
-    const cut = oneLineCut({
-      after: 0,
-      before: lead,
-      room: box.width - HEADING_ROOM.padding,
-      text,
-      widthOf: (line) => box.widthOf(named(line), HEADING_REM),
-    });
-    return named(drawnLine(cut));
-  }, [box, head, lineNames]);
+    const tail =
+      shown !== undefined
+        ? filterShownText(shown)
+        : head.counts.length === 0
+          ? undefined
+          : countsText(head);
+    const cutAt = (after: number) =>
+      oneLineCut({
+        after,
+        before: lead,
+        room: box.width - HEADING_ROOM.padding,
+        text,
+        widthOf: (line) => box.widthOf(named(line), HEADING_REM),
+      });
+    if (tail === undefined) return { after: true, name: named(drawnLine(cutAt(0))) };
+    const beside = cutAt(HEADING_ROOM.gap + box.widthOf(tail, COUNTS_REM, 500));
+    if (!beside.under && drawnLine(beside) === whole) return { after: true, name: named(whole) };
+    return { after: false, name: named(drawnLine(cutAt(0))) };
+  }, [box, head, lineNames, shown]);
   const words = (
     <>
       {head.lead === undefined ? null : (
@@ -1273,13 +1285,19 @@ function GroupHeading({
         </span>
       )}
       <span className="min-w-0 truncate" {...(head.pageWords ? pageChrome : authorText)}>
-        {name}
+        {drawn.name}
       </span>
     </>
   );
   const parts = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 ${pageControlHeight}`;
+  // Where they fit, at the line's end; given way, in the heading's text alone.
+  const tail = drawn.after
+    ? `inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`
+    : "sr-only";
   return (
     <div className="px-1.5 py-1" data-heading-line={id}>
+      {/* A measure the browser's own layout outruns - before the face has loaded - still gives
+          way: the counts wrap to a line the box does not draw. */}
       <div
         className={`flex min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-clip text-sm leading-5 [overflow-clip-margin:4px] ${pageControlHeight} ${pageInkText}`}
       >
@@ -1291,16 +1309,11 @@ function GroupHeading({
           </Link>
         )}
         {shown !== undefined ? (
-          <span
-            className={`inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`}
-          >
+          <span className={tail}>
             <FilterShownWords shown={shown} />
           </span>
         ) : head.counts.length === 0 ? null : (
-          <span
-            className={`inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`}
-            data-heading-counts=""
-          >
+          <span className={tail} data-heading-counts="">
             {head.counts.map((part, at) => (
               <Fragment key={part.key}>
                 {at === 0 ? null : <span {...pageChrome}> {CONTROL_LABELS.target_separator} </span>}

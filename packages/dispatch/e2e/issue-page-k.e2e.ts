@@ -42,6 +42,7 @@ import {
   planView,
   seedPlanMarks,
 } from "./issue-page-k";
+import { expandedState, settledValue } from "./settled";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -388,7 +389,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       })
       .toEqual(charted);
     await expectIssuePageDrawn(page);
-    const chart = await planChartRows(page);
+    const chart = await settledValue("Plan's chart", () => planChartRows(page));
     // A cycle's row carries the node id of the task it stands for, so a step is read on a
     // step's row alone.
     const bar = (id: string) => chart.find((row) => row.kind === "bar" && row.id === id);
@@ -412,12 +413,14 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       `${PLAN_WORDS.after} ${placeOf(T.second)}`,
       PLAN_WORDS.no_estimate,
     ]);
-    // Each row one line, 32 px with a mouse, its cell 120 px wide at its right end inside the
-    // row's 8 px.
+    // Each row one line, 32 px with a mouse and 44 px by touch (dispatch://INFRA-6968's design
+    // parts 4 and 5.5: a row of the chart is a line of a list that is its own target), its cell
+    // 120 px wide at its right end inside the row's 8 px.
+    const rowHeight = test.info().project.use.hasTouch === true ? 44 : 32;
     for (const row of chart) {
       expect(
-        Math.abs(row.height - 32),
-        `the row of ${row.id} is ${row.height} px tall, not one line of 32 px`
+        Math.abs(row.height - rowHeight),
+        `the row of ${row.id} is ${row.height} px tall, not one line of ${rowHeight} px`
       ).toBeLessThanOrEqual(1);
       expect(
         [Math.round(row.track.width), Math.round(row.track.gap)],
@@ -437,7 +440,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     /** Opens `task`'s row by a press, and answers what it then draws. */
     const opened = async (task: string) => {
       const row = nodeRow(page, step(task)).first();
-      if ((await row.getAttribute("aria-expanded")) !== "true") {
+      if ((await expandedState(`${task}'s row`, row)) === "shut") {
         await row.locator("[data-plan-label]").click();
       }
       await expect(row, `a press does not open ${task}'s row`).toHaveAttribute(
@@ -548,9 +551,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       await page.setViewportSize({ height: 900, width });
       await expect
         .poll(async () => (await planChartRows(page)).map((row) => Math.round(row.height)), {
-          message: `at ${width} px a row of the chart is not one line of 32 px`,
+          message: `at ${width} px a row of the chart is not one line of ${rowHeight} px`,
         })
-        .toEqual(charted.map(() => 32));
+        .toEqual(charted.map(() => rowHeight));
       await assertPageFits(page);
       expect(
         (await planChartRows(page)).map((row) => Math.round(row.track.width)),
@@ -899,8 +902,12 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     // Each key is pressed with the page put at its far end from the row the key goes to, so that
     // row is off the screen until its placing puts it on. The chart draws one line a step
     // (design part 5.5), so the page is read on a screen 360 px tall, which the plan's rows and
-    // In short above them run past at either end.
+    // In short above them run past at either end. A smaller window moves no row the focus is on
+    // (a row places itself as it takes the focus or grows), so the focused card is put back on
+    // that screen by a move key before the first reading.
     await page.setViewportSize(PHONE_SHORT);
+    await reach("ArrowUp", step(T.first));
+    await reach("ArrowDown", step(T.loose));
     const first = nodeRow(page, step(T.third)).first();
     const last = nodeRow(page, step(T.loose)).first();
     /** The card that holds the focus, itself or a link inside it. */
@@ -1192,7 +1199,7 @@ test("on a phone the Plan chart is one line for each step @phone @phone-only", a
     // (design part 4), and its cell 120 px wide at its right end.
     const touch = await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches);
     const tall = touch ? 44 : 32;
-    for (const row of await planChartRows(page)) {
+    for (const row of await settledValue("Plan's chart at 390 px", () => planChartRows(page))) {
       expect(
         Math.abs(row.height - tall),
         `the row of ${row.id} is ${row.height} px tall at 390 px, not one line of ${tall} px`

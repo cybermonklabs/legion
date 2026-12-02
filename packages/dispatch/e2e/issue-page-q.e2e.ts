@@ -35,7 +35,6 @@ import {
   focusedNodeId,
   focusInside,
   GONE_COMMENT,
-  onScreen,
   openPreset,
   outlineRows,
   tabStopRow,
@@ -690,10 +689,10 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
 });
 
 // c-keep's reading at 390 px (decisions 80, 127, 135 and 141): after `t c` and `t d` the focus
-// is on a row of the list, on screen, below the band that stays at the top of the page. Where
-// that band ends is part P's header, which publishes `--issue-identity-height`, and P is under Q,
-// so the row reads that the header has published it before the chords. Its title carries
-// c-keep's words, so c-keep's run (`-g 'Keep and Change on each decision that waits'`) runs it.
+// is on a row of the list, and the view stands at the top of the page, as a view its key opens
+// does (dispatch://INFRA-6968's design part 8, row A23). The row still reads that part P's
+// header has published `--issue-identity-height` before the chords. Its title carries c-keep's
+// words, so c-keep's run (`-g 'Keep and Change on each decision that waits'`) runs it.
 // SLOW(>=2s): a seeded issue whose view is loaded at 390 px, and two chords each waited on until
 // the page moves.
 test("the Decisions view draws Keep and Change on each decision that waits, and t d at 390 px leaves the focus on a row of its list @phone @phone-only", async ({
@@ -726,7 +725,10 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
 });
 
 /** `t c` turns the Decisions view of `key` off, and `t d` turns it on again with the focus on a
- *  row of its list, on screen (R6). */
+ *  row of its list (R6), and the view open at the top of the page: a view opened by its key
+ *  opens at the top, and the row it focuses as it opens does not move the page
+ *  (dispatch://INFRA-6968's design part 8, row A23, N's `aad7869e`), so at 390 px, where In short
+ *  and the header stand above the list, that row may stand below the screen's foot. */
 async function expectTdReachesTheList(page: Page, key: string, at: string): Promise<void> {
   await page.keyboard.press("t");
   await page.keyboard.press("c");
@@ -742,13 +744,14 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
     .poll(
       async () => {
         const focused = await focusedNodeId(page);
-        if (focused === null) return { inList: false, onScreen: false };
+        const top = await page.evaluate(() => window.scrollY);
+        if (focused === null) return { atTop: top === 0, inList: false };
         const row = nodeRow(page, focused).and(decisionsBody(page).locator("[data-node-row]"));
-        return { inList: (await row.count()) === 1, onScreen: await onScreen(row) };
+        return { atTop: top === 0, inList: (await row.count()) === 1 };
       },
-      { message: "t d does not put the focus on a row of the list" }
+      { message: "t d does not put the focus on a row of the list, the view at its top" }
     )
-    .toEqual({ inList: true, onScreen: true });
+    .toEqual({ atTop: true, inList: true });
 }
 
 // c-layout (the outline's layout, kept under this view): the checkpoint's c-row walk of the

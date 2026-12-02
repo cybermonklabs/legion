@@ -193,6 +193,11 @@ export function filterShown(
   return { count: state.count, total: group.total, ...unit, word: state.word };
 }
 
+/** The words `FilterShownWords` draws, as one run of text, for a line that measures them. */
+export function filterShownText(shown: FilterShown): string {
+  return `${shown.count} ${VERIFICATION_WORDS.of} ${shown.total}${shown.unit === undefined ? "" : ` ${shown.unit}`}: ${shown.word}`;
+}
+
 /** The words of what a view shows while a state is on (`FilterShown`), the counts as numbers
  *  and the rest the page's own, as one run of text: for a view's header and its heading line. */
 export function FilterShownWords({ shown }: { shown: FilterShown }): ReactNode {

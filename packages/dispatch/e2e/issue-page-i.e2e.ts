@@ -126,6 +126,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { indentPairs } from "./issue-page-views";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -399,6 +400,18 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
         `row ${row.id} is a ${typeName}, which the model gives no state, and it carries data-node-state "${row.state}"`
       ).toBeNull();
       expect(row.stateWord, `row ${row.id} draws a state word for a ${typeName}`).toBeNull();
+      continue;
+    }
+    // A decision stands in one of its four states only where its record holds one
+    // (`tree-drafts.ts`'s `decisionState`): one that waits for no review and that nobody kept,
+    // asked to change or replaced carries none, and draws no word for one. Every level is drawn
+    // now (dispatch://INFRA-6968's design part 5.1), so such a decision under its answered
+    // question is a row of the outline too.
+    if (type === "decision" && row.state === null) {
+      expect(
+        row.stateWord,
+        `row ${row.id} draws a state word for a decision with no state`
+      ).toBeNull();
       continue;
     }
     const state = row.state ?? "";
@@ -768,11 +781,20 @@ test("with no filter the page is the conversation, each node edited once, every 
     // The reader folds each row of the first level that holds others, with its fold control:
     // each shows its first line and counts the nodes under it.
     const holders = tree(page).locator('[data-node-row][aria-level="1"][aria-expanded="true"]');
-    for (let pressed = 0; pressed < 100 && (await holders.count()) > 0; pressed += 1) {
+    // How many still hold others open is read once the last fold has settled, so each press
+    // folds a row the page drew open, and no row is pressed twice.
+    for (
+      let pressed = 0;
+      pressed < 100 &&
+      (await settledValue("the first-level rows that hold others open", () => holders.count())) > 0;
+      pressed += 1
+    ) {
       await holders.first().getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
     }
     await expect(holders, "a first-level row did not fold").toHaveCount(0);
     await focusThePage(page);
+    // Read once every fold has settled - the count above waited until no first-level row was
+    // left open - so each row read here is one the reader's folds left drawn.
     const folded = await drawnRows(page);
     for (const row of folded) {
       if (row.expanded !== "false") continue;
@@ -2834,13 +2856,16 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
         101
       );
     }
+    // Read on each crumb's words, the box that would cut them: by touch the crumb's 44 px hit
+    // area is a pseudo-element reaching past a crumb narrower than 44 px (dispatch://INFRA-6968's
+    // design part 4), which the crumb's own `scrollWidth` counts though no word stands there.
     expect(
       await crumbs.evaluateAll(
         (all) =>
-          all.filter(
-            (crumb) =>
-              getComputedStyle(crumb).textOverflow === "ellipsis" ||
-              crumb.scrollWidth > crumb.clientWidth + 1
+          all.filter((crumb) =>
+            [...crumb.querySelectorAll("*")].some(
+              (box) => box.scrollWidth > box.clientWidth + 1 && box.clientWidth > 0
+            )
           ).length
       ),
       "a crumb is cut by its box, which cuts inside a word"
@@ -3079,7 +3104,10 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     ).toBe(0);
     await expectLoadSettled(settling);
     const resting = REF_PREVIEW_OPEN_DELAY_MS + 200;
-    const before = await treeText(page);
+    // Read once two reads agree: a row's one-line cut is measured against the tree's width,
+    // which the pane beside Conversation (dispatch://INFRA-6968's design part 3) and the page's
+    // scroll bar take their room from a frame or two after the outline is drawn again.
+    const before = await settledValue("the tree's text", () => treeText(page));
     const rows = nodeRows(page);
     // Every read the page made went quiet above, after Conversation drew the outline again, so
     // this count is every row the outline draws.
@@ -3276,6 +3304,19 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
       await focusedRow(page),
       "the second right arrow did not move into the branch's first child"
     ).toBe(firstChild?.id);
+    // A first child that holds rows is drawn open too (design part 5.1), and the left arrow on
+    // an open node folds it, as on any node of the tree (WAI-ARIA's tree view), so there it
+    // folds the child first, with the focus kept, and the next left arrow moves to the parent.
+    if (firstChild?.expanded === "true") {
+      await page.keyboard.press("ArrowLeft");
+      expect(
+        (await drawnRows(page)).find((row) => row.id === firstChild.id)?.expanded,
+        "the left arrow did not fold the open first child"
+      ).toBe("false");
+      expect(await focusedRow(page), "the left arrow left the first child it folded").toBe(
+        firstChild.id
+      );
+    }
     await page.keyboard.press("ArrowLeft");
     expect(await focusedRow(page), "the left arrow did not move to the parent").toBe(branch);
     await page.keyboard.press("ArrowLeft");
@@ -4045,12 +4086,18 @@ test("a key with nowhere to go says so at its row, and the next move lets it go"
     const crumbs = issuePage(page).locator("[data-crumb]");
     await expect(crumbs, "the reply's address zooms the tree at 390 px").toHaveCount(0);
     // `.` zooms into the reply, and `.` again on the zoom's own row asks for the zoom the tree
-    // holds already: it says so at the row, and zooms nowhere.
+    // holds already: it says so at the row, and zooms nowhere. The zoom's line draws a crumb for
+    // each node above the reply, outermost first (`tree-fold.ts`'s `zoomBreadcrumb`): the issue,
+    // then the thread's head it answers.
     await page.keyboard.press(".");
-    await expect(crumbs, ". on the reply did not zoom into it").toHaveCount(1);
+    await expect(crumbs, ". on the reply did not zoom into it").toHaveCount(2);
+    await expect(crumbs.last(), "the zoom's last crumb is not the reply's head").toHaveAttribute(
+      "data-crumb",
+      seeded.head
+    );
     await page.keyboard.press(".");
     await reportedAt(". on the row the tree is zoomed to", KEY_REPORTS.already_zoomed);
-    await expect(crumbs, ". on the row the tree is zoomed to zoomed elsewhere").toHaveCount(1);
+    await expect(crumbs, ". on the row the tree is zoomed to zoomed elsewhere").toHaveCount(2);
     expect(await focusedNodeId(page), ". on the zoom's own row moved the focus").toBe(seeded.first);
     await page.keyboard.press(",");
     await expect(crumbs, ", on the zoom's own row did not zoom out").toHaveCount(0);

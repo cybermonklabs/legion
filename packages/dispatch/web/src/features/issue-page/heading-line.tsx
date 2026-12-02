@@ -16,12 +16,11 @@ import { NodeGlyph } from "./NodeGlyph";
 import { oneLineCut, referenceStandIns, useIssueNames, useOneLineBox } from "./one-line";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
-import { VERIFICATION_WORDS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import {
-  type FilterShown,
   FilterShownWords,
   filterShown,
+  filterShownText,
   useOfferedFilter,
   useStateOn,
 } from "./view-row-tools";
@@ -169,11 +168,6 @@ const MARK_WIDTH = 12;
 const WORDS_REM = 0.875;
 const COUNTS_REM = 0.75;
 
-/** The filter's words as the line measures them, one run of text. */
-function shownText(shown: FilterShown): string {
-  return `${shown.count} ${VERIFICATION_WORDS.of} ${shown.total}${shown.unit === undefined ? "" : ` ${shown.unit}`}: ${shown.word}`;
-}
-
 /**
  * The heading line, drawn under the view row by its slot (`slots/view-row.tsx`), across the
  * content column alone: beside the Contents pane where it stands, so it covers no part of the
@@ -268,7 +262,7 @@ export function HeadingLine(props: SlotProps): ReactNode {
             (sum, part) => sum + LINE_ROW.gap + widthOf(part.words, COUNTS_REM, 500),
             0
           )
-        : LINE_ROW.gap + widthOf(shownText(shown), COUNTS_REM, 500);
+        : LINE_ROW.gap + widthOf(filterShownText(shown), COUNTS_REM, 500);
     const room = box.width - LINE_ROW.padding;
     const cutAt = (parts: number) =>
       oneLineCut({

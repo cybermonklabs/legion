@@ -11,7 +11,6 @@ import {
   GAP_LINES,
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
-  NODE_TYPE_NAMES,
   PRESET_NAMES,
   PRESET_ORDER,
   SPEC_WORDS,
@@ -122,6 +121,7 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
+import { scrollRowToTop } from "./issue-page-views";
 import { settledScrollTop } from "./mermaid-helpers";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -788,9 +788,11 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
 
 // The Outline sheet draws a new list each time it opens. After a choice there, the reader moves
 // in the outline into another entry, the thread they began, down to a reply in it, which is no
-// entry, and opens the sheet again: the list marks that thread, which holds the node the focus
-// was last on (`useLastFocusedNodeId`), rather than the entry the sheet last chose, and Focus
-// branch there draws the thread's branch.
+// entry, and opens the sheet again: the list marks that thread, rather than the entry the sheet
+// last chose, and Focus branch there draws the thread's branch. The current mark stands on the
+// entry of the row at the top of the content column (dispatch://INFRA-6968's design part 3.2),
+// where it followed the focused row alone before, so the thread, which holds the focus's reply,
+// is scrolled to the column's top before the sheet opens again.
 // SLOW(>=2s): the whole seeded issue, a load of the page at 390 px, a choice in the Outline
 // sheet, a move into a thread and two moves of the focus, each waited on until the outline
 // redraws.
@@ -825,6 +827,7 @@ test("the Outline sheet opened again marks the entry the focus was last in rathe
     await page.keyboard.press("ArrowRight");
     await expect(nodeRow(page, reply), "the thread draws no reply").toHaveCount(1);
     await focusRow(page, reply);
+    await scrollRowToTop(page, thread);
 
     await outlineControl(page).click();
     await expect(entry(thread), "the Outline sheet does not list the reader's thread").toHaveCount(
@@ -1385,9 +1388,24 @@ test("the Spec view draws statements alone, each parent once, and no check once"
 
     // A press on a statement's words puts the caret in them too, and what is typed there is
     // stored: the statement's words drawn after a reload hold it. The press lands on the first
-    // word, clear of a link or a chip, which a press follows instead.
+    // word, clear of a link or a chip, which a press follows instead, and of the statement's
+    // number, which stands first on its first line beside the words (dispatch://INFRA-6968's
+    // design part 5.2): on the first letter of the words' first text.
     const eighth = nodeRow(page, statement(8)).first();
-    await rowWords(eighth).click({ position: { x: 2, y: 12 } });
+    const firstLetter = await rowWords(eighth).evaluate((words) => {
+      const walker = document.createTreeWalker(words, NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode();
+      while (text !== null && (text.textContent ?? "").trim() === "") text = walker.nextNode();
+      const box = words.getBoundingClientRect();
+      if (text === null) return { x: 2, y: 12 };
+      const at = (text.textContent ?? "").search(/\S/);
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      const letter = range.getBoundingClientRect();
+      return { x: letter.left - box.left + 1, y: letter.top - box.top + letter.height / 2 };
+    });
+    await rowWords(eighth).click({ position: firstLetter });
     await expect
       .poll(() => caretInRowBlock(page, requirementBlockId(8)), {
         message: "a press on a statement's words does not put the caret in them",

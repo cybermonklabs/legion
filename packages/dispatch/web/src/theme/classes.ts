@@ -879,13 +879,17 @@ export const pageControlHitArea =
  * builds `max-[761px]:` as a width under 761 px, so it holds 760 px (decision 72 of
  * dispatch://INFRA-1196/artifact/part-decisions-md). By touch a kind's chip and Send are the
  * page's 36 px controls with their 44 px hit areas, 8 px apart (dispatch://INFRA-6968's design
- * part 4), and the foot's 8 px under the box keeps Send's hit area on the screen.
+ * part 4), and the foot's 8 px under the box keeps Send's hit area on the screen. Each gives back
+ * above and below what it is taller than the line's 24 px (`-my-1.5`), as a row's fold control
+ * does, so the empty box at rest stays one line, 38 px, its controls filling it inside the
+ * hairline; on a phone, once the box holds the caret and they stand on a line of their own under
+ * the field, they take their whole height there, clear of it.
  */
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
-  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold any-pointer-coarse:h-9 max-[761px]:hidden max-[761px]:group-focus-within:inline-flex ${pageControlHitArea}`,
+  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold any-pointer-coarse:-my-1.5 any-pointer-coarse:h-9 max-[761px]:hidden max-[761px]:group-focus-within:my-0 max-[761px]:group-focus-within:inline-flex ${pageControlHitArea}`,
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -913,7 +917,7 @@ export const pageComposer = {
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper any-pointer-coarse:h-9 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHitArea} ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper any-pointer-coarse:-my-1.5 any-pointer-coarse:h-9 max-[761px]:group-focus-within:my-0 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHitArea} ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 

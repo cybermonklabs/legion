@@ -525,11 +525,13 @@ export interface RowLayout {
   readonly byline: { readonly left: number; readonly top: number } | null;
   /** The time's computed colour. */
   readonly bylineColor: string | null;
-  /** The left of the bullet's dot, its computed fill, and the fill its kind's token resolves to.
-   *  The dot, not its box: on a phone a fold control's box reaches past the bullet's column on
-   *  both sides (`NODE_ROW_LAYOUT.foldControl`), and its dot stands where every bullet's does.
-   *  A requirement's kind is a statement's in the spec alone, and a block's anywhere else. */
-  readonly bullet: { readonly fill: string; readonly kindFill: string; readonly left: number };
+  /** The middle of the bullet's mark, its computed fill, and the fill its kind's token resolves
+   *  to. The mark, not its box: a fold control's box reaches past the bullet's column on both
+   *  sides (`NODE_ROW_LAYOUT.foldControl`); and its middle, not its left: a node that holds others
+   *  draws its fold's chevron in a mark wider than a dot (dispatch://INFRA-6968's design part
+   *  5.1), and both stand at the column's middle, where every bullet's does. A requirement's kind
+   *  is a statement's in the spec alone, and a block's anywhere else. */
+  readonly bullet: { readonly fill: string; readonly kindFill: string; readonly middle: number };
   /** The row's own box: its height, which a one-line row holds to 29 px at 1440 px. */
   readonly height: number;
   readonly context: boolean;
@@ -614,6 +616,7 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
           null;
         const bullet = row.querySelector("[data-node-bullet]");
         const dot = bullet?.querySelector("i") ?? null;
+        const mark = (dot ?? bullet)?.getBoundingClientRect();
         // The words' first line: the boxes of their text alone, the first line being those
         // whose top is the first box's.
         const rects: DOMRect[] = [];
@@ -642,7 +645,7 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
           bullet: {
             fill: dot === null ? "" : getComputedStyle(dot).backgroundColor,
             kindFill: computed("backgroundColor", kindToken),
-            left: (dot ?? bullet)?.getBoundingClientRect().left ?? -1,
+            middle: mark === undefined ? -1 : (mark.left + mark.right) / 2,
           },
           byline: bylineBox === undefined ? null : { left: bylineBox.left, top: bylineBox.top },
           bylineColor: time === null ? null : getComputedStyle(time).color,
@@ -708,7 +711,7 @@ export function expectRowLayouts(
   width: number
 ): void {
   expect(layouts.length, `${where} draws no row`).toBeGreaterThan(0);
-  const edge = (row: RowLayout) => Math.round(row.wordsLeft - row.bullet.left);
+  const edge = (row: RowLayout) => Math.round(row.wordsLeft - row.bullet.middle);
   const others = [...new Set(layouts.filter((row) => !row.own).map(edge))];
   const own = [...new Set(layouts.filter((row) => row.own).map(edge))];
   expect(
@@ -729,7 +732,7 @@ export function expectRowLayouts(
     const at = `the ${row.type} ${row.id} on ${where}`;
     expect(row.wordsFirst, `${at} draws something between its bullet and its words`).toBe(true);
     expect(row.rule, `${at} draws the ink rule on words that are not the reader's`).toBe(row.own);
-    expect(row.bullet.left, `${at} draws its bullet right of its words`).toBeLessThan(
+    expect(row.bullet.middle, `${at} draws its bullet right of its words`).toBeLessThan(
       row.wordsLeft
     );
     if (row.fold !== null) {
@@ -850,7 +853,11 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
         return {
           author: text(margin?.querySelector("[data-node-author]")),
           chips: [...row.querySelectorAll("[data-node-chip]")].map((chip) => ({
-            inWords: words?.contains(chip) === true,
+            // In the box of the node's words, or on the one line of links a step of Plan's Steps
+            // draws under its words, which holds its ties by design (dispatch://INFRA-6968's
+            // design part 5.5, `NodeRow.tsx`'s `trailUnderWords`).
+            inWords:
+              words?.contains(chip) === true || chip.closest("[data-node-trail-line]") !== null,
             name: text(chip.querySelector("[data-chip-name]")) ?? "",
             text: text(chip) ?? "",
           })),
@@ -892,10 +899,11 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
  * Rulings 4 and 5 on every row one view draws. At 761 px and above a row that is not open draws
  * its kind, its author and its time on one line, and its state on a second line under it; at
  * 760 px and below that line stands under the row's words. No row draws the page's words for an
- * author nobody recorded. Each tie is a chip inside the box of the node's words, named by at most
- * 32 characters and by no address, slug or short form of one (`addresses`). A link in a node's
- * words is the words' own colour, a child's blocker the ink, each underlined in the bullets'
- * grey. On a phone a fold control is 24 px square at least (WCAG 2.5.8).
+ * author nobody recorded. Each tie is a chip inside the box of the node's words, or on the one
+ * line of links a step of Plan's Steps draws under them (dispatch://INFRA-6968's design part 5.5),
+ * named by at most 32 characters and by no address, slug or short form of one (`addresses`). A
+ * link in a node's words is the words' own colour, a child's blocker the ink, each underlined in
+ * the bullets' grey. On a phone a fold control is 24 px square at least (WCAG 2.5.8).
  */
 export function expectRowGroups(
   groups: readonly RowGroup[],

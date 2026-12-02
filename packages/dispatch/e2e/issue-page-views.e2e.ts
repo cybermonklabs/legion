@@ -145,6 +145,7 @@ import {
 import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import { editArtifact, editAsk, getAsk, requestApproval, reviewArtifact } from "./api";
 import { blockId } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { asPlanner } from "./issue-layout-seed-support";
 import { closeDetails, gotoIssue, openDetails } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
@@ -212,6 +213,7 @@ import {
   viewHeader,
   viewRow,
   viewRowReading,
+  viewRowWidths,
   withViews,
   wordsBox,
   wordsOf,
@@ -565,10 +567,19 @@ async function expectOutlineFirst(page: Page, where: string): Promise<void> {
     row.controls[0],
     `the view row's first control is not the Outline control ${where}: ${JSON.stringify(row.controls)}`
   ).toBe(CONTROL_LABELS.outline);
-  await expect(
-    outlineControl(page),
-    `the Outline control does not hold the word "Outline" ${where}`
-  ).toContainText(CONTROL_LABELS.outline);
+  // Waited for as the assertion it stands for would, so a row that never draws the word fails
+  // with the widths the fit rule read (`IssuePresets.tsx`'s `nextGiven`) at that moment.
+  const holds = await outlineControl(page)
+    .filter({ hasText: CONTROL_LABELS.outline })
+    .waitFor({ timeout: expectTimeout })
+    .then(
+      () => true,
+      () => false
+    );
+  const widths = holds ? "" : `: ${JSON.stringify(await viewRowWidths(page))}`;
+  expect(holds, `the Outline control does not hold the word "Outline" ${where}${widths}`).toBe(
+    true
+  );
   const box = await settledValue("the Outline control's box", () =>
     outlineControl(page).evaluate((control) => {
       const drawn = control.getBoundingClientRect();
@@ -1256,6 +1267,17 @@ function guard(name: string, purpose: string): boolean {
 /** The sizes the inventory is read at. */
 const INVENTORY_SIZES: readonly ViewSize[] = [PHONE, DESKTOP];
 
+/** The states whose press at the base took the reader to another view, by the key the base
+ *  recorded that view's page under, and the view it went to: at 760 px and below the base drew
+ *  Plan's chart as a card for each step, and a press of a card opened Spec, so the base's
+ *  "plan with a chart row pressed at 390×844" is Spec's page. Design part 6's row "f.1 at 760 px
+ *  and below: a card for each step → the chart's row, and the row opened in place" moves the
+ *  card: the press opens the row in place, whose statements are links to Spec, so what the base
+ *  drew after its press is read against what the head's Spec draws, one press away. */
+const BASE_PRESS_WENT_TO: Readonly<Record<string, View>> = {
+  "plan with a chart row pressed at 390×844": "spec",
+};
+
 // SLOW(>=2s): the views seed, then at two sizes every state of every view loaded and read whole
 // once the page has stopped changing.
 test("A16 records each view's controls, links and words, at 390×844 and 1440×900, for the inventory @views", async ({
@@ -1300,8 +1322,8 @@ test("A16 records each view's controls, links and words, at 390×844 and 1440×9
 // recording and a reading. A link is matched by its address, whatever its name says. A control
 // the page no longer draws still fails by name: "7 earlier results" is lost where no
 // "N earlier results" stands at all (`notCarried`).
-// SLOW(>=2s): the views seed, then at two sizes every recorded state loaded three times, once
-// as it is and once for each press of part 6, and read whole each time.
+// SLOW(>=2s): the views seed, then at two sizes every recorded state loaded once as it is and
+// once for each press of part 5 and part 6, and read whole after each place of each press.
 test("A16 each control, link and word the views held at the base is in the page or one press away @views", async ({
   browser,
 }) => {
@@ -1319,6 +1341,25 @@ test("A16 each control, link and word the views held at the base is in the page 
   await read("base", FIXTURES.base);
   if (guard("VIEWS_INVENTORY_N", "read part N's inventory as well")) await read("N", FIXTURES.n);
   const lost: string[] = [];
+  /** What the page offers in `view`'s state `open`, as it is and after each place of each press
+   *  (`PART_SIX_PRESSES`); none where the state draws nothing. */
+  const readState = async (
+    page: Page,
+    view: View,
+    open: (page: Page, seed: ViewsSeed) => Promise<boolean>
+  ): Promise<PageReading[]> => {
+    const readings: PageReading[] = [];
+    await openView(page, seed, view);
+    if (await open(page, seed)) readings.push(await readInventory(page));
+    for (const press of PART_SIX_PRESSES) {
+      await openView(page, seed, view);
+      if (!(await open(page, seed))) continue;
+      for (let at = 0; await press.press(page, at); at += 1) {
+        readings.push(await readInventory(page));
+      }
+    }
+    return readings;
+  };
   for (const size of INVENTORY_SIZES) {
     await withViews(browser, seed, size, async (page) => {
       for (const state of INVENTORY_STATES) {
@@ -1328,22 +1369,20 @@ test("A16 each control, link and word the views held at the base is in the page 
           return held === undefined ? [] : [[name, held] as const];
         });
         if (recorded.length === 0) continue;
-        const readings: PageReading[] = [];
-        await openView(page, seed, state.view);
-        const drawn = await state.open(page, seed);
-        if (drawn) readings.push(await readInventory(page));
-        for (const press of PART_SIX_PRESSES) {
-          await openView(page, seed, state.view);
-          if (!(await state.open(page, seed))) continue;
-          if (await press.press(page)) readings.push(await readInventory(page));
-        }
+        const readings = await readState(page, state.view, state.open);
+        // Where the base's own press of this state took the reader to another view, the base
+        // recorded that view's page under this state's name: what the head draws there, one
+        // press away from the state (`BASE_PRESS_WENT_TO`), is read for the base's recording.
+        const went = BASE_PRESS_WENT_TO[key];
+        const elsewhere = went === undefined ? [] : await readState(page, went, async () => true);
         for (const [name, held] of recorded) {
-          if (readings.length === 0) {
+          const against = name === "base" ? [...readings, ...elsewhere] : readings;
+          if (against.length === 0) {
             lost.push(`${name} inventory, ${key}: the page draws nothing of this state`);
             continue;
           }
-          const merged = mergeInventories(readings);
-          const reading: PageReading = { ...merged, header: readings.some((one) => one.header) };
+          const merged = mergeInventories(against);
+          const reading: PageReading = { ...merged, header: against.some((one) => one.header) };
           lost.push(...notCarried(held, reading, `${name} inventory, ${key}`));
         }
       }
@@ -1828,8 +1867,10 @@ interface DecisionLine {
   readonly statement: string;
 }
 
-/** What each tied decision's line in Spec holds, by the statement it stands under. */
-function decisionLines(seed: ViewsSeed): readonly DecisionLine[] {
+/** What each tied decision's line in Spec holds, by the statement it stands under: the seed's
+ *  own words, read from no page (a name of its own, since `issue-page-j.ts`'s `decisionLines`
+ *  reads the page). */
+function seededDecisionLines(seed: ViewsSeed): readonly DecisionLine[] {
   const statement = (index: number) => seed.statements[index - 1] ?? "";
   const day = shortDay(seed.writtenAt);
   const d = DECISIONS;
@@ -1900,7 +1941,7 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
     await openView(page, seed, "spec");
-    for (const line of decisionLines(seed)) {
+    for (const line of seededDecisionLines(seed)) {
       const drawn = rowOf(page, line.statement).locator(`[data-decision-line="${line.decision}"]`);
       await expect(drawn, `${line.statement} draws no line for ${line.decision}`).toHaveCount(1);
       for (const part of line.holds) {

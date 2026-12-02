@@ -150,14 +150,25 @@ export function wordsInField(
 }
 
 /** Every place the page holds `words`: each text node that holds them, by the node row it is
- *  in (`null` outside any row), and each field whose value holds them, as `field`. */
+ *  in (`null` outside any row), and each field whose value holds them, as `field`. A thread's
+ *  entry in the Contents pane or the Outline sheet and the heading line under the view row name
+ *  a node by its first line, a one-line link to its row (dispatch://INFRA-6968's design parts
+ *  3.2 and 5.1), so neither is a place that holds the row's words. */
 export function placesHolding(page: Page, words: string): Promise<(string | null)[]> {
   return page.evaluate((text) => {
     const places: (string | null)[] = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       if (!(node.textContent ?? "").includes(text)) continue;
-      const row = node.parentElement?.closest("[data-node-row]") ?? null;
+      const holder = node.parentElement;
+      if (
+        holder?.closest(
+          '[data-testid="issue-contents"], [data-testid="issue-outline-sheet"], [data-heading-line]'
+        ) != null
+      ) {
+        continue;
+      }
+      const row = holder?.closest("[data-node-row]") ?? null;
       places.push(row === null ? null : row.getAttribute("data-node-id"));
     }
     for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(

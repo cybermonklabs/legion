@@ -657,6 +657,52 @@ export function viewRowReading(page: Page): Promise<ViewRowReading> {
   );
 }
 
+/** The view row's widths as its fit rule reads them (`IssuePresets.tsx`'s `useGivingWay`), for a
+ *  failure to say why a part gave way: the row's own width and gap, the sum of what its children
+ *  take, each child by its words and width, each part that gives way (`data-row-yields`) by its
+ *  width now and its words' width drawn whole in its own face, and whether the page's fonts had
+ *  loaded. */
+export function viewRowWidths(page: Page): Promise<unknown> {
+  return viewRow(page).evaluate((row) => {
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+    const children = [...row.children].map((child) => ({
+      text: ((child as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 40),
+      width: Math.round(child.getBoundingClientRect().width * 10) / 10,
+    }));
+    const canvas = document.createElement("canvas").getContext("2d");
+    const wordWidth = (part: Element, words: string): number | null => {
+      const button = part.querySelector("button");
+      if (canvas === null || button === null) return null;
+      const style = getComputedStyle(button);
+      canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return Math.round(canvas.measureText(words).width * 10) / 10;
+    };
+    const words: Readonly<Record<string, string>> = { filter: "Filter", outline: "Outline" };
+    const parts = [...row.querySelectorAll("[data-row-yields]")].map((part) => {
+      const name = part.getAttribute("data-row-yields") ?? "";
+      const whole = words[name];
+      return {
+        name,
+        width: Math.round(part.getBoundingClientRect().width * 10) / 10,
+        words: whole === undefined ? null : { [whole]: wordWidth(part, whole) },
+      };
+    });
+    return {
+      children,
+      fonts: document.fonts.status,
+      gap,
+      needed:
+        Math.round(
+          (children.reduce((sum, child) => sum + child.width, 0) +
+            gap * Math.max(0, children.length - 1)) *
+            10
+        ) / 10,
+      parts,
+      room: Math.round(row.getBoundingClientRect().width * 10) / 10,
+    };
+  });
+}
+
 /** How far the page scrolls sideways: its scroll width less the window's width (root R18). */
 export function sidewaysRoom(page: Page): Promise<number> {
   return settledValue("how far the page scrolls sideways", () =>
@@ -1402,42 +1448,91 @@ export const INVENTORY_STATES: readonly InventoryState[] = [
   { name: "loaded", open: async () => true, view: "decisions" },
 ];
 
+/** Closes the Outline sheet where it is open, by Escape (part 3.3), before a press of a control of
+ *  the page: below 600 px the sheet stands over the whole screen from its top (part 3.2) and
+ *  covers the view row's controls, which a reader closes it to reach. */
+async function closeTheSheet(page: Page): Promise<void> {
+  // The state this follows has drawn the sheet or not by the time its own open answered, so
+  // one count says which: the sheet the Outline control opened is drawn in that same press.
+  if ((await sheet(page).count()) > 0) {
+    await page.keyboard.press("Escape");
+    await expect(sheet(page), "Escape did not close the Outline sheet").toHaveCount(0);
+  }
+}
+
 /**
- * The presses part 6 names for what moves, which the check reads beside each state: the Filter
- * menu, for the words box and the chips of the states; and a decision line's focus, for a
- * person's whole answer or an agent's whole text. A check's facts and a chart row's press are
- * states of their own above. Each answers `false` where the page draws no such control, so the
- * check reads it only where it is drawn.
+ * The presses that reach what part 5 and part 6 put one press away, which the check reads beside
+ * each state: the Filter menu, for the words box and the chips of the states (b.1 #8, e.1 #6 to
+ * #11); the view row's one control below 1280 px, whose menu draws each view's signal where the
+ * control's own gave way (part 5: "the one control's signal, which its menu draws beside each view
+ * as well"); each decision line's focus in turn, for a person's whole answer or an agent's whole
+ * text and reason (d.1 #15 to #28, #19); a press on a row of Plan's chart that waits on a step,
+ * which opens it in place with the names of what it needs and the statements it serves (f.1 E4,
+ * E6, E7); and Plan's Steps, whose line of links under each step holds every statement each step
+ * serves (f.1 E6, E7, H4). A check's facts and the seven-parents row's press are states of their
+ * own above. Each press answers whether its `at`th place is drawn - a control of the page has one,
+ * the decision lines one each - and `false` where the page draws no such control, so the check
+ * reads each place where it is drawn and stops at the first that is not.
  */
 export const PART_SIX_PRESSES: readonly {
   readonly name: string;
-  readonly press: (page: Page) => Promise<boolean>;
+  readonly press: (page: Page, at: number) => Promise<boolean>;
 }[] = [
   {
     name: "the Filter menu",
-    press: async (page) => {
-      // Part 6 moves the words box (b.1 #8) from the Outline sheet's head to the view row's
-      // Filter menu, a control of the page. In the state with the sheet open, the sheet stands
-      // over the whole screen from its top below 600 px (part 3.2) and covers that control, so
-      // the reader closes it first, by Escape (part 3.3), and presses the Filter control.
-      if ((await sheet(page).count()) > 0) {
-        await page.keyboard.press("Escape");
-        await expect(sheet(page), "Escape did not close the Outline sheet").toHaveCount(0);
-      }
+    press: async (page, at) => {
+      if (at > 0) return false;
+      await closeTheSheet(page);
       return pressWhereDrawn(page, filterControl(page), "the Filter control");
     },
   },
   {
+    name: "the view row's one control",
+    press: async (page, at) => {
+      if (at > 0) return false;
+      await closeTheSheet(page);
+      return pressWhereDrawn(
+        page,
+        viewRow(page).locator('button[aria-haspopup="menu"]'),
+        "the view row's one control"
+      );
+    },
+  },
+  {
     name: "a decision line's focus",
-    press: async (page) => {
-      const line = page.locator("[data-issue-page] [data-decision-line]").first();
-      const shown = await settledState("a decision line", [
+    press: async (page, at) => {
+      const line = page.locator("[data-issue-page] [data-decision-line]").nth(at);
+      const shown = await settledState(`decision line ${at + 1}`, [
         ["drawn", line],
         ["none", viewRow(page)],
       ]);
       if (shown === "none") return false;
       await line.focus();
       return true;
+    },
+  },
+  {
+    name: "a chart row that waits on a step",
+    press: async (page, at) => {
+      if (at > 0) return false;
+      const row = page
+        .locator("[data-issue-page] [data-plan-chart] [data-node-row]")
+        .filter({ has: page.locator("[data-plan-track]", { hasText: /^after / }) })
+        .first();
+      return pressWhereDrawn(page, row.locator("[data-plan-label]"), "a chart row that waits");
+    },
+  },
+  {
+    name: "Plan's Steps",
+    press: async (page, at) => {
+      if (at > 0) return false;
+      return pressWhereDrawn(
+        page,
+        page
+          .locator("[data-issue-page]")
+          .getByRole("button", { exact: true, name: PLAN_WORDS.steps }),
+        "Plan's Steps"
+      );
     },
   },
 ];
@@ -1538,8 +1633,9 @@ export const PART_SIX_MOVES: readonly {
   },
   {
     // d.1 #15 to #28: the decision cell beside a run of statements and its "because:" line, with
-    // "informed by" and the "whole answer" and "whole decision" links, are one line for each
-    // decision under the statement it shaped, its whole answer or text on the line's focus.
+    // "informed by", the dash between the line's quote and who decided, and the "whole answer"
+    // and "whole decision" links, are one line for each decision under the statement it shaped,
+    // its parts a dot apart, its whole answer or text on the line's focus.
     carried: (reading) =>
       reading.words.some((line) =>
         [SPEC_WORDS.said_you, SPEC_WORDS.said_person, SPEC_WORDS.said_agent].some(
@@ -1549,6 +1645,7 @@ export const PART_SIX_MOVES: readonly {
     moves: (recorded) =>
       recorded.kind === "words" &&
       (recorded.line.ids.includes("SPEC_WORDS.because") ||
+        recorded.line.text === "—" ||
         [SPEC_WORDS.informed_by, SPEC_WORDS.whole_answer, SPEC_WORDS.whole_decision].some(
           (words) => recorded.line.text.replace(/^· | ›$/g, "") === words
         )),

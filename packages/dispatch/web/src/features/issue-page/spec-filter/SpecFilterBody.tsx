@@ -1410,8 +1410,10 @@ function DecisionLine({
             key: "state",
             part:
               decision.state === undefined ? null : (
-                <span data-node-state={decision.state} {...pageChrome}>
-                  {nodeStateWord(decision.state)}
+                // The state's word is the page's own, a line of words apart from who kept it,
+                // which is the record's: as the decision cell drew them (d.1 #15 to #28).
+                <span data-node-state={decision.state}>
+                  <span {...pageChrome}>{nodeStateWord(decision.state)}</span>
                   {/* "Kept by" names the person who kept it, by the page's one name for them. */}
                   {decision.state === "kept" && keptBy !== undefined ? (
                     <>

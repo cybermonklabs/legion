@@ -479,11 +479,15 @@ export function IssuePresets({
                   takes no focus, so its mousedown would move the focus to the body and out of
                   the outline; and its own activation focuses the button before pressing it. So
                   the label holds the mousedown, and its click presses the view itself in place
-                  of that activation. */}
+                  of that activation. A label with no words in it - no signal, or a signal's room
+                  before its counts are read - has no baseline of its own, and a box's baseline
+                  then falls at its foot, which would stand it above the name by the height of
+                  the name's line under its baseline and the tab taller than its 28 or 36 px
+                  (design part 4): so it is centred beside the name instead. */}
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
                   keyboard's way in; the label takes no focus, so no key reaches it. */}
               <label
-                className={`inline-flex cursor-pointer items-center pr-3 pl-1.5 ${pageControlHeight}`}
+                className={`inline-flex cursor-pointer items-center pr-3 pl-1.5 ${signal === undefined ? "self-center" : ""} ${pageControlHeight}`}
                 htmlFor={toggleId(preset)}
                 onClick={(event) => {
                   event.preventDefault();

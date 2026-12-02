@@ -623,12 +623,12 @@ test("what the reader sends from the box is drawn, in view and focused, wherever
     };
 
     // A reply under a thread the reader folded with its head's own fold control: `r`, the words,
-    // Enter. The outline opens the thread folded, so its head unfolds it first.
+    // Enter. The outline draws every level open (dispatch://INFRA-6968's design part 5.1), so
+    // the thread's reply stands under its head before the reader folds it.
     const head = nodeRow(page, seeded.head).first();
-    await head.getByRole("button", { exact: true, name: CONTROL_LABELS.unfold }).click();
     await expect(
       nodeRow(page, seeded.first),
-      "the thread's head draws no reply once its fold control unfolds it"
+      "the thread's head draws no reply with every level drawn open"
     ).not.toHaveCount(0);
     await head.getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
     await expect(
