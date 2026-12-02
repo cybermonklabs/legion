@@ -618,11 +618,11 @@ func (r *rig) storedFor(session string) []storedMessage {
 
 // ---- what the daemon told -----------------------------------------------------------------------
 
-// roleNotices is every notice of kind the listener stored for the live holder of token's role,
-// oldest first, with the moment and the sequence the stream stored each at. The daemon publishes a
-// role's notice to notifications.role.<token> (notify.RoleTopicPrefix), and the listener stores it
-// on its holder's own agent subject (storedFor). It fails the running step where the listener names
-// no live holder of the role, so no check reads an absence from a role that nobody held.
+// roleNotices is every notice of kind the listener stored for the live holder of token's role
+// (noticesFor). The daemon publishes a role's notice to notifications.role.<token>
+// (notify.RoleTopicPrefix), and the listener stores it on its holder's own agent subject
+// (storedFor). It fails the running step where the listener names no live holder of the role, so
+// no check reads an absence from a role that nobody held.
 func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 	r.t.Helper()
 	holder, state, err := r.roleHolder(token)
@@ -630,8 +630,14 @@ func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 		r.fails("role-holder", "the listener names no live holder of %s (holder %q, state %q, %v), so nothing it stored for the role can be read",
 			token, holder, state, err)
 	}
+	return r.noticesFor(holder, kind)
+}
+
+// noticesFor is every notice of kind the listener stored for session (storedFor), oldest first,
+// with the moment and the sequence the stream stored each at.
+func (r *rig) noticesFor(session, kind string) []rigNotice {
 	var notices []rigNotice
-	for _, stored := range r.storedFor(holder) {
+	for _, stored := range r.storedFor(session) {
 		notice, ok := noticeIn(stored.data)
 		if !ok || notice.kind != kind {
 			continue
@@ -640,15 +646,6 @@ func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 		notices = append(notices, notice)
 	}
 	return notices
-}
-
-// controllerNotices is every notice of kind the listener stored for the live holder of the
-// project's controller role (claim.ControllerToken), oldest first: the daemon publishes a controller
-// notice only once the registered controller's session holds that role live (the outbox's
-// controllerHolds).
-func (r *rig) controllerNotices(kind string) []rigNotice {
-	r.t.Helper()
-	return r.roleNotices(claim.ControllerToken(r.project), kind)
 }
 
 // heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds

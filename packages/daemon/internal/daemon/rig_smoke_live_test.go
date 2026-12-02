@@ -453,14 +453,17 @@ func (r *rig) smokeFront(token claim.Token) {
 }
 
 // smokeController reads the project's controller, which the daemon launched through the rig's
-// runtime: its launch in the window and the working directory the tmux runtime gives it, its
-// session the live holder of the controller's role and live in the listener's own session list,
-// seen since the daemon's latest boot, and the first tick the daemon published to that role
-// (record.TickNotice, the admission's tickWake) stored once for that session and shown in the
-// controller's transcript once. A tick carries nothing that tells one tick from the next, so the
-// delivery is matched by the listener's event id of the stored envelope, which the plugin's card
-// names as its `id` (envoy-client's renderInbound). The delivery is given 10 minutes, since a
-// message that arrives during a turn is shown when that turn ends.
+// runtime: its launch in the window and the working directory the tmux runtime gives it, and the
+// session of its claim once the listener names that session the live holder of the controller's
+// role. It holds that one session through all its reads: the session the daemon records for the
+// claim is that session, live in the listener's own session list and seen since the daemon's
+// latest boot (registered); the first tick the daemon published to the role (record.TickNotice,
+// the admission's tickWake) is stored once for that session (noticesFor), not for whoever holds
+// the role by then; and that session's transcript shows the tick once, where a claim that names
+// another session by then fails the step. A tick carries nothing that tells one tick from the
+// next, so the delivery is matched by the listener's event id of the stored envelope, which the
+// plugin's card names as its `id` (envoy-client's renderInbound). The delivery is given 10
+// minutes, since a message that arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -493,19 +496,23 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-role", "the listener names %q (%q) the holder of %s, want the controller claim's session %q, live (%v)",
 			holder, state, token, held.Session, err)
 	}
+	session := held.Session
 	r.note("%s runs in window %s from %s (generation %d, pid %d), and its session %s holds its role, %s",
-		token, window, workDir, launch.spec.Generation, launch.pid, holder, state)
-	r.registered("controller-registration", token)
+		token, window, workDir, launch.spec.Generation, launch.pid, session, state)
+	if registered := r.registered("controller-registration", token); registered != session {
+		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
+			token, registered, session)
+	}
 	var ticks []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		ticks = r.controllerNotices(string(record.TickNotice))
+		ticks = r.noticesFor(session, string(record.TickNotice))
 		return len(ticks) > 0
 	}) {
-		r.fails("tick-notice", "the listener stored no %s notice for %s's holder %s within 5m", record.TickNotice, token, holder)
+		r.fails("tick-notice", "the listener stored no %s notice for %s's session %s within 5m", record.TickNotice, token, session)
 	}
 	first := rigEventID(ticks[0].data)
 	if first == "" {
-		r.fails("tick-notice", "the first stored tick (sequence %d) names no event id", ticks[0].seq)
+		r.fails("tick-notice", "the first tick stored for %s (sequence %d) names no event id", session, ticks[0].seq)
 	}
 	copies := 0
 	for _, tick := range ticks {
@@ -514,23 +521,38 @@ func (r *rig) smokeController(token claim.Token) {
 		}
 	}
 	if copies != 1 {
-		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, holder)
+		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	r.note("the first tick is event %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
-		first, holder, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
-	var cards []string
+		first, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
+	var (
+		cards []string
+		moved bool
+		now   string
+	)
 	if !testwait.Holds(10*time.Minute, 5*time.Second, func() bool {
-		if current, ok := r.heldClaim(token); ok {
-			cards = rigCards(current.SessionFile, first)
+		current, ok := r.heldClaim(token)
+		if !ok {
+			return false
 		}
+		if moved = current.Session != session; moved {
+			now = current.Session
+			return true
+		}
+		cards = rigCards(current.SessionFile, first)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the controller's transcript names the tick %s within 10m", first)
+		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick %s within 10m", token, session, first)
+	}
+	if moved {
+		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick %s, so its transcript is not that session's",
+			token, now, session, first)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the controller's transcript name the tick %s, want one:\n%s", len(cards), first, strings.Join(cards, "\n---\n"))
+		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick %s, want one:\n%s",
+			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
 	}
-	r.note("the controller's transcript shows the tick once:\n%s", indentOutput(cards[0]))
+	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
 }
 
 // smokeTeardownReader runs the read the script's teardown makes, marked_processes of

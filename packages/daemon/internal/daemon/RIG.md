@@ -157,7 +157,8 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
 `boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
-`step(name, body)` runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, and a step that fails prints `FAIL name at <assertion> (<s>s)` and does not stop the next.
+`step(name, body)` runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, and a step that fails does not stop the next.
+A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
 While a step runs, the rig's reads fail that step rather than the whole run.
 `fails(assertion, format, args...)` ends the running step at the assertion it names, which a negative control reads back.
 
@@ -165,7 +166,7 @@ The reads a step makes:
 
 - `liveAgentProof`'s: `claim`, `awaitReady`, `await`, `awaitLog`, `awaitLogFrom`, `logs`, `legionClaims`, and the daemon's own log as records (`r.daemon`);
 
-- the rig's: `heldClaim`, a claim as the operator's listing shows it, and false while the daemon holds none of it; `sessionRow` and `lastSeen`, the listener's own session list (`GET /v1/sessions?include=unresponsive`); `roleHolder`, the live holder of a role (`GET /v1/roles/<token>`); `storedFor`, every message the listener's stream holds on a session's agent subjects; `roleNotices` and `controllerNotices` (below); `conn`; `markedProcesses`, the teardown's own read; and `clockAt`, a moment as a note prints it.
+- the rig's: `heldClaim`, a claim as the operator's listing shows it, and false while the daemon holds none of it; `sessionRow` and `lastSeen`, the listener's own session list (`GET /v1/sessions?include=unresponsive`); `roleHolder`, the live holder of a role (`GET /v1/roles/<token>`); `storedFor`, every message the listener's stream holds on a session's agent subjects; `noticesFor` and `roleNotices` (below); `conn`; `markedProcesses`, the teardown's own read; and `clockAt`, a moment as a note prints it.
 
 ## The pins and how they move
 
@@ -226,7 +227,7 @@ The smoke's steps, in order:
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.roleNotices(token, kind)` and `r.controllerNotices(kind)`, each stored message read with `noticeIn` and kept with the notice (`data`); each fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
@@ -264,12 +265,13 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
   The run fails at step 1, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at step 2, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.
 
 - `--leave-out grants` sets `live_rig_render_grants=no`.
-  `pinned-listener` writes no `grants.json`, and the run names its path to the driver in `LEGION_E2E_RIG_GRANTS` all the same.
+  `pinned-listener` removes any `grants.json` an earlier run left in the evidence directory before the build, as every run does, writes none, and the run names its path to the driver in `LEGION_E2E_RIG_GRANTS` all the same.
   The run fails in `proof` before any step: `readRigGrants` fails the test with a line that names the grants file, which cannot be read, and `LEGION_E2E_RIG_GRANTS`.
 
 The grants control's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
-The listener control's is the same once the driver ends of itself, after every later step has waited out its bound.
-Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, its last line is `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)`: a driver that `-test.timeout` ends runs none of its cleanups, so the nats-server and the scratch Dispatch it started are left, and the teardown names and ends them.
+The listener control's is the same once the driver ends of itself, after every later step has run, each to its own end: some fail at their bound, some fail or pass at once.
+Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, the run ends `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)` when processes the driver left are still running 10 s after it exited (a driver that `-test.timeout` ends runs none of its cleanups), which the teardown names and ends.
+With none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 
 ## The teardown
 

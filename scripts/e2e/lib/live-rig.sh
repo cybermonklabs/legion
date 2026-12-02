@@ -38,6 +38,8 @@
 #                   set to PinnedGrantsRevision. A caller that sets live_rig_render_grants=no before
 #                   it calls live_rig_proof (live-rig-smoke.sh's `--leave-out grants`) writes no
 #                   grants.json and still names its path to the driver, which then refuses it.
+#                   Any grants.json an earlier run left in the evidence is removed before the
+#                   build, so the driver reads this run's own or none.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver).
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
@@ -218,7 +220,7 @@ live_rig_cleanup() {
 
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers
+  local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
@@ -291,7 +293,11 @@ live_rig_proof() {
   grants_release=${pins[PinnedGrantsRelease]} grants_revision=${pins[PinnedGrantsRevision]}
   note "the listener: $release ($revision), production's image $image; the grants: $grants_release ($grants_revision)"
   : >"$evidence/listener-build.log"
-  rm -f "$evidence/grants.json"
+  # A grants.json an earlier run left in a reused evidence directory goes before anything is
+  # built, so the driver reads only the one this run writes, and in the grants control none.
+  if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
+    fail "the grants.json an earlier run left in $evidence is still there, and the driver would read it: $removed"
+  fi
   repo=$work/pinned
   git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
   listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
@@ -336,7 +342,7 @@ live_rig_proof() {
   [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
     fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
   if [ "$live_rig_render_grants" = no ]; then
-    note "the grants are left out: no $evidence/grants.json is written, and the driver is told that path all the same"
+    note "the grants are left out: any $evidence/grants.json an earlier run left was removed before the build, none is written, and the driver is told that path all the same"
   else
     cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
