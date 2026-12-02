@@ -449,15 +449,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 // stops answering cannot hold the test past the point where its other waits give up.
 func callListenerWithinTest(t *testing.T, ctx context.Context, port int, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return do(t, request)
+	return do(t, listenerRequest(t, ctx, port, method, path, body))
 }
 
 func firstErrorLine(output string) string {
