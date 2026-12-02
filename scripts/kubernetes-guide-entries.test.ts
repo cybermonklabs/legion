@@ -617,7 +617,8 @@ test(
     const entry = `${migration} adds a column.\n`;
     const ledger = `A rollback past the release with \`${migration}.up.sql\` runs its way back first.`;
     const order = "A rollback past this release follows the newer rollback procedures in order.";
-    await Bun.write(join(repo.directory, page), entry);
+    const procedure = "## Roll back this release\n\nStop the daemon first.\n";
+    await Bun.write(join(repo.directory, page), `${entry}\n${procedure}`);
     await repo.commit(
       OLD.replace("The test runs no way back but the two blocks.\n", `$&${ledger}\n${order}\n`),
       "pr"
@@ -627,7 +628,7 @@ test(
     ).toBeLessThanOrEqual(1);
     const carried = repo.carry();
     expect(carried.exitCode, carried.stderr).toBe(0);
-    expect(await repo.read(page)).toBe(`${entry}\n${ledger}\n`);
+    expect(await repo.read(page)).toBe(`${entry}\n${ledger}\n\n${procedure}`);
     expect(await repo.read(GUIDE)).not.toContain(ledger);
     expect(await repo.read(GUIDE)).toContain(order);
   },

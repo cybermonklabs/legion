@@ -106,7 +106,7 @@ const SECTION_MIGRATION: Record<string, string> = {
   "rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal":
     "20261114031356_merge_queue_removal",
   "rolling-back-the-release-whose-update-round-ends-at-its-bound":
-    "20261113110610_drop_claim_update_answer_marks",
+    "20261113082214_outbox_kinds_with_the_update_ask",
   "rolling-back-the-release-that-reads-every-head-of-a-held-pod":
     "20261129151407_pod_replacement_pause_hold",
 };
@@ -719,7 +719,7 @@ function layoutAt(root: string, rev: string, atCommit: boolean, edited: boolean)
     // A branch can retain the inline ledger after moving the migration entry to its own page.
     const lines = installed.split("\n");
     const inFence = fenced(lines);
-    const heading = lines.findIndex((line, i) => !inFence[i] && line.startsWith("# "));
+    const heading = lines.findIndex((line, i) => !inFence[i] && HEADING.test(line));
     const entry = (heading === -1 ? installed : lines.slice(0, heading).join("\n")).trimEnd();
     const addition = text.trimEnd();
     const withLedger = `\n${entry}\n`.includes(`\n${addition}\n`)

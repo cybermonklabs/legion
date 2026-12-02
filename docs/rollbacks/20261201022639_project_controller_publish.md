@@ -1,4 +1,4 @@
-20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
+20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project (see [Roll back controller publication](#roll-back-controller-publication)).
 It touches none of the phase-entry block's six columns.
 
 ## Roll back controller publication
