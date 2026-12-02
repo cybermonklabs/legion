@@ -1061,9 +1061,11 @@ test("A9 the heading line under the view row names the group at the column's top
           // heading line names it and has no entry to bring.
           if (view === "plan") continue;
           const named = heading.expected ?? "";
-          // The press lands where the screen shows the line, as a reader's tap does: where the
-          // next group's line pushes it up under the view row (part 5), its button's middle is
-          // hidden, and a click there would first scroll the page to it (Playwright's retry).
+          // The press lands where the screen shows the line, as a reader's tap does, at a point of
+          // the screen: the next group's line pushes it up under the view row (part 5), where its
+          // button's middle is hidden, and a locator's click first scrolls its element into view,
+          // which for this line, hung from the sticky row inside the page's scroll padding, moved
+          // the page 396 px at the end of Spec's scroll with no call of the page's own.
           const press = headingLine(page, named).locator("[data-heading-press]").first();
           const at = await settledValue("the heading line's press as the screen shows it", () =>
             press.evaluate((button) => {
@@ -1074,8 +1076,8 @@ test("A9 the heading line under the view row names the group at the column's top
               const top = Math.max(box.top, clip);
               return {
                 shown: box.bottom - top,
-                x: box.width / 2,
-                y: (top + box.bottom) / 2 - box.top,
+                x: box.left + box.width / 2,
+                y: (top + box.bottom) / 2,
               };
             })
           );
@@ -1083,12 +1085,38 @@ test("A9 the heading line under the view row names the group at the column's top
             at.shown,
             `the heading line's press is hidden under the view row in ${where}`
           ).toBeGreaterThan(0);
-          await settleAfter(page, () => press.click({ position: { x: at.x, y: at.y } }));
+          // The press opens the sheet or shows the pane, and moves no page (part 5.1): the named
+          // group's row stands where it stood on the screen. A scroll the browser's anchoring
+          // makes up for moves nothing the reader sees, so the page's scroll and height are read
+          // beside it only to say what moved.
+          const pageScroll = () =>
+            settledValue("the page's scroll", () =>
+              page.evaluate((id) => {
+                const row = document.querySelector(
+                  `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(id)}"]`
+                );
+                return {
+                  height: document.documentElement.scrollHeight,
+                  row: row === null ? null : Math.round(row.getBoundingClientRect().top),
+                  top: Math.round(window.scrollY),
+                };
+              }, named)
+            );
+          const before = await pageScroll();
+          expect(before.row, `the page draws no row of ${named} in ${where}`).not.toBeNull();
+          await settleAfter(page, () =>
+            size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
+          );
           const scope = size.width >= 1024 ? contentsPane(page) : outlineSheet(page);
           await expect(
             scope,
             `the heading line's press shows no pane or sheet in ${where}`
           ).toBeVisible();
+          const after = await pageScroll();
+          expect(
+            after.row,
+            `the heading line's press moved the page in ${where}: ${JSON.stringify({ after, before })}`
+          ).toBe(before.row);
           const entry =
             view === "conversation"
               ? await settledValue("the nearest Contents entry", () =>
