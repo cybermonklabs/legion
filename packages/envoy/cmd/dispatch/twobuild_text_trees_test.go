@@ -66,12 +66,22 @@ func TestTheReleaseBeforeServesAndStoresTreesAcrossTheRename(t *testing.T) {
 		t.Fatalf("the comment list returned %q; want %q", before[0].text, comment)
 	}
 
+	// Parser version 7 introduced body-mode rows. The deployed previous release can
+	// predate that change, while the same-build lane already uses it.
+	const bodyModeVersion = 7
+	treeMode := func(read rolloutTreeRead) pmdoc.DisplayMode {
+		if read.name == "comment body" && filled.version >= bodyModeVersion {
+			return pmdoc.DisplayBody
+		}
+		return pmdoc.DisplayLatest
+	}
+
 	storedTree := func(read rolloutTreeRead) []byte {
 		t.Helper()
 		sum := pmdoc.TextSum(read.text)
 		var tree []byte
 		err := database.Pool.QueryRow(ctx, `select tree from text_trees where version = $1 and mode = $2 and sum = $3`,
-			filled.version, int16(pmdoc.DisplayLatest), sum[:]).Scan(&tree)
+			filled.version, int16(treeMode(read)), sum[:]).Scan(&tree)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the %s tree at parser version %d: %v", read.name, filled.version, err)
 		}
@@ -117,7 +127,7 @@ func TestTheReleaseBeforeServesAndStoresTreesAcrossTheRename(t *testing.T) {
 		for _, read := range before {
 			sum := pmdoc.TextSum(read.text)
 			if _, err := database.Pool.Exec(ctx, `delete from text_trees where version = $1 and mode = $2 and sum = $3`,
-				filled.version, int16(pmdoc.DisplayLatest), sum[:]); err != nil {
+				filled.version, int16(treeMode(read)), sum[:]); err != nil {
 				t.Fatalf("evict the %s tree in the same-schema run: %v", read.name, err)
 			}
 		}

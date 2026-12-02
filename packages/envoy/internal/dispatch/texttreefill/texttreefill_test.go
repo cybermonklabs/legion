@@ -80,15 +80,15 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// storedTreeOf is the tree the table holds for text in the latest display mode, and whether it
-// holds one at all.
-func storedTreeOf(t *testing.T, fill *store.Pool, text string) ([]byte, bool) {
+// storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
+func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
-	stored, err := texttrees.New(fill).Read(context.Background(), pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)})
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(fill).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %.40q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -123,26 +123,34 @@ const artifactID = "11111111-1111-4111-8111-111111111111"
 
 // seedOneOfEveryKind writes the texts the fill reads, without storing trees. A different
 // project gives a second set of independent rows and distinct texts.
-func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []string {
+func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []texttrees.ModeText {
 	t.Helper()
-	texts := []string{
-		commentBody, messageBody, broadcastBody, askQuestion, askOptionLabel, askOptionDetail,
-		askAnswerText, withdrawnQuestion, resolutionReason, reviewReason, resultObserved, componentProse,
+	fixture := [...]struct{ kind, text string }{
+		{kindComment, commentBody}, {kindMessage, messageBody}, {kindBroadcast, broadcastBody},
+		{kindAsk, askQuestion}, {kindAsk, askOptionLabel}, {kindAsk, askOptionDetail},
+		{kindAsk, askAnswerText}, {kindAsk, withdrawnQuestion}, {kindAsk, resolutionReason},
+		{kindReview, reviewReason}, {kindResult, resultObserved}, {kindComponent, componentProse},
 	}
+	texts := make([]texttrees.ModeText, 0, len(fixture))
 	const otherProjectArtifact = "22222222-2222-4222-8222-222222222222"
-	if project != "TEST" {
-		replacements := []string{"TEST", project, artifactID, otherProjectArtifact}
-		for i, text := range texts {
-			texts[i] = project + ": " + text
-			replacements = append(replacements, text, texts[i])
+	replacements := []string{"TEST", project, artifactID, otherProjectArtifact}
+	for _, row := range fixture {
+		text := row.text
+		if project != "TEST" {
+			text = project + ": " + text
+			replacements = append(replacements, row.text, text)
 		}
-		replace := strings.NewReplacer(replacements...)
-		return seedStoredKinds(t, database, texts, replace.Replace)
+		texts = append(texts, texttrees.ModeText{Mode: texttrees.ModeOfKind(row.kind), Text: text})
 	}
-	return seedStoredKinds(t, database, texts, func(sql string) string { return sql })
+	rewrite := func(sql string) string { return sql }
+	if project != "TEST" {
+		rewrite = strings.NewReplacer(replacements...).Replace
+	}
+	seedStoredKinds(t, database, rewrite)
+	return texts
 }
 
-func seedStoredKinds(t *testing.T, database *store.Store, texts []string, rewrite func(string) string) []string {
+func seedStoredKinds(t *testing.T, database *store.Store, rewrite func(string) string) {
 	t.Helper()
 	const author = `'{"kind":"user","id":"alice"}'`
 	statements := []string{
@@ -180,12 +188,13 @@ func seedStoredKinds(t *testing.T, database *store.Store, texts []string, rewrit
 	for _, statement := range statements {
 		seed(t, database, rewrite(statement))
 	}
-	return texts
 }
 
 // Every kind of row that holds a stored text is one the pass reaches, the two the API's census
 // cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
-// the bytes a reader is served, so a read of it after the pass copies them and parses nothing.
+// the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
+// which no latest-mode row of it stands beside, and every other text in the latest mode - so a
+// read of it after the pass copies them and parses nothing.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -201,14 +210,19 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if done.texts != len(texts) {
 		t.Errorf("the pass took %d texts, want the %d seeded", done.texts, len(texts))
 	}
-	for _, text := range texts {
-		tree, held := storedTreeOf(t, fill, text)
+	for _, row := range texts {
+		if row.Mode == pmdoc.DisplayBody {
+			if _, held := storedTreeOf(t, fill, pmdoc.DisplayLatest, row.Text); held {
+				t.Errorf("the body %q has a latest-mode tree, which no reader of a body asks for", row.Text)
+			}
+		}
+		tree, held := storedTreeOf(t, fill, row.Mode, row.Text)
 		if !held {
-			t.Errorf("no stored tree of %q", text)
+			t.Errorf("no stored tree of %q in mode %d", row.Text, row.Mode)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
-			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, tree, want)
+		if want := pmdoc.DisplayJSON(row.Text, row.Mode); !bytes.Equal(tree, want) {
+			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", row.Text, tree, want)
 		}
 	}
 }
@@ -331,7 +345,7 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			done.texts, done.finished, len(bodies))
 	}
 	for _, body := range bodies {
-		if _, held := storedTreeOf(t, fill, body); !held {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}
@@ -407,7 +421,7 @@ func TestTheRetentionWaitsADayAfterTheNewerFillFinished(t *testing.T) {
 		values ('old', 0, $1, '{}', now() - interval '31 days')`, version+1)
 	RunOnce(ctx, database.Pool)
 	requireVersions(t, database, map[int]int{version - 1: 1, version: 1, version + 1: 1})
-	if _, held := storedTreeOf(t, fillPool(t, database), body); !held {
+	if _, held := storedTreeOf(t, fillPool(t, database), texttrees.ModeOfKind(kindBroadcast), body); !held {
 		t.Error("the grace period stopped the fill")
 	}
 	mustExec(t, database, `update text_tree_rebuild set done_at = now() - interval '25 hours' where version = $1`, version)
@@ -505,10 +519,17 @@ func TestTheFillStoresNoDocumentVersion(t *testing.T) {
 	mustExec(t, database, `insert into artifact_versions (artifact_id, number, markdown)
 		select id, 1, $1 from artifacts where slug = 'plan'`, versionMarkdown)
 	RunOnce(testwait.Context(t), database.Pool)
-	if _, held := storedTreeOf(t, fill, versionMarkdown); held {
+	sum := pmdoc.TextSum(versionMarkdown)
+	var held bool
+	err := database.Pool.QueryRow(testwait.Context(t),
+		`select exists (select from text_trees where sum = $1)`, sum[:]).Scan(&held)
+	if err != nil {
+		t.Fatalf("look for the document version's tree: %v", err)
+	}
+	if held {
 		t.Error("the fill stored a document version's tree")
 	}
-	if _, held := storedTreeOf(t, fill, commentBody); !held {
+	if _, held := storedTreeOf(t, fill, texttrees.ModeOfKind(kindComment), commentBody); !held {
 		t.Error("the fill did not store the comment's tree")
 	}
 }
@@ -528,7 +549,7 @@ func TestTheFillStopsAtTheHorizonAndEndsDone(t *testing.T) {
 		t.Fatalf("fill at the horizon = %+v: %v; want the two recent texts and done", done, err)
 	}
 	for i, body := range bodies {
-		if _, held := storedTreeOf(t, fill, body); held != (i < 2) {
+		if _, held := storedTreeOf(t, fill, texttrees.ModeOfKind(kindBroadcast), body); held != (i < 2) {
 			t.Errorf("tree of %q held=%t, want %t", body, held, i < 2)
 		}
 	}
@@ -568,12 +589,12 @@ func TestAFillPartWayAtTheDeployStartsAgain(t *testing.T) {
 	}
 	RunOnce(ctx, database.Pool)
 	fill := fillPool(t, database)
-	for _, body := range append(older, newer...) {
-		if _, held := storedTreeOf(t, fill, body); !held {
-			t.Errorf("no tree for %q after restarting the interrupted fill", body)
+	for _, row := range append(older, newer...) {
+		if _, held := storedTreeOf(t, fill, row.Mode, row.Text); !held {
+			t.Errorf("no tree for %q after restarting the interrupted fill", row.Text)
 		}
 	}
-	if _, held := storedTreeOf(t, fill, stale); held {
+	if _, held := storedTreeOf(t, fill, texttrees.ModeOfKind(kindBroadcast), stale); held {
 		t.Error("the restarted fill stored a text older than the horizon")
 	}
 	requireDone(t, database, version-1)

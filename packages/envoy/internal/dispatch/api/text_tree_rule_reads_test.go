@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,8 +40,8 @@ func openBeforeTreeRule(t *testing.T) *store.Store {
 	})
 }
 
-// seedBeforeTreeRule stores what the old fill and the text writers kept: the latest-mode trees
-// of all stored texts, including the markdown of every document version, at two parser versions.
+// seedBeforeTreeRule stores what the old fill and the text writers kept at two parser versions,
+// including trees for every document version and body-mode trees for posts.
 func seedBeforeTreeRule(t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -51,45 +51,50 @@ func seedBeforeTreeRule(t *testing.T, database *store.Store) {
 			select payload->'previous'->>'question', payload->'previous'->'options', null, null
 			from events where type = 'ask.edited'
 		)
-		select body from comments
-		union select body from messages
-		union select body from broadcasts
-		union select body from post_body_history
-		union select markdown from artifact_versions
-		union select reason from artifact_reviews
-		union select observed from check_results
-		union select prose from components
-		union select question from ask_content
-		union select option->>'label' from ask_content, jsonb_array_elements(nullif(options, 'null')) as option
-		union select option->>'description' from ask_content, jsonb_array_elements(nullif(options, 'null')) as option
-		union select answer->>'text' from ask_content
-		union select resolution->>'reason' from ask_content`)
+		select 'comment' as kind, body as text from comments
+		union select 'message', body from messages
+		union select 'broadcast', body from broadcasts
+		union select 'comment', body from post_body_history
+		union select 'version', markdown from artifact_versions
+		union select 'review', reason from artifact_reviews
+		union select 'result', observed from check_results
+		union select 'component', prose from components
+		union select 'ask', question from ask_content
+		union select 'ask', option->>'label' from ask_content, jsonb_array_elements(nullif(options, 'null')) as option
+		union select 'ask', option->>'description' from ask_content, jsonb_array_elements(nullif(options, 'null')) as option
+		union select 'ask', answer->>'text' from ask_content
+		union select 'ask', resolution->>'reason' from ask_content`)
 	if err != nil {
 		t.Fatalf("list the texts stored before the rule: %v", err)
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	type storedText struct {
+		Kind string
+		Text *string
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedText])
 	if err != nil {
 		t.Fatalf("read the texts stored before the rule: %v", err)
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	for _, text := range texts {
-		if text == nil || *text == "" {
+	for _, row := range texts {
+		if row.Text == nil || *row.Text == "" {
 			continue
 		}
-		sum := pmdoc.TextSum(*text)
-		tree := pmdoc.DisplayTreeToStore(*text, pmdoc.DisplayLatest)
+		mode := texttrees.ModeOfKind(row.Kind)
+		sum := pmdoc.TextSum(*row.Text)
+		tree := pmdoc.DisplayTreeToStore(*row.Text, mode)
 		if len(tree) == 0 {
-			t.Fatalf("no display tree of %q", *text)
+			t.Fatalf("no display tree of %q", *row.Text)
 		}
 		seedExec(t, database, "the display tree at both parser versions", `insert into text_trees (sum, mode, version, tree)
 			values ($1, $2, $3, $5), ($1, $2, $4, $5) on conflict do nothing`,
-			sum[:], int16(pmdoc.DisplayLatest), version, version-1, []byte(tree))
+			sum[:], int16(mode), version, version-1, []byte(tree))
 	}
 	// Some writers also stored their own text, such as priority descriptions and issue
 	// components reasons. Keep those legacy rows at both parser versions too.
 	seedExec(t, database, "the writers' trees at the previous parser version", `insert into text_trees (sum, mode, version, tree)
-		select sum, mode, $1, tree from text_trees where version = $2 and mode = $3 on conflict do nothing`,
-		version-1, version, int16(pmdoc.DisplayLatest))
+		select sum, mode, $1, tree from text_trees where version = $2 and mode in ($3, $4) on conflict do nothing`,
+		version-1, version, int16(pmdoc.DisplayLatest), int16(pmdoc.DisplayBody))
 }
 
 // applyTreeRule runs the release's migrations and waits for the first fill to complete.
@@ -137,9 +142,7 @@ func TestEveryGETRowAnswersTheSameAfterTheTreeRule(t *testing.T) {
 	orderedWrites := sendOrder(t, writes, writeDrives)
 	wait := func(phase string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), driveWindowLimit)
-		defer cancel()
-		if err := world.waitReadWork(ctx); err != nil {
+		if err := world.waitReadWork(testwait.Context(t)); err != nil {
 			t.Fatalf("%s: wait for drive reads: %v", phase, err)
 		}
 	}
@@ -537,11 +540,11 @@ func newTreeRuleFixture(t *testing.T) treeRuleFixture {
 		database: database, handler: handler, served: served, cutDocument: cutDocument, keptDocument: keptDocument, agedComment: comment.Body,
 		reads: []treeRuleRead{
 			{name: "past document version", target: artifact + "/versions/1", textPath: "markdown", treePath: "markdown_tree", text: cutDocument, mode: pmdoc.DisplayVersion},
-			{name: "comment body", target: "/api/v1/comments/" + comment.ID, textPath: "comment.body", treePath: "comment.body_tree"},
-			{name: "edited comment body", target: "/api/v1/comments/" + corrected.ID, textPath: "comment.body", treePath: "comment.body_tree"},
-			{name: "reply block excerpt", target: "/api/v1/comments/" + reply.ID, textPath: "comment.reply_block.text", treePath: "comment.reply_block.text_tree"},
-			{name: "message body", target: "/api/v1/messages/" + message.ID, textPath: "message.body", treePath: "message.body_tree"},
-			{name: "broadcast body", target: "/api/v1/broadcasts/" + idOf(t, "broadcast", broadcast), textPath: "body", treePath: "body_tree"},
+			{name: "comment body", target: "/api/v1/comments/" + comment.ID, textPath: "comment.body", treePath: "comment.body_tree", mode: pmdoc.DisplayBody},
+			{name: "edited comment body", target: "/api/v1/comments/" + corrected.ID, textPath: "comment.body", treePath: "comment.body_tree", mode: pmdoc.DisplayBody},
+			{name: "reply block excerpt", target: "/api/v1/comments/" + reply.ID, textPath: "comment.reply_block.text", treePath: "comment.reply_block.text_tree", mode: pmdoc.DisplayBody},
+			{name: "message body", target: "/api/v1/messages/" + message.ID, textPath: "message.body", treePath: "message.body_tree", mode: pmdoc.DisplayBody},
+			{name: "broadcast body", target: "/api/v1/broadcasts/" + idOf(t, "broadcast", broadcast), textPath: "body", treePath: "body_tree", mode: pmdoc.DisplayBody},
 			{name: "ask question", target: askPath, textPath: "ask.question", treePath: "ask.question_tree"},
 			{name: "ask option label", target: askPath, textPath: "ask.options.0.label", treePath: "ask.options.0.label_tree"},
 			{name: "ask option description", target: askPath, textPath: "ask.options.0.description", treePath: "ask.options.0.description_tree"},
@@ -549,7 +552,7 @@ func newTreeRuleFixture(t *testing.T) treeRuleFixture {
 			{name: "ask answer chosen label", target: askPath, textPath: "ask.answer.selected.0", treePath: "ask.answer.selected_trees.0"},
 			{name: "search hit ask answer", target: "/api/v1/search?q=quartz", textPath: "results.0.ask.answer.text", treePath: "results.0.ask.answer.text_tree"},
 			{name: "answer history question", target: "/api/v1/me/answers", textPath: "rows.0.question", treePath: "rows.0.question_tree"},
-			{name: "answer history reply", target: "/api/v1/me/answers", textPath: "rows.0.reply.body", treePath: "rows.0.reply.body_tree"},
+			{name: "answer history reply", target: "/api/v1/me/answers", textPath: "rows.0.reply.body", treePath: "rows.0.reply.body_tree", mode: pmdoc.DisplayBody},
 			{name: "answer history text", target: "/api/v1/me/answers?offset=1", textPath: "rows.0.answer.text", treePath: "rows.0.answer.text_tree"},
 			{name: "ask thread answer text", target: askPath + "?thread=1", textPath: "answers.0.text", treePath: "answers.0.text_tree"},
 			{name: "ask resolution reason", target: "/api/v1/asks/" + resolved, textPath: "ask.resolution.reason", treePath: "ask.resolution.reason_tree"},

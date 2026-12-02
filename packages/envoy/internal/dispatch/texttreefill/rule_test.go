@@ -47,15 +47,17 @@ type ruleFixture struct {
 	database  *store.Store
 	documents []fixtureText
 	heads     []fixtureText
-	other     []fixtureText
+	other     map[pmdoc.DisplayMode][]fixtureText
 	pastReads []fixtureText
 }
 
 func (f ruleFixture) recentTexts() (count int) {
 	horizon := time.Now().Add(-treeRetention)
-	for _, text := range f.other {
-		if !text.created.Before(horizon) {
-			count++
+	for _, texts := range f.other {
+		for _, text := range texts {
+			if !text.created.Before(horizon) {
+				count++
+			}
 		}
 	}
 	return count
@@ -70,7 +72,7 @@ func seedRuleFixture(t *testing.T, ctx context.Context, version int, withCachedT
 	seed(t, database, `insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('TEST-1', 'TEST', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`)
-	f := ruleFixture{database: database}
+	f := ruleFixture{database: database, other: make(map[pmdoc.DisplayMode][]fixtureText)}
 	start := time.Now().UTC().Truncate(time.Microsecond)
 	random := rand.New(rand.NewPCG(7335, 1))
 	for doc := range fixtureDocuments {
@@ -100,24 +102,25 @@ func seedRuleFixture(t *testing.T, ctx context.Context, version int, withCachedT
 	// Use the production averages for the kinds represented here, from the 30-day read.
 	for day := 1; day <= fixtureDays; day++ {
 		at := start.Add(-time.Duration(day)*24*time.Hour - time.Hour)
-		texts := func(count, size int) []string {
+		texts := func(kind string, count, size int) []string {
+			mode := texttrees.ModeOfKind(kind)
 			out := make([]string, count)
 			for i := range out {
 				out[i] = markdownOfSize(random, size)
-				f.other = append(f.other, fixtureText{out[i], at.Add(time.Duration(i) * time.Minute)})
+				f.other[mode] = append(f.other[mode], fixtureText{out[i], at.Add(time.Duration(i) * time.Minute)})
 			}
 			return out
 		}
 		mustExec(t, database, `insert into comments (issue_key, author, body, created_at)
 			select 'TEST-1', '{"kind":"user","id":"alice"}', body, $1::timestamptz + make_interval(mins => n::int-1)
-			from unnest($2::text[]) with ordinality as texts(body, n)`, at, texts(15, 1397))
+			from unnest($2::text[]) with ordinality as texts(body, n)`, at, texts(kindComment, 15, 1397))
 		mustExec(t, database, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
 			check_version, check_sha256, role, observed, commit_sha, verdict, actor, created_at)
 			select 'TEST-1', 'TEST-1', a.id, 'check-' || $3::text || '-' || n, 1, 'sum', 'tester', body,
 				repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}', $1::timestamptz + make_interval(mins => n::int-1)
-			from unnest($2::text[]) with ordinality as texts(body, n) cross join artifacts a where a.slug = 'doc-0'`, at, texts(11, 1593), strconv.Itoa(day))
+			from unnest($2::text[]) with ordinality as texts(body, n) cross join artifacts a where a.slug = 'doc-0'`, at, texts(kindResult, 11, 1593), strconv.Itoa(day))
 		mustExec(t, database, `insert into messages (issue_key, author, body, created_at)
-			values ('TEST-1', '{"kind":"user","id":"alice"}', $1, $2)`, texts(1, 1073)[0], at)
+			values ('TEST-1', '{"kind":"user","id":"alice"}', $1, $2)`, texts(kindMessage, 1, 1073)[0], at)
 		// The option set averages 335 JSON bytes: about 60 bytes per label or
 		// description after allowing for the JSON keys and IDs. The generator
 		// finishes a whole sentence, so trim its ASCII output for these short fields.
@@ -127,9 +130,10 @@ func seedRuleFixture(t *testing.T, ctx context.Context, version int, withCachedT
 			option[i] = markdownOfSize(random, 60)[:60]
 		}
 		answer := markdownOfSize(random, 450) // The read did not measure answer lengths.
-		f.other = append(f.other, fixtureText{question, at}, fixtureText{answer, at})
+		askMode := texttrees.ModeOfKind(kindAsk)
+		f.other[askMode] = append(f.other[askMode], fixtureText{question, at}, fixtureText{answer, at})
 		for _, text := range option {
-			f.other = append(f.other, fixtureText{text, at})
+			f.other[askMode] = append(f.other[askMode], fixtureText{text, at})
 		}
 		mustExec(t, database, `insert into asks (issue_key, author, question, options, state, answer, created_at)
 			values ('TEST-1', '{"kind":"user","id":"alice"}', $1::text,
@@ -141,7 +145,9 @@ func seedRuleFixture(t *testing.T, ctx context.Context, version int, withCachedT
 	versions := []int32{int32(version - 1), int32(version)}
 	if withCachedTrees {
 		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.documents)
-		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.other)
+		for _, mode := range []pmdoc.DisplayMode{pmdoc.DisplayLatest, pmdoc.DisplayBody} {
+			seedFixtureTrees(t, ctx, database, versions, mode, f.other[mode])
+		}
 		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayVersion, f.pastReads)
 	}
 	mustExec(t, database, `insert into text_tree_rebuild (version, through, done)
@@ -284,11 +290,11 @@ func runPreviousRule(t *testing.T, ctx context.Context, f *ruleFixture, version 
 		t.Fatal(err)
 	}
 	mustExec(t, f.database, previousOpenCursor, version)
-	// The fixture already holds the output of the previous release's fill in
-	// latest mode. Reuse those bytes in their original insertion order.
+	// Replay the previous release's fill, not the version-mode trees stored by reads.
 	mustExec(t, f.database, `insert into text_trees (sum, mode, version, tree, created_at)
 		select sum, mode, $1::integer, tree, created_at from text_trees
-		where version = $1 - 1 and mode = $2 order by ctid on conflict do nothing`, version, pmdoc.DisplayLatest)
+		where version = $1 - 1 and mode in ($2, $3) order by ctid on conflict do nothing`,
+		version, pmdoc.DisplayLatest, pmdoc.DisplayBody)
 	mustExec(t, f.database, previousFinishCursor, version)
 	extra := fixtureText{markdownOfSize(rand.New(rand.NewPCG(7335, 2)), 149_000), time.Now()}
 	mustExec(t, f.database, `insert into artifact_versions (artifact_id, number, markdown, created_at)

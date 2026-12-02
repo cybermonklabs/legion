@@ -78,7 +78,7 @@ func TestARestoreOfTheRuledDatabaseServesTheSameTrees(t *testing.T) {
 		}
 		aged := pmdoc.TextSum(fixture.agedComment)
 		seedExec(t, database, "a tree past the age bound", `update text_trees set created_at = now() - interval '31 days'
-			where version = $1 and mode = $2 and sum = $3`, version, int16(pmdoc.DisplayLatest), aged[:])
+			where version = $1 and mode = $2 and sum = $3`, version, int16(pmdoc.DisplayBody), aged[:])
 		const oldEnough = `where created_at < now() - interval '30 days'`
 		if old := countTreeRuleRows(t, database, oldEnough); old != 1 {
 			t.Fatalf("the restored fixture has %d aged rows, want the one aged comment", old)
@@ -90,7 +90,7 @@ func TestARestoreOfTheRuledDatabaseServesTheSameTrees(t *testing.T) {
 		if old := countTreeRuleRows(t, database, oldEnough); old != 0 {
 			t.Errorf("the next pass left %d rows beyond the age bound", old)
 		}
-		if _, held := storedTreeOf(t, database, fixture.agedComment); held {
+		if _, held := storedBodyTreeOf(t, database, fixture.agedComment); held {
 			t.Errorf("the next pass left the aged current-parser row of %q", fixture.agedComment)
 		}
 		for _, text := range documents {
