@@ -9,8 +9,8 @@ body: |-
     no plan rows keeps one row for each role, as before. The release before writes a phases row
     with an upsert on `(issue, role)`, which fails under the new key with SQLSTATE 42P10, so every
     project's daemon on one database upgrades together; a rollback runs the way back in the
-    migration's header first, with every daemon on the database stopped (`docs/kubernetes.md`,
-    "Rolling back the release that keys a phases row by its step").
+    migration's header first, with every daemon on the database stopped
+    (`docs/rollbacks/20261202142038_phase_step_key.md`).
 time: 2026-12-02T14:54:17Z
 custom:
     Issue: INFRA-4377
