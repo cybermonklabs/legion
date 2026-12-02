@@ -75,10 +75,10 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 }
 
 // markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
-// fix, as the first step of a run started in this release marks it (takeFirstPlan), through the
-// store's own write of the mark. A test whose task reaches a step by move alone, which runs
-// transition and not planFirstStep, marks its own run: nothing on that path writes the mark
-// (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
+// fix, through the store's own write of the mark (record.Store.MarkRunFixesCI). No start of a step
+// writes the mark, so a test whose run must take a fix marks it itself, as newFixRig does; a test
+// whose task reaches a step by move alone calls this (check_states_move_test.go's
+// TestATestingStepPassesWhenItsChecksPass).
 func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -472,10 +472,11 @@ func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
 	assertStrings(t, "the merger's messages", r.told(claim.RoleMerger), nil)
 }
 
-// A task of a run that started before this release takes no fix: a failure while its review runs
-// writes no failure and starts no fix, and the listener's settlement tells the owner, the
-// reviewer and the implementer, as before. The implementer also hears of the failed CI job from
-// tellCIFailure, which tells a task that takes no fix.
+// A task whose run is not marked as one that takes a fix (fixes_ci false, as the migration that adds
+// the mark leaves every task it finds) takes no fix: a failure while its review runs writes no
+// failure and starts no fix, and the listener's settlement tells the owner, the reviewer and the
+// implementer, as it tells them of a task that takes no fix. The implementer also hears of the
+// failed CI job from tellCIFailure, which tells a task that takes no fix.
 func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
@@ -542,7 +543,7 @@ func (r *fixRig) assertFixEnded(result string, endHead string, failed bool, retu
 	r.t.Helper()
 	fix := r.latestFix()
 	if fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Failed != failed ||
-		fix.ReturnTo != returnTo || fix.Way != 0 || fix.EndedAt == nil {
+		fix.ReturnTo != returnTo || fixWay(fix.Way) != wayPending || fix.EndedAt == nil {
 		r.t.Fatalf("the fix = %+v, want it ended %s at %s, failed %v, returning to %d, its way not taken", fix, result, endHead, failed, returnTo)
 	}
 	if issue := issueOf(r.t, r.pool, r.engine, "LEGION-208"); issue.RunningFix != 0 {
@@ -636,8 +637,8 @@ func (r *fixRig) assertEndHold(reason record.HoldReason) record.Issue {
 	return issue
 }
 
-// releaseBefore writes LEGION-208's task as one of a run that started before this release: it
-// takes no fix.
+// releaseBefore writes LEGION-208's task as not marked, as the migration that adds the mark leaves
+// every task it finds: it takes no fix.
 func (r *fixRig) releaseBefore() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
@@ -704,9 +705,9 @@ func jobRunning(check string) intake.DispatchCheckState {
 // among them where pair is not "", and the commit the next review names is still the one the
 // reviewer's own review read, X (fixAfterReview): the way after a fix moves the branch's head, never
 // the commit the reviewer last read, so the next review reads from X to the new head.
-func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
+func (r *fixRig) assertWay(way fixWay, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
 	r.t.Helper()
-	if fix := r.latestFix(); fix.Way != way {
+	if fix := r.latestFix(); fixWay(fix.Way) != way {
 		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
 	}
 	assertPhase(r.t, r.pool, at)
@@ -724,10 +725,10 @@ func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo stri
 }
 
 // assertWayDropped fails unless the latest fix of LEGION-208's task a has ended with result at
-// endHead and takes no way (Way 4).
+// endHead and takes no way (wayNone).
 func (r *fixRig) assertWayDropped(result, endHead string) {
 	r.t.Helper()
-	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Way != 4 {
+	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fixWay(fix.Way) != wayNone {
 		r.t.Fatalf("the fix = %+v, want it ended %s at %s, taking no way", fix, result, endHead)
 	}
 }

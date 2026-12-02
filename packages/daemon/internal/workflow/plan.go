@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -188,9 +189,8 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. Each task of the run then takes a fix
-// (MarkRunFixesCI): the run starts in this release, so a check that a CI job runs and that fails
-// at a task's head starts the task's first implementation step again beside its other steps.
+// carried), and the generation's own rows kept as they are. It marks no task as one that takes a
+// fix (record.PlanTask.FixesCI), so the run's testing step and its task's end read every check.
 // planFirstStep and the stop of a task before that step (taskStopped) take the first plan through
 // it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
@@ -492,9 +492,9 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // endHoldRefusal is the refusal of a release of issue's hold for its fix or for its CI
 // (fixOrCIHold), on w, the walk of its run, which names what ends the hold: FIX_RUNNING, the
-// fix's end, which moves the task on; CI_PENDING, the CI at its task's head (ciWaits), each check
-// of which starts the retro by passing, or a fix or the owner's notice by failing, and the
-// owner's acts before then (ciActsOf).
+// fix's end, which moves the task on (fixRunningReason); CI_PENDING, the CI at its task's head
+// (ciWaits), each check of which starts the retro by passing, or a fix or the owner's notice by
+// failing, and the owner's acts before then (ciActsOf, ciPendingReason).
 func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*intake.Refusal, error) {
 	if record.HeldFor(issue, record.HoldForFix) {
 		fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
@@ -505,9 +505,7 @@ func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if fix != nil {
 			check, head = fix.Check, fix.Head
 		}
-		return refused("FIX_RUNNING", fmt.Sprintf(
-			"%s is held while a fix of task %s runs (check %s at %s); it goes on when the fix ends. This retry changed nothing.",
-			issue.Key, w.Task, check, head)).Refusal, nil
+		return refused("FIX_RUNNING", fixRunningReason(issue.Key, w.Task, check, head)).Refusal, nil
 	}
 	head, waits, err := e.ciWaits(ctx, tx, issue.Key)
 	if err != nil {
@@ -517,10 +515,25 @@ func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return nil, err
 	}
-	return refused("CI_PENDING", fmt.Sprintf(
+	return refused("CI_PENDING", ciPendingReason(issue.Key, head, waits, acts)).Refusal, nil
+}
+
+// fixRunningReason is the reason of the FIX_RUNNING refusal of a release of key's hold for the fix
+// of task, for check failed at head. The check is Dispatch's text, read into the architect's
+// prompt, so it is quoted, as tellChecks quotes a check's name (strconv.Quote).
+func fixRunningReason(key, task, check, head string) string {
+	return fmt.Sprintf("%s is held while a fix of task %s runs (check %s at %s); it goes on when the fix ends. This retry changed nothing.",
+		key, task, strconv.Quote(check), head)
+}
+
+// ciPendingReason is the reason of the CI_PENDING refusal of a release of key's hold for its CI at
+// head, where waits is what of that CI has not passed (ciWaits), each quoted (quotedList) as
+// fixRunningReason quotes the fix's check, and acts the owner's acts before then.
+func ciPendingReason(key, head string, waits []string, acts ciActs) string {
+	return fmt.Sprintf(
 		"%s passed its last step and waits for CI at %s: %s. Legion starts its retro when each passes; a failure starts a fix where the task has one, else Legion tells you once. "+
 			"%s This retry changed nothing.",
-		issue.Key, head, strings.Join(waits, ", "), acts.before())).Refusal, nil
+		key, head, quotedList(waits), acts.before())
 }
 
 // pastReport is the run that a completion of a phase its issue no longer stands in reports, which

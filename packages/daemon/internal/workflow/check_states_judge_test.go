@@ -114,10 +114,9 @@ func TestJudgeStates(t *testing.T) {
 			t.Fatalf("judgeStates of a head with no set = %+v, judged; want no judgement", got)
 		}
 	})
-	// A run that takes no fix reads every check, the ones a CI job runs among them, as the
-	// testing move read them before this release (decideTesting, c-unmarked-run-unchanged): a
-	// job that ended at the head without a pass fails the step, and one that has not ended there
-	// while its state names no result holds it.
+	// A run that takes no fix reads every check, the ones a CI job runs among them (decideTesting,
+	// c-unmarked-run-unchanged): a job that ended at the head without a pass fails the step, and one
+	// that has not ended there while its state names no result holds it.
 	t.Run("a run that takes no fix reads a failed CI job", func(t *testing.T) {
 		head := held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "fail", "failure", "ci"))
 		if got, ok := judgeStates(head, false); !ok || !reflect.DeepEqual(got, failing(failingOf("k3", "no", "fail"))) {

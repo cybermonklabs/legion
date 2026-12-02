@@ -599,7 +599,7 @@ func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
 		r.fails(fixHead, "k-ci")
 		r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 		r.fixEnds(fixHead)
-		if fix := r.latestFix(); fix.State != record.FixEnded || fix.Way != 0 {
+		if fix := r.latestFix(); fix.State != record.FixEnded || fixWay(fix.Way) != wayPending {
 			t.Fatalf("fix 1 after its end beside the running tester = %+v, want ended with its way pending", fix)
 		}
 		r.fails(fixHead, "k-ci2")
@@ -634,7 +634,7 @@ func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
 
 		onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			fix, err := r.engine.store.FixAt(ctx, tx, issue.Key, issue.Generation, "a", 1)
-			if err == nil && (fix == nil || fix.Way != wayOn) {
+			if err == nil && (fix == nil || fixWay(fix.Way) != wayOn) {
 				err = fmt.Errorf("fix 1 after the tester's end = %+v, want way %d taken", fix, wayOn)
 			}
 			return err
@@ -659,7 +659,7 @@ func TestAWay2KeepsTheBranchesAndTheRerunTakesItsOwn(t *testing.T) {
 		r.fails(fixHead, "k-ci")
 		r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 		r.fixEnds(headTwo)
-		if fix := r.latestFix(); fix.State != record.FixEnded || fix.Way != 0 {
+		if fix := r.latestFix(); fix.State != record.FixEnded || fixWay(fix.Way) != wayPending {
 			t.Fatalf("fix 1 after its end beside the running tester = %+v, want ended with its way pending", fix)
 		}
 		r.recordsPush(claim.RoleTester, pushed)
