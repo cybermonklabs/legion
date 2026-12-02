@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { usePageWords } from "../../components/tooltips";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 
@@ -60,6 +61,7 @@ export function TitleForm({
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(open);
+  const page = usePageWords();
   useEffect(() => {
     if (open === wasOpen.current) return;
     wasOpen.current = open;
@@ -99,6 +101,7 @@ export function TitleForm({
           <RefusableButton
             busy={pending ? busyLabel : undefined}
             className="min-h-11 shrink-0"
+            marks={page?.pageChrome}
             refusal={refusal}
             refusalShownBy={refusalShownBy}
             type="submit"
@@ -108,6 +111,7 @@ export function TitleForm({
           <button
             className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
             disabled={pending}
+            {...page?.pageChrome}
             onClick={onCancel}
             type="button"
           >

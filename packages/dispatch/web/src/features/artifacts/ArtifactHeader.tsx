@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
+import { usePageWords } from "../../components/tooltips";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -105,6 +106,7 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
+  const page = usePageWords();
   const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   // The list's value for the version shown: `""` is the current document, as the route says.
@@ -193,7 +195,10 @@ export function ArtifactHeader({
               button (44 px, 32 px from `md`) is taller than one `text-lg` line (28 px), so a
               negative margin of half the difference centres its icon on that first line. */}
           <div className="flex min-w-0 items-start gap-1">
-            <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
+            <h2
+              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              {...page?.authorText}
+            >
               {artifact.name}
             </h2>
             <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />

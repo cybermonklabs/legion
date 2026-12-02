@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import type { Artifact, Version } from "../../api/types";
 import { pageColumn, pageFailedText } from "../../theme/classes";
@@ -9,7 +9,7 @@ import { contentColumn } from "./content-column";
 import { DocumentVersions, VersionWords } from "./DocumentVersions";
 import { DocumentReferences } from "./document-references";
 import { IssueReferenceClosure } from "./IssueReferenceClosure";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import { EMPTY_STATE_LINES, FILE_WORDS } from "./page-words";
 
 /**
@@ -43,6 +43,11 @@ function VersionByline({ version }: { version: Version }): ReactNode {
  * versions and what references it are the page's own blocks, in the page's words (part N's R2,
  * R9), and not today's `ArtifactDetails`.
  *
+ * The header's name is the name an author gave the document, and Correct title, Remove and the
+ * title form's controls say the page's own words (part N's R9): inside `NoTooltips`,
+ * `ArtifactHeader`'s heading carries the author's mark and each of those controls the page's
+ * (`usePageWords()`), and on today's page, outside it, neither carries any.
+ *
  * `main`'s `features/artifacts/ArtifactRoutePanel.tsx` is today's page's, and does not change
  * (the root spec's R33): this one is the new page's.
  */
@@ -62,39 +67,6 @@ export function ArtifactRoutePanel({
    *  named; the artifact's own where no editor reported any. */
   versions?: readonly Version[];
 }): ReactNode {
-  const region = useRef<HTMLElement>(null);
-  // The head's name is the name an author gave the document (part N's R9). Its header is today's
-  // page's (`ArtifactHeader`), which draws the name in its heading with no mark, so the panel
-  // marks that heading once it is drawn, as the opened document makes the same heading
-  // focusable (`OpenedDocument.tsx`'s `headingOf`). React leaves an attribute it does not set
-  // where it is, and the heading is the same element while the panel draws the header, so a
-  // heading already marked is left as it is.
-  useLayoutEffect(() => {
-    const heading = region.current?.querySelector('[data-testid="artifact-header"] h2');
-    if (heading !== null && heading !== undefined && !heading.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)) {
-      heading.setAttribute(AUTHOR_TEXT_ATTRIBUTE, "");
-    }
-  });
-  // A document's head draws Correct title and Remove, today's controls (`DocumentWayBack.tsx`),
-  // whose words are the page's own too (part N's R9), in a box of the header's own with no mark,
-  // so the panel marks each control in that box as the page's, as Documents' list marks its
-  // Remove (`DocumentsList.tsx`), and as above, once it is drawn. Each control is marked and not
-  // the box: a reading of the page's words takes a marked element's words as one phrase, and the
-  // box's would run the two controls' words together. The panel gives a document's header no
-  // toolbar and no version picker, so the box is the header's last child, after the one that
-  // holds the name. A file's header draws no such box, and its last child is its version picker,
-  // whose versions' names are their authors', so a file's header is left as it is.
-  useLayoutEffect(() => {
-    if (artifact?.kind !== "doc") return;
-    const header = region.current?.querySelector('[data-testid="artifact-header"]');
-    const actions = header?.lastElementChild;
-    if (actions === null || actions === undefined || actions === header?.firstElementChild) return;
-    for (const control of actions.querySelectorAll("a, button")) {
-      if (!control.hasAttribute(PAGE_CHROME_ATTRIBUTE)) {
-        control.setAttribute(PAGE_CHROME_ATTRIBUTE, "");
-      }
-    }
-  });
   // Newest first, sorted again only when the versions change, and not at each toolbar the
   // document's editor publishes as the reader types: the lists below are drawn again only then.
   const listed = useMemo(
@@ -132,7 +104,6 @@ export function ArtifactRoutePanel({
       aria-label={artifact.name}
       className={`${pageColumn} space-y-4 ${pageInkText}`}
       data-testid="opened-artifact"
-      ref={region}
       {...contentColumn("document")}
     >
       <ArtifactHeader

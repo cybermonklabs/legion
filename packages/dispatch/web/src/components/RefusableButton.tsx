@@ -47,6 +47,7 @@ export function RefusableButton({
   className = "",
   describedBy,
   look = "primary",
+  marks,
   onMouseDown,
   onPress,
   onRefusedPress,
@@ -63,6 +64,9 @@ export function RefusableButton({
   /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
   readonly look?: keyof typeof LOOKS;
+  /** Attributes set on the button as they are given: inside `NoTooltips`, the issue page's mark
+   *  that the button's words are the page's own (`usePageWords()`'s `pageChrome`). */
+  readonly marks?: Readonly<Record<string, string>>;
   /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
    *  focus where it is prevents the event's default. */
   readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
@@ -85,6 +89,7 @@ export function RefusableButton({
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={refusal === null && busy === undefined ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
+        {...marks}
         onClick={(event) => {
           if (busy !== undefined) {
             event.preventDefault();
