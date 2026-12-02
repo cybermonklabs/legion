@@ -979,6 +979,10 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
+	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
+	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
@@ -988,16 +992,20 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
+// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
+// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
+// that could not be made. It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID       string   `json:"id"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+	Head     string   `json:"head,omitempty"`
+	Changed  bool     `json:"changed"`
+	Commits  []string `json:"commits,omitempty"`
+	Count    int      `json:"count"`
+	AllHeads bool     `json:"allHeads,omitempty"`
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
