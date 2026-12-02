@@ -17,23 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowWrites holds the write carrying the period read while slow is set: it counts the write,
-// reports it on stalls, and passes it on once the test closes release.
+// slowWrites holds the write carrying the period read while slow is set: it counts the write on
+// stalled and passes it on once the test closes release.
 type slowWrites struct {
 	net.Conn
 	slow    *atomic.Bool
 	stalled *atomic.Int32
-	stalls  chan<- struct{}
 	release <-chan struct{}
 }
 
 func (c slowWrites) Write(b []byte) (int, error) {
 	if c.slow.Load() && bytes.Contains(b, []byte(duty.ReadPeriod)) {
 		c.stalled.Add(1)
-		select {
-		case c.stalls <- struct{}{}:
-		default:
-		}
 		<-c.release
 	}
 	return c.Conn.Write(b)
@@ -55,7 +50,7 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 
 	var slow atomic.Bool
 	var stalled atomic.Int32
-	stalls, release := make(chan struct{}, 1), make(chan struct{})
+	release := make(chan struct{})
 	letReadGo := sync.OnceFunc(func() { close(release) })
 	config := database.Pool.Config()
 	config.MaxConns = 1
@@ -70,7 +65,7 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 		if err != nil {
 			return nil, err
 		}
-		return slowWrites{Conn: conn, slow: &slow, stalled: &stalled, stalls: stalls, release: release}, nil
+		return slowWrites{Conn: conn, slow: &slow, stalled: &stalled, release: release}, nil
 	}
 	leases, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -88,20 +83,28 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 		t.Fatal("the unstalled warmup tick did not run")
 	}
 
-	boundary := databasePeriodBoundary(t, database, period)
-	due := boundary.Add(-early)
+	due := databasePeriodBoundary(t, database, period).Add(-early)
 	slow.Store(true)
 	ranFirst := make(chan bool, 1)
 	go func() { ranFirst <- duty.Exclusive(ctx, nil, leases, name, due, period, func(context.Context) {}) }()
-	testwait.Receive(t, "the first tick's period read to stall", stalls)
+	testwait.Until(t, "the first tick's period read to stall", func() (int32, bool) {
+		if n := stalled.Load(); n > 0 {
+			return n, true
+		}
+		select {
+		case ran := <-ranFirst:
+			t.Fatalf("the first tick returned (ran %v) with no write stalled, want exactly one (the period read)", ran)
+		default:
+		}
+		return 0, false
+	})
 	stalledAt := databaseNow(t, database)
-	// The gate measured the time since due before the stalled write, so no later than stalledAt.
-	// Once the database's clock has run as far past stalledAt as due is short of the boundary,
-	// now() less that measure lands at or past the boundary: the reading is due moved on by what
-	// the clock ran since the read stalled.
-	testwait.Until(t, "the database's clock to move the stalled tick's due past its period's boundary", func() (time.Time, bool) {
-		moved := due.Add(databaseNow(t, database).Sub(stalledAt))
-		return moved, !moved.Before(boundary)
+	// The gate measured the time since due before the stalled write, so no later than stalledAt;
+	// once the database's clock has run early past stalledAt, now() less that measure lands at or
+	// past the boundary.
+	testwait.Until(t, "the database's clock to run as far past the stall as the first tick was due before its period's boundary", func() (time.Duration, bool) {
+		ran := databaseNow(t, database).Sub(stalledAt)
+		return ran, ran >= early
 	})
 	letReadGo()
 	ran := testwait.Receive(t, "the stalled first tick to return", ranFirst)

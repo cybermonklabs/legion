@@ -139,12 +139,13 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					if reader.read != nil {
 						reading.Go(func() {
 							// The reader's tick is the benchmark's load cadence, not a wait for a
-							// fact; back to back it reads again as soon as a read returns.
-							var tick <-chan time.Time
+							// fact: the ticker is reset once each read returns, so each read is
+							// followed by a gap of its period. Back to back, it reads again as soon
+							// as a read returns.
+							var ticker *time.Ticker
 							if every > 0 {
-								ticker := time.NewTicker(every)
+								ticker = time.NewTicker(every)
 								defer ticker.Stop()
-								tick = ticker.C
 							}
 							for {
 								select {
@@ -152,18 +153,23 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 									return
 								default:
 								}
-								if tick != nil {
+								if ticker != nil {
 									select {
 									case <-stop:
 										return
-									case <-tick:
+									case <-ticker.C:
 									}
 								}
 								reader.read(service)
+								if ticker != nil {
+									ticker.Reset(every)
+								}
 							}
 						})
 					}
-					// The keystrokes' tick is the benchmark's load cadence, not a wait for a fact.
+					// The keystrokes' tick is the benchmark's load cadence, not a wait for a fact:
+					// the ticker is reset once each keystroke is observed, so each keystroke is
+					// followed by a gap of its period.
 					writes := time.NewTicker(20 * time.Millisecond)
 					latencies := make([]time.Duration, 0, 120)
 					for range 120 {
@@ -172,6 +178,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
 						replica.observe("bench")
 						latencies = append(latencies, time.Since(start))
+						writes.Reset(20 * time.Millisecond)
 					}
 					writes.Stop()
 					close(stop)

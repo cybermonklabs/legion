@@ -54,11 +54,11 @@ func TestASlotPoolRefusesAWaitOnASlotHeldAcrossAPause(t *testing.T) {
 	if err := pool.pause(1); err != nil {
 		t.Fatalf("a pause holding one of two slots with nothing queued: %v", err)
 	}
-	// On a goroutine of its own and received through the shared wait, so a take let wait fails
-	// this test by name where every shared wait gives up, instead of hanging it until -timeout.
-	refused := make(chan error, 1)
-	go func() { refused <- pool.take(2) }()
-	if err := testwait.Receive(t, "a take of both slots while one is held across a pause to answer (want it refused at once; a take let wait never answers)", refused); err == nil {
+	// Run through testwait.Returns, so a take let wait fails this test by name where every shared
+	// wait gives up, instead of hanging it until -timeout.
+	var err error
+	testwait.Returns(t, "a take of both slots while one is held across a pause to answer (want it refused at once; a take let wait never answers)", func() { err = pool.take(2) })
+	if err == nil {
 		t.Error("a take of both slots while one is held across a pause got them, want it refused")
 	}
 	if err := pool.take(1); err != nil {
@@ -153,13 +153,9 @@ func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 // where every shared wait gives up, instead of hanging the test binary.
 func startOnItsOwnGoroutine(t testing.TB, slots *processSlots, state string) (stopped string) {
 	t.Helper()
-	answered := make(chan string, 1)
-	go func() {
-		stopping := &stoppingTB{TB: t}
-		defer func() { answered <- stopping.stop() }()
-		slots.take(stopping)
-	}()
-	return testwait.Receive(t, "the start, with "+state+", to take a slot or be refused (a start that waits for a slot never answers)", answered)
+	stopping := &stoppingTB{TB: t}
+	testwait.Returns(t, "the start, with "+state+", to take a slot or be refused (a start that waits for a slot never answers)", func() { slots.take(stopping) })
+	return stopping.stop()
 }
 
 // namedTB is a test as processSlots sees it under another name: everything but Name is the
