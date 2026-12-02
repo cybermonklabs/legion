@@ -40,7 +40,13 @@ import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import { CollaboratorsValue, EmptyValue, SidebarGroup, SidebarRow } from "./IssueSidebar";
+import {
+  CollaboratorsValue,
+  EmptyValue,
+  ISSUE_SIDEBAR_ATTRIBUTE,
+  SidebarGroup,
+  SidebarRow,
+} from "./IssueSidebar";
 import { ProgressChips } from "./ProgressChips";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
 import type { IssueDrafts } from "./useIssueDrafts";
@@ -160,28 +166,34 @@ function waitLeft(limit: number, ofTheNavigation: boolean): number {
  * Two things must hold before it lets go, and a quiet page holds both within a frame of its
  * reads answering:
  *
- * - Nothing has been read over the window. What fills the body is the answers to those reads,
- *   one list item at a time - the Dashboard draws each item of what waits on the reader only
- *   once that item's own read has answered (`dashboard/WaitingList.tsx`) - so a page still
- *   reading is a page that can still grow above the group. A gap between two of those answers
- *   is what a quiet window alone reads as the end of the filling, and the fault row 26 holds is
- *   exactly that misreading. The window listens to the query cache rather than watching it
- *   through a hook (`useIsFetching`), so a read answering anywhere on the page draws nothing
- *   again.
- * - The page's own height has held for `SETTLED_QUIET_MS`, which covers what grows with no read
- *   of its own behind it: a picture decoding, the type swapping from its fallback, a document's
- *   Markdown drawing.
+ * - No read is out. What fills the body is the answers to those reads, one list item at a time
+ *   - the Dashboard draws each item of what waits on the reader only once that item's own read
+ *   has answered (`dashboard/WaitingList.tsx`) - so a page with a read still out is a page that
+ *   can still grow above the group. The count is read from the query client at the end of each
+ *   window, and a window that ends with a read out runs again.
+ * - Nothing it hangs from has changed box over the window (`SETTLED_QUIET_MS`), which covers
+ *   what grows with no read of its own behind it: a picture decoding, the type swapping from
+ *   its fallback, a document's Markdown drawing. Two boxes are watched, and only those two: the
+ *   page's own height, which carries the group down the page where the sidebar stands after the
+ *   body, and the column of groups the Review group stands in, whose height is what moves it
+ *   where that sidebar stands beside the body. The reads of the rest of the app move neither,
+ *   so none of them is watched.
  *
- * Never later than the bound of the place the group stands in (`limit`), so a page whose reads
- * never go quiet still leaves the request answerable here.
+ * Never later than the bound of the place the group stands in (`limit`), which is a cap on a
+ * page that never goes quiet and not the wait a loaded page takes: a page whose reads answer
+ * lets the group go at the first quiet window after them.
  */
-function useSettledAboveIt(limit: number, ofTheNavigation: boolean): boolean {
+function useSettledAboveIt(
+  limit: number,
+  ofTheNavigation: boolean,
+  box: RefObject<HTMLElement | null>
+): boolean {
   const reads = useQueryClient();
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     let quiet: number | undefined;
-    // The end of the window: nothing was read over it and no box changed, so the group lets go
-    // unless a read is out at this moment, which is a page that can still grow above it.
+    // The end of the window: nothing it hangs from changed over it, so the group lets go unless
+    // a read is out at this moment, which is a page that can still grow above it.
     const landed = () => {
       if (reads.isFetching() > 0) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
@@ -195,14 +207,11 @@ function useSettledAboveIt(limit: number, ofTheNavigation: boolean): boolean {
     };
     // A page with nothing out and nothing moving is landed now, with no window to wait out.
     landed();
-    // The observer reports the box as it starts watching, which starts the window.
+    // The observer reports each box as it starts watching, which starts the window.
     const watching = new ResizeObserver(restart);
     watching.observe(document.body);
-    // Every read the page sends, as it is sent: one starting inside the window starts the
-    // window again, so a read that is sent again and again holds the group to its bound.
-    const listening = reads.getQueryCache().subscribe(() => {
-      if (reads.isFetching() > 0) restart();
-    });
+    const column = box.current?.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`);
+    if (column != null) watching.observe(column);
     // A place read as landed is the place the group keeps: the controls are drawn there and a
     // read that lands later moves nothing of theirs, so the answer never goes back.
     const bound = window.setTimeout(() => setSettled(true), waitLeft(limit, ofTheNavigation));
@@ -210,9 +219,8 @@ function useSettledAboveIt(limit: number, ofTheNavigation: boolean): boolean {
       window.clearTimeout(quiet);
       window.clearTimeout(bound);
       watching.disconnect();
-      listening();
     };
-  }, [limit, ofTheNavigation, reads]);
+  }, [box, limit, ofTheNavigation, reads]);
   return settled;
 }
 
@@ -459,7 +467,7 @@ export function IssueSidebarGroups({
   const reviewBox = useRef<HTMLDivElement>(null);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const waitLimit = afterTheBody ? AFTER_THE_BODY_LIMIT_MS : FIRST_SCREEN_LIMIT_MS;
-  const settledAboveIt = useSettledAboveIt(waitLimit, !afterTheBody);
+  const settledAboveIt = useSettledAboveIt(waitLimit, !afterTheBody, reviewBox);
   const typeLanded = useTypeLanded(reviewBox, waitLimit, !afterTheBody);
   const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
   const pullRequests: ExternalLink[] = [];

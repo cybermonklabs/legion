@@ -1038,9 +1038,13 @@ test("the header keeps an unrequested draft approval passive", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     // The shared chip draws nothing for a draft, so these words are the sidebar's own: its
-    // Review group says nobody has asked for an approval (the design's 11.2).
+    // Review group says nobody has asked for an approval (the design's 11.2). It says it once
+    // what stands above it has landed (`IssueSidebarGroups`'s `useSettledAboveIt`), so the
+    // words are awaited.
     expect(
-      within(await screen.findByTestId("issue-review")).getByText(CONTROL_LABELS.not_requested)
+      await within(await screen.findByTestId("issue-review")).findByText(
+        CONTROL_LABELS.not_requested
+      )
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draft" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve$/ })).not.toBeInTheDocument();
