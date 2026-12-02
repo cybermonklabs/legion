@@ -118,6 +118,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.leftItsPhase"}:                   {calls: 1, test: "TestArchitectUnchangedByAWorkersCompletionAtAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "Engine.restartPhase"}:                   {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
+	{file: "internal/workflow/engine.go", fn: "backwardFrom"}:                          {calls: 1, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/fix.go", fn: "Engine.startFix"}:                          {calls: 1, test: "TestTheFixStartsInItsOwnCopyWithItsJob"},
 	{file: "internal/workflow/fix.go", fn: "Engine.tellStepsOfFix"}:                    {calls: 1, test: "TestTheReviewerIsToldOfTheFix"},
 	{file: "internal/workflow/fix_rule.go", fn: "Engine.moveFromHold"}:                 {calls: 1, test: "TestRows3And4ForAnImplementerReviewerTask"},
@@ -143,7 +144,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                            {calls: 1, test: "TestStrandedNamesTheClaimsNothingWillWake"},
 	{file: "internal/workflow/wake.go", fn: "OpenRolesOf"}:                             {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
 	{file: "internal/workflow/catch_up.go", fn: "Engine.readyWorkerTask"}:              {calls: 1, test: "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}:           {calls: 1, test: "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"},
 	{file: "internal/workflow/wake.go", fn: "OpenPhaseRole"}:                           {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
 }

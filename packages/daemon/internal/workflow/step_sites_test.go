@@ -43,7 +43,9 @@ func placeOf(kind string, step int) record.StepPlace {
 	return record.StepPlace{Task: "default", Kind: kind, Place: step}
 }
 
-// stepRoot is the root LEGION-208 standing at at, generation 1, with its open pull request #42.
+// stepRoot is the root LEGION-208 standing at at, generation 1, with its open pull request #42,
+// whose head holds no check: Dispatch's set of its checks there is empty (noChecksAt), so its
+// task's end waits for no CI.
 func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -52,6 +54,7 @@ func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
+	noChecksAt(t, pool, root.Key, "sjawhar/legion", "head")
 	return root
 }
 
@@ -94,7 +97,8 @@ func stepChild(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, hol
 	return child
 }
 
-// seedChildPR gives LEGION-209 its pull request #43 in state, with its merge commit where merged.
+// seedChildPR gives LEGION-209 its pull request #43 in state, with its merge commit where merged,
+// whose head holds no check of Dispatch's (noChecksAt).
 func seedChildPR(t *testing.T, pool *pgxpool.Pool, state record.PullRequestState) {
 	t.Helper()
 	pr := record.PullRequest{State: state, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
@@ -103,6 +107,7 @@ func seedChildPR(t *testing.T, pool *pgxpool.Pool, state record.PullRequestState
 		pr.MergeSHA = "merge-43"
 	}
 	seedPR(t, pool, pr)
+	noChecksAt(t, pool, pr.Issue, pr.Repo, pr.HeadSHA)
 }
 
 // mergingChild seeds LEGION-209 at the retro under LEGION-208, with its open pull request, and
