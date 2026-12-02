@@ -35,6 +35,14 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// takeoverRecoverySetting enables headers that make compatible readers end a takeover recovery
+// copy at the committed claim's bounded recovery deadline. It is off unless explicitly "on".
+const takeoverRecoverySetting = "ENVOY_TAKEOVER_RECOVERY"
+
+func takeoverRecoveryEnabled(value string) bool {
+	return value == "on"
+}
+
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
 // listener infrastructure defines, matches it exactly, so every site that logs it uses this constant.
@@ -140,6 +148,9 @@ type listenerDeliveryHandlerConfig struct {
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.
 	takeoverFaults *takeoverFaultHooks
+	// takeoverRecovery gates recovery-deadline writes until every kept-lane reader understands
+	// their header. A compatible reader always recognizes the header it reads.
+	takeoverRecovery bool
 	// consumerGrant answers whether this listener's NATS user holds the session consumers' calls,
 	// which decides whether it runs takeover passes (passRecords). It is required, but it is refused
 	// only when first asked, not when a handler is built: a configuration without it panics at its

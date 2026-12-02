@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -98,6 +99,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
+	cfg.takeoverRecovery = takeoverRecoveryEnabled(os.Getenv(takeoverRecoverySetting))
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {

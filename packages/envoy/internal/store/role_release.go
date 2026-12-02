@@ -227,6 +227,9 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		// fresh grant, while this release may free it.
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
 		send: func(claim RoleClaim) (uint64, error) {
+			if err := r.preserveClaimEvidence(ctx, role, claim); err != nil {
+				return 0, err
+			}
 			return 0, r.roles().Delete(role, nats.LastRevision(claim.Revision))
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
@@ -372,6 +375,9 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
+	if err := r.preserveClaimEvidence(ctx, role, claim); err != nil {
+		return ExpiredRoleClaimRetained, fmt.Errorf("preserve takeover evidence for expired role %s held by %s: %w", role, claim.HolderSessionID, err)
+	}
 	_, _, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {
 		return struct{}{}, roles.Delete(role, nats.LastRevision(claim.Revision))
 	})

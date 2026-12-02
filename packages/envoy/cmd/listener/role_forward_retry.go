@@ -119,7 +119,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role, s.holder)
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -225,7 +225,7 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
 // and read each have roleForwardTimeout, as the send's window may be ending.
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, holder string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
 	}
@@ -238,13 +238,17 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	faults := cfg.takeoverFaults.faults()
 	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()
+	deadline, deadlineErr := currentRecoveryDeadline(copyCtx, cfg, role, holder)
+	if deadlineErr != nil {
+		return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+	}
 	var ack bus.StoredAck
 	var err error
 	if faults.lateCopyPublish != nil {
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, deadline)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

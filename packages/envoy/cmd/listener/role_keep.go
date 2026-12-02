@@ -1420,7 +1420,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, holder, subject, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
@@ -1489,13 +1489,13 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 // the frame again under its own event id and the id derived by withdrawnForwardMsgID. A mark
 // for another role returns errLateFrameKeyConflict so the walk can end this copy. Other errors
 // leave it for a later walk.
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
 		}
-		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role, holder)
 		if err != nil || !withdrawn {
 			return err
 		}
@@ -1792,6 +1792,15 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	endDrop := func(report func(), drop keptRoleDrop, stale bool) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
 		return keptCopyVerdict{step: keptDropStep(kind, stale), item: item, at: at, report: report, drop: drop}
+	}
+	// The recovery header is judged against the broker's time of this copy, not this listener's
+	// clock. At the boundary the copy takes the normal expiry path, including its dead letter or
+	// Dispatch expiry notice, before any branch can forward it.
+	if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
+		age := at.Sub(stored.Time)
+		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
+		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)
+		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
 	}
 	if claim.kind == keptCopyModeClaimed {
 		switch {

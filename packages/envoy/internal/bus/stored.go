@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,15 +24,26 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
-// subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
-// published under (empty for one published under none).
+// subject it was published on, when the stream stored it, its body, the Nats-Msg-Id it was
+// published under (empty for one published under none), and the recovery deadline a takeover copy
+// carries (RecoveryDeadlineHeader; zero for every other message).
 type StoredMessage struct {
-	Sequence uint64
-	Subject  string
-	Time     time.Time
-	Data     []byte
-	MsgID    string
+	Sequence         uint64
+	Subject          string
+	Time             time.Time
+	Data             []byte
+	MsgID            string
+	RecoveryDeadline time.Time
 }
+
+// RecoveryDeadlineHeader is the header a takeover copy on a role's kept lane carries when the
+// listener that stored it bound it to the claim that took the role from the frame's holder
+// (cmd/listener's keepTakenRoleFrame): that claim's start plus the recovery window, in
+// milliseconds since the epoch. A reader ends a copy the stream stored at or after it, by the
+// stream's own time (Time); a copy that carries none is judged as before. A reader that does not
+// know the header forwards the copy all the same, which is why the listeners that write it start
+// to only once every reader of the lanes knows it.
+const RecoveryDeadlineHeader = "Envoy-Recovery-Deadline"
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
 // on a subject that subject matches (wildcards allowed), with STREAM.MSG.GET and next_by_subj. A
@@ -271,9 +283,13 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
 	// the only reader is cmd/listener's walk, which names the message by that key in an exception
 	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
+	// A recovery deadline that does not read as milliseconds is none.
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
+			if ms, err := strconv.ParseInt(header.Get(RecoveryDeadlineHeader), 10, 64); err == nil && ms > 0 {
+				stored.RecoveryDeadline = time.UnixMilli(ms)
+			}
 		}
 	}
 	return stored, nil

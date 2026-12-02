@@ -2783,6 +2783,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				IfClaimRevision:   ifClaimRevision,
 				Supersedable:      supersedable,
 				BeforeTry:         tries.beforeTry,
+				ClaimBinding:      tries.claimBinding,
 			})
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.

@@ -74,6 +74,17 @@ type RoleClaim struct {
 	// has reached this claim: a claim granted since clears the mark, because every grant writes
 	// a fresh record (SetRoleWithPrevious).
 	HandedBack bool `json:"handed_back,omitempty"`
+	// TakeoverAttempt and TakeoverPrevious are the binding of a claim that took the role from
+	// another session (ClaimBinding): the attempt id of the takeover record its try prepared
+	// (bus.TakeoverSubject) and the session that record takes the role from. A claim written with
+	// them is the proof that this attempt's claim took effect, and its ClaimedAt is the start a
+	// takeover copy's recovery deadline counts from. The holder's renewals, the adoption and the
+	// hand-back's mark write the record back with both untouched; a write that replaces or
+	// deletes a claim carrying them first keeps them under the attempt's evidence key
+	// (preserveClaimEvidence). Empty on every other claim, and on every claim a listener with
+	// recovery writes off made.
+	TakeoverAttempt  string `json:"takeover_attempt,omitempty"`
+	TakeoverPrevious string `json:"takeover_previous,omitempty"`
 	// Revision is the role bucket revision the claim was read at, which RoleClaim stamps on
 	// every claim it decodes and nothing stores: it belongs to the entry, not to the record,
 	// so it is never marshalled back into the bucket. Zero means no claim record was read -
@@ -170,6 +181,9 @@ func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, log
 	revisions := map[string]uint64{}
 	claims := 0
 	scan, err := kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, log, func(entry kvwatch.Entry) error {
+		if isTakeoverClaimEvidenceKey(entry.Key) {
+			return nil
+		}
 		revisions[entry.Key] = entry.Revision
 		claims++
 		if handed != nil {
@@ -687,6 +701,9 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if isTakeoverClaimEvidenceKey(entry.Key) {
+			return nil
+		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
 			return nil
 		}
@@ -841,6 +858,9 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 // under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
 // costs no look at the entry beside its own write.
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if isTakeoverClaimEvidenceKey(entry.Key) {
+		return
+	}
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error
@@ -1153,6 +1173,44 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 	}
 	claim.Revision = entry.Revision()
 	return claim, nil
+}
+
+// TakeoverClaim returns the committed claim for takeover record attempt and previous, whether it
+// still stands under role or was retained before a later replacement or deletion. A missing
+// binding proves nothing; a read failure leaves the caller's copy pending rather than guessing.
+func (r *Registry) TakeoverClaim(ctx context.Context, role, attempt, previous string) (RoleClaim, bool, error) {
+	binding := ClaimBinding{Attempt: attempt, Previous: previous}
+	if !binding.valid() {
+		return RoleClaim{}, false, nil
+	}
+	claim, err := r.RoleClaim(ctx, role)
+	if err != nil {
+		return RoleClaim{}, false, err
+	}
+	if binding.matches(claim) {
+		return claim, true, nil
+	}
+	roles := r.roles()
+	entry, answered, err := bus.Bounded(ctx, roles.Conn(), func() (nats.KeyValueEntry, error) {
+		return roles.Get(takeoverClaimEvidenceKey(attempt))
+	})
+	if !answered {
+		return RoleClaim{}, false, fmt.Errorf("read takeover evidence %s: %w", attempt, err)
+	}
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return RoleClaim{}, false, nil
+	}
+	if err != nil {
+		return RoleClaim{}, false, fmt.Errorf("read takeover evidence %s: %w", attempt, err)
+	}
+	var evidence takeoverClaimEvidence
+	if err := json.Unmarshal(entry.Value(), &evidence); err != nil {
+		return RoleClaim{}, false, fmt.Errorf("decode takeover evidence %s: %w", attempt, err)
+	}
+	if !evidence.matches(role, binding) {
+		return RoleClaim{}, false, nil
+	}
+	return evidence.Claim, true, nil
 }
 
 // RoleClaimFromLeader reads role's claim as RoleClaim does, from the role bucket stream's leader

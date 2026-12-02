@@ -3067,6 +3067,37 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 	return err
 }
 
+// PublishRecoveryCopy is PublishStoredAck for a takeover copy bound to the claim that took its
+// role from the frame's holder: the copy carries that claim's recovery deadline in
+// RecoveryDeadlineHeader, which a reader of the kept lane reads back as
+// StoredMessage.RecoveryDeadline and judges against the time the stream stored the copy. The
+// header changes nothing the stream deduplicates by, so a copy under msgID stored first by any path
+// is the one that stands. Its refusals are PublishStoredAck's.
+func (c *Client) PublishRecoveryCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string, deadline time.Time) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if c.publishPathOf(subject) == refusedUndeployed {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
+	if err := c.ensureConnWithContext(ctx); err != nil {
+		return StoredAck{}, err
+	}
+	options := []nats.PubOpt{nats.Context(ctx)}
+	if msgID != "" {
+		options = append(options, nats.MsgId(msgID))
+	}
+	header := nats.Header{}
+	header.Set(RecoveryDeadlineHeader, strconv.FormatInt(deadline.UnixMilli(), 10))
+	return c.sendStoredWithHeader(ctx, subject, data, header, options...)
+}
+
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
 // stream's acknowledgement (StoredAck). Its one caller, PublishAckWithin, has decided item's path
 // already (publishPathOf) and refused a topic this build stores that the deployed stream does not
@@ -3172,10 +3203,19 @@ func unacknowledged(err error, mayHold bool) error {
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+	return c.sendStoredWithHeader(ctx, subject, data, nil, options...)
+}
+
+// sendStoredWithHeader is sendStored for a message that carries header beside the headers its
+// options set; a nil header sends none of its own.
+func (c *Client) sendStoredWithHeader(ctx context.Context, subject string, data []byte, header nats.Header, options ...nats.PubOpt) (StoredAck, error) {
 	publishCtx := requestContext(options)
 	publish := func() (*nats.PubAck, error) {
 		js := c.JS()
 		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			if header != nil {
+				return js.PublishMsg(&nats.Msg{Subject: subject, Data: data, Header: header}, options...)
+			}
 			return js.Publish(subject, data, options...)
 		})
 		return ack, err

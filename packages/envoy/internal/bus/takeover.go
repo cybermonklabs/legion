@@ -71,6 +71,24 @@ func TakeoverSuccessor(subject string) (string, bool) {
 	return successor, ok
 }
 
+// TakeoverAttempt is the attempt id of the takeover record on subject (TakeoverSubject): its last
+// token, and whether subject is a takeover record's and not a handover record's
+// (HandoverSubject), whose last token names its successor and no attempt. The claim route binds
+// that id in the claim write of the try it prepared (store.ClaimBinding), which is what proves the
+// record's claim took effect.
+func TakeoverAttempt(subject string) (string, bool) {
+	rest, found := strings.CutPrefix(subject, TakeoverSubjectPrefix)
+	last := strings.LastIndexByte(rest, '.')
+	if !found || last <= 0 || last == len(rest)-1 {
+		return "", false
+	}
+	attempt := rest[last+1:]
+	if strings.HasPrefix(attempt, handoverAttemptPrefix) {
+		return "", false
+	}
+	return attempt, true
+}
+
 // handoverOf is the role, the previous session and the successor a handover record's subject names
 // (HandoverSubject), and whether subject is one: the successor after handoverAttemptPrefix in its
 // last token, the previous session the token before it, and the role every token between the

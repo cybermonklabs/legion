@@ -1724,6 +1724,10 @@ func runListener(credentialWait time.Duration) {
 	// may mean here - no wait - so it is read through envconf.Duration and not refused.
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
+	// Recovery-copy metadata stays off until every reader of the kept lane recognizes it. A
+	// compatible reader always enforces metadata a prior writer stored.
+	takeoverRecovery := takeoverRecoveryEnabled(os.Getenv(takeoverRecoverySetting))
+
 	// /healthz handler was registered early (before NATS) — no re-registration needed.
 
 	// Wake reports the send routes raise are published off those routes, under a lifetime of the
@@ -1771,6 +1775,7 @@ func runListener(credentialWait time.Duration) {
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
+		takeoverRecovery:      takeoverRecovery,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
