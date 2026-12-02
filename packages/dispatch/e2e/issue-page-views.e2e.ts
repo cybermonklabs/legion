@@ -197,6 +197,7 @@ import {
   PART_SIX_PRESSES,
   type PageReading,
   PHONE,
+  pressChord,
   readInventory,
   rowEdges,
   rowOf,
@@ -2046,8 +2047,7 @@ test("A17 t f opens the Filter menu with the caret in its words box, at every wi
       for (const view of ["conversation", "verification"] as const) {
         await openView(page, seed, view);
         await expect(filterMenu(page)).toHaveCount(0);
-        await issuePage(page).press("t");
-        await page.keyboard.press("f");
+        await pressChord(page, ["t", "f"]);
         await expect(
           filterMenu(page),
           `t f opened no Filter menu on ${view} at ${sizeName(size)}`

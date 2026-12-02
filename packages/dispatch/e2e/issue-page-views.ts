@@ -153,6 +153,38 @@ export async function settleAfter(page: Page, act: () => Promise<void>): Promise
   await expectLoadSettled(traffic);
 }
 
+/** Presses the chord `keys` (letters) as a reader's keyboard does: every key's down and up is
+ *  sent at once, before the page has taken the first, and the page hears them in order.
+ *  `keyboard.press` sends a key only once the page has taken the one before, so a page busy for
+ *  a second over the first key let the chord's 1000 ms (`features/shell/keymap.ts`) run out
+ *  before the second was sent, where a reader's second key already waits in the browser's
+ *  input queue. */
+export async function pressChord(page: Page, keys: readonly string[]): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await Promise.all(
+      keys.flatMap((key) => {
+        const press = {
+          code: `Key${key.toUpperCase()}`,
+          key,
+          windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+        };
+        return [
+          cdp.send("Input.dispatchKeyEvent", {
+            ...press,
+            text: key,
+            type: "keyDown",
+            unmodifiedText: key,
+          }),
+          cdp.send("Input.dispatchKeyEvent", { ...press, type: "keyUp" }),
+        ];
+      })
+    );
+  } finally {
+    await cdp.detach();
+  }
+}
+
 /** Scrolls the document so `top` of it stands at the top of the screen, as a reader's scroll
  *  does, and waits two frames for what sticks to follow. */
 export async function scrollDocumentTo(page: Page, top: number): Promise<void> {
