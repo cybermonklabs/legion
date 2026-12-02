@@ -51,8 +51,10 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	if smallIssues == 0 || len(smallPairs) == 0 {
 		t.Fatalf("%s holds %d issues and %d member pairs; the test needs both", fixture, smallIssues, len(smallPairs))
 	}
+	vacuumFlatCostFixture(t, small)
 	before := readFlatCostState(t, small)
 	growFlatCostFixture(t, large, 9*smallIssues)
+	vacuumFlatCostFixture(t, large)
 	largeIssues, largePairs := flatCostCensus(t, large)
 	t.Logf("c-flat-cost: census: fixture=%s small_issues=%d large_issues=%d small_pairs=%d large_pairs=%d", fixture, smallIssues, largeIssues, len(smallPairs), len(largePairs))
 	if largeIssues < 10*smallIssues {
@@ -146,8 +148,20 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 	if result.RowsAffected() != int64(extra) {
 		t.Fatalf("added %d unrelated creation events, want %d", result.RowsAffected(), extra)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze issues; analyze events`); err != nil {
-		t.Fatalf("analyze the grown fixture's issues and events: %v", err)
+}
+
+// vacuumFlatCostFixture vacuums and analyzes the tables the two reads scan before a state is
+// measured. An insert clears the visibility-map bit of each heap page it writes, so until a vacuum
+// marks the page again, an index-only scan reads the heap page of every row it returns: on the
+// corpus grown tenfold, issues_open_in_flight's scan of the same 1,511 open issues in flight read
+// 1,013 shared buffers after an analyze alone and 20 on the ungrown corpus. That count follows the
+// writes since the last vacuum, which autovacuum's insert threshold bounds in a deployment, and
+// not the count of issues, so both states are measured after a vacuum and the ratio compares the
+// reads' cost alone.
+func vacuumFlatCostFixture(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, events, priority_members, priority_tuples`); err != nil {
+		t.Fatalf("vacuum the fixture's issues, events, projection and relations: %v", err)
 	}
 }
 
