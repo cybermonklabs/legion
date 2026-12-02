@@ -7,10 +7,12 @@ import (
 	"testing"
 )
 
-// mainEntriesBelowTheFloor are the ids of the entries that sort below the floor's entry,
-// reviewer-own-clone (20261130013039): the 24 entries main held below it at cef0916a. The set is
-// closed. Every new entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh),
-// so no entry made after the floor's entry sorts below it, and no id is added here.
+// mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
+// reviewer-own-clone (20261130013039): the 24 entries main held below it at cef0916a. Every new
+// entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry
+// sorts above every merged one. A change that raises the floor (version.go's rule) adds here each
+// merged entry that then sorts below the new floor's entry, since a merged entry is never renamed
+// (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -52,20 +54,20 @@ func floorEntry(t *testing.T) int {
 
 // refusedBelowTheFloor is a refusal for each of entries whose id sorts below floor, the floor's
 // entry's id, and that mainEntriesBelowTheFloor does not name. Each refusal names the entry's
-// file and the command that gives it a new id.
+// file and both ways out: an entry of this change takes a new id, and a merged one joins the list.
 func refusedBelowTheFloor(entries []contractEntry, floor int) []string {
 	var refusals []string
 	for _, entry := range entries {
 		if entry.id >= floor || slices.Contains(mainEntriesBelowTheFloor, entry.id) {
 			continue
 		}
-		refusals = append(refusals, fmt.Sprintf("%s sorts below %d, the floor's entry: a build with no stamp ranks its entries by id, so it moves DaemonAPIFloor() and every number above it. Run `scripts/daemon-contract-entry.sh %s` again for an id above main's newest entry",
+		refusals = append(refusals, fmt.Sprintf("%s sorts below %d, the floor's entry: a build with no stamp ranks its entries by id, so it moves DaemonAPIFloor() and every number above it. If this change adds the entry, run `scripts/daemon-contract-entry.sh %s` again for an id above main's newest entry; if main has merged it, as after a change that raises the floor, add its id to mainEntriesBelowTheFloor, since a merged entry is never renamed",
 			entry.fileName(), floor, entry.slug))
 	}
 	return refusals
 }
 
-// No entry sorts below the floor's entry but the ones main held below it. A build with no stamp,
+// No entry sorts below the floor's entry but the merged ones the list names. A build with no stamp,
 // such as every `go test`, ranks its entries by id (entryOrder), so an entry whose id sorts below
 // the floor's entry moves DaemonAPIFloor() and every number above it by one. A test that makes a
 // pod at a fixed contract then finds that pod below the floor. A stamped build numbers its entries
