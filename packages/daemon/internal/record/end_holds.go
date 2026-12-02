@@ -9,15 +9,14 @@ import (
 // EndHoldsOf reads what holds each issue of issues that stands held before its retro for its fix
 // or for its CI where it keeps no slot (HoldForFix, HoldForCI), by key, for the held list to name
 // beside the word the ladder gives such an issue (LineFacts.EndHolds; HeldFixRunning,
-// HeldCIAtHead). The record of a hold keeps its reason alone, so the two reads the workflow's hold
-// of a task's end makes (workflow's retroHold) are made again here:
+// HeldCIAtHead). The record of a hold keeps its reason alone, so what each hold waits for is read
+// here:
 //
 //   - for a fix, the check and the head of the fix of the issue's task that reads its job or runs
 //     (Store.RunningFix), the task being the one task of the plan at the issue's generation
 //     (Store.Plan, StoredPlan.Task), as the workflow's walk names it;
 //   - for CI, each check a CI job runs that has not passed at the head of the issue's open pull
-//     request (CIWaits over Store.HeadStates), the head the workflow reads a task's checks at
-//     (workflow's taskHead).
+//     request (CIWaits over Store.HeadStates).
 //
 // An issue whose hold has nothing to name — no plan rows, no fix of its task that still runs, no
 // open pull request, no set of checks held at the head, or no check left to pass there — has no

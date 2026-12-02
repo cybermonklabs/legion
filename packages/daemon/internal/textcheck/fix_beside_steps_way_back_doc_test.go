@@ -9,10 +9,9 @@ import (
 // The way back of the release that starts a fix beside the other steps stands in two files: the
 // header of store migration 20261130205630_fix_beside_steps, which ships the block with the
 // migration, and a fenced block of docs/kubernetes.md, under "Rolling back the release that starts
-// a fix beside the other steps", which is where an operator reads it at a rollback. internal/store's
-// TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack runs the header's block over queued rows of
-// two projects and reads what it leaves; this test holds the guide's block to that one, as the
-// owner's steps' way back is held (owner_steps_way_back_doc_test.go).
+// a fix beside the other steps", which is where an operator reads it at a rollback. This test holds
+// the guide's block to the header's, as the owner's steps' way back is held
+// (owner_steps_way_back_doc_test.go).
 const (
 	// fixBesideStepsWayBackSection is the heading of the guide's section that gives the way back.
 	fixBesideStepsWayBackSection = "Rolling back the release that starts a fix beside the other steps"
