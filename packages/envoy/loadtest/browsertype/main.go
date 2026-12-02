@@ -30,7 +30,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -212,7 +212,7 @@ func roomURL(base *url.URL, artifact string) string {
 func typePeer(ctx context.Context, cfg config, room string, header http.Header, random *rand.Rand, r *result) {
 	connectCtx, cancelConnect := context.WithTimeout(ctx, cfg.connectTimeout)
 	defer cancelConnect()
-	peer, err := docstest.DialContext(connectCtx, room, header, r.artifact, crdt.New())
+	peer, err := docspeer.DialContext(connectCtx, room, header, r.artifact, crdt.New())
 	if err != nil {
 		r.err = err
 		return
@@ -254,7 +254,7 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 			return
 		case <-ticker.C:
 		}
-		update := docstest.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
+		update := docspeer.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
 		if update == nil {
 			r.skipped++
 			continue

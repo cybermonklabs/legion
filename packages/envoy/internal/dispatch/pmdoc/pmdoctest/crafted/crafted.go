@@ -1,7 +1,9 @@
-// Package crafted writes the document updates a crafted client can send that ygo's own writers
-// refuse to make, for tests in more than one package and for the server's test hooks
-// (docs/testhooks.go). It imports neither package testing, since the server links it, nor any
-// Dispatch package, so docs, docstest and pmdoc can all import it.
+// Package crafted writes what a crafted client can send that ygo's own writers or pmdoc.Update
+// refuse to make (NestedLinkUpdate, WriteDeepChain), and the load harness's spec (LoadSpec), for
+// tests in more than one package and for the server's test hooks (docs/testhooks.go). It is test
+// support by place, under pmdoctest. It imports neither package testing, since the server links it
+// through those hooks, nor any Dispatch package, so docs, api and pmdoc's own internal tests can
+// all import it.
 package crafted
 
 import (
@@ -79,4 +81,24 @@ func NestedValue(depth int) any {
 		value = []any{value}
 	}
 	return value
+}
+
+// WriteDeepChain writes, as the fragment's first child, blockquotes nested one inside another
+// around a paragraph whose text, text, stands textLevel levels below the document: the document is
+// level 0, the blockquotes levels 1 through textLevel-2, and the paragraph level textLevel-1.
+// textLevel is the unit pmdoc's tree-depth bound counts. It writes the elements itself, as a
+// crafted client can, rather than through pmdoc.Update, which validates the tree first.
+func WriteDeepChain(txn *crdt.Transaction, fragment *crdt.YXmlFragment, textLevel int, text string) {
+	parent := crdt.NewYXmlElement("blockquote")
+	fragment.InsertElement(txn, 0, parent)
+	for range textLevel - 3 {
+		child := crdt.NewYXmlElement("blockquote")
+		parent.InsertElement(txn, 0, child)
+		parent = child
+	}
+	paragraph := crdt.NewYXmlElement("paragraph")
+	parent.InsertElement(txn, 0, paragraph)
+	run := crdt.NewYXmlText()
+	paragraph.InsertText(txn, 0, run)
+	run.Insert(txn, 0, text, nil)
 }

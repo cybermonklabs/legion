@@ -16,6 +16,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -205,7 +206,7 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 	t.Helper()
 	fragment := p.doc.GetXmlFragment("prosemirror")
 	var changeErr error
-	update := docstest.Transact(p.doc, func(txn *crdt.Transaction) {
+	update := docspeer.Transact(p.doc, func(txn *crdt.Transaction) {
 		changeErr = change(txn, fragment)
 	})
 	if changeErr != nil || update == nil {

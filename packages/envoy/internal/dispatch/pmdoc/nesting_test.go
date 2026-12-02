@@ -11,8 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/stacktest"
 )
 
@@ -406,7 +405,7 @@ func refusedForInlineNesting(err error) bool {
 func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	// Both halves count a tree's depth as its text's level, the unit MaxTreeDepth bounds and
-	// docstest.WriteDeepChain writes: the document is level 0, the blockquotes levels 1 through
+	// crafted.WriteDeepChain writes: the document is level 0, the blockquotes levels 1 through
 	// textLevel-2, and the paragraph level textLevel-1.
 	chain := func(textLevel int) *Node {
 		text := &Node{Type: "text", Text: "a", Marks: []Mark{{
@@ -447,7 +446,7 @@ func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 			ydoc := crdt.New()
 			fragment := ydoc.GetXmlFragment("prosemirror")
 			ydoc.Transact(func(txn *crdt.Transaction) {
-				docstest.WriteDeepChain(txn, fragment, test.textLevel, "a")
+				crafted.WriteDeepChain(txn, fragment, test.textLevel, "a")
 			})
 			_, err := Read(fragment)
 			if test.want == nil && err != nil {
@@ -467,7 +466,7 @@ func TestReadRefusesAMillionLevelCRDTTreeWithoutOverflow(t *testing.T) {
 	ydoc := crdt.New()
 	fragment := ydoc.GetXmlFragment("prosemirror")
 	ydoc.Transact(func(txn *crdt.Transaction) {
-		docstest.WriteDeepChain(txn, fragment, 1_000_000, "a")
+		crafted.WriteDeepChain(txn, fragment, 1_000_000, "a")
 	})
 
 	_, err := Read(fragment)
@@ -497,7 +496,7 @@ func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
 				ydoc := crdt.New()
 				fragment := ydoc.GetXmlFragment("prosemirror")
 				ydoc.Transact(func(txn *crdt.Transaction) {
-					docstest.WriteDeepChain(txn, fragment, test.textLevel, "a")
+					crafted.WriteDeepChain(txn, fragment, test.textLevel, "a")
 				})
 				// The chain's text follows the openings of the textLevel-1 elements holding it.
 				text := Range{From: test.textLevel - 1, To: test.textLevel}
@@ -589,7 +588,11 @@ func liveLinkedText(t *testing.T, nested any) *crdt.Doc {
 	if err := crdt.ApplyUpdateV1(received, crdt.EncodeStateAsUpdateV1(writer, nil), nil); err != nil {
 		t.Fatalf("apply the client's text: %v", err)
 	}
-	if err := crdt.ApplyUpdateV1(received, docstest.NestedLinkUpdate(t, writer, nested), nil); err != nil {
+	link, err := crafted.NestedLinkUpdate(writer, nested)
+	if err != nil {
+		t.Fatalf("write the client's link: %v", err)
+	}
+	if err := crdt.ApplyUpdateV1(received, link, nil); err != nil {
 		t.Fatalf("apply the client's link: %v", err)
 	}
 	return received

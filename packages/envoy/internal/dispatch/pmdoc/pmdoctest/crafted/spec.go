@@ -1,4 +1,4 @@
-package docstest
+package crafted
 
 import (
 	"fmt"
