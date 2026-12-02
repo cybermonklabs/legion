@@ -233,13 +233,16 @@ func StepRoleSQL(key, generation string) string {
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn): the task, the place it stands at (record.TaskPlace's Kind and Position), and the
-// plan step whose agent works that place: the step at the place for a step, and for a retro the
-// task's last step of the type implementation, which runs it. Role, Key, Agent and At are that
-// step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
-// Position), each empty or zero where no step works the place: a merge, and the retro of a task
-// with no step of the type implementation. It holds the rows as the store keeps them and decides
-// nothing: record.RunningOf reads the steps from them.
+// StoppedColumn): the task, the place it stands at (record.TaskPlace's Kind and Position), and one
+// plan step of the task: the step at the place for a step, and for a retro and a merge the task's
+// last step of the type implementation, which runs its retro. That step's agent works a step and
+// a retro. A merge is the merger's own, which no plan step names, and its row carries the step
+// for the one read of a merge as the retro: a parent held for its children before both, which
+// stands at its retro on every line (record.RunningOf). Role, Key, Agent and At are that step's
+// role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and Position),
+// each empty or zero where the task has no such step: a retro or a merge of a task with no step
+// of the type implementation. It holds the rows as the store keeps them and decides nothing:
+// record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Kind     string `json:"kind"`
@@ -278,7 +281,7 @@ func stepsColumn(key, generation, which string) string {
 		`'at', coalesce(a.position, 0)) order by t.task) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
+		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
 		`order by s.position desc limit 1) a on true ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`

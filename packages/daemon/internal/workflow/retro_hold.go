@@ -284,7 +284,16 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
+	// The hold read the parent's running steps at its retro (record.RunningOf), and the release
+	// moves no task (moveTask): where it puts back another phase, merging, the parent in hand
+	// reads the steps of that phase, as a fresh read of it does once the hold is gone.
+	stood := record.StandsAt(parent)
 	parent.Phase, parent.Hold, parent.Status = into, nil, status
+	if stood != into {
+		if err := e.readRunning(ctx, tx, &parent); err != nil {
+			return false, err
+		}
+	}
 	if err := e.WriteIssue(ctx, tx, parent); err != nil {
 		return false, err
 	}

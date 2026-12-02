@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,12 +16,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -29,25 +36,39 @@ type heldParent struct {
 	line []phase.Phase
 }
 
-// heldParentOn is LEGION-208 on `implementer reviewer`, whose review passes while heldParentChild
-// is in the workflow beneath it, so the pass holds it for its children: from merging on the line of
-// the retro beside the merge, and from retro where oldLine marks its run as one whose row of
-// run_retros holds retro_beside_merge false (walksTodaysLine).
-func heldParentOn(t *testing.T, oldLine bool) heldParent {
+// parentInReviewOn is the rig heldParentOn holds its parent in, as it stands before the pass that
+// holds it: LEGION-208 on `implementer reviewer` stands in reviewing, its task's last step, while
+// heldParentChild is in the workflow beneath it, on the line of the retro beside the merge, and
+// where oldLine marks its run as one whose row of run_retros holds retro_beside_merge false
+// (walksTodaysLine), on that line.
+func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
 	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
 	firstStep(t, r.pool, r.engine, key)
-	from := phase.Merging
 	if oldLine {
 		walksTodaysLine(t, r.pool, key, 1)
-		from = phase.Retro
 	}
 	r.walkTo(t, key, phase.Reviewing)
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 	r.at(time.Hour)
+	return r
+}
+
+// heldParentOn is LEGION-208 on `implementer reviewer`, whose review passes while heldParentChild
+// is in the workflow beneath it (parentInReviewOn), so the pass holds it for its children: from
+// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
+// one whose row of run_retros holds retro_beside_merge false (walksTodaysLine).
+func heldParentOn(t *testing.T, oldLine bool) heldParent {
+	t.Helper()
+	const key = "LEGION-208"
+	r := parentInReviewOn(t, oldLine)
+	from := phase.Merging
+	if oldLine {
+		from = phase.Retro
+	}
 	approvesReviewOf(t, r.pool, r.engine, key)
 	want := record.Hold{From: from, Reason: record.HoldForChildren}
 	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != want {
@@ -382,20 +403,135 @@ func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run
 	}).(string)
 }
 
-// heldParentReader is one reader that decides from the phase where an issue stands, or from the
-// phase a hold is from, or one write that can move a held parent: the site its row calls, and its
-// answer for a held parent (answer).
+// handedFacts keeps each fact the API hands the workflow (intake.Handler), and changes nothing.
+type handedFacts struct{ facts []intake.Fact }
+
+func (h *handedFacts) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	h.facts = append(h.facts, fact)
+	return intake.Result{}, nil
+}
+
+// retriedClaims is the claims the API's retry route reaches (api.Supervisor): the machine of each
+// claim operatorsRetries admits, over the rig's store. The route creates no claim.
+type retriedClaims struct {
+	store    *store.Store
+	machines map[claim.Token]*supervise.Machine
+}
+
+func (c retriedClaims) Machine(token claim.Token) (*supervise.Machine, bool) {
+	m, ok := c.machines[token]
+	return m, ok
+}
+
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, bool, error) {
+	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
+}
+
+func (c retriedClaims) Claims(ctx context.Context) ([]supervise.Claim, error) {
+	return c.store.Claims(ctx)
+}
+
+func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
+	return c.store.ClaimStep(ctx, token)
+}
+
+// stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
+// fire, so a machine does only what the retry asked of it.
+type stillClock struct{}
+
+func (stillClock) Now() time.Time { return retroOpened }
+
+func (stillClock) AfterFunc(time.Duration, func()) supervise.Cancel { return unarmedTimer{} }
+
+func (stillClock) At(time.Time, func()) supervise.Cancel { return unarmedTimer{} }
+
+func (stillClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+// unarmedTimer is the timer stillClock arms: it never fires.
+type unarmedTimer struct{}
+
+func (unarmedTimer) Stop() bool { return true }
+
+// relaunchSpecs is a launch the fake runtime accepts (supervise.Specs): the machine fills in whom
+// it is for.
+type relaunchSpecs struct{}
+
+func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
+}
+
+// operatorsRetries is what the operator's retry answers of the claim of each of roles on
+// LEGION-208, each failed, through the daemon's API over h's rig (api.NewServer), whose facts the
+// rig's engine applies: `POST /legion/v1/operator/claims/{token}/retry`, for each role the status
+// it answers and each fact the route handed the workflow. A claim whose role works a step of the
+// issue where it stands (api's worksPhase) has the issue's held phase retried, which the workflow
+// refuses for a parent held for its children, and every other claim is its machine's to relaunch
+// on the fake runtime (api's restartWorkedPhase, machineRetry). The refusal's text is no part of
+// it: it names what the held parent waits before, which names the phase its hold is from
+// (intake.HeldParentWaitsBefore), the one difference of the lines. It commits what it writes, the
+// claims and a relaunch's start, so its row runs it in a rig of its own.
+func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {
+	t.Helper()
+	const key, operator = "LEGION-208", "operator-bearer"
+	st, err := store.Open(context.Background(), h.r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store over the rig's pool: %v", err)
+	}
+	t.Cleanup(st.Close)
+	// The test's context bounds each machine's work: it ends before the store closes.
+	ctx := t.Context()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	deps := supervise.Deps{
+		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: relaunchSpecs{}, Clock: stillClock{}, Log: quiet,
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
+			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}
+	claims := retriedClaims{store: st, machines: map[claim.Token]*supervise.Machine{}}
+	generation := h.issue(t).Generation
+	for _, role := range roles {
+		token := claim.Token(treeRoleToken(t, key, role))
+		failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
+			Generation: generation, State: supervise.StateFailed})
+		if err != nil {
+			t.Fatalf("admit the failed claim of the %s: %v", role, err)
+		}
+		if claims.machines[token], err = supervise.NewMachine(ctx, deps, failed); err != nil {
+			t.Fatalf("build the machine of the %s's claim: %v", role, err)
+		}
+	}
+	handed := &handedFacts{}
+	server := api.NewServer("127.0.0.1", 8437, api.Options{Supervisor: claims, Project: "legion", DispatchProject: "LEGION",
+		OperatorToken: operator, Pool: st.Pool(), Record: h.r.engine.store, Handlers: []intake.Handler{handed, h.r.engine, admissionStub{}},
+		Log: quiet})
+	answers := make([]string, 0, len(roles))
+	for _, role := range roles {
+		handed.facts = nil
+		request := httptest.NewRequest(http.MethodPost, "/legion/v1/operator/claims/"+treeRoleToken(t, key, role)+"/retry", nil)
+		request.Header.Set("Authorization", "Bearer "+operator)
+		answer := httptest.NewRecorder()
+		server.Handler.ServeHTTP(answer, request)
+		answers = append(answers, fmt.Sprintf("the %s: %d, handed the workflow %#v", role, answer.Code, handed.facts))
+	}
+	return answers
+}
+
+// heldParentReader is one reader that decides from the phase where an issue stands, from its
+// running steps, or from the phase a hold is from, or one write that can move a held parent: the
+// site its row calls, and its answer for a held parent (answer).
 type heldParentReader struct {
 	reader string
 	answer func(t *testing.T, h heldParent) any
 }
 
-// heldParentReaders is a row for each reader that decides from where a held parent stands, each
-// answering for one parent, and for each write that can move such a parent, each answering what it
-// leaves of it (retroRig.written); each row calls the site its label names. No row leaves anything
-// in the parent's rig for a later row or the release to read: a row reads the record, writes in a
-// transaction that is then rolled back (rolledBack, written), or commits its facts in a rig of its
-// own (heldParentOn, heldChildOn).
+// heldParentReaders is a row for each reader that decides from where a held parent stands, or from
+// the steps it runs there (record.Issue.Running), each answering for one parent, and for each
+// write that can move such a parent, each answering what it leaves of it (retroRig.written); each
+// row calls the site its label names. No row leaves anything in the parent's rig for a later row
+// or the release to read: a row reads the record, writes in a transaction that is then rolled back
+// (rolledBack, written), or commits what it writes in a rig of its own (heldParentOn, heldChildOn).
 func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -821,15 +957,106 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
+		{"record/record.go Issue.Running as the record reads it, and RunningAt, RolesAt, WorkerAt, RunsAt of each role and StepOfAgent of each role's agent, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
+			issue := h.issue(t)
+			answers := []string{fmt.Sprintf("running %+v", issue.Running)}
+			for _, at := range []phase.Phase{record.StandsAt(issue), phase.Merging} {
+				answer := fmt.Sprintf("at %s: running %+v, roles %v, worker %q, runs", at, issue.RunningAt(at), issue.RolesAt(at), issue.WorkerAt(at))
+				for _, role := range roles {
+					answer += fmt.Sprintf(" %s %t", role, issue.RunsAt(at, role))
+				}
+				answers = append(answers, answer)
+			}
+			for _, role := range roles {
+				step, runs := issue.StepOfAgent(claim.Agent(role))
+				answers = append(answers, fmt.Sprintf("the agent %s runs %+v %t", role, step, runs))
+			}
+			return answers
+		}},
+		{"record/store.go WorkingRoles, and WorksAt of each role, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				var answers []string
+				for _, at := range []phase.Phase{record.StandsAt(issue), phase.Merging} {
+					working, err := record.WorkingRoles(ctx, h.r.engine.store, tx, issue, at)
+					if err != nil {
+						return nil, err
+					}
+					answer := fmt.Sprintf("at %s: working %v, works", at, working)
+					for _, role := range roles {
+						works, err := record.WorksAt(ctx, h.r.engine.store, tx, issue, at, role)
+						if err != nil {
+							return nil, err
+						}
+						answer += fmt.Sprintf(" %s %t", role, works)
+					}
+					answers = append(answers, answer)
+				}
+				return answers, nil
+			})
+		}},
+		{"workflow/plan_stop.go heldStepRole", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				return heldStepRole(ctx, h.r.engine.store, tx, issue)
+			})
+		}},
+		{"workflow readyStep of each role, and OpenStepsOf, OpenRoleSteps, FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
+			issue := h.issue(t)
+			first, opens := FirstOpenStep(issue)
+			answers := []string{fmt.Sprintf("open steps %+v, one for each role %+v, first %+v %t, workers %v, promoted owners %v",
+				OpenStepsOf(issue), OpenRoleSteps(issue), first, opens, OpenWorkers(issue), PromotedOwners(issue))}
+			for _, role := range roles {
+				step, ready := readyStep(issue, role)
+				answers = append(answers, fmt.Sprintf("the %s's ready step %+v %t", role, step, ready))
+			}
+			return answers
+		}},
+		{"workflow arrive: the running steps the move that holds a parent for its children leaves on the issue in hand (holdBeforeRetro's move), and those a fresh read of it gives in the same transaction, in a rig of its own (parentInReviewOn)", func(t *testing.T, h heldParent) any {
+			// The parent this row's own move holds, in a transaction that is then rolled back.
+			p := heldParent{r: parentInReviewOn(t, h.onOldLine())}
+			return p.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				w, err := p.r.engine.walk(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				pr, err := p.r.engine.store.PullRequest(ctx, tx, key)
+				if err != nil {
+					return nil, err
+				}
+				handoff, err := p.r.engine.phaseRow(ctx, tx, key, claim.RoleReviewer)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.r.engine.arrive(ctx, tx, &issue, &w, TriggerReviewApproved, w.afterSteps(), PhaseStatus(phase.Held),
+					&record.Hold{Reason: record.HoldForChildren}, handoff, pr, ""); err != nil {
+					return nil, err
+				}
+				fresh, err := p.r.engine.store.Issue(ctx, tx, key)
+				if err != nil || fresh == nil {
+					return nil, fmt.Errorf("read %s after the move that holds it: %+v, %w", key, fresh, err)
+				}
+				if !record.HeldForChildren(issue) || !record.HeldForChildren(*fresh) {
+					return nil, fmt.Errorf("the move left %s with hold %+v in hand and %+v in the store, want it held for its children in both", key, issue.Hold, fresh.Hold)
+				}
+				if !reflect.DeepEqual(issue.Running, fresh.Running) {
+					t.Errorf("the move that holds %s leaves the running steps %+v on the issue in hand, and a fresh read of it gives %+v, want the same steps",
+						key, issue.Running, fresh.Running)
+				}
+				return fmt.Sprintf("in hand %+v; a fresh read %+v", issue.Running, fresh.Running), nil
+			})
+		}},
+		{"api retryClaim, restartWorkedPhase and worksPhase: the operator's retry of each role's failed claim on the held parent (POST /legion/v1/operator/claims/{token}/retry), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
+			return heldParentOn(t, h.onOldLine()).operatorsRetries(t, roles)
+		}},
 	}
 }
 
 // A parent held from merging for its children, on the line of the retro beside the merge, is read
-// by every reader that decides from where an issue stands, or from the phase a hold is from, as a
-// parent held from retro for its children is on the line of a run whose row of run_retros holds
-// retro_beside_merge false: each reader gives the two the same answer, since both stand at their
-// retro (record.StandsAt), and each write that can move such a parent while its hold stands leaves
-// it where the same write leaves the other. The one difference is the release of the hold
+// by every reader that decides from where an issue stands, from its running steps, or from the
+// phase a hold is from, as a parent held from retro for its children is on the line of a run whose
+// row of run_retros holds retro_beside_merge false: each reader gives the two the same answer,
+// since both stand at their retro (record.StandsAt) and run the implementer's step of it there
+// (record.RunningOf), and each write that can move such a parent while its hold stands leaves it
+// where the same write leaves the other. The one difference is the release of the hold
 // (StartHeldRetro): it starts the merger and the retro together where the hold is from merging,
 // and the retro alone where it is from retro, and the texts that name what the release starts say
 // so.

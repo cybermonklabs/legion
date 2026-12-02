@@ -3303,7 +3303,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // stood in (nameMoveEnd, on the issue as it stood: before the phase write, and before the start
 // that follows ends that run and begins its own), the task's move with the issue's phase
 // (moveTask), and the issue's write and its mark of movement. A hold, where one is given, overlays
-// the phase the task's new place derives, which its From names.
+// the phase the task's new place derives, which its From names. Where the issue stands at another
+// phase under that hold, a parent held for its children from merging (record.StandsAt), its
+// running steps are read again under the hold (readRunning), so the caller reads on the issue it
+// holds the steps a fresh read of it gives.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, trigger TriggerKind, to phase.Phase, status string,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, error) {
 	if err := e.status(ctx, tx, *issue, status, moveReason(trigger, issue.Phase, to, reason)); err != nil {
@@ -3325,6 +3328,12 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 		overlay := *hold
 		overlay.From = issue.Phase
 		issue.Phase, issue.Hold = phase.Held, &overlay
+		// moveTask read the running steps with no hold, at the phase the hold is from.
+		if record.StandsAt(*issue) != overlay.From {
+			if err := e.readRunning(ctx, tx, issue); err != nil {
+				return "", err
+			}
+		}
 	}
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,

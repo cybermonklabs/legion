@@ -191,10 +191,12 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // the phase of that place, and none for a task moved to no act, done or left. The steps are read
 // with no hold, whatever hold issue carries into the move: each caller clears that hold after the
 // move, or sets one from the phase the move reached, and a hold from that phase reads the same
-// steps, whether a step is held being the issue's hold. w then stands where the task does, for
-// whatever the caller reads of it after the move. A run with no plan rows has no task to move:
-// issue.Phase is to, as it always was, and its one running step stands at to (record.RunningOf).
-// A move to where the task already stands writes nothing.
+// steps, whether a step is held being the issue's hold. The one hold that reads them otherwise is
+// a parent's for its children from merging, under which the parent stands at its retro
+// (record.RunningOf), and the move that sets it reads them again under it (arrive, readRunning).
+// w then stands where the task does, for whatever the caller reads of it after the move. A run
+// with no plan rows has no task to move: issue.Phase is to, as it always was, and its one running
+// step stands at to (record.RunningOf). A move to where the task already stands writes nothing.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
@@ -232,6 +234,23 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 func unheld(issue record.Issue) record.Issue {
 	issue.Hold = nil
 	return issue
+}
+
+// readRunning sets issue.Running to the running steps a fresh read of issue gives as the caller
+// holds it, its hold with it (record.Store.RunningSteps), in the caller's transaction and before
+// the caller's write of issue. It is the read of a write that sets or clears a hold under which
+// the issue stands at another phase than its task's place derives (record.StandsAt,
+// record.PlacedAt): a parent's hold for its children from merging, whose step at its merge is
+// read as its retro's while the hold stands (record.RunningOf). The move that sets that hold read
+// the steps with no hold (moveTask), and its release moves no task (StartHeldRetro), so each
+// reads them here, and the issue in hand carries the steps a fresh read of it gives.
+func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
+	running, err := e.store.RunningSteps(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	issue.Running = running
+	return nil
 }
 
 // WriteIssue writes issue (record.Store.PutIssue), and is the one write of an issue of the workflow

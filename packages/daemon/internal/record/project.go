@@ -158,7 +158,9 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // retro, and of the merge too where it is from merging, and only its release starts either
 // (workflow's StartHeldRetro). So no rule reads such a parent at its merge: no merger is asked,
 // started, told or woken for it while the hold stands, as none is where the hold is from retro.
-// The place its task stands at on its walk is PlacedAt's, which stays the hold's From.
+// Its running steps are read at its retro too (RunningOf): the implementer's, as on the line whose
+// hold is from retro. The place its task stands at on its walk is PlacedAt's, which stays the
+// hold's From.
 //
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes. A hold the record names no phase for answers phase.Held itself, which

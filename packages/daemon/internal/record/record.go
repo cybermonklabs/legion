@@ -388,7 +388,9 @@ type Issue struct {
 	StandingToldAt *time.Time
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
-	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
+	// PutIssue writes nothing of it, and the workflow reads it again on the issue in hand where it
+	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
+	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
 	Running []RunningStep
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -894,6 +896,11 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
 // hold (Issue.Hold), which holds each step the issue runs.
 //
+// A parent held for its children (HeldForChildren) reads the step of a task that stands at its
+// merge as the step of its retro, where such a parent stands on every line (StandsAt, RunningOf):
+// Place is the retro's, Phase retro, Role the implementer and Agent the retro's. Where its task
+// stands is the plan rows' to say, and PlacedAt's.
+//
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
@@ -910,15 +917,28 @@ type RunningStep struct {
 // (standsAtStep: at admitted, awaiting_person, awaiting_children, verifying and done, whatever
 // place its task keeps); where planned, one for each of rows, in their order, which is the tasks'
 // id order; and where the run has no plan rows, the one step of the task default it walks on
-// today's line (plan.DefaultTask, phase.Order), at the phase its task's place derives (PlacedAt,
-// the phase its hold is from while it is held) and that phase's place on the line (PlaceOn), with
-// the role of that phase.
+// today's line (plan.DefaultTask, phase.Order), at the phase it stands at (StandsAt: the phase its
+// task's place derives, which is the phase its hold is from while it is held) and that phase's
+// place on the line (PlaceOn), with the role of that phase.
+//
+// A parent held for its children (HeldForChildren) stands at its retro on every line (StandsAt),
+// whatever its hold is from, and its running steps are read there: the row of a task that stands
+// at its merge, where the line of the retro beside the merge holds such a parent, is read as the
+// row of its retro, where a run whose row of run_retros holds retro_beside_merge false holds it.
+// That is the retro's place, the phase retro, the implementer, and the agent of the task's last
+// step of the type implementation, which a merge row carries for this (pods.RunningRow). With no
+// plan rows the one step is the retro's of today's line. It is the one place that reading is
+// made, as StandsAt is for the phase, so each reader of a running step (RunningAt, RunsAt,
+// RolesAt, WorkerAt, StepOfAgent, WorkingRoles and the workflow's) answers for such a parent as
+// it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
+// reads the merge row as it stands, and takes no open step from a held issue. A reader of the
+// task's own place reads the plan rows (StoredPlan.Running, Store.StoppedStep) or PlacedAt.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
-	at := PlacedAt(issue)
-	if !standsAtStep(at) {
+	if !standsAtStep(PlacedAt(issue)) {
 		return nil
 	}
 	if !planned {
+		at := StandsAt(issue)
 		role := phase.RoleFor(at)
 		if role == "" {
 			return nil
@@ -926,8 +946,12 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 		place, _ := PlaceOn(phase.Order, at)
 		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: claim.Agent(role)}}
 	}
+	beforeRetro := HeldForChildren(issue)
 	var steps []RunningStep
 	for _, row := range rows {
+		if beforeRetro && row.Kind == PlaceMerge {
+			row.Kind = PlaceRetro
+		}
 		steps = append(steps, stepOfRow(row))
 	}
 	return steps
@@ -945,8 +969,9 @@ func standsAtStep(p phase.Phase) bool {
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says. It is the one reading of a row: the running steps (RunningOf) and the step a
-// stop ended (Postgres.StoppedStep) each read it.
+// says. A merge is the merger's own, so the plan step its row carries, the one that runs the
+// task's retro, names no agent of it. It is the one reading of a row: the running steps
+// (RunningOf) and the step a stop ended (Postgres.StoppedStep) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -959,7 +984,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	}
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent = claim.Agent(step.Role)
-	if row.Role != "" {
+	if row.Role != "" && row.Kind != PlaceMerge {
 		step.Agent = PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)}.AgentName()
 	}
 	return step
@@ -979,8 +1004,9 @@ func IssueStanding(key string, s pods.StepStanding) Issue {
 }
 
 // RunningAt is each running step of the issue at p (RunningStep.Phase), in task id order: none
-// where no step runs at p. A held step is among them, at the phase its place derives, which is
-// the phase the issue's hold is from.
+// where no step runs at p. A held step is among them, at the phase the issue stands at (StandsAt):
+// the phase its place derives, which is the phase the issue's hold is from, and the retro for a
+// parent held for its children (RunningOf).
 func (i Issue) RunningAt(p phase.Phase) []RunningStep {
 	var at []RunningStep
 	for _, step := range i.Running {
