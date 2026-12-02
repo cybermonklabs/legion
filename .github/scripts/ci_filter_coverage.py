@@ -213,6 +213,7 @@ class Run:
     source: str = ""
     text: str = ""
     race: bool = False
+    workspace_error: str = ""
 
 
 def model_test_specs(root):
@@ -235,12 +236,13 @@ def model_test_specs(root):
     return result
 
 
-def run(workdir, pkgs, why, *, tags="", mode="test", env=None, overlay=None, step="", source="", text="", race=False):
+def run(workdir, pkgs, why, *, tags="", mode="test", env=None, overlay=None, step="", source="", text="", race=False,
+        workspace_error=""):
     if mode not in ("test", "vet", "build"):
         raise ValueError(f"run mode {mode!r}")
     made = Run(workdir, tuple(pkgs), why, tags, mode, tuple(sorted((env or {}).items())),
-               tuple(sorted((overlay or {}).items())), step, source, text, race)
-    if EARLY is not None:
+               tuple(sorted((overlay or {}).items())), step, source, text, race, workspace_error)
+    if EARLY is not None and not workspace_error:
         EARLY.start(made)
     return made
 
@@ -477,31 +479,35 @@ class Session:
     early: dict = field(default_factory=dict)
     pool: ThreadPoolExecutor | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    generating: bool = False
 
     def __post_init__(self):
         self.tmp = tempfile.mkdtemp(prefix="check-ci-filters-")
         atexit.register(shutil.rmtree, self.tmp, True)
         os.mkdir(f"{self.tmp}/modcache")
 
-    def toolchain(self, workdir: str) -> str:
-        """The go binary the module in `workdir` pins, resolved under the ambient environment.
+    def toolchain(self, run_: Run) -> str:
+        """The go binary the run's workspace or module pins, resolved under the ambient environment.
 
         GOTOOLCHAIN=auto satisfies a `go` directive above the installed go by fetching that
         toolchain into GOMODCACHE, so the empty cache below would make every go command fetch it
         again and GOPROXY=off refuse: `toolchain not available`, and every closure unknown. CI
         never sees it, since setup-go installs the pinned version itself, but a developer's or an
         agent's machine on an older go does. So the toolchain is resolved once per module
-        directory, with this machine's own GOMODCACHE and GOPROXY, and its own binary runs every
-        go command below under GOTOOLCHAIN=local: the empty cache then holds modules alone, and a
-        module pinning a toolchain this machine cannot resolve fails saying which go it wants
+        directory and workspace, with this machine's own GOMODCACHE and GOPROXY, and its own binary
+        runs every go command below under GOTOOLCHAIN=local: the empty cache then holds modules alone,
+        and a module pinning a toolchain this machine cannot resolve fails saying which go it wants
         rather than which download it could not make.
         """
-        if workdir not in self.toolchains:
-            root = subprocess.run(["go", "env", "GOROOT"], cwd=REPO / workdir,
+        gowork = dict(run_.env).get("GOWORK")
+        key = (run_.workdir, gowork)
+        if key not in self.toolchains:
+            env = dict(os.environ, GOWORK=gowork) if gowork is not None else None
+            root = subprocess.run(["go", "env", "GOROOT"], cwd=REPO / run_.workdir, env=env,
                                   capture_output=True, text=True).stdout.strip()
             exe = Path(root) / "bin" / "go" if root else None
-            self.toolchains[workdir] = str(exe) if exe and exe.is_file() else "go"
-        return self.toolchains[workdir]
+            self.toolchains[key] = str(exe) if exe and exe.is_file() else "go"
+        return self.toolchains[key]
 
     def command(self, run_: Run, args: list) -> subprocess.CompletedProcess:
         """A go command of the run, run in this session's environment: what it printed and how it
@@ -511,7 +517,7 @@ class Session:
         env.update(dict(run_.env))
         if run_.race:
             env["CGO_ENABLED"] = "1"  # -race needs cgo
-        return subprocess.run([self.toolchain(run_.workdir), *args], cwd=REPO / run_.workdir,
+        return subprocess.run([self.toolchain(run_), *args], cwd=REPO / run_.workdir,
                               env=env, capture_output=True, text=True)
 
     def reported(self, run_: Run, args: list, result: subprocess.CompletedProcess) -> str:
@@ -607,7 +613,7 @@ class Session:
         thread would hold the interpreter the table's load runs on. A listing already begun or
         answered is not begun again."""
         key, args = self.listing_command(run_)
-        self.toolchain(run_.workdir)
+        self.toolchain(run_)
         with self.lock:
             if key in self.cache or key in self.early:
                 return
@@ -629,7 +635,7 @@ class Session:
             tasks.append(lambda r=r: self.listing(r))
             tasks.append(lambda r=r: self.module_files(r))
         for r in dict.fromkeys(runs):
-            self.toolchain(r.workdir)  # resolved once per directory, before any thread asks
+            self.toolchain(r)  # resolved once per directory and workspace, before any thread asks
             self.overlay_args(r)  # and each overlay written once, before any thread reads it
         before = len(self.problems)
         if jobs > 1:
@@ -941,6 +947,15 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     if run_ in seen:
         return []
     seen.add(run_)
+    if run_.workspace_error:
+        message = (f"{run_.workdir}: cannot prepare the Go workspace for {' '.join(run_.pkgs)}: "
+                   f"{run_.workspace_error}")
+        if session.generating:
+            message += "; selecting every path for this filter"
+            session.problems.append(warning(None, message))
+            return [Read("**", message)]
+        session.problems.append(error(None, message))
+        return []
     listed = session.listing(run_)
     tests = test_build_files(listed)
     reads = list(session.module_files(run_)) + pattern_dirs(run_, tests)
@@ -3913,12 +3928,12 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     runs only in a run its job's filter selected, so a change only the step reads must start the
     job, which is why the test job's filter holds every harness its steps test."""
     gate_files: dict = defaultdict(GateFiles)
-    own: dict = defaultdict(set)  # id of a gate -> the files it reads
+    own = {}  # id of a gate -> its files and verbatim globs
     report = []
     # The go commands the walk below asks, run at once first: each gate's own and each one a
     # //ci:builds line starts, most of them begun already as the table declared their runs
     # (start_early). A command only a listing below reveals runs when the walk asks it.
-    runs = [r for g in data.GATES for r in gate_runs(g)]
+    runs = [r for g in data.GATES for r in gate_runs(g) if not r.workspace_error]
     runs += [action for actions in data.RULES.values() for action in actions if isinstance(action, Run)]
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
@@ -3931,6 +3946,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         for r in gate_runs(g):
             for read in closure(session, data.RULES, r, seen):
                 found.setdefault((read.glob, read.but), read)
+        select_all = ("**", ()) in found
         for read in g.reads:
             found.setdefault((read.glob, read.but), read)
         reads = set().union(*(read_files(read, expander) for read in found.values()))
@@ -3946,10 +3962,11 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
                 kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"
                 less = f", reading nothing under {' and '.join(sorted(left_out))} ({kind} that the command neither runs in nor names)"
             widened.append(f"{command}, which this check does not reduce ({why_not}){less}")
-        own[id(g)] = reads
         where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
-        gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
+        globs = {"**"} if select_all else verbatim_globs(g, own_modules)
+        own[id(g)] = reads, globs
+        gate_files[g.filter].globs.update(globs)
         gate_files[g.filter].wheres.append(where)
         note = (f"; every Go file and every file under a Go module's directory, since {'; '.join(widened)}"
                 if widened else "")
@@ -3958,8 +3975,9 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     for g in data.GATES:
         name = jobs.get((g.workflow, g.job))
         if g.step and name and name != g.filter:
-            gate_files[name].reads.update(own[id(g)])
-            gate_files[name].globs.update(verbatim_globs(g, own_modules))
+            reads, globs = own[id(g)]
+            gate_files[name].reads.update(reads)
+            gate_files[name].globs.update(globs)
     return gate_files, report
 
 
@@ -4233,6 +4251,7 @@ def check() -> int:
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
     session = EARLY or Session()
+    session.generating = mode == "generate"
     # The listed blocks need the workspace's node_modules and Bun, which the changes job installs
     # and the ci-filters job does not: only the generation lists them. No rule of the check reads
     # them, and rule 8's docs filter holds none. Which blocks it lists depends on no read the walk
@@ -4282,9 +4301,10 @@ def check() -> int:
         problems = list(dict.fromkeys(problems))
         for problem in problems:
             print_annotation(problem)
-        if problems or not out:
-            print_annotation(error(None, f"{len(problems)} problem(s): no filters written"
-                                         if problems else "generate takes the path to write the filters to"))
+        errors = sum(problem.severity == "error" for problem in problems)
+        if errors or not out:
+            print_annotation(error(None, f"{errors} problem(s): no filters written"
+                                         if errors else "generate takes the path to write the filters to"))
             return 1
         Path(out).write_text(render_filters(computed))
         Path(out + ".inputs").write_text("".join(f"{path}\n" for path in engine_inputs()))

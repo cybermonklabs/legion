@@ -704,6 +704,11 @@
 # directory and under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
 #
+# A formal model's test module outside the root workspace needs a temporary go.work. The
+# table reads the workspace and module directives with Go's file editors and writes the
+# highest required Go version itself, so writing the workspace does not need that toolchain.
+# The module's go list uses the temporary workspace to resolve its toolchain.
+#
 # EXCLUDED leaves worker_image and browser_image to check-image-trigger-paths.sh, which proves
 # each covers every file its image build reads; each is a file of .github/ci-gates holding its
 # patterns. It holds dispatch_references, a file of .github/ci-gates too, to no job's reads (rule
@@ -726,8 +731,13 @@
 # filter and writes them to <path>, running only what they are computed from - the table, the go
 # commands, the //ci: lines and the listed blocks, which need Bun and the workspace's node_modules
 # - and fails, writing nothing, on any problem of that work, since the filters would then be
-# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A run of
-# any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
+# unknown; ci-filters-generate.sh turns that failure into a file that selects every job.
+#
+# If a formal model's Go workspace cannot be prepared, generate warns which module could
+# not be read and selects every path for the formal-models job alone. The other filters are
+# still computed, and check reports the unreadable workspace as an error.
+#
+# A run of any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
 # workflows for `write`, <path> and <path>.inputs for `generate` - fails as the header says above,
 # and a `generate` run that fails so removes what it wrote. Any other word fails naming the three.
 #

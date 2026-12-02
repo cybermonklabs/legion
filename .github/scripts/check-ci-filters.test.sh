@@ -275,6 +275,56 @@ def check_model_workspace_closure(reads, *, outside_workspace=False):
         print(f"{label}: {', '.join(sorted(expected))} selected, unrelated package not selected")
 
 
+def check_missing_model_module(reads):
+    print("case: a model module outside go.work has no go.mod")
+    with TemporaryDirectory() as scratch, chdir(scratch):
+        names = {"formal_models": "formal-models", "unrelated": "unrelated"}
+        outputs = {name: "${{ steps.filter.outputs." + name + " }}" for name in names}
+        jobs = {"changes": {"outputs": outputs, "steps": [
+            {"id": "filter", "uses": "dorny/paths-filter@v4", "with": {
+                "filters": engine.GENERATED_INPUT, "predicate-quantifier": "some-with-excludes",
+            }},
+        ]}}
+        for name, job in names.items():
+            jobs[job] = {"if": "needs.changes.outputs." + name + " == 'true'"}
+        jobs["formal-models"]["steps"] = [{"name": "Run the formal models"}]
+        files = {
+            engine.WORKFLOW: json.dumps({"jobs": jobs}),
+            "go.work": "go 1.23\nuse ./library\n",
+            "library/go.mod": "module example.com/library\ngo 1.23\n",
+            "missing/replay_test.go": "package replay\n",
+            "tests/models/manifest.json": json.dumps({"schema": 1, "models": [{
+                "id": "fixture", "properties": [{"go_test": "replay"}],
+                "go_tests": [{"name": "replay", "module": "missing", "package": ".", "run": "^TestReplay$"}],
+            }]}),
+            "tools/models/internal/runner/go.go": 'argv := goTestCommand(test, "-json", "-run", pattern)\n',
+            "unrelated.txt": "read by the unrelated job\n",
+        }
+        for name, text in files.items():
+            path = Path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        output = Path(scratch) / "filters.yaml"
+        log = StringIO()
+        with (patch.object(engine, "REPO", Path.cwd()), patch.object(engine, "TREE_FILES", list(files)),
+              patch.object(engine, "CITED", []), patch.object(tempfile, "tempdir", scratch),
+              patch.dict(os.environ, CI_FILTERS_MODE="generate", CI_FILTERS_OUT=str(output))):
+            runs = reads.formal_model_runs(engine.WORKFLOW, "formal-models")
+            gates = [engine.gate("formal_models", "formal-models", runs=runs),
+                     engine.gate("unrelated", "unrelated", reads=[engine.Read("unrelated.txt", "fixture input")])]
+            with patch.multiple(reads, GATES=gates, RULES={}, DIRECTIVES=(), TAG_RUNS=(), EXCLUDED={},
+                                PUSH_WORKFLOWS={}), redirect_stdout(log):
+                status = engine.main()
+        print(log.getvalue().rstrip())
+        assert status == 0, f"generation exited {status}"
+        patterns = yaml.safe_load(output.read_text())
+        assert "**" in patterns["formal_models"], patterns
+        assert patterns["unrelated"] == ["unrelated.txt"], patterns
+        assert "missing/go.mod" in log.getvalue(), "generation did not name the missing module file"
+        print("missing model go.mod: generation exited 0; only formal_models selects every path")
+
+
+
 def check_formal_models(filters):
     import ci_job_reads as reads
 
@@ -314,6 +364,7 @@ def check_formal_models(filters):
     check_fuzz_cache(repo)
     check_model_workspace_closure(reads)
     check_model_workspace_closure(reads, outside_workspace=True)
+    check_missing_model_module(reads)
     gate_file = repo / ".github/ci-gates/formal-models.py"
     with TemporaryDirectory() as scratch, chdir(scratch):
         model_dir = Path("tests/models")
