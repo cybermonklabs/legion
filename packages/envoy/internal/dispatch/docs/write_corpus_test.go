@@ -5,7 +5,7 @@ package docs
 // on every spec of a directory of markdown specs, at two revisions, and dumps what each write
 // answered and left, so a change to how the writes read and render the document can be judged by
 // comparing the two dumps byte for byte (cmp). The test skips unless DISPATCH_TOKEN_CORPUS names
-// the directory. It uses the service's exported writes and reads and the package's own helpers.
+// the directory. Each revision makes its dump with its own copy of this file.
 // runWriteCorpus is shared with the reads test, which observes every operation it runs.
 
 import (
