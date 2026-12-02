@@ -636,8 +636,7 @@ export const secondaryButtonGroupDisabledText =
  *  at every default font size. The minimum is `!important` because the floor is in no cascade
  *  layer, and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField`
  *  box. */
-export const growingField =
-  "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
+export const growingField = "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
