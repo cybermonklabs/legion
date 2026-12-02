@@ -1187,11 +1187,11 @@ func main() {
 	// (evals.Store.RunRefresher).
 	daysEventsWake := listenerHub.Wake(api.EventsChannel)
 	daysChangesWake := listenerHub.Wake(delivery.ChangesChannel)
-	// The refresher's page in flight, its rebuild's check runs and the flip of that rebuild yield
-	// to a person's write: a save of the delivery settings and a move of a project's default
-	// repository, each heard by a handler of its own, which records the channel, the project the
-	// payload names and when it came (evals.PersonWrites). Neither channel carries a write of the
-	// refresher's own.
+	// The refresher's page in flight, its rebuild's batches (of its walks, its figures walks and its
+	// check runs) and the flip of that rebuild yield to a person's write: a save of the delivery
+	// settings and a move of a project's default repository, each heard by a handler of its own,
+	// which records the channel, the project the payload names and when it came
+	// (evals.PersonWrites). Neither channel carries a write of the refresher's own.
 	daysWrites := evals.NewPersonWrites()
 	listenerHub.Handle(delivery.SettingsChannel, daysWrites.Note(delivery.SettingsChannel))
 	listenerHub.Handle(api.DefaultRepositoryChannel, daysWrites.Note(api.DefaultRepositoryChannel))
