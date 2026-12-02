@@ -241,21 +241,25 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 }
 
 // runOutHoldBoard is workflowDispatch with the one read more that the held root's move out of the
-// workflow needs: the read of an issue of the project (GET /api/v1/issues/<key>) that the release
-// of its Dispatch claim makes first (record.ClaimRelease, releaseClaim). It shows the issue with no
+// workflow needs: the read of an issue of the project that the release of its Dispatch claim makes
+// first (record.ClaimRelease, releaseClaim). That read is dispatch.Client's IssueRow, whose first
+// read is the issue's row alone (GET /api/v2/issues/<key>?exclude=artifacts), which this board
+// answers, as liveDispatch does, with its path and its query exactly. It shows the issue with no
 // claim, so the row finds nothing to judge and ends. Every other call of the daemon's fails the
-// test, as workflowDispatch's do.
+// test, as workflowDispatch's do, the issue's /api/v2 and /api/v1 details among them: IssueRow
+// reads one of those only where Dispatch does not serve the row read.
 func runOutHoldBoard(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		var body any
-		key, issue := strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+		key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		switch {
 		case servedBootCall(t, w, r, project):
 			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = []any{}
-		case r.Method == http.MethodGet && issue && strings.HasPrefix(key, project+"-") && !strings.Contains(key, "/"):
+		case r.Method == http.MethodGet && issue && r.URL.RawQuery == "exclude=artifacts" &&
+			strings.HasPrefix(key, project+"-") && !strings.Contains(key, "/"):
 			body = map[string]any{"key": key, "title": "held", "status": "in_progress", "labels": []string{},
 				"last_seq": 1, "project": project}
 		default:
