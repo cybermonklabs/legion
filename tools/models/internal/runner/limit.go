@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -34,7 +35,7 @@ func interruptErr(ctx context.Context) error {
 
 func (s *session) runModelChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) (string, error) {
 	if depth.Limit == "" {
-		return "", s.runChecks(ctx, model, depth, checks)
+		return "", s.runTimed(ctx, model, depth, checks, time.Now())
 	}
 	// Reading the Apalache version pin is outside the checks' budget.
 	if model.NeedsJava(s.options.Depth) {
@@ -49,7 +50,7 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 		ctx, cancel = context.WithDeadlineCause(ctx, start.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
 		defer cancel()
 	}
-	err := s.runChecks(ctx, model, depth, checks)
+	err := s.runTimed(ctx, model, depth, checks, start)
 	elapsed := time.Since(start)
 	if s.results.WallTimes == nil {
 		s.results.WallTimes = map[string]report.WallTime{}
@@ -61,12 +62,59 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	return limitDetail(ctx, ""), err
 }
 
+// runTimed runs the model's checks on a clock that began at start, and records when they began
+// and when each of their stages ran.
+func (s *session) runTimed(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, start time.Time) error {
+	var log io.Writer = io.Discard
+	if s.Stderr != nil {
+		log = s.Stderr
+	}
+	s.clock = &clock{model: model.ID, began: start, log: log}
+	defer func() {
+		if s.results.Began == nil {
+			s.results.Began, s.results.Stages = map[string]time.Time{}, map[string][]report.Stage{}
+		}
+		s.results.Began[model.ID], s.results.Stages[model.ID] = start, s.clock.stages
+		s.clock = nil
+	}()
+	return s.runChecks(ctx, model, depth, checks)
+}
+
 // capture also checks the deadline before calling an injected checker.
 func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
-	if ctx.Err() != nil {
-		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	return s.captureSlots(ctx, command, 1)
+}
+
+// captureSlots runs a checker once the model's --jobs pool has n slots for it.
+func (s *session) captureSlots(ctx context.Context, command checker.Command, n int) checker.Output {
+	release, out := s.holdSlots(ctx, n)
+	if release == nil {
+		return out
 	}
+	defer release()
+	return s.captureHeld(ctx, command)
+}
+
+// holdSlots waits for n slots of the model's --jobs pool and returns what frees them; where ctx
+// ends first it returns nil and the output of a checker that never started.
+func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
+	if ctx.Err() != nil {
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	}
+	if s.slots == nil {
+		return func() {}, checker.Output{}
+	}
+	n = s.slots.weight(n)
+	if err := s.slots.acquire(ctx, n); err != nil {
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	}
+	return func() { s.slots.release(n) }, checker.Output{}
+}
+
+// captureHeld runs a checker in slots its caller holds.
+func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
 	out := s.Capture(ctx, command)
+	addCPU(ctx, out.CPU)
 	if out.Incomplete() {
 		out.Problem = limitDetail(ctx, out.Problem)
 	}
