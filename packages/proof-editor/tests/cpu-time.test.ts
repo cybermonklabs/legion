@@ -17,10 +17,8 @@ import { costGrewTooFast, expectCostGrowsLinearly, growthStep, linearSlack } fro
 const smallSize = 1;
 
 /**
- * The step rounds 1 and 2 of `linear_test.go`'s own history used, which that file's `growthStep`
- * doc comment records as a step that discriminates at no slack. The rows in
- * tests/heavy-bodies.test.ts and tests/nested-directive.test.ts had no growth check before
- * INFRA-1629 and so no step: each measured one size once against a wall-clock constant.
+ * The control uses a step too small to distinguish quadratic growth at `linearSlack`.
+ * The growth check compares two sizes instead of testing one size against a wall-clock limit.
  */
 const twoFoldStep = 2;
 
@@ -52,9 +50,8 @@ test("a cost that grows with the square of the input fails at this file's step a
 });
 
 test("at a two-fold step the same quadratic cost wrongly passes", () => {
-  // The defect the eightfold step fixed, kept here so a reader can run it and watch it reproduce
-  // rather than take the claim on faith. A quadratic grows `step * step` and the bound is
-  // `slack * step`, so the growth clears the bound only while the step is greater than the slack.
+  // A quadratic grows `step * step` and the bound is `slack * step`, so the growth clears the
+  // bound only while the step is greater than the slack.
   // At a step of 2 and this file's slack of 4 the growth is 4 against a bound of 8, so the check
   // reads a quadratic cost as linear at any slack of 2 or above.
   const full = quadraticCost(smallSize * twoFoldStep);

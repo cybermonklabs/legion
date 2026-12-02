@@ -50,20 +50,21 @@ func countedStatementDifferences(name string, size int, none *countedStatementRu
 // two sizes, except that nested directives use the full body's count per character
 // for statements. A zero stage reading records no work in that stage.
 //
-// Each target is the smallest coefficient c of added work c·n² that fails main's row
-// for the same shape at main's sizes. If main times the row, use u/2 instead, where u is
-// the body characters in one unit. This models rereading or copying the rest of the
-// input at each unit, at one statement or one byte per character.
+// Each target carries the floor from the row this leaf replaces: the smallest coefficient c
+// of added work c·n² that fails that row at that row's sizes. A leaf with no such row uses u/2,
+// where u is the number of body characters in one unit. This models rereading or copying the rest
+// of the input at each unit, at one statement or one byte per character. Never raise a target.
 //
 // With n₁ and n₂ the two sizes in builder units, set:
 //
 //	pastMost = past · (1 + rs), where rs = min(0.9 · targetC · (n₁ + n₂) / past, 3)
 //	bytesPastMost = b · (1 + rb), where rb = min(0.8 · bytesTargetC · (n₁ + n₂) / b, 3)
 //
-// b is the median counted-build bytes per added unit across clean runs. Where the
-// growth bound alone fails the target, the ceiling need only clear measurement noise.
-// Leave room of at least 10% for statements and five times the largest difference
-// in bytes per added unit across clean runs.
+// past measures operation-only statements per added unit. b is the median counted-build bytes
+// per added unit across clean runs. Only where the growth bound alone fails its target
+// can the ceiling leave less room than the formula gives. In that case, leave at least 10%
+// room for statements and five times the largest difference in bytes per added unit across
+// clean runs for bytes.
 type countedReading struct {
 	past, most              float64
 	searchedMost, scanMost  float64
@@ -226,8 +227,13 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	statements, bytes := countedQuadraticSensitivity(leaf, samples, limit, ceilingUnits, alternating)
 	checkTarget := func(what string, c, target float64) {
 		if target > 0 && c > target {
-			failures = append(failures, fmt.Sprintf("%s: adding c·%s² %s fails from c = %g, above the target %g. The ceiling no longer fails what main's row fails",
-				leaf.name, leaf.unit, what, c, target))
+			sizeSum := float64(small.units) + float64(large.units)
+			pastMost := past * (1 + min(0.9*leaf.reading.targetC*sizeSum/past, 3))
+			bytesPastMost := bytesPast * (1 + min(0.8*leaf.reading.bytesTargetC*sizeSum/bytesPast, 3))
+			failures = append(failures, fmt.Sprintf("%s: adding c·%s² %s fails from c = %g, above the target %g. "+
+				"Reset pastMost and bytesPastMost from the measured past and bytes per added unit using the rule on countedReading. "+
+				"For this run the formula gives pastMost = %g and bytesPastMost = %g.",
+				leaf.name, leaf.unit, what, c, target, pastMost, bytesPastMost))
 		}
 	}
 	checkTarget("operation-only statements", statements, leaf.reading.targetC)
@@ -595,9 +601,20 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 		leaf.reading.targetC, leaf.reading.bytesTargetC = 0.1251, 0.2501
 		check(t, leaf, base)
 		leaf.reading.targetC = 0.1249
-		check(t, leaf, base, "synthetic input: adding c·character² operation-only statements fails from c = 0.125, above the target 0.1249. The ceiling no longer fails what main's row fails")
+		check(t, leaf, base, "synthetic input: adding c·character² operation-only statements fails from c = 0.125, above the target 0.1249. "+
+			"Reset pastMost and bytesPastMost from the measured past and bytes per added unit using the rule on countedReading.")
 		leaf.reading.targetC, leaf.reading.bytesTargetC = 0.1251, 0.2499
-		check(t, leaf, base, "synthetic input: adding c·character² counted build bytes allocated fails from c = 0.25, above the target 0.2499. The ceiling no longer fails what main's row fails")
+		check(t, leaf, base, "synthetic input: adding c·character² counted build bytes allocated fails from c = 0.25, above the target 0.2499. "+
+			"Reset pastMost and bytesPastMost from the measured past and bytes per added unit using the rule on countedReading.")
+
+		// The sizes sum to 50. The formula adds 450 to the 900 statements per added
+		// unit, and caps the room for 20 bytes per added unit at three times 20.
+		samples := linear(10, 40)
+		samples[0].operation, samples[1].operation = 9_000, 36_000
+		samples[0].countedBytes, samples[1].countedBytes = 200, 800
+		leaf.reading.targetC, leaf.reading.bytesTargetC = 10, 2.5
+		leaf.reading.bytesPastMost = 145
+		check(t, leaf, samples, "For this run the formula gives pastMost = 1350 and bytesPastMost = 80.")
 	})
 
 	for _, stage := range []struct {

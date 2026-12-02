@@ -19,11 +19,9 @@ import process from "node:process";
 /**
  * The step a growth check compares across: the full shape against an eighth of it.
  *
- * With `linearSlack` the check's bound is 32. The highest healthy ratio measured in this pod is
- * 17.20 (the read-only engine's chain of 15,999 list markers on one line, under 12 busy loops,
- * 2026-11-09), and a cost growing with the square of its input reads about 64 at this step, so a
- * healthy parse and a quadratic one fall on opposite sides of the bound. `growthStep` in
- * `packages/envoy/internal/dispatch/pmdoc/linear_test.go`, which this one mirrors, is 8 as well.
+ * With `linearSlack` the check's bound is 32. The highest healthy ratio measured under load is
+ * 17.20 for the read-only engine's chain of 15,999 list markers on one line. A cost that grows
+ * with the square of its input reads about 64 at this step, on the other side of the bound.
  */
 export const growthStep = 8;
 
@@ -33,9 +31,8 @@ export const growthStep = 8;
  * The slack pays for the measurement's own error and the machine's noise; the block below the
  * three constants holds those figures. The slack must stay below `growthStep`, or the arithmetic
  * stops discriminating: at a slack of 8 the bound would be 64, which a quadratic's 64 only equals
- * rather than passes. `linearSlack` in `packages/envoy/internal/dispatch/pmdoc/linear_test.go` is
- * 3 at the same step; this pod's own throughput moves by tens of per cent between windows, which
- * is what the fourth covers.
+ * rather than exceeds. A slack of 4, unlike 3, leaves enough room for throughput to vary by tens
+ * of percent between windows.
  */
 export const linearSlack = 4;
 
@@ -52,13 +49,13 @@ export const linearSlack = 4;
  */
 const parseCpuBudgetMs = 12_000;
 
-// The figures behind the slack and the budget (INFRA-1629). The growth check reads two
-// measurements, each wrong by up to 4 per cent from the clock (see `windowSteps`) before the
-// machine's own noise, and the highest healthy ratio measured is 17.20 against the bound of 32,
-// 1.9 times of room. The slack is that room: this pod's throughput moves by tens of per cent
-// between windows, which 1.4 times of room, the bound a slack of 3 gives, does not cover. 3 times
-// the worst healthy reading is 10,710 ms, still inside the budget, and a constant factor leaves a
-// ratio where it was, so a parse 3 times slower and still linear passes both. Besides that, and
+// The figures behind the slack and the budget. Each growth measurement can be off by up to
+// 4 percent from the clock (see `windowSteps`), before the machine's own noise. The highest
+// healthy ratio measured is 17.20 against the bound of 32, which leaves 1.9 times the room.
+// Throughput can vary by tens of percent between windows. A slack of 3 leaves only 1.4 times
+// the room, which does not cover that variation. Three times the worst healthy reading is
+// 10,710 ms, still inside the budget. A constant factor leaves the ratio unchanged, so a parse
+// three times slower and still linear passes both checks. Besides that, and
 // the two patches and the shapes no row holds (packages/proof-editor/docs/upstream.md, "Parser
 // patches"), the rows do not catch: a cost inside the slack, which is the room a healthy ratio
 // needs rather than a tight bound; a break of the six instances `parseCpuBudgetMs` alone keeps
@@ -104,9 +101,8 @@ const clockStepSamples = 5;
 const windowSteps = 50;
 
 /**
- * How many readings `fastestCpuTimeOf` keeps the least of. Two, where the `sampleCount` it
- * mirrors in `linear_test.go` is 3: a reading here is already a whole window of runs, and a third
- * would add that window to each of the two sides every row measures.
+ * Keep the least of two readings. Each reading already takes a whole window of runs, so a third
+ * sample would add another window to each side of every row.
  */
 const defaultSamples = 2;
 
@@ -164,15 +160,14 @@ type CostReading = {
  *
  * It increases the run count until a window lasts at least `windowSteps` clock steps.
  * It discards the shorter windows and divides the accepted window's time by its run count.
- * When the clock does not advance, it multiplies the run count by ten.
- * For a short window with a positive reading, it at least doubles the count. It aims for a
- * window 25% longer than the minimum.
+ * The 25% margin lets the next window reach the minimum even if a run takes a little longer
+ * than the current window's average.
  *
  * A run that throws does not end the window: the throw is kept, the rest of the window runs, and
  * the reading carries the window's per-run cost beside the last throw. The parses these rows
  * measure refuse their input every time, so every run of such a window throws and the window
  * measures exactly the work the refusal costs. The window is what makes the reading steady: one
- * unrepeated run of a 20 ms refusal reads as 10, 20 or 30 ms on this pod's 10 ms clock, an error
+ * unrepeated run of a 20 ms refusal reads as 10, 20 or 30 ms on a clock with 10 ms steps, an error
  * of up to 50 per cent on the baseline of a growth check. A throw from a window too short to keep
  * is kept as well, so a work that throws once and returns on every later run is read as a work
  * that threw, never as a plain cost.
@@ -205,18 +200,16 @@ function cpuTimeOf(work: () => unknown): CostReading {
 /**
  * The least cost of `defaultSamples` readings of `cpuTimeOf`, with the last throw of them.
  *
- * Both sides of a growth check take the same number of samples. Sampling the small side more often
- * than the large one biases the baseline low under bursty load and inflates the ratio, which is the
- * defect `linear_test.go`'s own `sampleCount` comment records from its third round. A work that
- * throws is sampled as many times as any other.
+ * Both sides of a growth check use the same sample limit. Sampling the small side more often
+ * than the large one biases the baseline low under bursty load and inflates the ratio. Work that
+ * throws is sampled as many times as work that returns.
  *
- * A reading already past `parseCpuBudgetMs` is not read again: a second reading cannot bring it
- * under the budget, and taking one doubles the cost of the failure these rows exist to catch. With
+ * A reading already past `parseCpuBudgetMs` is not read again: a parse that slow is the failure
+ * these rows exist to catch, and a second reading doubles its cost. With
  * the nesting bound of src/block-nesting.ts raised past the shape, `a chain of 15,999 list markers
  * on one line` costs 235,560 ms of CPU time read-only, so a second reading of it would carry that
  * row past `measuredRowCeilingMs` and report that ceiling where the budget should report a clean
- * failure. Every reading under the budget, which is every healthy row, is read as many times as
- * before, so the symmetry above is untouched.
+ * failure. Healthy rows stay under the budget at both sizes and sample both sides equally.
  */
 function fastestCpuTimeOf(work: () => unknown): CostReading {
   let best = Number.POSITIVE_INFINITY;
@@ -363,7 +356,7 @@ function expectRefusal(side: string, reading: CostReading, refused: RegExp): voi
  * read as the cost failure the row is for, not as a missing refusal. Both sides are then checked
  * against the pattern, because a side that failed with something else — a `RangeError` from a
  * stack it overflowed, say — is not the refusal this row measures, and reading it as one puts the
- * cost of another failure into the growth check (INFRA-1629).
+ * cost of another failure into the growth check.
  */
 export function refusalWithinCostBounds(
   what: string,
