@@ -428,7 +428,7 @@ func standing(t *testing.T, path string) stands {
 		t.Fatalf("%s is not there: %v", path, err)
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	found := stands{mode: stat.Mode, uid: stat.Uid, gid: stat.Gid}
+	found := stands{mode: uint32(stat.Mode), uid: stat.Uid, gid: stat.Gid}
 	if info.Mode()&os.ModeSymlink != 0 {
 		if found.link, err = os.Readlink(path); err != nil {
 			t.Fatal(err)
