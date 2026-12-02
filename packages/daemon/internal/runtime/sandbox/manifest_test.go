@@ -1028,11 +1028,11 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	// The runtime names these four on the issue's volume for a reason of their own:
-	// LEGION_WORKSPACE is the issue's checkout, which workspace-init provisions before the pod's
-	// launcher container starts; uv makes its own two, which the issue's roles share by design; and
-	// PUBLIC_LEAK_CHECK is no directory but a file the pod's launcher installs there. A fifth
-	// exemption has to be argued for rather than slipped in.
+	// The runtime names these on the issue's volume for a reason of their own: LEGION_WORKSPACE is
+	// the issue's checkout, which workspace-init provisions before the pod's launcher container
+	// starts; uv makes its own Python and cache directories, which the issue's roles share by
+	// design; and PUBLIC_LEAK_CHECK is no directory but a file the pod's launcher installs there.
+	// Another exemption has to be argued for rather than slipped in.
 	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {

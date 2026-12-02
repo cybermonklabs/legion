@@ -83,12 +83,13 @@ const podUser = 1000
 
 // runtimeOwned are the variables the runtime sets itself, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
-// a kept pod without an exchange identity carries the transition token behind it. The two CLAUDE_*
-// names and claudelaunch.SessionVariable are owned in every pod: an operator that could place a
-// Claude Code worker's configuration directory, let the clock prompt it or name another session
-// for its launcher to keep would be undoing the launch. The rest of Claude Code's own variables
-// stay the operator's to set. runtime.SessionExclusiveVariable is owned in every pod: an operator
-// that could set it could turn off what holds a resumed role to the session the daemon recorded.
+// a kept pod without an exchange identity carries the transition token behind it. Claude Code's
+// configuration-directory and cron variables and claudelaunch.SessionVariable are owned in every
+// pod: an operator that could place a Claude Code worker's configuration directory, let the clock
+// prompt it or name another session for its launcher to keep would be undoing the launch. The rest
+// of Claude Code's own variables stay the operator's to set. runtime.SessionExclusiveVariable is
+// owned in every pod: an operator that could set it could turn off what holds a resumed role to the
+// session the daemon recorded.
 var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
@@ -1265,9 +1266,8 @@ const (
 	// hash, and the roles of one issue may fill them at once: of the build cache `go help cache`
 	// says "The cache is safe for concurrent invocations of the go command", and what reaches the
 	// module cache is a module zip or go.mod the go command has verified against a known hash in a
-	// directory it then makes read-only. With a pair each, the roles would hold a redundant copy for
-	// each role but one, five for Legion's six roles, about 5.5 GiB of the issue's volume spent on
-	// nothing.
+	// directory it then makes read-only. With a pair each, the roles would hold a redundant copy of
+	// both caches for each role but one.
 	goBuildCache = TreeRoot + "/go/build"
 	goModCache   = TreeRoot + "/go/mod"
 )
