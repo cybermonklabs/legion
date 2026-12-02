@@ -418,16 +418,15 @@ func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn f
 	return at, nil
 }
 
-// taskBranchOf is the branch of the task the fix of fixBranch is of: a branch beside a fix names
-// its issue in its first part (claim.BesideBranch's form, which workflow's besideBranchFix reads
-// the same way), and the task's branch is that issue's (claim.IssueBranch). It is "" for a name of
+// taskBranchOf is the branch of the task the fix of fixBranch is of: the branch of the issue a
+// branch beside a fix is of (claim.BesideBranchIssue, claim.IssueBranch). It is "" for a name of
 // any other form, the empty name of a request that names no branch of the fix among them.
 func taskBranchOf(fixBranch string) string {
-	parts := strings.Split(fixBranch, "/")
-	if !claim.IsBesideBranch(fixBranch) || len(parts) != 6 {
+	issue, ok := claim.BesideBranchIssue(fixBranch)
+	if !ok {
 		return ""
 	}
-	return claim.IssueBranch(parts[1])
+	return claim.IssueBranch(issue)
 }
 
 // fixCopyMark is the file that names the fix a working copy beside the workspace is of, under

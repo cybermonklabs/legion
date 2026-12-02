@@ -110,7 +110,8 @@ func besideTaskRoom(issue, generation string) int {
 }
 
 // IsBesideBranch is whether branch is under the prefix every BesideBranch has. The daemon makes
-// every such name, so the name is never decoded: MatchBesideBranch says which task one is of.
+// every such name, so the name is never decoded outside this package: MatchBesideBranch says which
+// task one is of, and BesideBranchIssue which issue.
 func IsBesideBranch(branch string) bool { return strings.HasPrefix(branch, besideBranchPrefix) }
 
 // MatchBesideBranch is the parts of branch and the one of tasks it is of: the task whose
@@ -139,6 +140,18 @@ func MatchBesideBranch(branch string, tasks []string) (issue string, generation 
 		}
 	}
 	return "", 0, "", 0, "", false
+}
+
+// BesideBranchIssue is the issue a branch beside a fix is of, the key its first part writes, and
+// ok where branch has the prefix and the five parts every BesideBranch has, the first an issue's
+// key. It reads no task: MatchBesideBranch says which task a name is of.
+func BesideBranchIssue(branch string) (string, bool) {
+	rest, found := strings.CutPrefix(branch, besideBranchPrefix)
+	parts := strings.Split(rest, "/")
+	if !found || len(parts) != 5 || !besidePart(parts[0]) {
+		return "", false
+	}
+	return parts[0], true
 }
 
 // besidePart is whether part is one BesideBranch takes as it stands: not empty, and every byte

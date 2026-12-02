@@ -359,3 +359,34 @@ func TestACraftedTaskIdIsNoCutTaskId(t *testing.T) {
 		}
 	}
 }
+
+// The issue a branch beside a fix is of is read from its first part (BesideBranchIssue), for every
+// name BesideBranch makes, a cut task's and a cut role's among them, and no issue is read from a
+// name of any other form: a part too many or too few, no prefix, or a first part that is no
+// issue's key.
+func TestABesideBranchNamesItsIssue(t *testing.T) {
+	long := strings.Repeat("é", 200)
+	for _, c := range []struct {
+		issue string
+		task  string
+		role  Role
+	}{
+		{"INFRA-1", "default", RoleImplementer},
+		{"ACME-42", "a b", RoleTester},
+		{"INFRA-5392", long, Role("a-role-of-more-than-thirty-two-bytes")},
+	} {
+		name := besideName(t, c.issue, 3, c.task, 1, c.role)
+		if issue, ok := BesideBranchIssue(name); !ok || issue != c.issue {
+			t.Errorf("BesideBranchIssue(%q) = %q, %t; want %q", name, issue, ok, c.issue)
+		}
+	}
+	for _, branch := range []string{
+		"", "legion/INFRA-1", "legion-beside/", "legion-beside/INFRA-1/1/a/fix-1",
+		"legion-beside/INFRA-1/1/a/fix-1/tester/more", "legion-beside//1/a/fix-1/tester",
+		"legion-beside/INFRA_1/1/a/fix-1/tester", "other/legion-beside/INFRA-1/1/a/fix-1/tester",
+	} {
+		if issue, ok := BesideBranchIssue(branch); ok {
+			t.Errorf("BesideBranchIssue(%q) = %q, true; want no issue", branch, issue)
+		}
+	}
+}
