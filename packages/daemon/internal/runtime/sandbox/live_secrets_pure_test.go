@@ -79,7 +79,7 @@ func deploymentBrokerAudience(configMaps []byte) (string, error) {
 
 // agentSecretsBlockReason is secretsBlocked's logic: the four broker inputs every secrets-* check
 // needs (the production broker's URL, the automatic rule's dummy value's hash, the checkout's
-// agent-secrets binary, and the token file the script mints from
+// agent-secrets binary, and the token file the caller mints from
 // LEGION_E2E_AGENT_SECRETS_ACCOUNT, which the run logs in with as the daemon does), named for
 // whichever are unset. Empty means the run is not blocked.
 func agentSecretsBlockReason(url, autoSHA, bin, tokenFile string) string {

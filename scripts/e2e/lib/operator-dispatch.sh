@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034,SC2154 # the variables it sets are the caller's to read; $work is the caller's
+# shellcheck shell=bash disable=SC2034 # the variables it sets are the caller's to read
 # The operator's Dispatch, for a script run from the operator's shell. Sourced, never run.
 #
 # operator_dispatch resolves it as every command does, through lib/operator-dispatch.ts: the
@@ -14,7 +14,6 @@
 # `fail`, naming it. The bearer crosses from the TypeScript through a 0600 file in a private
 # directory this function makes and removes, never stdout, and stays in this shell's unexported
 # variable: it reaches no argv and no process's environment.
-#
 operator_dispatch_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 operator_dispatch() {

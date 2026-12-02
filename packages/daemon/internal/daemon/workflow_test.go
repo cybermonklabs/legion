@@ -23,9 +23,9 @@ import (
 )
 
 // linger_hours and production_check_hours reach the workflow engine as the durations they name, a
-// decimal included: the Stage 4b proof lingers 0.3 hours so a tree closes inside one run, and an
-// hour count truncated to zero would reach the engine as no linger at all, closing a finished tree
-// the moment it ends, or as no check bound, which the engine's default would then stand in for.
+// decimal included: an hour count truncated to zero would reach the engine as no linger at all,
+// closing a finished tree the moment it ends, or as no check bound, which the engine's default
+// would then stand in for.
 func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "legion.yaml")

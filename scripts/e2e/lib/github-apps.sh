@@ -388,7 +388,7 @@ app_token_mint_reason() {
 #   otherwise, which leaves a lower-case path in a message as it is. A `/` is a base64 character,
 #   so a long path of letters, digits and slashes alone is masked too, and a path or an identifier
 #   in the command's own error message can come back partly masked.
-# Everything else of the line is passed on, for the reason the release relay passes every word.
+# Everything else of the line is passed on to preserve the command's diagnostic.
 # What it does not mask is a run shorter than those bounds, and a key can end in one: a PEM's last
 # body line is 4*ceil((DER length mod 48)/3) characters, so a key whose DER length leaves 12 bytes
 # or fewer in its last group ends in a line of 16 characters or fewer, which this relay passes.

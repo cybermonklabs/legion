@@ -219,7 +219,7 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 // name may carry such characters (claim.ProjectToken's doc: "sjawhar/legion" names the same role
 // topics under either daemon), and the live Go harness's root-ready configures Options.Project
 // with the run's own dashed label while its claim tokens use the stripped form the same way,
-// which is this test's scenario (LEGION-462 e2e).
+// which is this test's scenario.
 func TestALauncherHelloIsAcceptedWhenTheConfiguredProjectCarriesCharactersAClaimTokenDrops(t *testing.T) {
 	t.Parallel()
 	dashed := "s4a-dashed-project"

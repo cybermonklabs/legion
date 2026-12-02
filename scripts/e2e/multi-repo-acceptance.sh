@@ -537,12 +537,12 @@ resolve_trusted_root() {
   fi
 }
 
-# role_enter_sh (lib/role-namespaces.sh, which the Stage 4b proof enters a role with too) runs its
-# arguments, after the role, inside that role of the issue pod's one container: it finds the role's
-# `legion launcher role-init` by its argv, refusing a role that runs none or two; enters that
-# role-init's user, mount, PID and IPC namespaces, where /proc is the role's own and role-init its
-# PID 1; and from there the user namespace of its worker-shim (role-init's child whose argv[1] is
-# worker-shim), so the command runs as the role's own user with the role's own mounts.
+# role_enter_sh (lib/role-namespaces.sh) runs its arguments, after the role, inside that role of
+# the issue pod's one container: it finds the role's `legion launcher role-init` by its argv,
+# refusing a role that runs none or two; enters that role-init's user, mount, PID and IPC
+# namespaces, where /proc is the role's own and role-init its PID 1; and from there the user
+# namespace of its worker-shim (role-init's child whose argv[1] is worker-shim), so the command
+# runs as the role's own user with the role's own mounts.
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$script_dir/lib/role-namespaces.sh"
 

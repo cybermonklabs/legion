@@ -648,7 +648,7 @@ A failure seen before the deadline still fails, and a failure decides over a che
 Where nothing failed and something has no verdict, `legion probe-image` prints `legion probe-image: worker probe has no verdict: <check>: <detail>; …` and exits 75, `EX_TEMPFAIL` (`bootprobe.NoVerdictExit`); every failure still exits 1.
 The boot log names a derived bound when it applies, and so does `legion config check`.
 Oh My Pi's boot after it fits the registration deadline, `worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals` (360 s by default).
-The stage 4a harness's `image-probe` and `root-ready` checks (`scripts/e2e/README.md`) are where a launch of the published image on the production cluster is measured.
+The stage 4a harness's `image-probe` and `root-ready` checks ([`live_install_test.go`](../packages/daemon/internal/runtime/sandbox/live_install_test.go) and [`live_lifecycle_test.go`](../packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go), respectively) are where a launch of the published image on the production cluster is measured.
 
 ### The image is probed before it publishes
 

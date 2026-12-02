@@ -5,9 +5,8 @@ import { runJq } from "./run-jq.ts";
 
 // The jq filters the end-to-end proofs judge a posted message with, each run as its script runs it
 // over an issue's events, newest first (multi-repo-acceptance.sh's dispatch_events_raw,
-// GET /api/v1/issues/<KEY>/events?order=desc). Dispatch lets a message's author delete it
-// (dispatch://INFRA-1523): an
-// event read then gives its message.created with deleted_at set and no body. Each filter takes such
+// GET /api/v1/issues/<KEY>/events?order=desc). Dispatch lets a message's author delete it:
+// an event read then gives its message.created with deleted_at set and no body. Each filter takes such
 // a message as not posted, so a proof neither stops on its missing body nor counts it, and still
 // finds a standing message that matches.
 

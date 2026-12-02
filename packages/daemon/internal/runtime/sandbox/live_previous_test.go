@@ -92,7 +92,7 @@ func (r *liveRig) checkPreviousLayout() error {
 	fixture := exec.CommandContext(r.ctx, r.env.previousHarness, "-test.run", "^TestStage4aPreviousLayoutFixture$", "-test.v", "-test.timeout", "30m")
 	// The previous release's harness requires LEGION_E2E_IMPLEMENT_APP_KEY_NAME (and one built
 	// before it LEGION_E2E_IMPLEMENT_APP_KEY) to be set before it starts, though the App overlay the
-	// script builds it with (testdata/previouslayout/live_app_test.go.txt) reads neither: it mints
+	// caller builds it with (testdata/previouslayout/live_app_test.go.txt) reads neither: it mints
 	// from LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND, which this environment carries on. Both are told
 	// the github-app secret's name, which names no key.
 	fixture.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {

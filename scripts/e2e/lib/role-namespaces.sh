@@ -1,6 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # the sourcing script uses these variables
 # The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role.
-# Sourced by share-volumes-kind.sh, shared-clone-kind.sh and issue-pod-start-kind.sh.
+# Sourced by share-volumes-kind.sh, shared-clone-kind.sh, issue-pod-start-kind.sh and
+# multi-repo-acceptance.sh.
 #
 # An issue pod has one container, `roles`, whose PID 1 is the launcher of every role; each role's
 # generation runs in Linux user, mount, PID and IPC namespaces of its own, whose init is that

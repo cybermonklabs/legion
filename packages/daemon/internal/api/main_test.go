@@ -20,7 +20,7 @@ var guardKeep = []string{owedTimingEnabled}
 var guardedAtStart []string
 
 // TestMain strips environment variables that could send test commands to an unintended
-// repository or remote, or give them a credential (fixtureenv.MustGuard). It keeps guardKeep.
+// repository or remote, or give them a credential (fixtureenv.MustGuard).
 // It then drops the migrated template testStore clones its databases from (testpg.Main), which
 // wraps the run: the guard decides the environment the tests and the template's migration both
 // run in.
@@ -51,7 +51,7 @@ func withRouteCensus(code int) int {
 }
 
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
-// called with no names would silently skip the owed timing test (dispatch://INFRA-917 R1).
+// called with no names would silently skip the owed timing test.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
 	want := []string{"LEGION_OWED_TIMING"}
 	if !slices.Equal(guardedAtStart, want) {
