@@ -697,6 +697,7 @@ func TestAFixWhoseBranchCannotBeNamedIsRefused(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: statesRepo, Number: 42,
 		Branch: "legion/" + key, HeadSHA: fixHead, Failing: []string{}})
 	seedStepsPlan(t, pool, key, 1, "implementer", "tester", "reviewer")
+	markRunFixesCI(t, pool, key, 1)
 	firstStep(t, pool, engine, key)
 	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
 	move(t, pool, engine, key, TriggerTesterPassed, "", record.PhaseRow{})
