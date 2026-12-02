@@ -150,6 +150,6 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		_, err = io.WriteString(stdout, data)
 		return err
 	})
-	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout))
+	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
 	return root
 }
