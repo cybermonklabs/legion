@@ -44,7 +44,7 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	}
 
 	table := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		table[strings.ToLower(route.Method)+" "+route.Pattern] = true
 	}
 	for path, operations := range base.paths {

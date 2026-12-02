@@ -212,7 +212,7 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	guard := newKeyedWriteGuard(t)
 	guard.offences()
 	var want []string
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if keyedMethod(route) {
 			want = append(want, route.Method+" "+route.Pattern)
 		}
@@ -312,7 +312,7 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 // unkeyed.
 func keyedRouteNames() map[string]bool {
 	keyed := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if keyedMethod(route) {
 			keyed[route.Method+" "+route.Pattern] = true
 		}
@@ -344,7 +344,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 	// a routeRow is never named by a /api/v1 route at the same path (GET /api/v1 is a route file;
 	// the routeRow of the index at /api/v2 writes no /api/v1 path).
 	mounted := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		mounted[route.Method+" "+route.Pattern] = route.columns
 	}
 	// methodOf is the method an http.Method constant names; any other expression, such as the
@@ -409,7 +409,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
-				patterns = append(patterns, testHookV2Pattern(pattern))
+				patterns = append(patterns, hookV2Pattern(pattern))
 			}
 			add(source.path, method, columns["Handler"], false, patterns...)
 		}

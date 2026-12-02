@@ -2,6 +2,7 @@ package api
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -74,7 +75,7 @@ var queryKeysReadThroughAHelper = []string{
 
 func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
 	t.Parallel()
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	namedByFile, namedAnywhere := queryKeysNamedByShapes(t, routes)
 
 	var unresolved []string
@@ -161,7 +162,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	for _, declaration := range routeRegistry {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
 		if declaration.TestHook {
-			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler
+			declared[declaration.Method+" "+hookV2Pattern(declaration.Pattern)] = declaration.Handler
 		}
 	}
 	byFile := map[string]namedKeys{}
@@ -234,19 +235,30 @@ func tagsOf(value any, tag string) []string {
 	return keys
 }
 
+// goFilesOfThisPackage is every non-test Go file of this package that this build compiles: a file
+// whose build constraint the test binary's tags (buildTags) do not match is no file of the build,
+// as a test hook's route file is none of the production build's.
 func goFilesOfThisPackage(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("read this package's directory: %v", err)
 	}
+	thisBuild := build.Default
+	thisBuild.BuildTags = strings.Fields(buildTags)
 	var files []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		files = append(files, name)
+		compiled, err := thisBuild.MatchFile(".", name)
+		if err != nil {
+			t.Fatalf("read the build constraint of %s: %v", name, err)
+		}
+		if compiled {
+			files = append(files, name)
+		}
 	}
 	return files
 }

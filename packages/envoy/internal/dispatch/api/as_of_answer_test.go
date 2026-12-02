@@ -24,17 +24,16 @@ import (
 // Progress counts the task items of the spec's version at the cut, not those of the version a
 // write after the cut stored a count for (decision 9). The present read gives every one of those
 // members, so the test cannot pass on an answer that leaves out nothing. A refusal at the cut, of
-// an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
-//
-// And a member that AbsentFields does not hold for the route makes the writer refuse the answer:
-// in a test build the handler panics, naming the member, rather than name a member the contract
-// does not hold.
+// an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut. A member that
+// AbsentFields does not hold for the route makes the writer refuse the answer, which
+// TestAMisnamedAbsentRowPanicsInTheTestHooksBuild and TestAMisnamedAbsentRowLogsInTheProductionBuild
+// hold in each build.
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
 	settle := func() {
 		t.Helper()
-		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		quiesceDocumentRooms(t, handler)
 		awaitBackgroundWrites(t, served)
 		safeHorizon(t, served)
 	}
@@ -137,25 +136,6 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		t.Errorf("a missing issue at the cut answers %d with %s %q, want 404 and no header: a refusal answers nothing as of the cut",
 			missing.Code, contracts.DispatchAsOfHeader, missing.Header().Get(contracts.DispatchAsOfHeader))
 	}
-
-	t.Run("a member AbsentFields does not hold", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
-		refusal := func() (refused any) {
-			defer func() { refused = recover() }()
-			serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, func(w http.ResponseWriter, r *http.Request) {
-				leaveOut(r.Context(), "/route_status", "/title")
-				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
-			})
-			return nil
-		}()
-		if refusal == nil || !strings.Contains(fmt.Sprint(refusal), "/title") {
-			t.Fatalf("the writer took an answer that leaves out /title, which AbsentFields does not hold for the route (refusal %v)", refusal)
-		}
-		if named := recorder.Header().Get(contracts.DispatchAsOfAbsentHeader); named != "" {
-			t.Errorf("the refused answer names %q absent", named)
-		}
-	})
 }
 
 // TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time

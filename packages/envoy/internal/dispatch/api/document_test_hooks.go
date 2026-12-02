@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// The document test hooks: mounted by routes() only when Deps.TestHooksEnabled is set, so the
+// The document test hooks: mounted by routes() only when Deps.TestHooks.Enabled is set, so the
 // multiprocess suite (cmd/dispatch) can read and steer one process's rooms. Each answers 404
 // TEST_HOOKS_OFF when the document service carries no test hooks (docs.Deps.TestHooks).
 

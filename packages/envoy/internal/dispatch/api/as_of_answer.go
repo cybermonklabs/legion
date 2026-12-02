@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -39,8 +38,8 @@ type pastAnswer struct {
 	route string
 	cut   asof.Cut
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
-	// which panics in a test. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
-	// replaces it, so that it sees the answer the writer gives in a server.
+	// which panics in the testhooks build. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
+	// replaces it, so that it sees the answer the writer gives in the production build.
 	misnamed func(route, problem string)
 
 	// mu guards members, decided and refused, which a handler's own goroutines can reach through
@@ -112,12 +111,13 @@ func (a *pastAnswer) leave(members []string) {
 
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
 // for its route, that cannot be taken out of the answer, or that the handler names after the
-// answer's status was decided: a programming error. In a test it fails the test, by a panic in
-// the handler. In a server it is logged, and the writer refuses the answer (refuse, finish): it
-// sends none of the handler's body, which can hold the present value of a member that the
-// records at the cut do not give.
+// answer's status was decided: a programming error. In the testhooks build, every test binary and
+// dispatchd-test, it panics in the handler, which fails the test (misnamedAbsentPanics). In the
+// production build it is logged, and the writer refuses the answer (refuse, finish): it sends
+// none of the handler's body, which can hold the present value of a member that the records at
+// the cut do not give.
 func misnamedAbsent(route, problem string) {
-	if testing.Testing() {
+	if misnamedAbsentPanics {
 		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
 	}
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",

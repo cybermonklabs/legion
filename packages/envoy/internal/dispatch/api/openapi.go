@@ -8,7 +8,8 @@
 // a type for it, and a shape that changes cannot quietly disagree with the handler that answers it.
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
-// with its test hooks in and reflection over the Go types its routes name are the whole input.
+// with no test hook (routes() of a server with the hooks off) and reflection over the Go types its
+// routes name are the whole input of the two public documents, in both builds.
 // `envoy-dispatch openapi` writes both documents and `--check` holds each committed artifact to
 // them.
 package api
@@ -61,7 +62,7 @@ type OpenAPIFile struct {
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
+// each of every route that version mounts with no test hook, two spaces to the level and a
 // newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
 // and every list it writes is the table's own order. Both are rendered in one call because the
 // emitter's own tables serve both, and a row of them is stale only
@@ -204,10 +205,8 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 }
 
 // openAPIDocument builds the document of one version, and answers the emitter beside it, whose
-// failures are the faults of this document alone. It walks the table with its test hooks in,
-// since a hook's route is a route of the table wherever a deployment leaves it out, and marks
-// each hook's operation x-test-hook so a reader of the document can tell them apart
-// (openAPIHookRoutes).
+// failures are the faults of this document alone. It walks the table with no test hook
+// (openAPIRoutes): a public document describes the API a deployment serves, which holds none.
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
 	routes := openAPIRoutes(version)
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
@@ -233,8 +232,8 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
 				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
-				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
-				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
+				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID) and a " +
+				"server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
 				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
 				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
@@ -255,12 +254,11 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 		return nil, nil, err
 	}
 
-	hooks := openAPIHookRoutes(version)
 	paths := map[string]*openapi31.PathItem{}
 	operationIDs := map[string]string{}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		operation, err := emitter.operation(route, hooks[name])
+		operation, err := emitter.operation(route)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -291,28 +289,10 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 }
 
 // openAPIRoutes are the routes the document of version describes: every route that version
-// serves, with the test hooks in, since a hook's route is a route of the table wherever a
-// deployment leaves it out.
+// serves with no test hook, in both builds. The test hooks are dispatchd-test's alone, and a
+// client rendered from a public document offers none of them.
 func openAPIRoutes(version apiVersion) []apiRoute {
-	return servedAt(version, (&server{deps: Deps{TestHooksEnabled: true}}).routes())
-}
-
-// openAPIHookRoutes names every route of version the table mounts only with
-// Deps.TestHooksEnabled, read as the difference between the two tables rather than listed, so a
-// hook added to routes() is marked without this file being touched.
-func openAPIHookRoutes(version apiVersion) map[string]bool {
-	served := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		served[route.Method+" "+route.Pattern] = true
-	}
-	hooks := map[string]bool{}
-	for _, route := range openAPIRoutes(version) {
-		name := route.Method + " " + route.Pattern
-		if !served[name] {
-			hooks[name] = true
-		}
-	}
-	return hooks
+	return servedAt(version, (&server{}).routes())
 }
 
 // fail records a refusal the whole emit carries.
@@ -872,7 +852,7 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
 // and every answer it gives.
-func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operation, error) {
+func (e *openAPIEmitter) operation(route apiRoute) (*openapi31.Operation, error) {
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
@@ -885,9 +865,6 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
-	}
-	if hook {
-		extensions["x-test-hook"] = true
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))

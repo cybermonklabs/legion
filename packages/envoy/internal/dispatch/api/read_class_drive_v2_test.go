@@ -74,11 +74,6 @@ func init() {
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
-	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
-	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
-	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
-	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
-	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}

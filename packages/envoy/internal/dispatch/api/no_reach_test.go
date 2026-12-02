@@ -89,7 +89,7 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 // onePersonRead: the store's one new read is one row of the table, with its own description and
 // its own auth mode, and nothing in it lets a caller choose what the store is asked.
 func onePersonRead(t *testing.T) {
-	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	rows := (&server{deps: everyRouteDeps()}).routes()
 	var found []apiRoute
 	for _, route := range rows {
 		if strings.HasPrefix(route.Pattern, "/api/v1/people/") {
@@ -337,11 +337,16 @@ func routeNames(routes []apiRoute) []string {
 	return names
 }
 
-// routesBeforeThisChild is every row of the table but the one this child added.
+// routesBeforeThisChild is every row of the table but the one this child added: with testHooks,
+// every row the build declares, the test hooks included where the build has them (everyRouteDeps).
 func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	t.Helper()
+	deps := Deps{}
+	if testHooks {
+		deps = everyRouteDeps()
+	}
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range (&server{deps: deps}).routes() {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -472,7 +477,7 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
+	// The production table: a test hook is mounted only where Deps.TestHooks is on, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
 

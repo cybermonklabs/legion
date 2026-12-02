@@ -235,9 +235,10 @@ type routeDecl struct {
 	// declareRow (routes()).
 	Successor successor
 
-	// TestHook is a route mounted only with Deps.TestHooksEnabled: a hook a test arms or reads,
-	// which no deployment serves. What each hook does, and whether it acts on every process
-	// serving the database or on the one its call lands on, is its own file's to say.
+	// TestHook is a route mounted only with Deps.TestHooks.Enabled: a hook a test arms or reads,
+	// which no deployment serves, and whose route file only the testhooks build compiles. What each
+	// hook does, and whether it acts on every process serving the database or on the one its call
+	// lands on, is its own file's to say.
 	TestHook bool
 
 	// WriteClass is what a mutating route's write belongs to, which Register's project-scope
@@ -535,8 +536,8 @@ func threadPageDescription(entries, filters string) string {
 
 // routes is every route the server serves, one apiRoute per (version, route): each route file's
 // declaration at its /api/v1 pattern (v1Route), each routeRow of rowRegistry (routeRows) at /api/v2
-// and, unless it says otherwise, at /api/v1 (mountRow), and with Deps.TestHooksEnabled each test
-// hook's declaration at its two paths (testHookRoutes). Both declarations and rows are walked by
+// and, unless it says otherwise, at /api/v1 (mountRow), and with Deps.TestHooks.Enabled each test
+// hook's declaration at its two paths (testHookRoutesOf). Both declarations and rows are walked by
 // pattern and then method (byPatternThenMethod, byRowPatternThenMethod), so every reader walks one
 // table in one order, whichever order the route files were initialized in. Add a route as a
 // routeRow in a row file route_api_v2_<path>+<method>.go holding one declareRow, never as a
@@ -556,12 +557,11 @@ func (s *server) routes() []apiRoute {
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	var routes []apiRoute
 	for _, declaration := range declared {
-		switch {
-		case !declaration.TestHook:
+		if !declaration.TestHook {
 			routes = append(routes, v1Route(s, declaration, replays))
-		case s.deps.TestHooksEnabled:
-			routes = append(routes, testHookRoutes(s, declaration)...)
+			continue
 		}
+		routes = append(routes, s.testHookRoutesOf(declaration)...)
 	}
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)

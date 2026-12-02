@@ -134,6 +134,8 @@ type testServerOptions struct {
 	// specRoots names the roots of The Spec (DISPATCH_SPEC_ROOTS), issue keys separated by commas;
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
+	// testHooks turns the test hooks on (Deps.TestHooks), where the build has them: the testhooks
+	// build's applyTestServerHooks reads it, and the production build has no hook to turn on.
 	testHooks bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
@@ -207,10 +209,10 @@ type testServerOptions struct {
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
 	// agentPublisher queues a targeted message for a session no store of the listener's holds
-	// (Deps.AgentPublisher). Nil is a recorder of the server's own, as a deployment with NATS
-	// queues every such message; a test reads it through the Deps newTestServer answers
-	// (publishedBy). noAgentPublisher is the deployment with neither NATS nor test hooks, which
-	// queues none.
+	// (Deps.AgentPublisher). Nil is, in the testhooks build, a recorder of the server's own
+	// (applyTestServerHooks), as a deployment with NATS queues every such message, which a test
+	// reads through the Deps newTestServer answers (publishedBy); in the production build it is
+	// none. noAgentPublisher is the deployment with neither NATS nor test hooks, which queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
@@ -240,8 +242,8 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
-	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHookTimeout);
-	// zero keeps the production ten seconds.
+	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHooks.Timeout,
+	// the testhooks build's); zero keeps the production ten seconds.
 	testHookTimeout time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
@@ -375,12 +377,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 // testEnvoyAccountTokenFile is a file holding a stand-in for Dispatch's projected token at the
 // listener, for a server whose Envoy client is configured (envoyURL set), and "" otherwise.
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -464,41 +460,36 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		people = options.identity
 	}
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
-	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		Renames:          options.renames,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+	input := DepsInput{
+		Store:           database,
+		Identity:        people,
+		AgentTokens:     sharedAgentTokens(t, "agent-token"),
+		NewIssueLabel:   options.newIssueLabel,
+		NewIssueSession: options.newIssueSession,
+		SpecForm:        specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:       testServerURL,
+		ServedOrigins:   options.servedOrigins,
+		FormerOrigins:   options.formerOrigins,
+		Docs:            documentService,
+		Events:          broker,
+		Renames:         options.renames,
+		App:             options.app,
+		GitHubAPIBase:   options.githubAPIBase,
+		StreamHeartbeat: options.streamHeartbeat,
+		EnvoyURL:        options.envoyURL,
+		EnvoyTimeout:    options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		TestHookTimeout:        options.testHookTimeout,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -522,7 +513,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
-	})
+	}
+	// The test hooks' switch, their timeout and the default recorder, where the build has them.
+	applyTestServerHooks(&input, options)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -2536,7 +2530,7 @@ func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
+		t.Fatalf("quiesce hook without Deps.TestHooks: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 

@@ -19,9 +19,10 @@ package api
 //     (OfINFRA979), the decoder and the authority gate read and hold its Query, its Body and its
 //     Authorities at both paths (apiRoute.decoded). A row that answers for /api/v1 routes which
 //     keep their own answer is served at /api/v2 alone (Versions: onlyV2).
-//   - A test hook's declaration (routeDecl.TestHook) is served at its /api/v1 path and at
-//     /api/v2/_test/<that path without /api/v1 and /_test>, both only when Deps.TestHooksEnabled
-//     (testHookRoutes). Its facts are its declaration's, as a route file's are.
+//   - A test hook's declaration (routeDecl.TestHook), in a route file only the testhooks build
+//     compiles, is served at its /api/v1 path and at /api/v2/_test/<that path without /api/v1 and
+//     /_test>, both only when Deps.TestHooks.Enabled (testHookRoutesOf). Its facts are its
+//     declaration's, as a route file's are.
 //
 // routes() copies a declaration's facts into the
 // columns of the routeRow its apiRoute carries (v1Route), so a wrapper that reads a column reads
@@ -130,16 +131,6 @@ func deletedFor(method, target string, bindings ...string) successor {
 func (next successor) whenNone(pattern string) successor {
 	next.None = pattern
 	return next
-}
-
-// testHookV2Pattern is the /api/v2 path of a hook at pattern: /api/v2/_test/ and the hook's v1
-// path without /api/v1 and without its /_test segment, so POST
-// /api/v1/artifacts/{id}/_test/outside-schema also answers POST
-// /api/v2/_test/artifacts/{id}/outside-schema.
-func testHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
 }
 
 // resourceKind is what a route's resource is, of the kinds the parent's shape rules decide a
@@ -625,17 +616,6 @@ func mountRow(row routeRow) []apiRoute {
 		routes = append(routes, mounted)
 	}
 	return routes
-}
-
-// testHookRoutes is a hook's two routes: at its /api/v1 path, whose successor is the other, and
-// at its /api/v2/_test path with the same facts, its declaration's.
-func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
-	atV2 := atV1
-	atV2.Pattern = testHookV2Pattern(hook.Pattern)
-	atV2.Version = apiV2
-	atV1.Successor = successor{Method: hook.Method, Pattern: strings.TrimPrefix(atV2.Pattern, "/api/v2")}
-	return []apiRoute{atV1, atV2}
 }
 
 // servedAt is the routes version serves, in the table's order.

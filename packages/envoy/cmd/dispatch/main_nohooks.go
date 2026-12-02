@@ -4,12 +4,18 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 // testHookAgentStream answers nil: the production build has no in-process agent conversation
 // source, so with no NATS the relay is off.
 func testHookAgentStream() agentstream.Source { return nil }
+
+// testHookAgentPublisher answers nil: the production build has no in-process recorder to queue a
+// targeted message in, so with no NATS such a message settles failed.
+func testHookAgentPublisher() api.AgentPublisher { return nil }
 
 // applyStagedSetting does nothing: the production build creates no element its manifest stages.
 func applyStagedSetting(bootConfig) {}
@@ -20,3 +26,7 @@ func applyCoverageSettings(bootConfig) {}
 // documentTestHooks does nothing: the production build's document service has no test hooks to
 // turn on (docs.Deps.TestHooks is empty).
 func documentTestHooks(*docs.Deps) {}
+
+// appTestHooks does nothing: the production build's API has no test hooks to turn on
+// (api.Deps.TestHooks is empty).
+func appTestHooks(*routes.AppContextOptions) {}

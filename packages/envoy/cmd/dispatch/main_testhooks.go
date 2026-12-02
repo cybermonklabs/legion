@@ -6,9 +6,11 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 // testHookAgentStream is the in-process agent conversation source a test hook publishes into, for
@@ -17,6 +19,14 @@ import (
 func testHookAgentStream() agentstream.Source {
 	slog.Info("dispatch: agent conversation relay served from the test hook")
 	return agentstream.NewMemory()
+}
+
+// testHookAgentPublisher is the recorder a targeted message for a session no store holds is queued
+// in, for a process with test hooks and no NATS: the e2e harness reads it through GET
+// /api/v1/messages/_test/queued. The production build's twin answers nil.
+func testHookAgentPublisher() api.AgentPublisher {
+	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
+	return api.NewAgentPublishRecorder()
 }
 
 // applyStagedSetting makes a process told to (DISPATCH_TEST_CREATE_STAGED) create the elements its
@@ -49,4 +59,11 @@ func applyCoverageSettings(boot bootConfig) {
 // production build's twin does nothing.
 func documentTestHooks(built *docs.Deps) {
 	built.TestHooks = docs.TestHooks{Enabled: true}
+}
+
+// appTestHooks turns the API's test hooks on (api.Deps.TestHooks, through
+// routes.AppContextOptions), whatever DISPATCH_TEST_HOOKS says: dispatchd-test serves every hook.
+// appContextOptions calls it. The production build's twin does nothing.
+func appTestHooks(built *routes.AppContextOptions) {
+	built.TestHooks = api.TestHooks{Enabled: true}
 }

@@ -46,7 +46,7 @@ func holdTestHookLock(t *testing.T, database *store.Store) (*pgx.Conn, int32) {
 // A hook answers only once every process holding the test-hook lock has acted, so a process that
 // holds it and never acknowledges is reported rather than passed over: the caller answers
 // 504 TEST_HOOK_TIMEOUT once the timeout has run out, naming that process's key. The server runs
-// a two-second timeout of its own (Deps.TestHookTimeout) rather than the production ten: long
+// a two-second timeout of its own (Deps.TestHooks.Timeout) rather than the production ten: long
 // enough that a loaded machine still takes the caller's own lock inside it.
 func TestATestHookNamesTheProcessThatNeverAcknowledged(t *testing.T) {
 	t.Parallel()
@@ -82,7 +82,7 @@ func TestATestHookNamesTheProcessThatNeverAcknowledged(t *testing.T) {
 // marks the close before it closes the connection, so an answer that came while the lock was
 // still held finds no mark.
 //
-// The call's timeout (Deps.TestHookTimeout) is a day, which no step of that sequence reaches
+// The call's timeout (Deps.TestHooks.Timeout) is a day, which no step of that sequence reaches
 // however slowly a loaded machine takes it. The call starts its timeout before it waits for its
 // own listener and sends (testHookFanout.call), so the production ten seconds would let a slow
 // start and the hold above end a correct call with 504 TEST_HOOK_TIMEOUT. A call that never
@@ -142,14 +142,14 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
-		Identity:         headerIdentity(second),
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		ServerURL:        "https://dispatch.example",
-		Docs:             documents,
-		Events:           broker,
-		TestHooksEnabled: true,
-		AgentStream:      agentstream.NewMemory(),
+		Store:       second,
+		Identity:    headerIdentity(second),
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		ServerURL:   "https://dispatch.example",
+		Docs:        documents,
+		Events:      broker,
+		TestHooks:   TestHooks{Enabled: true},
+		AgentStream: agentstream.NewMemory(),
 	})
 	if err != nil {
 		t.Fatalf("second process's dependencies: %v", err)
@@ -161,7 +161,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	defer stop()
 	took := make(chan error, 1)
 	go func() {
-		_, err := served.testHooks.awaitOwnLock(listening)
+		_, err := served.hooks.fanout.awaitOwnLock(listening)
 		took <- err
 	}()
 	if err := testwait.Receive(t, "the second process's test-hook listener to take its lock", took); err != nil {

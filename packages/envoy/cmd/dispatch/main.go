@@ -501,17 +501,17 @@ func main() {
 	// A person's targeted message to a session that neither the listener's registry nor its
 	// known-session store holds is queued on that session's own subject, published through the
 	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
-	// reads (GET /api/v1/messages/_test/queued) instead, and with neither such a message settles
-	// failed. Only a value that is there is put in the interface: a nil *bus.Client in it would
-	// read as a publisher.
+	// reads (GET /api/v1/messages/_test/queued) instead (testHookAgentPublisher, which the
+	// production build answers nil), and with neither such a message settles failed. Only a value
+	// that is there is put in the interface: a nil *bus.Client in it would read as a publisher.
 	var agentPublisher api.AgentPublisher
 	switch {
 	case natsClient != nil:
 		agentPublisher = natsClient
 	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
@@ -2513,7 +2513,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
-	built.TestHooksEnabled = boot.TestHooksEnabled
+	appTestHooks(&built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.HorizonStallAfter = boot.HorizonStallAfter

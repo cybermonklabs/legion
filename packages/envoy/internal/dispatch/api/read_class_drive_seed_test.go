@@ -98,7 +98,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// done: the document service evicts an idle room a minute after its last write, on its own
 	// clock, which would change what the resident rooms row answers between a read-only request
 	// and its writer's.
-	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
+	quiesceDocumentRooms(t, world.rig.handler)
 	awaitSettledDocuments(t, world.raw)
 	// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill ends, and no test
 	// server runs the counts loop: the fill runs once here, before the drive's windows, and the

@@ -84,17 +84,18 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 }
 
 // newKeyedCensusContext is a router's context with header identity, no sign-in and the test hooks
-// on, as newTestRouter builds one: the hooks mount nine more write rows, so the census covers
-// every row any server mounts.
+// on where the build has them (everyRouteHooks), as newTestRouter builds one: in the testhooks
+// build the hooks mount nine more write rows, so the census covers every row any server of the
+// build mounts.
 func newKeyedCensusContext(t *testing.T) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey:       testSigningKey,
-		People:           people,
-		Identity:         identity.HeaderIdentity{People: people},
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Lifetime:   t.Context(),
+		TestHooks:  everyRouteHooks(),
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)

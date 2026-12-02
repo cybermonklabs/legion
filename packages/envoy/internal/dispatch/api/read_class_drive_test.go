@@ -64,14 +64,6 @@ func statementOf(pattern string) *regexp.Regexp {
 // no broker (Deps.AgentSecrets), so each answers its no-broker answer from memory.
 const noBroker = "it relays the secrets broker, which this rig does not configure, and answers its no-broker answer from memory"
 
-// testHookRead is why a test hook's read reads nothing: it reads this process's memory.
-const testHookRead = "a test hook, it reads this process's memory and no row"
-
-// documentHookRead is why a document test hook's read reads nothing and answers 404: the rig's
-// document service is built without its test hooks (newRegisteredTestServer), so the hook
-// answers TEST_HOOKS_OFF from memory, to the read-only credential and its writer alike.
-const documentHookRead = "a document test hook on a document service built without its hooks, it answers TEST_HOOKS_OFF from memory"
-
 // readTime is why a member that names the moment of the read is volatile: each read stamps its
 // own clock.
 const readTime = "the moment the read was answered, which each read takes from its own clock"
@@ -278,14 +270,6 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/machine-logins":           {target: "/api/v1/machine-logins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
-	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 }
 
 // getWriteDrives is the drive of every GET row of the table that writes (readWritesState), keyed
@@ -334,14 +318,14 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 }
 
 // TestEveryGETRowHasADrive holds the two registries of drives to the read class: every GET row of
-// the table with its test hooks in (readOnlyTable), read off the table, so a GET row added later
-// fails here until it is driven. It fails for each read row with no drive in readRowDrives, each
-// GET that writes with no drive in getWriteDrives, each GET route stating no read class that
-// has a drive in neither, each drive that names no GET row of its class or whose target its
-// row's pattern does not match, each read's drive that names neither a statement its handler runs
-// nor why it reads from memory, or names both, and each drive of a GET that writes that names no
-// write. Every problem is collected first and the test fails once, naming each of them, so one
-// run lists all that is missing.
+// the table with its test hooks in where the build has them (readOnlyTable), read off the table,
+// so a GET row added later fails here until it is driven. It fails for each read row with no drive
+// in readRowDrives, each GET that writes with no drive in getWriteDrives, each GET route stating
+// no read class that has a drive in neither, each drive that names no GET row of its class or
+// whose target its row's pattern does not match, each read's drive that names neither a statement
+// its handler runs nor why it reads from memory, or names both, and each drive of a GET that
+// writes that names no write. Every problem is collected first and the test fails once, naming
+// each of them, so one run lists all that is missing.
 func TestEveryGETRowHasADrive(t *testing.T) {
 	t.Parallel()
 	// Each GET route's pattern and class, as the read-only gate reads it: a route file's declared
@@ -373,7 +357,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 		}
 	}
 	if len(patterns) == 0 {
-		t.Fatal("the table with its test hooks in holds no GET row, so the walk read nothing")
+		t.Fatal("the table with its test hooks in, where the build has them, holds no GET row, so the walk read nothing")
 	}
 	for _, registry := range []struct {
 		name   string
@@ -399,16 +383,16 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 		}
 	}
 	sort.Strings(problems)
-	t.Logf("walked %d GET rows of the table (test hooks in); readRowDrives holds %d drives and getWriteDrives %d",
+	t.Logf("walked %d GET rows of the table (test hooks in, where the build has them); readRowDrives holds %d drives and getWriteDrives %d",
 		len(patterns), len(readRowDrives), len(getWriteDrives))
 	if len(problems) > 0 {
 		t.Errorf("the drives (read_class_drive_test.go) have %d problems:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
 }
 
-// getRows is a mux holding every GET row of the table with its test hooks in (readOnlyTable),
-// each answering nothing, made once: what a drive's target is routed by, as the server's own mux
-// routes it.
+// getRows is a mux holding every GET row of the table with its test hooks in, where the build has
+// them (readOnlyTable), each answering nothing, made once: what a drive's target is routed by, as
+// the server's own mux routes it.
 var getRows = sync.OnceValue(func() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, route := range readOnlyTable() {

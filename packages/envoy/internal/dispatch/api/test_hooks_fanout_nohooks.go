@@ -2,12 +2,10 @@
 
 package api
 
-import (
-	"context"
+import "context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-)
+// startTestHooks does nothing: the production build has no test hooks to carry to other processes.
+func (s *server) startTestHooks(context.Context) {}
 
-// quiesceRooms does nothing and answers nil: the production build's document service has no
-// Quiesce.
-func quiesceRooms(context.Context, docs.API) error { return nil }
+// waitTestHooks does nothing: the production build starts no test hooks' listener to wait for.
+func (s *server) waitTestHooks() {}

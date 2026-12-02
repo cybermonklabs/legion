@@ -264,7 +264,7 @@ func routeTableHandlers(t *testing.T, graph *lockGraph, keep func(name string) b
 // leaves the request out, each of its arms.
 func mountedRequests() map[string][]any {
 	requests := map[string][]any{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		name := route.Method + " " + route.Pattern
 		switch route.Body.Kind {
 		case bodyStateUnion, bodyKindUnion:

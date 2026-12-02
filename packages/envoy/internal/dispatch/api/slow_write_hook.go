@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -40,7 +42,7 @@ type slowWriteRecord struct {
 // so a browser test can drive a write Dispatch takes longer to finish than the page waits for an
 // answer, without holding the request in the browser. It replaces what an earlier call armed for
 // that method and path; delay_ms 0 disarms it. Test-only: mounted only under
-// Deps.TestHooksEnabled.
+// Deps.TestHooks.Enabled.
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -62,11 +64,21 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	if input.DelayMS == 0 {
 		// Only the delay goes: the route's slowWriteRecord outlives the disarm, so what the hook
 		// did while the route was armed is still there to be read.
-		s.slowWrites.Delete(route)
+		s.hooks.slowWrites.Delete(route)
 	} else {
-		s.slowWrites.Store(route, time.Duration(input.DelayMS)*time.Millisecond)
+		s.hooks.slowWrites.Store(route, time.Duration(input.DelayMS)*time.Millisecond)
 	}
 	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
+}
+
+// slowed is handler as keyedWrites runs it: behind the slow-write hook's delay
+// (slowedByTestHook) on a server with the test hooks on, and handler itself on one without. The
+// production build's twin answers handler.
+func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.deps.TestHooks.Enabled {
+		return handler
+	}
+	return s.slowedByTestHook(handler)
 }
 
 // slowedByTestHook is handler behind the slow-write hook's delay for the request's method and path,
@@ -78,7 +90,7 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
-		if delay, armed := s.slowWrites.Load(route); armed {
+		if delay, armed := s.hooks.slowWrites.Load(route); armed {
 			if !s.waitSlowWrite(r.Context(), route, delay.(time.Duration)) {
 				writeError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
@@ -95,7 +107,7 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 // added either way too: a run cut off inside the delay entered the branch just as one that waited
 // it out did, and a test that drove the hook into that branch should see it.
 func (s *server) waitSlowWrite(ctx context.Context, route string, delay time.Duration) bool {
-	held, _ := s.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
+	held, _ := s.hooks.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
 	record := held.(*slowWriteRecord)
 	clock := s.clock()
 	entered := clock.Now()
@@ -110,7 +122,7 @@ func (s *server) waitSlowWrite(ctx context.Context, route string, delay time.Dur
 // so a caller reads the same thing whether the route was never armed or was armed and the hook
 // never reached.
 func (s *server) slowWriteRunsOn(route string) (runs int64, waited time.Duration) {
-	held, kept := s.slowWriteRuns.Load(route)
+	held, kept := s.hooks.slowWriteRuns.Load(route)
 	if !kept {
 		return 0, 0
 	}

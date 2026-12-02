@@ -694,7 +694,7 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 // (awaitBackgroundWrites), and the event horizon, at or below which every event is final.
 func (r *asOfRig) settle(t *testing.T) {
 	t.Helper()
-	asOfWrite(t, r.handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+	quiesceDocumentRooms(t, r.handler)
 	awaitBackgroundWrites(t, r.served)
 	safeHorizon(t, r.served)
 }

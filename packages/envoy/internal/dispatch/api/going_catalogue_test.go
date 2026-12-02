@@ -148,7 +148,7 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
 	// server of the package reads at Register.
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	catalogue, err := buildGoingCatalogue(routes, apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue of the served table: %v", err)
