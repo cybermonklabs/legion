@@ -298,7 +298,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// issue is in (record.PhaseHolds). The implementer's completion of the entry the fix raised,
 	// the entry the fix's task carries, is the fix's: it is placed at the fix's step, phase
 	// implementing, its fact names the fix, and the workflow ends the fix with it rather than the
-	// step the issue stands at. Any other completion is placed where the issue stands, as before.
+	// step the issue stands at. Any other completion is placed where the issue stands.
 	fix := 0
 	if position.fix != nil && entry == position.fix.Entry {
 		fix = position.fix.Fix

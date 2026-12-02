@@ -595,7 +595,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 
 // PodKeep is what an update round's keep of an issue's pod reads (R7 of #5285, internal/daemon's
 // keepPodForRound): the issue's phase and whether a fix runs beside its step, whose open roles'
-// workers (workflow.OpenRolesOf) are the roles the keep tells where one runs in the pod ("" and
+// workers are the roles the keep tells where one runs in the pod ("" and
 // false where the store holds no such issue). Whether a fix runs is read by the expression every
 // read of the issue record reads it by (migrations.RunningFixSQL), over the issue's own row.
 type PodKeep struct {

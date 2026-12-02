@@ -230,7 +230,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 }
 
 // An update round's ask to a step beside a fix names the branch that step pushes to, whether the
-// branch is the fix's own, and whether the fix still reads its job (supervise.UpdatePush), so a test
+// branch is the fix's own, and whether the fix still reads its job, so a test
 // reads them from the row: the three members decode strictly and encode again unchanged. An ask
 // with no push carries none of them, so its row is the row the release before writes.
 func TestAnUpdateAskCarriesThePushOfAStepBesideAFix(t *testing.T) {
@@ -427,6 +427,34 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if kinds := LaneKinds("fast"); kinds != nil {
 		t.Errorf("LaneKinds of a lane that is not one = %v, want nil", kinds)
+	}
+}
+
+// A database migrated afresh to this head takes a row of every kind the outbox declares. The kinds
+// are read from the outbox's own lanes (OutboxLanes, LaneKinds), so a kind a lane gains is in the
+// case with no list here to keep in step, and the schema's word on them is outbox_kind_check as
+// the last migration that writes it leaves it. A migration that writes the check's whole list from
+// its own text, and sorts after the one that adds a kind without naming that kind, drops it from
+// every database migrated past both, whichever branch each came from: this case fails at the first
+// head where the migrations stand so, and names each kind they drop.
+func TestADatabaseMigratedAfreshTakesARowOfEveryKindTheOutboxDeclares(t *testing.T) {
+	st := emptyStore(t)
+	ctx := t.Context()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate a fresh database: %v", err)
+	}
+	kinds := 0
+	for _, lane := range OutboxLanes() {
+		for _, kind := range LaneKinds(lane) {
+			kinds++
+			if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ($1, 'LEGION-208', '{}', 0, now(), '')`, string(kind)); err != nil {
+				t.Errorf("an outbox row of kind %s, which the %s lane runs: %v", kind, lane, err)
+			}
+		}
+	}
+	if kinds == 0 {
+		t.Fatal("the outbox's lanes declare no kind, so this case inserts nothing")
 	}
 }
 

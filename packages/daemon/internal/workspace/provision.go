@@ -397,8 +397,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 
 // FixDir is the directory of the working copy a fix of the issue works in, beside the issue's own
 // working copy dir (a role's LEGION_WORKSPACE): dir with "-fix" after it, and "" for a dir of ""
-// (no working copy is placed, so no fix's is either). It is the one owner of both, which the
-// engine's task (workflow's fixDirOf) and the served state (projection's fixDir) each call. A
+// (no working copy is placed, so no fix's is either). It is the one owner of both. A
 // role's shim derives it from its own workspace, never from a path anyone sends. Its name is no
 // issue key and holds no dot, so no issue's own working copy, and none named for a part of an
 // issue (`<key>.<part>`), carries it.

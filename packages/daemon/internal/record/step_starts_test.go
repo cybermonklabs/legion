@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,8 +464,50 @@ func TestAStepKeepsItsBoundBranchUntilItsEntryEnds(t *testing.T) {
 	})
 }
 
-// Until D1 EndStepStart keeps #6589's four-argument form on both record.Store and *Postgres so
-// callers above S2 compile and end a run with no end commit, as main does.
+// A start is marked beside a fix counted from 1 alone (MarkStepBesideFix). A fix of 0, which a
+// BesideFix reads as none, or below it is a caller's wrong value: it is refused, and the open
+// start keeps the fix it was marked beside rather than taking 0 over it. The control: fix 1 and
+// then fix 2 mark it.
+func TestAStepIsMarkedOnlyBesideAFixCountedFrom1(t *testing.T) {
+	const issue, tester = "LEGION-1", "legion-legion-legion-1-tester"
+	records, st := NewStore(), migratedStore(t)
+	testing2 := StepPlace{Task: "a", Kind: "step", Place: 2}
+	at := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
+	besideFix := func(tx pgx.Tx) int {
+		t.Helper()
+		start, err := records.StepStarts(t.Context(), tx, issue, testing2)
+		if err != nil {
+			t.Fatalf("StepStarts: %v", err)
+		}
+		return start.BesideFix
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		starts := raise(t, tx, issue, testing2, tester, at)
+		must(t, records.MarkStepBesideFix(t.Context(), tx, issue, testing2, starts, 1))
+		for _, refused := range []struct {
+			name string
+			fix  int
+		}{
+			{"fix 0", 0},
+			{"a fix below 0", -1},
+		} {
+			if err := records.MarkStepBesideFix(t.Context(), tx, issue, testing2, starts, refused.fix); err == nil ||
+				!strings.Contains(err.Error(), "a fix counts from 1") {
+				t.Errorf("MarkStepBesideFix of %s = %v, want it refused: a fix counts from 1", refused.name, err)
+			}
+			if got := besideFix(tx); got != 1 {
+				t.Errorf("the start after a mark of %s is beside fix %d, want the fix 1 it was marked beside", refused.name, got)
+			}
+		}
+		must(t, records.MarkStepBesideFix(t.Context(), tx, issue, testing2, starts, 2))
+		if got := besideFix(tx); got != 2 {
+			t.Errorf("control: the start after a mark of fix 2 is beside fix %d, want 2", got)
+		}
+	})
+}
+
+// EndStepStart keeps its four-argument form on both record.Store and *Postgres for the callers
+// that still pass no end commit: they end a run with none, as main does.
 func TestEndStepStartWithNoEndCommit(t *testing.T) {
 	st := migratedStore(t)
 	var store Store = NewStore()
