@@ -25,8 +25,10 @@ type WokenLoop struct {
 	// Wake is signalled when the work may have changed: a pglisten.Hub wake, whose buffer of one
 	// and non-blocking send coalesce any number of changes into one signal. A signal that
 	// arrives while a pass runs stays in that buffer and earns a pass after it, so a change the
-	// running pass read too early is still served. Nil is a loop that runs only at start and
-	// when its passes ask to.
+	// running pass read too early is still served. So does a signal already in the buffer when
+	// the loop starts, as a Hub's usually is once its LISTEN is up: the boot pass takes no wake,
+	// and the wake earns one pass after it. Nil is a loop that runs only at start and when its
+	// passes ask to.
 	Wake <-chan struct{}
 	// MinGap is the least time from the start of one pass to the start of the next, whatever
 	// woke it: wakes that arrive sooner collapse into the one pass at the end of the gap, so a
@@ -69,6 +71,11 @@ type WokenLoop struct {
 // those it holds no timer and makes no statement, so a loop with nothing to do costs nothing - the
 // point of the shape, against RunJittered's pass every period whatever changed.
 //
+// The boot pass runs before the loop takes any wake, so a wake already waiting when RunWoken
+// starts always earns one pass after the boot pass, at most one pass more, once, at boot. Taking
+// that wake beside the boot pass's timer, which has already fired, would leave it to chance whether
+// the boot pass served it or it earned a pass of its own.
+//
 // A leased loop runs each pass under Exclusive with no period and no due time (the zero time),
 // which is mutual exclusion and nothing else: no period is read or recorded, so no tick can be
 // judged into a period another pass served. The lease name passes through Exclusive like every
@@ -104,6 +111,9 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			timer.Stop()
 		}
 	}()
+	// wake is nil until the boot attempt has fired, so the boot pass never takes a wake that
+	// was waiting when the loop started, and that wake earns a pass after it.
+	var wake <-chan struct{}
 	for {
 		var fire <-chan time.Time
 		at, ok := nextAttempt(owed, due, notBefore)
@@ -138,12 +148,13 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-l.Wake:
+		case <-wake:
 			owed = true
 			continue
 		case <-fire:
 			armed = time.Time{}
 		}
+		wake = l.Wake
 		if ctx.Err() != nil {
 			return
 		}

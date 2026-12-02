@@ -200,6 +200,36 @@ func TestAWakeDuringAPassEarnsAPassAfterIt(t *testing.T) {
 	})
 }
 
+// A wake already in the channel when the loop starts (a pglisten.Hub signals its wake after its
+// LISTEN, so one usually is) earns a pass after the boot pass: the boot pass takes no wake, so it
+// never serves one in place of the pass the wake is owed. The loop then rests, with no timer.
+func TestAWakeWaitingAtBootEarnsAPassAfterTheBootPass(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var passes passClock
+		wake := make(chan struct{}, 1)
+		signal(wake)
+		// rests holds, for each time the loop reported a rest, how many passes it had run.
+		var rests []int
+		booted := time.Now()
+		cancel, done := runLoop(duty.WokenLoop{
+			Wake: wake,
+			Pass: func(context.Context) time.Time { passes.record(); return time.Time{} },
+			Waiting: func(_ time.Time, ok bool) {
+				if !ok {
+					rests = append(rests, len(passes.times()))
+				}
+			},
+		}, noLease(t))
+		time.Sleep(time.Hour)
+		stop(t, "WokenLoop", cancel, done)
+		wantPassesAt(t, &passes, booted, 0, 0)
+		if want := []int{2}; !slices.Equal(rests, want) {
+			t.Fatalf("the loop reported a rest after %v passes, want once, after the boot pass and the wake's", rests)
+		}
+	})
+}
+
 // A due time a pass returns fires one pass, and only one: the next pass returns none.
 func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 	t.Parallel()
