@@ -26,3 +26,12 @@ A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
+
+The sqlc pilot keeps its configuration in `delivery/sqlc.yaml`, the named SQL in `delivery/queries/`, and the generated Go in `delivery/deliverydb/`.
+sqlc can generate usable Go for 46 of the 65 inventoried statements without changing their SQL.
+It refuses 11 and gives a scalar type to an array parameter in the other eight.
+No production caller uses the generated package.
+
+`TestTheSqlcSchemaIsEveryUpMigrationButTheTwoBackfills` checks that `sqlc.yaml` selects every up migration except `0043_comment_reply_ask_id.up.sql` and `0044_comment_reply_ask_id_redo.up.sql`, which change no table definition.
+`TestTheGeneratedDeliveryReadsAnswerAsTheHandWrittenOnes` compares the generated and hand-written statements on the same seeded, migrated Postgres data.
+The `envoy-go-build` step “Check delivery queries and generated Go with sqlc” runs `sqlc compile`, `sqlc vet` and `sqlc diff`.
