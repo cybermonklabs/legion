@@ -22,8 +22,10 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 	project := readCorpusLargestProjects(t, corpus.database, 1)[0]
 	for _, form := range prioritiesReadForms {
 		sql, base := priorityReadQuery, mergeBasePriorityReadQuery
+		wantStatements := priorityBodyStatements
 		if form.summary {
 			sql, base = prioritySummaryQuery, mergeBasePrioritySummaryQuery
+			wantStatements = prioritySummaryStatements
 		}
 		t.Logf("%s statement:\n%s", form.name, sql)
 		for _, projects := range [][]string{{}, {project}} {
@@ -32,8 +34,9 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 				for index, plan := range prioritiesReadPlans {
 					served := newPrioritiesReadServer(t, corpus.database, plan)
 					_, statements, trips := served.warm(t, form.target(projects))
-					if len(statements) != 2 || trips != 2 || statements[1].sql != sql {
-						t.Fatalf("%s: got %d statements in %d trips; want prioritystore.List and the %s statement in two trips", plan.name, len(statements), trips, form.name)
+					if len(statements) != wantStatements || trips != priorityReadRoundTrips || statements[1].sql != sql {
+						t.Fatalf("%s: got %d statements in %d trips; want %d statements (including the %s statement) in %d trips",
+							plan.name, len(statements), trips, wantStatements, form.name, priorityReadRoundTrips)
 					}
 					served.requirePlansRun(t, statements, prioritiesReadWarmReads)
 					for _, statement := range statements {

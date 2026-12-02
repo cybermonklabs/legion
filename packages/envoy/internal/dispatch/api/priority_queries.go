@@ -79,12 +79,14 @@ const priorityBacklogListTerm = "backlog_listed"
 // priorityBacklogListCTE is the subplan name EXPLAIN gives the read of the newest moves.
 const priorityBacklogListCTE = "CTE " + priorityBacklogListTerm
 
-// priorityFaultTerms reads the two sets both forms count. Unplaced work is open and in flight,
-// with no pair under a live priority. Scan the covering partial issues index in index order and
-// anti-join the open projection rows. Parked work originates a priority: it states that
-// priority and does not inherit it. Keep each such pair for the count by priority; the fault
-// total and issue list count each issue only once.
-var priorityFaultTerms = `unplaced as (
+// priorityFaultTerms puts the live ids before the two sets both forms count. Unplaced work
+// is open and in flight, with no pair under a live priority. Scan the covering partial issues
+// index in index order and anti-join the open projection rows. Parked work originates a
+// priority: it states that priority and does not inherit it. Keep each such pair for the
+// count by priority; the fault total and issue list count each issue only once.
+var priorityFaultTerms = `live_priorities as (
+		select unnest($1::text[]) as id
+	), unplaced as (
 		select i.key, i.project_key, i.updated_at
 		from (
 			select i.key, i.project_key, i.updated_at
@@ -132,9 +134,7 @@ var priorityFaultTerms = `unplaced as (
 // Only the rows that make the fault lists need issue details. Parked moves come from
 // backlogMoveLateral: a missing move sorts last but does not remove the fault. Both lists cut
 // ties by the key's bytes, the same order priorityFault.resolve uses.
-var priorityReadQuery = `with recursive live_priorities as (
-		select unnest($1::text[]) as id
-	), ` + priorityFaultTerms + `, open_asks as (
+var priorityReadQuery = `with recursive ` + priorityFaultTerms + `, open_asks as (
 		select a.issue_key, count(*) as total
 		from asks a where a.state = 'open' and a.issue_key is not null
 		group by a.issue_key
@@ -231,9 +231,7 @@ var priorityReadQuery = `with recursive live_priorities as (
 
 // prioritySummaryQuery reads only the two fault totals. Distinct parked keys count once
 // however many priorities an issue originates.
-var prioritySummaryQuery = `with live_priorities as (
-		select unnest($1::text[]) as id
-	), ` + priorityFaultTerms + `
+var prioritySummaryQuery = `with ` + priorityFaultTerms + `
 	select (select count(*) from unplaced),
 	       (select count(distinct key) from backlog_origins)`
 

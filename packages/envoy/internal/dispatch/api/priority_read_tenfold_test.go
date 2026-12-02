@@ -4,7 +4,6 @@ package api
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,9 +19,7 @@ import (
 // run the measurement and its latency gate. The test measures both forms under both plans.
 func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 	// Not parallel: the wall-clock gate measures unloaded request latency.
-	if os.Getenv("DISPATCH_PRIORITIES_HEAVY") != "1" {
-		t.Skip("DISPATCH_PRIORITIES_HEAVY=1 is required for the tenfold priorities fixture")
-	}
+	requireHeavyPrioritiesFixture(t)
 	const multiple = 10
 	database := withJITOff(t, storetest.OpenFrom(t, "the priorities corpus at ten times the members", func(url string) error {
 		return writePrioritiesReadCorpus(t, url, multiple, func(database *store.Store, _ int) {
@@ -47,8 +44,12 @@ func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 				t.Run(form.name, func(t *testing.T) {
 					target := form.target(nil)
 					answer, statements, trips := served.warm(t, target)
-					if len(statements) != 2 || trips != 2 {
-						t.Fatalf("%s sends %d statements in %d trips, want two of each", form.called, len(statements), trips)
+					wantStatements := priorityBodyStatements
+					if form.summary {
+						wantStatements = prioritySummaryStatements
+					}
+					if len(statements) != wantStatements || trips != priorityReadRoundTrips {
+						t.Fatalf("%s sends %d statements in %d trips, want %d in %d", form.called, len(statements), trips, wantStatements, priorityReadRoundTrips)
 					}
 					if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary, multiple); len(faults) > 0 {
 						t.Fatalf("%s differs from the tenfold corpus's answer: %s", form.called, strings.Join(faults, "; "))

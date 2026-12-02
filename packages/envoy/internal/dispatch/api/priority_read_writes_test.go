@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -39,21 +38,9 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 		checkPriorityWrites(t, handler, corpus.database, false)
 	})
 	t.Run("copy", func(t *testing.T) {
-		url := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL")
-		if url == "" {
+		database := openPrioritiesFixtureCopy(t)
+		if database == nil {
 			t.Skip("DISPATCH_PRIORITIES_FIXTURE_URL does not name a disposable copy")
-		}
-		database, err := store.Open(t.Context(), url)
-		if err != nil {
-			t.Fatalf("open the disposable priorities fixture: %v", err)
-		}
-		t.Cleanup(database.Pool.Close)
-		_, err = database.Pool.Exec(t.Context(), `
-			update issues set closed_at = now() - interval '7 days 12 hours'
-			where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'
-		`)
-		if err != nil {
-			t.Fatalf("hold the copy's closed times away from the seven-day edge: %v", err)
 		}
 		handler, _, _ := newTestServer(t, testServerOptions{store: database})
 		checkPriorityWrites(t, handler, database, false)
@@ -95,16 +82,6 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 	for depth := 1; depth <= 32; depth++ {
 		parent = seedPriorityIssue(t, handler, "CORE", fmt.Sprintf("Depth boundary issue %d", depth), "", parent, nil)
 	}
-}
-
-// mustPriorityWrite makes one requested change and refuses a response that did not write it.
-func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
-	t.Helper()
-	response := dispatchRequest(t, handler, method, path, body, "alice")
-	if response.Code != want {
-		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
-	}
-	return response
 }
 
 // checkPriorityWrites runs the same ordered writes in each fixture. The oracle reads only committed
@@ -408,11 +385,7 @@ func expectedPriorityWork(raw prioritytest.RawRows, members []prioritytest.Membe
 		if state != prioritystore.StateLive {
 			continue
 		}
-		counts := make(map[string]int, len(model.IssueStatuses))
-		for _, status := range model.IssueStatuses {
-			counts[status] = 0
-		}
-		want.work[id] = model.PriorityWork{ByStatus: counts}
+		want.work[id] = model.PriorityWork{ByStatus: zeroPriorityStatusCounts()}
 	}
 	placed, parked := make(map[string]bool), make(map[string]bool)
 	weekAgo := now.Add(-7 * 24 * time.Hour)
@@ -456,25 +429,16 @@ func expectedPriorityWork(raw prioritytest.RawRows, members []prioritytest.Membe
 func comparePriorityWriteReads(t *testing.T, handler http.Handler, frozen *server, want priorityWorkCounts) {
 	t.Helper()
 	bytesMatch, countsMatch := true, true
-	for _, form := range []struct {
-		path    string
-		v2      bool
-		summary bool
-	}{
-		{"/api/v1/priorities", false, false},
-		{"/api/v1/priorities?summary=true", false, true},
-		{"/api/v2/priorities?limit=200&include=fault_issues", true, false},
-		{"/api/v2/priorities?limit=0", true, true},
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, form.path, nil, "alice")
+	for _, form := range priorityRouteForms {
+		response := dispatchRequest(t, handler, http.MethodGet, form.target, nil, "alice")
 		if response.Code != http.StatusOK {
-			t.Errorf("GET %s: status=%d body=%.1000s", form.path, response.Code, response.Body.String())
+			t.Errorf("GET %s: status=%d body=%.1000s", form.target, response.Code, response.Body.String())
 			bytesMatch, countsMatch = false, false
 			continue
 		}
 		base, live, err := frozen.mergeBaseReadPriorities(t.Context(), []string{}, form.summary)
 		if err != nil {
-			t.Errorf("frozen GET %s: %v", form.path, err)
+			t.Errorf("frozen GET %s: %v", form.target, err)
 			bytesMatch = false
 		} else {
 			encoded := httptest.NewRecorder()
@@ -484,12 +448,12 @@ func comparePriorityWriteReads(t *testing.T, handler http.Handler, frozen *serve
 				WriteJSON(encoded, http.StatusOK, base)
 			}
 			if got, expected := response.Body.Bytes(), encoded.Body.Bytes(); !bytes.Equal(got, expected) {
-				t.Errorf("GET %s bytes differ from the frozen read: %s", form.path, firstJSONDifference(got, expected))
+				t.Errorf("GET %s bytes differ from the frozen read: %s", form.target, firstJSONDifference(got, expected))
 				bytesMatch = false
 			}
 		}
 		if err := comparePriorityWriteCounts(response.Body.Bytes(), form.v2, form.summary, want); err != nil {
-			t.Errorf("GET %s counts: %v", form.path, err)
+			t.Errorf("GET %s counts: %v", form.target, err)
 			countsMatch = false
 		}
 	}
@@ -504,14 +468,14 @@ func comparePriorityWriteReads(t *testing.T, handler http.Handler, frozen *serve
 // frozenPriorityWritePage is the v2 wire envelope of the frozen result for the two tested forms.
 func frozenPriorityWritePage(body model.Priorities, live int, summary bool) prioritiesV2 {
 	answer := prioritiesV2{
-		page:                page[model.PriorityRow]{Items: []model.PriorityRow{}, Total: live},
 		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,
 	}
-	if !summary {
-		answer.Items = body.Priorities[:min(len(body.Priorities), 200)]
-		answer.Limit = 200
+	if summary {
+		answer.page = newPage[model.PriorityRow](nil, live, pageQuery{})
+	} else {
+		answer.page = pageOf(body.Priorities, pageQuery{Limit: 200})
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.ByPriority = &body.PriorityWorkParked.ByPriority

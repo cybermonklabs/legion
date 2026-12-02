@@ -27,9 +27,10 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
 	for _, form := range []struct {
 		name, target, bodySQL string
+		statements            int
 	}{
-		{"full", "/api/v1/priorities", priorityReadQuery},
-		{"summary", "/api/v1/priorities?summary=true", prioritySummaryQuery},
+		{"full", "/api/v1/priorities", priorityReadQuery, priorityBodyStatements},
+		{"summary", "/api/v1/priorities?summary=true", prioritySummaryQuery, prioritySummaryStatements},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			var baseline [2][2]float64
@@ -53,8 +54,9 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 						t.Error("the route's answer differs from the forced custom plan")
 					}
 					statements, trips := trace.take()
-					if len(statements) != 2 || trips != 2 || statements[1].sql != form.bodySQL {
-						t.Fatalf("%s sent %d statements in %d round trips, want the live priorities and the %s statement in two trips", form.target, len(statements), trips, form.name)
+					if len(statements) != form.statements || trips != priorityReadRoundTrips || statements[1].sql != form.bodySQL {
+						t.Fatalf("%s sent %d statements in %d round trips, want %d statements (including the %s statement) in %d trips",
+							form.target, len(statements), trips, form.statements, form.name, priorityReadRoundTrips)
 					}
 					conn, err := database.Pool.Acquire(t.Context())
 					if err != nil {

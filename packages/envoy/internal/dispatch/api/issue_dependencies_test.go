@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // blocked_by is an issue-to-issue dependency: create and PATCH replace its complete target
@@ -1060,17 +1059,11 @@ func TestAnAdvancesWriteTakesTheDeploymentDependencyLock(t *testing.T) {
 			t.Errorf("%s answered %d without waiting on the deployment dependency lock", call.name, response.Code)
 			continue
 		}
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (
-				select from pg_stat_activity
-				where datname = current_database() and pid = $1
-					and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`
-			)
-		`, int32(call.pid), int32(gate.Conn().PgConn().PID())).Scan(&waiting); err != nil {
+		blockers, onDeployment, err := readDeploymentDependencyWait(ctx, database, call.pid)
+		if err != nil {
 			t.Fatalf("read %s's deployment dependency wait: %v", call.name, err)
 		}
-		if !waiting {
+		if !onDeployment || !slices.Contains(blockers, int32(gate.Conn().PgConn().PID())) {
 			t.Errorf("%s is not directly waiting on the deployment dependency lock", call.name)
 		}
 	}
@@ -1105,6 +1098,23 @@ func TestAnAdvancesWriteTakesTheDeploymentDependencyLock(t *testing.T) {
 			t.Errorf("%s stored advances %v, want its own %q", call.name, got, priority)
 		}
 	}
+}
+
+// readDeploymentDependencyWait reads the backend's direct blockers and whether its queued
+// request is for the advisory lock taken by lockDeploymentIssueDependencies.
+func readDeploymentDependencyWait(ctx context.Context, database *store.Store, pid uint32) ([]int32, bool, error) {
+	var blockers []int32
+	var onDeployment bool
+	err := database.Pool.QueryRow(ctx, `
+		select pg_blocking_pids(a.pid), exists (
+			select from pg_locks
+			where database = (select oid from pg_database where datname = current_database())
+				and pid = a.pid and locktype = 'advisory' and not granted
+				and classid = hashtext('dispatch-issue-dependencies-deployment')::oid and objid = 0 and objsubid = 2
+		)
+		from pg_stat_activity a where a.datname = current_database() and a.pid = $1
+	`, int32(pid)).Scan(&blockers, &onDeployment)
+	return blockers, onDeployment, err
 }
 
 // requireOwnerLockOrder fails the test unless the issues keys name are in the order

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare four priorities reads on two real Dispatch builds serving the same PostgreSQL.
-# The base build writes the fixture before the head build starts and backfills membership.
+# The base build writes the fixture; then the head build starts, migrates the database and backfills membership.
 # Both builds then read after each write, including writes the base build makes during overlap.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -64,7 +64,7 @@ check_fixture() {
     small|corpus) [ -z "$copy_record" ] || fail "--copy-record is only for --fixture existing" ;;
     existing)
       [ -f "$copy_record" ] || fail "--fixture existing requires --copy-record <copy.json>"
-      # In copy.json (K4), the copied issue count excludes the two probe projects.
+      # The copy record (copy.json) counts copied issues apart from the two probe projects.
       # shellcheck disable=SC2016
       census=$(bun -e '
         const r = await Bun.file(process.argv[1]).json();
@@ -270,8 +270,9 @@ SQL
   } | db -v project="$1"
 }
 
-# pick_targets mirrors T2's picker: public issues, the largest live priority, and a move that
-# adds membership without a cycle or a chain over 32 links. Reversible cases keep one target.
+# pick_targets mirrors pickPriorityWriteTargets (priority_read_writes_test.go): public issues,
+# the largest live priority, and a move that adds membership without a cycle or a chain over
+# 32 links. Reversible cases keep one target.
 pick_targets() {
   # shellcheck disable=SC2016
   { member_terms; cat <<'SQL'

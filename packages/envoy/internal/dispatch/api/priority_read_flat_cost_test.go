@@ -16,28 +16,56 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// priorityRouteForms lists the full and summary requests for both API versions.
+var priorityRouteForms = [...]struct {
+	name, target string
+	v2, summary  bool
+}{
+	{"v1-full", "/api/v1/priorities", false, false},
+	{"v1-summary", "/api/v1/priorities?summary=true", false, true},
+	{"v2-full", "/api/v2/priorities?limit=200&include=fault_issues", true, false},
+	{"v2-summary", "/api/v2/priorities?limit=0", true, true},
+}
+
+// requireHeavyPrioritiesFixture skips measurements that need a tenfold fixture in a build Job.
+func requireHeavyPrioritiesFixture(t *testing.T) {
+	t.Helper()
+	if os.Getenv("DISPATCH_PRIORITIES_HEAVY") != "1" {
+		t.Skip("DISPATCH_PRIORITIES_HEAVY=1 is required for the tenfold priorities fixture")
+	}
+}
+
+// openPrioritiesFixtureCopy opens the disposable copy when configured and moves close times
+// away from the seven-day edge so a close cannot age out between reads.
+func openPrioritiesFixtureCopy(t *testing.T) *store.Store {
+	t.Helper()
+	url := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL")
+	if url == "" {
+		return nil
+	}
+	database, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatalf("open the disposable priorities fixture: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if _, err := database.Pool.Exec(t.Context(), `
+		update issues set closed_at = now() - interval '7 days 12 hours'
+		where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'
+	`); err != nil {
+		t.Fatalf("hold the copy's closed times away from the seven-day edge: %v", err)
+	}
+	return database
+}
+
 // TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the four route forms with and without
 // nine extra issues per original issue. The frozen read must still pay for the extra issues.
 func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("DISPATCH_PRIORITIES_HEAVY") != "1" {
-		t.Skip("DISPATCH_PRIORITIES_HEAVY=1 is required for the tenfold priorities fixture")
-	}
+	requireHeavyPrioritiesFixture(t)
 	fixture := "corpus"
 	var small, large *store.Store
-	if url := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL"); url != "" {
+	if database := openPrioritiesFixtureCopy(t); database != nil {
 		fixture = "copy"
-		database, err := store.Open(t.Context(), url)
-		if err != nil {
-			t.Fatalf("open the disposable priorities fixture: %v", err)
-		}
-		t.Cleanup(database.Pool.Close)
-		if _, err := database.Pool.Exec(t.Context(), `
-			update issues set closed_at = now() - interval '7 days 12 hours'
-			where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'
-		`); err != nil {
-			t.Fatalf("hold the copy's closed times away from the seven-day edge: %v", err)
-		}
 		small = withJITOff(t, database)
 		large = small
 	} else {
@@ -102,10 +130,7 @@ func flatCostCensus(t *testing.T, database *store.Store) (int, []flatCostPair) {
 		pairs[i] = flatCostPair{member.IssueKey, member.PriorityID}
 	}
 	slices.SortFunc(pairs, func(a, b flatCostPair) int {
-		if order := cmp.Compare(a.issue, b.issue); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.priority, b.priority)
+		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.priority, b.priority))
 	})
 	return len(raw.Issues), pairs
 }
@@ -185,17 +210,8 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	served := newPrioritiesReadServer(t, database, prioritiesReadPlans[0])
 	frozen := directServer(Deps{Store: served.store})
 	ctx := context.WithValue(t.Context(), countedRead{}, true)
-	forms := []struct {
-		name, target string
-		summary      bool
-	}{
-		{"v1-full", "/api/v1/priorities", false},
-		{"v1-summary", "/api/v1/priorities?summary=true", true},
-		{"v2-full", "/api/v2/priorities?limit=200&include=fault_issues", false},
-		{"v2-summary", "/api/v2/priorities?limit=0", true},
-	}
-	out := make([]flatCostForm, len(forms))
-	for i, form := range forms {
+	out := make([]flatCostForm, len(priorityRouteForms))
+	for i, form := range priorityRouteForms {
 		warm, _, _ := served.warm(t, form.target)
 		answer := warm.Body.Bytes()
 		head := measureFlatCostReads(t, served, func() []prioritiesReadStatement {

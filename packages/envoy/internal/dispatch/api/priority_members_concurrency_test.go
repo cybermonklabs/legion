@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -108,7 +110,7 @@ func TestPriorityMembersStayExactUnderConcurrentWrites(t *testing.T) {
 				}
 			}
 			runPriorityMembersRace(t, database, deps, tree, row.gate, first, second, row.deploymentWait)
-			prioritytest.CheckMembers(t, database.Pool, prioritytest.ExpectedMembers(prioritytest.ReadRawRows(t, database.Pool)))
+			prioritytest.CheckStoredMembers(t, database.Pool)
 		})
 	}
 }
@@ -184,10 +186,8 @@ func insertLegacyPriorityMember(ctx context.Context, database *store.Store, writ
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(write.legacyIssue)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', $1, 'advances', 'priority', $2, now(), $3::jsonb, 0, true)
-	`, write.legacyIssue, write.legacyPriority, seededWriter); err != nil {
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if err := prioritystore.Advance(ctx, tx, write.legacyIssue, write.legacyPriority, actor, time.Now()); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -223,17 +223,8 @@ func runPriorityMembersRace(t *testing.T, database *store.Store, deps Deps, tree
 	secondErr, secondEarly := storetest.WaitForQueuedBehind(t, gate, secondPID, secondDone)
 	behindFirst := false
 	if !secondEarly {
-		var blockers []int32
-		var onDeployment bool
-		if err := database.Pool.QueryRow(ctx, `
-			select pg_blocking_pids(a.pid), exists (
-				select from pg_locks
-				where database = (select oid from pg_database where datname = current_database())
-					and pid = a.pid and locktype = 'advisory' and not granted
-					and classid = hashtext('dispatch-issue-dependencies-deployment')::oid and objid = 0 and objsubid = 2
-			)
-			from pg_stat_activity a where a.datname = current_database() and a.pid = $1
-		`, int32(secondPID)).Scan(&blockers, &onDeployment); err != nil {
+		blockers, onDeployment, err := readDeploymentDependencyWait(ctx, database, secondPID)
+		if err != nil {
 			t.Fatalf("read the second writer's lock: %v", err)
 		}
 		behindFirst = slices.Contains(blockers, int32(firstPID))

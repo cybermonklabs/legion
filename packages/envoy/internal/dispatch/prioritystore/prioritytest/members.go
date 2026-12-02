@@ -52,77 +52,55 @@ func ReadRawRows(t testing.TB, q prioritystore.Queryer) RawRows {
 		OpenAsks:       make(map[string]int),
 		latestEvents:   make(map[string]time.Time),
 	}
+	var issue Issue
 	eachRow(t, ctx, q, "issues", `
 		select key, project_key, status, parent_key, number, closed_at, claimed_by,
 		       last_seq, last_event_at, last_event_at_seq from issues
-	`, func(row pgx.CollectableRow) error {
-		var issue Issue
-		if err := row.Scan(&issue.Key, &issue.Project, &issue.Status, &issue.Parent, &issue.Number,
-			&issue.ClosedAt, &issue.ClaimedBy, &issue.lastSeq, &issue.lastEventAt, &issue.lastEventAtSeq); err != nil {
-			return err
-		}
+	`, []any{&issue.Key, &issue.Project, &issue.Status, &issue.Parent, &issue.Number,
+		&issue.ClosedAt, &issue.ClaimedBy, &issue.lastSeq, &issue.lastEventAt, &issue.lastEventAtSeq}, func() {
 		raw.Issues[issue.Key] = issue
-		return nil
 	})
-	eachRow(t, ctx, q, "priority nodes", `select id, state from priority_nodes where kind = 'priority'`, func(row pgx.CollectableRow) error {
-		var id, state string
-		if err := row.Scan(&id, &state); err != nil {
-			return err
-		}
-		raw.PriorityStates[id] = state
-		return nil
-	})
+	var id, state string
+	eachRow(t, ctx, q, "priority nodes", `select id, state from priority_nodes where kind = 'priority'`,
+		[]any{&id, &state}, func() {
+			raw.PriorityStates[id] = state
+		})
+	var tuple advanceTuple
 	eachRow(t, ctx, q, "advances tuples", `
 		select from_id, to_id, seq, asserted from priority_tuples
 		where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority'
-	`, func(row pgx.CollectableRow) error {
-		var tuple advanceTuple
-		if err := row.Scan(&tuple.issue, &tuple.priority, &tuple.seq, &tuple.asserted); err != nil {
-			return err
-		}
+	`, []any{&tuple.issue, &tuple.priority, &tuple.seq, &tuple.asserted}, func() {
 		raw.advanceTuples = append(raw.advanceTuples, tuple)
-		return nil
 	})
-	eachRow(t, ctx, q, "open asks", `select issue_key from asks where state = 'open'`, func(row pgx.CollectableRow) error {
-		var key *string
-		if err := row.Scan(&key); err != nil {
-			return err
+	var issueKey *string
+	eachRow(t, ctx, q, "open asks", `select issue_key from asks where state = 'open'`, []any{&issueKey}, func() {
+		if issueKey != nil {
+			raw.OpenAsks[*issueKey]++
 		}
-		if key != nil {
-			raw.OpenAsks[*key]++
-		}
-		return nil
 	})
+	var eventIssue string
+	var at time.Time
 	eachRow(t, ctx, q, "events for stale or missing newest-event pairs", `
 		select e.issue_key, e.created_at
 		from issues i join events e on e.issue_key = i.key and e.seq = i.last_seq
 		where i.last_seq <> 0 and i.last_event_at_seq is distinct from i.last_seq
-	`, func(row pgx.CollectableRow) error {
-		var key string
-		var at time.Time
-		if err := row.Scan(&key, &at); err != nil {
-			return err
-		}
-		raw.latestEvents[key] = at
-		return nil
+	`, []any{&eventIssue, &at}, func() {
+		raw.latestEvents[eventIssue] = at
 	})
 	return raw
 }
 
-// eachRow passes every query row to scan and names the source of a read failure.
-func eachRow(t testing.TB, ctx context.Context, q prioritystore.Queryer, name, query string, scan func(pgx.CollectableRow) error) {
+// eachRow scans each query row before calling keep and names the source of a read failure.
+func eachRow(t testing.TB, ctx context.Context, q prioritystore.Queryer, name, query string, scans []any, keep func()) {
 	t.Helper()
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			t.Fatalf("scan %s: %v", name, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if _, err := pgx.ForEachRow(rows, scans, func() error {
+		keep()
+		return nil
+	}); err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
 }
@@ -215,6 +193,12 @@ func (raw RawRows) newestEventOf(issue Issue) *time.Time {
 	return nil
 }
 
+// CheckStoredMembers compares the projection with the membership computed from the base tables.
+func CheckStoredMembers(t testing.TB, q prioritystore.Queryer) {
+	t.Helper()
+	CheckMembers(t, q, ExpectedMembers(ReadRawRows(t, q)))
+}
+
 // CheckMembers compares every stored row to the expected rows without interrupting the caller's
 // other checks when the relation does not exist or a row differs.
 func CheckMembers(t testing.TB, q prioritystore.Queryer, expected []Member) {
@@ -238,10 +222,7 @@ func CheckMembers(t testing.TB, q prioritystore.Queryer, expected []Member) {
 	}
 	sortRows := func(rows []Member) {
 		slices.SortFunc(rows, func(a, b Member) int {
-			if byIssue := cmp.Compare(a.IssueKey, b.IssueKey); byIssue != 0 {
-				return byIssue
-			}
-			return cmp.Compare(a.PriorityID, b.PriorityID)
+			return cmp.Or(cmp.Compare(a.IssueKey, b.IssueKey), cmp.Compare(a.PriorityID, b.PriorityID))
 		})
 	}
 	sortRows(stored)

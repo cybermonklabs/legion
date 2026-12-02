@@ -108,10 +108,10 @@ const (
 
 // The statements each priorities read is written as and the round trips they go in
 // (readPriorities): the live priorities (prioritystore.List), then the one statement of the form,
-// which reads their relations, walks the member issues once and answers every part of the form
-// (priorityReadQuery for the whole body, prioritySummaryQuery for the summary). The corpus holds
-// twenty priorities and 400 relations, so a read that sent a statement for each priority or each
-// relation would send dozens more.
+// which counts the projection of the member issues (priority_members) and answers every part of
+// the form (priorityReadQuery for the whole body, prioritySummaryQuery for the summary). The
+// corpus holds twenty priorities and 400 relations, so a read that sent a statement for each
+// priority or each relation would send dozens more.
 const (
 	priorityBodyStatements    = 2
 	prioritySummaryStatements = 2

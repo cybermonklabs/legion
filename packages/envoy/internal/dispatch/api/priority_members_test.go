@@ -138,7 +138,7 @@ func TestThePriorityMembersCarryTheProjectsOfEachChain(t *testing.T) {
 	}
 	check := func(t *testing.T) {
 		t.Helper()
-		prioritytest.CheckMembers(t, database.Pool, prioritytest.ExpectedMembers(prioritytest.ReadRawRows(t, database.Pool)))
+		prioritytest.CheckStoredMembers(t, database.Pool)
 	}
 	if !t.Run("fixture", func(t *testing.T) {
 		assertChain(t, "(a)", openLeaf, "HUSH", "OPEN")
@@ -151,10 +151,7 @@ func TestThePriorityMembersCarryTheProjectsOfEachChain(t *testing.T) {
 
 	patch := func(t *testing.T, key, field string, value any) {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{field: value}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("patch %s %s: status=%d body=%s", key, field, response.Code, response.Body.String())
-		}
+		mustPriorityWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{field: value}, http.StatusOK)
 	}
 	for _, step := range []struct {
 		name  string

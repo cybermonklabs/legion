@@ -174,7 +174,7 @@ json_field() {
   bun -e 'const field = process.argv[1]; let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const value = JSON.parse(data)[field]; if (typeof value !== "string" || value === "") { console.error(`no ${field} in ${data}`); process.exit(1); } console.log(value); });' "$1"
 }
 
-# two_builds_prerequisites REFUSAL [CHECK...] makes every check the two proofs share, in the order
+# two_builds_prerequisites REFUSAL [CHECK...] makes every check the proofs share, in the order
 # they make them. REFUSAL is what a run with no --base-commit is told, which each proof says in
 # its own terms. CHECK, when given, is the proof's own prerequisite, run after the shared ones and
 # before the two notes below, so what it notes lands where it did.
