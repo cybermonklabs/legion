@@ -50,12 +50,12 @@
 -- carries it, and when that change merged or a withdrawal ended it. close_reads holds each issue's
 -- newest read of its checks' states, with the moment the read began. The outbox takes close_read, the
 -- read of an issue's checks for the judge of its close, and close_wait_publish, the write of its
--- close-wait.md. The kind list is the one of 20261129041016_drop_merge_holds (the run retros' of
--- 20261126164240 without merge_holds_changed) with the two added, written whole, standing above
--- every list beneath it. pending_task_deliveries.start_at is where a task of a next change written
--- before the generation's start at the branch ran starts the working copy, kept on the delivery so
--- a restart between the queue and the send keeps it. Every delivery the upgrade
--- finds reads none.
+-- close-wait.md. The kind list is the one of 20261201022639_project_controller_publish (the list
+-- of 20261129041016_drop_merge_holds with project_controller_publish) with the two added, written
+-- whole, standing above every list beneath it. pending_task_deliveries.start_at is where a task of
+-- a next change written before the generation's start at the branch ran starts the working copy,
+-- kept on the delivery so a restart between the queue and the send keeps it. Every delivery the
+-- upgrade finds reads none.
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
@@ -79,9 +79,10 @@
 -- Block B refuses, and changes nothing, while any issue stands in verifying. Then it drops the two
 -- tables and the new columns, puts back outbox_kind_check and issues_phase_check without the new
 -- values, and deletes this migration's schema_version row, so the roll forward applies this file
--- again. The kind list it puts back is the one of 20261129041016_drop_merge_holds, the last list the
--- release before writes, so the three state kinds and retro_bound stand while merge_holds_changed
--- stays out and close_read and close_wait_publish go, after block A deleted every row of both.
+-- again. The kind list it puts back is the one of 20261201022639_project_controller_publish, the
+-- last list the release before writes, so the three state kinds, retro_bound and
+-- project_controller_publish stand while merge_holds_changed stays out and close_read and
+-- close_wait_publish go, after block A deleted every row of both.
 -- The phase list it puts back is the one of 20261130141605_deployment_roles, the last phase list
 -- the release before writes, so step stands and verifying goes.
 -- An issue on a next change is an ordinary generation, which the release before runs to its merge
@@ -94,17 +95,21 @@
 -- 20261129140936_pull_request_conflict_notice, until the forward merge of 2026-12-01, which
 -- brought in 20261130141605_deployment_roles and 20261130141611_observed_step_role; at each move
 -- the migration after it, merged_new_work, moved with it.
--- Its version stands above every migration main carries at those merges,
+-- Its version stands above every migration main carries at those merges and at the forward merge
+-- of 2026-12-02 (which left its number and merged_new_work's as they were),
 -- 20261129041016_drop_merge_holds, 20261130114611_claim_start_work,
--- 20261130141605_deployment_roles and 20261130141611_observed_step_role among them, so each list
--- it writes (together with 20261201223438_merged_new_work above it) applies after main's on a
--- fresh database and on a database main migrated alike: Migrate applies every unrecorded migration
--- in version order, so a migration of main above this one that wrote outbox_kind_check or
--- issues_phase_check would run after this one on a fresh database, and before this one on a
--- database main migrated, leaving the two databases with different schemas.
+-- 20261130141605_deployment_roles, 20261130141611_observed_step_role,
+-- 20261201022639_project_controller_publish and 20261201022640_controller_publication_revision
+-- among them, so each list it writes (together with 20261201223438_merged_new_work above it)
+-- applies after main's on a fresh database and on a database main migrated alike: Migrate applies
+-- every unrecorded migration in version order, so a migration of main above this one that wrote
+-- outbox_kind_check or issues_phase_check would run after this one on a fresh database, and before
+-- this one on a database main migrated, leaving the two databases with different schemas.
 -- 20261130141605_deployment_roles writes issues_phase_check with step, so this file's list holds
--- step too. A database a build of this branch migrated before this merge records the older
--- version, and it is a test's own, to make again.
+-- step too, and 20261201022639_project_controller_publish writes outbox_kind_check with
+-- project_controller_publish, so this file's kind list and block B's hold it too. A database a
+-- build of this branch migrated before the forward merge of 2026-12-01 records the older version,
+-- and it is a test's own, to make again.
 --
 -- -- Block A: once for each project, with <PROJECT> its key, in any order.
 -- begin;
@@ -131,7 +136,7 @@
 -- alter table production_checks drop column if exists relook_seq, drop column if exists generation;
 -- alter table pending_task_deliveries drop column if exists start_at;
 -- alter table outbox drop constraint if exists outbox_kind_check;
--- alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound'));
+-- alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish'));
 -- alter table issues drop constraint if exists issues_phase_check;
 -- alter table issues add constraint issues_phase_check check (phase in ('admitted', 'awaiting_person', 'awaiting_children', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting', 'retro', 'merging', 'done', 'held'));
 -- delete from schema_version where version = 20261201223437;
@@ -215,5 +220,5 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read',
-  'close_wait_publish'));
+  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
+  'close_read', 'close_wait_publish'));

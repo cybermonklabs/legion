@@ -339,8 +339,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // constraint, function, index and version recorded. The release before applies every embedded
 // migration but this one and the merged-new-work one above it, whose way back runs first and which
 // changes this migration's table of defects. So the check the release before leaves on the outbox
-// is the removal of the merge holds' of 20261129041016, which block B puts back whole, and a
-// difference is what the block leaves of this migration, or what it takes of the release before.
+// is the controller publication's of 20261201022639, project_controller_publish among its kinds,
+// which block B puts back whole, and a difference is what the block leaves of this migration, or
+// what it takes of the release before.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column besides the release before's.
@@ -497,13 +498,13 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 }
 
 // A kind list that leaves out the kind of a waiting row fails its migration. A database main
-// migrated through 20261129041016 can hold a waiting retro_bound row (added by 20261126164240 and
-// kept by 20261129041016), and ADD CONSTRAINT … CHECK validates every row the table holds, so this
-// migration's list, which it writes whole, must name that kind. A copy of the migration with
-// retro_bound cut from its list, which this test crafts and never ships, fails Migrate over that
-// row with SQLSTATE 23514 on outbox_kind_check and records no version. Two controls hold the cause
-// to the waiting row's kind: the migration as it ships applies over the same row and keeps it, and
-// the cut copy applies over the same database without the row.
+// migrated through 20261201022640 can hold a waiting retro_bound row (added by 20261126164240 and
+// kept by 20261129041016 and 20261201022639), and ADD CONSTRAINT … CHECK validates every row the
+// table holds, so this migration's list, which it writes whole, must name that kind. A copy of the
+// migration with retro_bound cut from its list, which this test crafts and never ships, fails
+// Migrate over that row with SQLSTATE 23514 on outbox_kind_check and records no version. Two
+// controls hold the cause to the waiting row's kind: the migration as it ships applies over the
+// same row and keeps it, and the cut copy applies over the same database without the row.
 func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -515,9 +516,10 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	if index < 0 {
 		t.Fatalf("no embedded migration is %d", doneByChecksVersion)
 	}
-	// The kind as the migration's list names it, followed by close_read. Block B of the header does
-	// not name close_read, so the cut can reach the migration's list alone.
-	const named = "'retro_bound', 'close_read'"
+	// The kind as the migration's list names it, followed by project_controller_publish at the end
+	// of its line. Block B of the header names the two last, before the parenthesis that closes its
+	// list, so the cut can reach the migration's list alone.
+	const named = "'retro_bound', 'project_controller_publish',\n"
 	if count := strings.Count(all[index].SQL, named); count != 1 {
 		t.Fatalf("the migration holds %q %d times, want once, in its kind list", named, count)
 	}
@@ -539,7 +541,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 			}
 			set := slices.Clone(all)
 			if tc.cut {
-				set[index].SQL = strings.Replace(set[index].SQL, named, "'close_read'", 1)
+				set[index].SQL = strings.Replace(set[index].SQL, named, "'project_controller_publish',\n", 1)
 			}
 			_, err := store.migrate(ctx, set)
 			recorded := timesRecorded(t, store, doneByChecksVersion)

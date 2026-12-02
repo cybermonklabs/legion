@@ -55,7 +55,7 @@
 --     alter table defects drop constraint if exists defects_kind_check;
 --     alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect'));
 --     alter table outbox drop constraint if exists outbox_kind_check;
---     alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read', 'close_wait_publish'));
+--     alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish'));
 --   end if;
 -- end $$;
 -- alter table issues drop column if exists never_merged_confirmed;
@@ -72,7 +72,7 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read',
-  'close_wait_publish', 'merge_read'));
+  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
+  'close_read', 'close_wait_publish', 'merge_read'));
 
 alter table issues add column never_merged_confirmed boolean not null default false;
