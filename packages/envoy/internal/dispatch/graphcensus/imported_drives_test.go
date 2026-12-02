@@ -57,6 +57,10 @@ type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
+	// hooks is the same API with its test hooks mounted (Deps.TestHooksEnabled), for the one
+	// writer of the register that is a hook's (setNodeVisibility); the rig's own server mounts
+	// none, as a deployment's does not.
+	hooks http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
@@ -175,6 +179,11 @@ func newWritersRig(t *testing.T) *writersRig {
 	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
 	t.Cleanup(rig.release)
 	rig.handler = mux
+	hooked := deps
+	hooked.TestHooksEnabled = true
+	hooks := http.NewServeMux()
+	t.Cleanup(api.Register(hooks, t.Context(), hooked).Wait)
+	rig.hooks = hooks
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
 	return rig
 }
@@ -183,6 +192,12 @@ func newWritersRig(t *testing.T) *writersRig {
 // the shared agent bearer, whose body names the session it acts as. It fails the test unless the
 // answer is want, and answers the body.
 func (r *writersRig) request(t *testing.T, method, target string, body any, login string, want int) []byte {
+	t.Helper()
+	return r.requestTo(t, r.handler, method, target, body, login, want)
+}
+
+// requestTo is request sent to handler: the rig's server, or its test hooks' (hooks).
+func (r *writersRig) requestTo(t *testing.T, handler http.Handler, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -196,7 +211,7 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 		request.Header.Set("Authorization", "Bearer agent-token")
 	}
 	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request)
 	if response.Code != want {
 		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
 	}
@@ -580,6 +595,25 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}
 		},
 		Counts: newBlockCounted,
+	}, {
+		// The test hook that restates a node's visibility, here the mentioned comment's, to the
+		// visibility it does not have: it writes the node again and appends that one attribute.
+		Name: "api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility", Database: r.database,
+		Sites: []string{"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility"},
+		Drive: func(t *testing.T) {
+			var visibility string
+			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'comment' and id = $1`, r.mentioned).Scan(&visibility); err != nil {
+				t.Fatalf("read the visibility of the mentioned comment's node: %v", err)
+			}
+			next := graphstore.VisibilityAuthor
+			if visibility == graphstore.VisibilityAuthor {
+				next = graphstore.VisibilityProject
+			}
+			r.requestTo(t, r.hooks, http.MethodPost, "/api/v1/_test/node-visibility", map[string]any{
+				"kind": graphstore.KindComment, "id": r.mentioned, "visibility": next,
+			}, "alice", http.StatusNoContent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"}},
 	}}, askDrives(t, r)...)
 }
 
