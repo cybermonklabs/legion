@@ -305,10 +305,10 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // since both are built over the implementer's handoff. The release of a hold (retryPhase) holds
 // the task the same way, built on the issue it has put back in the held phase. The notice it sends
 // carries what the one it replaces (noticeFor) would have carried, naming ended, the role whose
-// step the move ends, which transition reads on the issue before the move (record.Issue.RoleAt),
-// and so does the cause of the held start (heldCause). It tells no role that its phase
-// ended: each move it holds is the completion or the move back of the role it leaves, or the
-// daemon's own move on a review it read, which leaves the reviewer that has just made that review.
+// step the move ends, which transition reads on the issue before the move (record.Issue.RoleAt).
+// It tells no role that its phase ended: each move it holds is the completion or the move back of
+// the role it leaves, or the daemon's own move on a review it read, which leaves the reviewer that
+// has just made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
@@ -325,18 +325,15 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	return e.awaitChildren(ctx, tx, issue, w, childrenHold{Start: to, Task: task(moved, at, handoff, pr, reason),
-		Cause: heldCause(trigger, issue.Phase, ended, replaced, reason), Open: open,
+		Cause: heldCause(trigger, issue.Phase, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict})
 }
 
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes. A completion is named by ended,
-// the role whose step it ended, read by the one rule of the role at a task's place
-// (record.Issue.RoleAt). No parent standing at step reaches this hold in this release: the guard
-// holds no start from step (record.OpenChildHolds).
-func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced record.Notice, reason string) string {
+// start, with the review's own words where it asked for changes.
+func heldCause(trigger TriggerKind, from phase.Phase, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
 		return replaced.Reason
@@ -347,7 +344,7 @@ func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced
 	case trigger == TriggerReviewRejected:
 		return "a review asked for changes"
 	}
-	return fmt.Sprintf("the %s completed %s", ended, from)
+	return fmt.Sprintf("the %s completed %s", RoleFor(from), from)
 }
 
 // childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason) and the
