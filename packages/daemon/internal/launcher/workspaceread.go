@@ -59,17 +59,19 @@ import (
 // jj then loads. So an issue pod's launcher, which runs a roles directory, makes the read in a
 // namespace of its own, never in the launcher's (workspaceReadInNamespace): the launcher's own
 // child, started as `legion launcher workspace-read` (WorkspaceReadSubcommand) in its own user,
-// mount, PID and IPC namespaces (roleNamespaceAttr, as a role generation and the trimmer's deleter
-// are), which covers every path a role's namespace covers with an empty filesystem of its own
-// before it reads anything — the roles directory, where every role's launcher token is, among
-// them — and the volume's reviews directory beside the workspace, which every role but the
-// reviewer covers apart, mounts a procfs of its own PID namespace, and runs each jj in the role's
-// own unprivileged user namespace nested in it (enterRoleUserNamespace), where those covers are
-// locked. A program a configuration names that jj runs all the same sees none of what no role may
-// read, writes no reviewer's clone, and can neither unmount nor remount a cover. The rest of
-// /legion stays as the container mounted it, since the workspace is there. A launcher in its
-// single-role form runs its one role in its own namespace, where that role already reaches all the
-// launcher holds, so it reads in its own process (workspaceWork).
+// mount, PID and IPC namespaces, or in a microVM pod its own user, mount and IPC namespaces
+// (roleNamespaceAttr, as a role generation and the trimmer's deleter are), which covers every path
+// a role's namespace covers with an empty filesystem of its own before it reads anything — the
+// roles directory, where every role's launcher token is, among them — and the volume's reviews
+// directory beside the workspace, which every role but the reviewer covers apart, mounts a procfs
+// of its own PID namespace in a gVisor pod and keeps the container's /proc in a microVM pod, as a
+// microVM role does (containWorkspaceRead), and runs each jj in the role's own unprivileged user
+// namespace nested in it (enterRoleUserNamespace), where those covers are locked. A program a
+// configuration names that jj runs all the same sees none of what no role may read, writes no
+// reviewer's clone, and can neither unmount nor remount a cover. The rest of /legion stays as the
+// container mounted it, since the workspace is there. A launcher in its single-role form runs its
+// one role in its own namespace, where that role already reaches all the launcher holds, so it
+// reads in its own process (workspaceWork).
 
 // WorkspaceReadSubcommand is `legion launcher`'s third hidden subcommand: the launcher's
 // workspace read in a namespace of its own (WorkspaceRead), which the launcher runs itself, as it
@@ -178,7 +180,7 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, roleCoverFor(m.cfg.RolesDir), dir, budget, request.AllHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, roleCoverFor(m.cfg.RolesDir), dir, budget, request.AllHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
@@ -190,15 +192,19 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 
 // workspaceReadLaunch is the command line and the extra environment that run one read in its own
 // namespace: this binary's own hidden subcommand, with the cover on the command line from the one
-// table role-init's and the deleter's are written from (RoleCover.flags), the workspace, the
-// budget and, where the read is the all-head read of a disk a pause holds unused, --all-heads. A
-// test replaces it with its re-entrant helper, since a test binary is not `legion`.
-var workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, allHeads bool) (argv, env []string, err error) {
+// table role-init's and the deleter's are written from (RoleCover.flags), MicroVMFlag where
+// microVM says the pod runs in a GKE Sandbox microVM, the workspace, the budget and, where the read
+// is the all-head read of a disk a pause holds unused, --all-heads. A test replaces it with its
+// re-entrant helper, since a test binary is not `legion`.
+var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir string, budget time.Duration, allHeads bool) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
 	}
 	argv = append([]string{self, "launcher", WorkspaceReadSubcommand}, cover.flags()...)
+	if microVM {
+		argv = append(argv, "--"+MicroVMFlag)
+	}
 	if allHeads {
 		argv = append(argv, "--all-heads")
 	}
@@ -208,8 +214,8 @@ var workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration
 // WorkspaceReadArgv is the command line workspaceReadLaunch runs one read with, which the test of
 // `legion launcher workspace-read` runs through that command (cmd/legion): a flag written here that
 // the command does not register would end every read with its usage.
-func WorkspaceReadArgv(cover RoleCover, dir string, budget time.Duration, allHeads bool) ([]string, error) {
-	argv, _, err := workspaceReadLaunch(cover, dir, budget, allHeads)
+func WorkspaceReadArgv(cover RoleCover, microVM bool, dir string, budget time.Duration, allHeads bool) ([]string, error) {
+	argv, _, err := workspaceReadLaunch(cover, microVM, dir, budget, allHeads)
 	return argv, err
 }
 
@@ -226,19 +232,25 @@ type workspaceReadAnswer struct {
 
 // workspaceReadInNamespace makes the read of dir in its own process and namespaces
 // (WorkspaceRead), the launcher's own child started through guard, so PID 1's reaper leaves its
-// exit to this wait, and answers what that process found. allHeads is the scope the daemon asked
-// for, which the read's own process is told on its command line and affirms in its answer: an
-// answer that does not affirm it is no read, so a binary that makes the ordinary read in place of
-// the all-head read of a disk a pause holds unused keeps the pod rather than passing for that read
-// (the daemon's unusedDiskRefusal). The process is bounded by the budget and the setup's own
-// margin (workspaceReadSetup); its end ends every process of its PID namespace, so a jj or a
-// program jj started goes with it.
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, cover RoleCover, dir string, budget time.Duration, allHeads bool) (string, bool, []string, error) {
-	attr, err := roleNamespaceAttr()
+// exit to this wait, and answers what that process found. microVM is the launcher's own
+// Config.MicroVM, which decides the read's namespaces as it decides a role-init's. allHeads is the
+// scope the daemon asked for, which the read's own process is told on its command line and affirms
+// in its answer: an answer that does not affirm it is no read, so a binary that makes the ordinary
+// read in place of the all-head read of a disk a pause holds unused keeps the pod rather than
+// passing for that read (the daemon's unusedDiskRefusal). The process is bounded by the budget and
+// the setup's own margin (workspaceReadSetup). In a gVisor pod its end ends every process of its
+// PID namespace, so a jj or a program jj started goes with it. A microVM pod's read has no PID
+// namespace of its own, so the launcher holds its user namespace from the start, as it holds a
+// microVM role-init's, and once the read has ended kills every process left in that namespace or
+// one nested under it (sweepUserNamespace) before it answers: a read whose namespace cannot be held
+// is ended with what it started and refused, and one whose processes cannot all be ended is
+// refused, which keeps the pod as any read that cannot be made does.
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir string, budget time.Duration, allHeads bool) (string, bool, []string, error) {
+	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
-	argv, extra, err := workspaceReadLaunch(cover, dir, budget, allHeads)
+	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, budget, allHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}
@@ -253,8 +265,27 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, cover RoleCo
 	if _, err := guard.start(cmd); err != nil {
 		return "", false, nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
 	}
+	var user *os.File
+	if microVM {
+		if user, err = holdRoleNamespace(cmd.Process.Pid); err != nil {
+			refusal := fmt.Errorf("launcher: hold the workspace read's user namespace, which the launcher ends the read's processes by: %w", err)
+			// The read is ended as a microVM role-init whose namespace cannot be held is.
+			if ended := endUnheldRoleInit(cmd.Process.Pid); ended != nil {
+				refusal = fmt.Errorf("%w; end the read and the processes it started: %w", refusal, ended)
+			}
+			_ = cmd.Wait()
+			guard.done(cmd.Process.Pid)
+			return "", false, nil, refusal
+		}
+		defer func() { _ = user.Close() }()
+	}
 	waited := cmd.Wait()
 	guard.done(cmd.Process.Pid)
+	if user != nil {
+		if err := sweepUserNamespace(user); err != nil {
+			return "", false, nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
+		}
+	}
 	said := strings.TrimSpace(redact.Read(stderr.buf.String(), true))
 	if waited != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
@@ -301,11 +332,12 @@ func (b *answerBuffer) over() bool { return b.written > b.limit }
 // WorkspaceRead is `legion launcher workspace-read`'s body: the read's namespace, then the read of
 // dir within budget, in the scope allHeads names (readWith), whose answer it writes to out as one
 // workspaceReadAnswer, the scope it read in among it, which the launcher holds to the scope it
-// asked for (workspaceReadInNamespace). It refuses to run
-// anywhere but as the init of a PID namespace of its own, which is what the launcher starts it as:
-// run by hand it would read the workspace with nothing covered. A read that could not be made is an
+// asked for (workspaceReadInNamespace). It refuses to run anywhere but where the launcher starts it
+// (requireLaunched, told it runs in a microVM pod by microVM): the init of a PID namespace of its
+// own, or in a microVM pod a process of the one-uid user namespace the launcher's clone makes. Run
+// by hand it would read the workspace with nothing covered. A read that could not be made is an
 // answer, the refusal in its Error; a returned error is a process that made no read.
-func WorkspaceRead(cover RoleCover, dir string, budget time.Duration, allHeads bool, out io.Writer) error {
+func WorkspaceRead(cover RoleCover, microVM bool, dir string, budget time.Duration, allHeads bool, out io.Writer) error {
 	if err := cover.validate("workspace-read"); err != nil {
 		return err
 	}
@@ -314,10 +346,11 @@ func WorkspaceRead(cover RoleCover, dir string, budget time.Duration, allHeads b
 		return fmt.Errorf("workspace-read: the workspace %q is no absolute path", dir)
 	case budget <= 0:
 		return fmt.Errorf("workspace-read: the budget %s is no budget", budget)
-	case os.Getpid() != 1:
-		return errors.New("workspace-read: not the init of a PID namespace of its own")
 	}
-	home, err := containWorkspaceRead(cover, dir)
+	if err := requireLaunched("workspace-read", microVM); err != nil {
+		return err
+	}
+	home, err := containWorkspaceRead(cover, dir, microVM)
 	if err != nil {
 		return fmt.Errorf("workspace-read: %w", err)
 	}
