@@ -162,7 +162,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 		return e.tellConfirmedConflict(ctx, tx, issue, pr)
 	}
 	if classify.ConflictDefersForRound(issue) {
-		if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
+		if err := e.withdrawUnowedOnEntry(ctx, tx, issue, pr); err != nil {
 			return err
 		}
 		if classify.ConflictRound(*pr) {
@@ -186,6 +186,14 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 			}
 		}
 	}
+	if err := e.withdrawUnowedOnEntry(ctx, tx, issue, pr); err != nil {
+		return err
+	}
+	return e.tellConfirmedConflict(ctx, tx, issue, pr)
+}
+
+// withdrawUnowedOnEntry handles both ways an open ask can stop being owed on a phase move.
+func (e *Engine) withdrawUnowedOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
 		return err
 	}
@@ -194,7 +202,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 	if ask, open := record.OpenMergeForward(*pr); open && !ask.Withdrawn && !record.MergeForwardOwedAt(ask, record.StandsAt(issue)) {
 		e.mergeForwardEnds(ctx, issue.Key)
 	}
-	return e.tellConfirmedConflict(ctx, tx, issue, pr)
+	return nil
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
