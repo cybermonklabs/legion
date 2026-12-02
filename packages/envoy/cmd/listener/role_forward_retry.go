@@ -45,7 +45,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	if ack.Duplicate && !ack.Resent {
 		return false
 	}
-	if !roles.ForwardStoredTooLate(resolvedAt, s.d.delivery.now(), sendRequestBudget) {
+	if !roles.ForwardStoredTooLate(resolvedAt, s.d.delivery.now(), listenerSendRequestBudget) {
 		return false
 	}
 	seq := ack.Sequence
@@ -63,7 +63,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return true
 	}
 	storedAt := stored.Time
-	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, sendRequestBudget) || !frameStoredLate(frame, storedAt) {
+	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, storedAt) {
 		return false
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
