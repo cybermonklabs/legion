@@ -62,10 +62,10 @@ import (
 // subject.
 const takeoverRecordLife = roleKeepWindow
 
-// takeoverRecoveryWindow is the one-hour takeover deadline plus the three five-minute recovery
-// sweeps R17 permits after it. The deadline belongs to the claim that bound the record, not a
-// later claim, renewal, relay or retry.
-const takeoverRecoveryWindow = roleKeepWindow + 15*time.Minute
+// takeoverRecoveryWindow is bus.TakeoverRecoveryWindow: the one-hour takeover deadline plus the
+// three five-minute recovery sweeps R17 permits after it. The deadline belongs to the claim that
+// bound the record, not a later claim, renewal, relay or retry.
+const takeoverRecoveryWindow = bus.TakeoverRecoveryWindow
 
 // takeoverRecordWindow bounds the write of a takeover record before a try of a claim's write. The
 // claim route writes it inside its own request budget (sendRequestBudget), and a record the stream
@@ -724,6 +724,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	if !committed {
 		if lifeOver {
+			cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its expired record",
+				slog.String("role", record.Role),
+				slog.String("record", stored.Subject))
 			record.Finished = true
 			return settle(record, true, nil)
 		}
@@ -1029,9 +1032,13 @@ func takeoverRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCo
 
 // currentRecoveryDeadline returns the deadline of the takeover record that took role from
 // previous. It resolves a matching live claim before listing takeover records, and a replaced
-// claim through TakeoverClaim.
+// claim through TakeoverClaim. Among matching committed records, it takes the one with the latest
+// ClaimedAt.
 func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim) (time.Time, error) {
 	if !cfg.takeoverRecovery {
+		return time.Time{}, nil
+	}
+	if live.HolderSessionID == previous {
 		return time.Time{}, nil
 	}
 	if live.TakeoverAttempt != "" && live.TakeoverPrevious == previous {
@@ -1041,23 +1048,25 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if err != nil {
 		return time.Time{}, err
 	}
+	var (
+		deadline  time.Time
+		claimedAt int64
+	)
 	for _, record := range records {
 		_, takeover := bus.TakeoverAttempt(record.Subject)
-		if !takeover || record.Record.Previous != previous {
+		if !takeover || record.Record.Previous != previous || !record.Record.Bound {
 			continue
 		}
-		if !record.Record.Bound {
-			return time.Time{}, nil
-		}
-		deadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, record)
+		candidate, committed, err := takeoverRecoveryDeadline(ctx, cfg, record)
 		if err != nil {
 			return time.Time{}, err
 		}
-		if committed {
-			return deadline, nil
+		if committed && (deadline.IsZero() || record.Record.ClaimedAt > claimedAt) {
+			deadline = candidate
+			claimedAt = record.Record.ClaimedAt
 		}
 	}
-	return time.Time{}, nil
+	return deadline, nil
 }
 
 // withdrawnFrameKeyPrefix begins the dedupe key of a withdrawal mark on a role's kept lane

@@ -710,7 +710,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 					slog.String("error", err.Error()))
 				return nil
 			}
-			if !time.UnixMilli(evidence.Claim.ClaimedAt).Add(takeoverRecoveryWindow).Before(r.now()) {
+			if !time.UnixMilli(evidence.Claim.ClaimedAt).Add(takeoverClaimEvidenceLife).Before(r.now()) {
 				return nil
 			}
 			_, answered, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {

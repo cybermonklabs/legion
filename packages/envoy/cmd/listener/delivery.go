@@ -148,8 +148,8 @@ type listenerDeliveryHandlerConfig struct {
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.
 	takeoverFaults *takeoverFaultHooks
-	// takeoverRecovery gates recovery-deadline writes until every kept-lane reader understands
-	// their header. A compatible reader always recognizes the header it reads.
+	// takeoverRecovery gates recovery-deadline writes until every listener that writes envoy_roles
+	// — hubs and edges — runs this build. A compatible reader always recognizes the header it reads.
 	takeoverRecovery bool
 	// keepRecoveryPublish is the stored publish a recovery-bound takeover copy makes onto a role's
 	// kept lane. main.go sets it to client.PublishRecoveryCopy, and tests can replace it through

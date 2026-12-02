@@ -420,11 +420,16 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 
 // takeoverClaimEvidencePrefix reserves role-bucket keys that retain the binding of a claim after
 // a replacement or deletion. The holder watch leaves this key family out, and role scans reap it
-// after the recovery window.
+// once a takeover record has aged out of the notification stream.
 const takeoverClaimEvidencePrefix = "_envoy_takeover_evidence."
 
-// takeoverRecoveryWindow is how long a preserved claim can bind a recovery copy.
-const takeoverRecoveryWindow = bus.KeptRoleWindow + 15*time.Minute
+// takeoverRecoveryWindow is bus.TakeoverRecoveryWindow: how long a preserved claim can bind a
+// recovery copy.
+const takeoverRecoveryWindow = bus.TakeoverRecoveryWindow
+
+// takeoverClaimEvidenceLife is the longer of a recovery deadline and the notification stream's
+// record lifetime, so a recovery copy can resolve every takeover record the stream can still pass.
+const takeoverClaimEvidenceLife = max(takeoverRecoveryWindow, contracts.DeliveryDuplicateWindow)
 
 func takeoverClaimEvidenceKey(attempt string) string {
 	return takeoverClaimEvidencePrefix + attempt

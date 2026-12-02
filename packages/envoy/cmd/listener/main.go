@@ -1724,8 +1724,8 @@ func runListener(credentialWait time.Duration) {
 	// may mean here - no wait - so it is read through envconf.Duration and not refused.
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
-	// Recovery-copy metadata stays off until every reader of the kept lane recognizes it. A
-	// compatible reader always enforces metadata a prior writer stored.
+	// Recovery-copy metadata stays off until every listener that writes envoy_roles — hubs and
+	// edges — runs this build. Only then may ENVOY_TAKEOVER_RECOVERY be enabled.
 	takeoverRecoveryValue, takeoverRecoverySet := os.LookupEnv(takeoverRecoverySetting)
 	takeoverRecovery := takeoverRecoveryEnabled(takeoverRecoveryValue)
 	if takeoverRecoverySet && !takeoverRecovery {

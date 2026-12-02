@@ -566,9 +566,10 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // ends at the first copy that wakes the role. An outbox copy wakes nothing, as the outbox's own
 // keep raises no report, and a copy whose role no read can tell (readRoleFrame) wakes nothing
 // either, as the walk ends it, nor does a withdrawal mark (isWithdrawnFrame), which the walk ends
-// and forwards to no one. A copy is read field by field, as the walk reads it
-// (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
-// build does not know among it.
+// and forwards to no one. A recovery copy the stream stored at or after its deadline wakes
+// nothing, as the walk ends it through its normal expiry path. A copy is read field by field, as
+// the walk reads it (roleFrame.envelope), so a copy the walk forwards wakes the role, an
+// expects_reply word this build does not know among it.
 func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, from uint64, now time.Time, scanMax int) (bool, error) {
 	subject := bus.KeptRoleSubject(role)
 	next := from
@@ -581,6 +582,9 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", role, next, err)
 		}
 		next = stored.Sequence + 1
+		if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
+			continue
+		}
 		if now.Sub(stored.Time) > roleKeepWakeAge {
 			continue
 		}

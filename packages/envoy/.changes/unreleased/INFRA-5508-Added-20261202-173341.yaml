@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  With `ENVOY_TAKEOVER_RECOVERY=on`, a copy recovered from a takeover record written with recovery metadata carries the committed claim's 75-minute recovery deadline in the `Envoy-Recovery-Deadline` stream header. A compatible listener drops a copy the stream stored at or after that deadline through its normal expiry path. A record written while the setting was off remains compatible and copies with no recovery deadline. The role-claim bucket retains the binding of a replaced takeover claim only for that recovery window, then reaps it. A listener warns and leaves recovery disabled when `ENVOY_TAKEOVER_RECOVERY` is set to a value other than `on`.
+  With `ENVOY_TAKEOVER_RECOVERY=on`, a copy recovered from a takeover record written with recovery metadata carries the committed claim's 75-minute recovery deadline in the `Envoy-Recovery-Deadline` stream header. A compatible listener drops a copy the stream stored at or after that deadline through its normal expiry path. A record written while the setting was off remains compatible and copies with no recovery deadline. The role-claim bucket retains the binding of a replaced takeover claim until the notification stream's 72-hour retention ends, then reaps it. Every listener that writes `envoy_roles` — hubs and edges — must run this build before `ENVOY_TAKEOVER_RECOVERY` is enabled. A listener warns and leaves recovery disabled when `ENVOY_TAKEOVER_RECOVERY` is set to a value other than `on`.
 time: 2026-12-02T17:33:41Z
 custom:
     Issue: INFRA-5508
