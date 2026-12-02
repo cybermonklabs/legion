@@ -6,7 +6,7 @@ import type { Issue } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { createIssue, createProject, patchIssue } from "./api";
+import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { pressDialogBackdrop } from "./dialog-backdrop";
 import { gotoIssue } from "./issue-page";
@@ -495,3 +495,45 @@ for (const row of FOCUS_ROWS) {
     }
   });
 }
+
+// Escape gives the focus back to the card the board's own key moved, while the chosen change is
+// out. Once that change lands, the board reads its list again and draws the card in the column of
+// its new status, which takes the card's old element away. The focus stays with the card there,
+// as it does where the question stays open until the change lands and the place follows: a
+// keyboard reader who pressed Shift+H is left on that card, not on the page's body, from which
+// the next key would move nothing. Here the reader moves a parent's card from Todo by Shift+H,
+// chooses Move them with it and presses Escape while that change is held at the route; the focus
+// is back on the card; then the change lands. The focus assertion fails where the card drawn in
+// Backlog does not take the focus the card in Todo held.
+// SLOW(>=2s): a seeded tree of four issues, a load of the board, the question's dry runs and the
+// held change's landing.
+test("parent-status-choice: a board move by key whose question closed while its chosen change was out keeps the focus in the card once the change lands and the board draws it in its new column", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await seedBoardTree("Keys landing");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent.key);
+    await openBoard(page, false);
+    const { control, dialog } = await moveCardByKey(page, parent.key);
+    await leaveQuestion(page, dialog, "escape", choiceLabel.include_children);
+    await expect(dialog).toHaveCount(0);
+    await expect(control, "Escape did not give the focus back to the card").toBeFocused();
+    change.land();
+    await expect.poll(async () => (await getIssue(parent.key)).status).toBe("backlog");
+    await expect(
+      page
+        .getByRole("region", { name: "Backlog", exact: true })
+        .locator(`[data-board-card="${parent.key}"]`)
+    ).toBeVisible();
+    await expect(
+      focusInCard(page, parent.key),
+      "the focus fell onto the page's body as the board drew the card in its new column"
+    ).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
