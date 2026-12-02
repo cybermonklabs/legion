@@ -1084,7 +1084,8 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //   - {number} beside either: 1, the first version, which each of the two documents holds;
 //   - {id} of /issues/{key}/messages/{id}: the issue's message;
 //   - {id} of /issues/{key}/steps/{id}: the run of a step of the issue its project's daemon
-//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, takes too;
+//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, and the
+//     commits write's, /issues/{key}/steps/{id}/commit-set, take too;
 //   - {id} of /issues/{key}/steps/{id}/rating: the run of the issue's retro its project's daemon
 //     wrote, the one kind of run the rating write rates;
 //   - {id} of /issues/{key}/plans/{id}: the plan of a run of the issue its project's daemon
@@ -1166,9 +1167,9 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 // as alice, a person, with its probe body (routeProbeBody), but these, read by their version-free
 // pattern (unversionedRoute):
 //
-//   - the step write, its rating, its experiment and the plan write each record only for the
-//     session of the Legion daemon of the key's project and refuse any other writer 403
-//     STEP_WRITER at their gate, before the handler reads the id (routeDecl.DaemonWrites,
+//   - the step write, its commits write, its rating, its experiment and the plan write each record
+//     only for the session of the Legion daemon of the key's project and refuse any other writer
+//     403 STEP_WRITER at their gate, before the handler reads the id (routeDecl.DaemonWrites,
 //     refuseNonDaemon, at both versions), so each is sent over the deployment's shared agent
 //     credential, which proves no session, naming the session of the other project's daemon, with
 //     a body each accepts: the rating carries one, the experiment write an experiment and its
@@ -1178,7 +1179,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
-	case "PUT /issues/{key}/steps/{id}":
+	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{

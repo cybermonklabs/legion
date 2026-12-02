@@ -1262,6 +1262,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"PUT /api/v1/issues/{key}/steps/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
 	"PUT /api/v1/issues/{key}/steps/{id}/rating":                    goingExcludedDaemonRefusing(apicode.StepWriter),
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                goingExcludedDaemonRefusing(apicode.StepWriter),
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                goingExcludedDaemonRefusing(apicode.StepWriter),
 	"PUT /api/v1/issues/{key}/plans/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
 	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
