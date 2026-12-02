@@ -953,6 +953,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 		}},
 	"GET /api/v1/projects/{key}/legion/board":        {reason: "a project's Legion board"},
 	"GET /api/v1/projects/{key}/legion/daemon":       {reason: "a project's Legion daemon setting"},
+	"GET /api/v1/projects/{key}/controller":          {reason: "a project's Legion controller record: a session id, a revision and a time"},
 	"GET /api/v1/projects/{key}/plans":               {reason: "a project's finished issues and their plans"},
 	"GET /api/v1/projects/{key}/related":             {reason: "issues related by their words, printed by owner label alone (census C.15)"},
 	"GET /api/v1/projects/{key}/results":             {reason: "the results CI jobs stored for checks of a project's spec files at one commit, each an in-toto statement of the check, its verdict, what the job printed and its run, which name no post"},
