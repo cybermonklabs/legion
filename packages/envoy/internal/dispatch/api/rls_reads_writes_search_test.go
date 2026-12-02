@@ -439,6 +439,64 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			requireHolds(t, reader.login+"'s meaning search", response.Body.String(), reader.holds)
 		}
 	})
+	t.Run("hedged_search_holds_no_hidden_match_from_either_read", func(t *testing.T) {
+		// A server on the world's database that hedges (Deps.SearchHedgeAfter,
+		// DISPATCH_SEARCH_HEDGE_AFTER) runs a search's meaning read and its keyword read on
+		// connections of their own (runHedgedMeaningSearch), each under the viewer of the request
+		// that made the search. Each read answers bob no hit of HUSH or VEIL and OPEN's issue, and
+		// alice HUSH's issue. The meaning read answers first, in full and unmarked. Then the meaning
+		// statement is held on embeddings, which only it reads (holdMeaningStatements), and
+		// cancelled once it waits there: pg_cancel_backend raises what its bound raises (SQLSTATE
+		// 57014), so the search answers the hits of the keyword read the hedge started, marked
+		// meaning_timeout, and no shortened bound is written under the parallel tests
+		// (endSearchStatementsAt).
+		hedged := newRLSServer(t, w.database, rlsServerConfig{embedder: w.embedder, searchHedgeAfter: time.Millisecond})
+		target := "/api/v1/search?q=" + rlsCommonWord + "&limit=50"
+		readers := []struct {
+			login string
+			marks []string
+			holds string
+		}{{rlsMember, hidden, open.issue}, {rlsOwner, nil, hush.issue}}
+		requireRead := func(t *testing.T, read, login string, response *httptest.ResponseRecorder, degraded string, marks []string, holds string) {
+			t.Helper()
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's hedged search answered %d %s, want 200 from its %s", login, response.Code, cutBody(response.Body.String()), read)
+			}
+			if got := decodeBody[model.SearchResponse](t, response).Degraded; got != degraded {
+				t.Fatalf("%s's hedged search answered degraded %q, want %q, its %s's answer", login, got, degraded, read)
+			}
+			requireNothingHidden(t, login+"'s hedged "+read, response.Body.String(), marks)
+			requireHolds(t, login+"'s hedged "+read, response.Body.String(), holds)
+		}
+		for _, reader := range readers {
+			requireRead(t, "meaning read", reader.login, hedged.as(t, reader.login, http.MethodGet, target, nil), "", reader.marks, reader.holds)
+		}
+		for _, reader := range readers {
+			release := holdMeaningStatements(t, w.database)
+			request := withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), reader.login)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				hedged.handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			ctx := testwait.Context(t)
+			meaning := testwait.Until(t, reader.login+"'s hedged meaning statement to wait for embeddings", func() (int, bool) {
+				pid := embeddingsWaiter(t, ctx, w.database)
+				return pid, pid != 0
+			})
+			var cancelled bool
+			if err := w.database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, meaning).Scan(&cancelled); err != nil || !cancelled {
+				release()
+				t.Fatalf("cancel %s's hedged meaning statement on backend %d: cancelled %t, %v", reader.login, meaning, cancelled, err)
+			}
+			// The lock is let go only once the search has answered, so the cancelled statement
+			// cannot take it and answer instead.
+			response := testwait.Receive(t, reader.login+"'s hedged search to answer", answered)
+			release()
+			requireRead(t, "keyword read", reader.login, response, contracts.SearchDegradedMeaningTimeout, reader.marks, reader.holds)
+		}
+	})
 	t.Run("graph_edges_holds_no_hidden_edge", func(t *testing.T) {
 		target := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+open.issue) + "&since=0"
 		requireNothingHidden(t, "bob's backlinks of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
@@ -2289,6 +2347,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 		})
 	})
+}
+
+// embeddingsWaiter is a backend of database's own database that waits for a lock on embeddings,
+// 0 where none does. On a search's path only the meaning statement reads that table
+// (holdMeaningStatements).
+func embeddingsWaiter(t *testing.T, ctx context.Context, database *store.Store) int {
+	t.Helper()
+	var pid int
+	err := database.Pool.QueryRow(ctx, `
+		select l.pid from pg_locks l
+		 where not l.granted and l.relation = 'embeddings'::regclass
+		   and l.database = (select oid from pg_database where datname = current_database())
+		 limit 1`).Scan(&pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read the waiters on embeddings: %v", err)
+	}
+	return pid
 }
 
 // rlsGoingAnswerer is the model of the going rows of TestDispatchRLSReadsWritesAndSearch: it
