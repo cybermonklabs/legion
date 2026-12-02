@@ -1015,28 +1015,42 @@ func (run *referencesSizeRun) report(sample referencesSizeSample, started, ended
 		byFamily[reading.Family][reading.Plan] = append(byFamily[reading.Family][reading.Plan], reading)
 	}
 
+	// Production's mean weighs each issue by how often it is read, which no record this pod reads
+	// gives, so the check reads the mean over the whole issue sample and over the issues with the
+	// most links alone, the heavy end those reads lean on.
+	top := map[string]bool{}
+	for _, key := range sample.topIssues {
+		top[key] = true
+	}
+	onTopIssue := func(subject string) bool {
+		key, _, _ := strings.Cut(strings.TrimPrefix(subject, "issue "), " ")
+		return top[key]
+	}
 	fmt.Fprintf(&out, "## The band check (%s pass, %s plans)\n\n", run.settings.pass, planCustom)
-	out.WriteString("| Statement | Mean here | Production's mean | Band | Verdict |\n| --- | ---: | ---: | --- | --- |\n")
+	out.WriteString("| Statement | Issues | Mean here | Production's mean | Band | Verdict |\n| --- | --- | ---: | ---: | --- | --- |\n")
 	for _, production := range sizeProductionMeans {
-		var times []float64
-		for _, family := range production.families {
-			for _, reading := range byFamily[family][planCustom] {
-				if strings.HasPrefix(reading.Form, "GET /api/v1/") {
-					times = append(times, reading.total())
+		for _, issues := range []string{"all sampled", "most links"} {
+			var times []float64
+			for _, family := range production.families {
+				for _, reading := range byFamily[family][planCustom] {
+					if issues == "all sampled" || onTopIssue(reading.Subject) {
+						times = append(times, reading.total())
+					}
 				}
 			}
+			stats := statsOf(times)
+			verdict := "in band"
+			switch {
+			case stats.n == 0:
+				verdict = "no reading"
+			case stats.mean < production.mean/2:
+				verdict = "below band"
+			case stats.mean > production.mean*2:
+				verdict = "above band"
+			}
+			fmt.Fprintf(&out, "| %s | %s | %.1f ms (n %d) | %.0f ms | %.1f to %.0f ms | %s |\n",
+				production.name, issues, stats.mean, stats.n, production.mean, production.mean/2, production.mean*2, verdict)
 		}
-		stats := statsOf(times)
-		verdict := "in band"
-		switch {
-		case stats.n == 0:
-			verdict = "no reading"
-		case stats.mean < production.mean/2:
-			verdict = "below band"
-		case stats.mean > production.mean*2:
-			verdict = "above band"
-		}
-		fmt.Fprintf(&out, "| %s | %.1f ms (n %d) | %.0f ms | %.1f to %.0f ms | %s |\n", production.name, stats.mean, stats.n, production.mean, production.mean/2, production.mean*2, verdict)
 	}
 
 	out.WriteString("\n## The gate: p95 at most 60 ms and no call past 400 ms\n\n")
