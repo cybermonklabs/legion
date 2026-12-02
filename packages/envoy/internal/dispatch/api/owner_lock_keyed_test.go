@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +26,15 @@ import (
 // which keeps no 5xx, takes the same edit again once the lock is free.
 //
 // The edit route runs behind the keyed layer on the request's context marked near its bound
-// (docs.CallerRequestSinceForTest), where routeContext would mark it begun now.
+// (docs.CallerRequestSinceForTest), where routeContext would mark it begun now. The server's keyed
+// run limit is set to runLimit (requestKeyRunLimit), well past left, so the one WARN line the
+// refusal writes (boundEndedLines) tells the write-request bound from the run's limit, and the
+// test fails as soon as the run's limit ends the wait rather than at go test's deadline.
 func TestAKeyedWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	const runLimit = 30 * time.Second
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	served.requestKeyRunLimit = runLimit
 	issueKey, artifactID := seedCancelledWriteIssue(t, handler, served)
 	before := databaseFingerprint(t, database)
 
@@ -58,6 +65,7 @@ func TestAKeyedWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *
 	edit := editRequest(t, artifactID).WithContext(request)
 	edit.Header.Set(contracts.IdempotencyKeyHeader, key)
 	responses := make(chan *httptest.ResponseRecorder, 1)
+	logged := captureDebugLog(t)
 	marking := time.Now()
 	go func() {
 		recorder := httptest.NewRecorder()
@@ -75,6 +83,9 @@ func TestAKeyedWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *
 	requireDocServiceUnavailable(t, "a keyed write that waited on its owner's lock past its write-request bound", response)
 	if since < left {
 		t.Fatalf("the keyed edit was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended its wait", since, left)
+	}
+	if warned := boundEndedLines(logged); len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf(" bound=%q", callWriteBound)) {
+		t.Errorf("logged %q, want one WARN line naming %q: the keyed run's limit (%q, %s here) must not be what ended the wait", warned, callWriteBound, callKeyedRunLimit, runLimit)
 	}
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("let go of the issue's owner lock: %v", err)
