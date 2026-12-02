@@ -185,11 +185,7 @@ const selectEarlierLegionIntake = `
 // store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
 // row of an earlier build, so until that row is deregistered or pruned (PruneAge).
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
-	var earlier bool
-	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
-	}
-	return earlier, nil
+	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
 
 // KeywordSpecVectors is how this build reads the keyword table's issue versions, which it
@@ -213,7 +209,8 @@ const selectEarlierKeywordSpecVectors = `
 
 // RowQuerier is what EarlierKeywordSpecVectors reads through: the shared pool, or a transaction
 // its caller already holds, as each batch of the keyword table's pass reads the fleet in its own
-// transaction, after the lock on the fill's cursor row.
+// transaction, after the lock on the fill's cursor row. earlierInFleet reads through it for
+// EarlierLegionIntake's pool too.
 type RowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -223,9 +220,18 @@ type RowQuerier interface {
 // store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
 // row of an earlier build, so until that row is deregistered or pruned (PruneAge).
 func EarlierKeywordSpecVectors(ctx context.Context, db RowQuerier) (bool, error) {
+	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
+		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")
+}
+
+// earlierInFleet answers query, an owner lock's fleet read of an earlier build on one column of
+// server_processes (selectEarlierLegionIntake, selectEarlierKeywordSpecVectors), over
+// store.OwnerLockLegacyWindow, through db; a failed read's error starts with what, which names
+// the read.
+func earlierInFleet(ctx context.Context, db RowQuerier, query, what string) (bool, error) {
 	var earlier bool
-	if err := db.QueryRow(ctx, selectEarlierKeywordSpecVectors, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet: %w", err)
+	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("%s: %w", what, err)
 	}
 	return earlier, nil
 }

@@ -510,7 +510,8 @@ The rollback of the keyword table's spec vectors (migration 20261202072449): it 
 that the keyword fill's pass stored with its spec's vector once (marked 'version' in
 search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
 and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
-transaction; then it deletes every 'row' mark.
+transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
+then it deletes every 'row' mark.
 Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
 It prints one line, keyword-versions-restore: written=<n> failed=<n>, with failed_rows= naming the first ten
 versions it could not write, whose spec version's vector is gone: each keeps its narrowed vector and its

@@ -32,6 +32,31 @@ type TextVersions struct {
 // raises the row's rules, so no time is reached while the cursor row records an earlier version.
 const TextVersionsRules = 2
 
+// TextVersionParts is the formula of the whole vector of an issue version that
+// search_text_versions_spec marks 'version' (migration 20261202072449), as SQL in two parts that
+// Whole joins: Head, the key and the title at weight A with their positions, ts_filter of the
+// vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
+// artifact_versions.search at weight C. The relation answers Whole as such a version's search
+// (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
+// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
+// so the restore writes back exactly the vector the relation answers and the pass proved equal to
+// the one it replaced.
+type TextVersionParts struct {
+	Head, Spec string
+}
+
+// TextVersionPartsOf is the parts of the whole vector of an issue version whose row's stored
+// vector is the SQL expression stored and whose spec version's artifact_versions.search is the
+// expression spec.
+func TextVersionPartsOf(stored, spec string) TextVersionParts {
+	return TextVersionParts{Head: "ts_filter(" + stored + ", '{a}')", Spec: "setweight(" + spec + ", 'C')"}
+}
+
+// Whole is the whole vector the parts make, Head || Spec: the spec's positions follow the head's.
+func (p TextVersionParts) Whole() string {
+	return p.Head + " || " + p.Spec
+}
+
 // SQL is the relation as one parenthesised select, for a statement to join as `from <SQL> v`
 // and match, filter, rank, page and cut snippets in itself, as the present search's arms do over
 // the items' own tables. Its columns, in this order, are a contract its readers build on
@@ -49,16 +74,16 @@ const TextVersionsRules = 2
 // strip(av.search), where av is the spec version's row of artifact_versions the version names
 // by spec_artifact_id and spec_version, and marking it 'version' where the whole vector
 // recomposes from that. For such a row search is ts_filter(search, '{a}') || setweight(av.search,
-// 'C'), which the pass proved equal to the whole vector it replaced, and the stored vector where
-// no av.search is found; for every other row it is the stored vector. A query that a whole vector
-// matches, the stored one matches under search_text_versions_match, so a reader matches
-// match_search @@ search_text_versions_match(q) through the index and keeps the rows whose
-// search matches q. The mark and av.search are each read by a unique key in the select list, as
-// deleted_at is, so a statement that never reads search reads neither, and one that reads it for
-// only some rows (a materialized match, say) reads them for those rows alone. The mark, its row
-// and the vector it names are read in one statement's snapshot, and the pass writes a narrowed
-// row and its mark in one statement, so a read sees a row whole and unmarked or narrowed and
-// marked.
+// 'C') (TextVersionParts), which the pass proved equal to the whole vector it replaced, and the
+// stored vector where no av.search is found; for every other row it is the stored vector. A query
+// that a whole vector matches, the stored one matches under search_text_versions_match, so a
+// reader matches match_search @@ search_text_versions_match(q) through the index and keeps the
+// rows whose search matches q. The mark and av.search are each read by a unique key in the select
+// list, as deleted_at is, so a statement that never reads search reads neither, and one that
+// reads it for only some rows (those the index matched, say) reads them for those rows alone. The
+// mark, its row and the vector it names are read in one statement's snapshot, and the pass writes
+// a narrowed row and its mark in one statement, so a read sees a row whole and unmarked or
+// narrowed and marked.
 //
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
 // messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
@@ -76,15 +101,14 @@ const TextVersionsRules = 2
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
+	whole := TextVersionPartsOf("v.search", `(select a.search from public.artifact_versions a
+                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
                         where s.id = v.id and s.event_seq = v.event_seq) = 'version'
-             then coalesce(ts_filter(v.search, '{a}')
-                             || setweight((select a.search from public.artifact_versions a
-                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 'C'),
-                           v.search)
+             then coalesce(` + whole + `, v.search)
              else v.search
         end as search,
         case v.kind

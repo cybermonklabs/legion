@@ -153,8 +153,8 @@ var r3Issues = []r3Issue{
 		}},
 }
 
-// r3ExtraQueries are the queries step 6 of dispatch://INFRA-7359's plan names beside the match
-// function's fixtures, each a case of the fixture (r3Issues and r3World.writeRound).
+// r3ExtraQueries are the queries the test reads beside the match function's fixtures, each a case
+// of this fixture (r3Issues and r3World.writeRound) that those fixtures do not hold.
 var r3ExtraQueries = []string{
 	"marsupial",        // a word only in a title, RULE-6's
 	"eucalyptus",       // a word only in an early spec version, RULE-2's first
@@ -280,7 +280,7 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // row and its artifact.version event in one transaction, through the server's broker
 // (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
 // a document edit takes, and a differing stored document vector, which the same transaction writes
-// over the one the trigger made.
+// over the one the trigger made (textversionstest.WriteDifferingSpecVector).
 func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	t.Helper()
 	issue := r3Issues[n]
@@ -292,11 +292,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
 		if version == issue.differing {
-			if tag, err := tx.Exec(t.Context(), `
-				update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
-				 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, w.specs[n], version); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", w.keys[n], version, err, tag.RowsAffected())
-			}
+			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
 		}
 		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
 	})
@@ -349,8 +345,8 @@ type r3AtCut struct {
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
 //     again, so a version the second half replaced is narrowed by the second sweep.
 //   - D, B dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
-//     database, artifact_versions with it, as the architect decided R3's restore is
-//     (dispatch://INFRA-7359/comment/9e171538-7af4-4943-9ce9-8ce1a2e67b44, point 3).
+//     database, artifact_versions with it, since a narrowed row gives its whole vector back only
+//     from the artifact_versions.search it names, which a restore must bring with it.
 //
 // Each issue's last version stays its latest, whole, so a cut between an issue's first and last
 // versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole

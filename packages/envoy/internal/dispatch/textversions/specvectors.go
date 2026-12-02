@@ -45,8 +45,9 @@ const (
 	sweepRows  = 200
 	sweepBytes = 2 << 20
 	// sweepKeysRead bounds what a first sweep's batch reads of the primary key: 5,000 keys of
-	// issue rows, of which it takes those replaced and unmarked within the bounds above, so a
-	// sweep of a table whose rows are latest or marked reads its keys in few batches.
+	// issue rows, in pages (filler.sweepFrom), of which it takes those replaced and unmarked within
+	// the bounds above, so a sweep of a table whose rows are latest or marked reads its keys in few
+	// batches.
 	sweepKeysRead = 5000
 	// changedShown is how many of the rows whose spec vector changed the line that names them
 	// names (changedMessage); it counts them all.
@@ -73,29 +74,37 @@ const (
 	sweepHeldMessage = "dispatch: the keyword spec vector pass writes nothing while a process of a build that reads no narrowed keyword version serves"
 )
 
+// specVectorParts are the two parts an issue row v's whole vector recomposes from, over av, the
+// version of its primary document that it names, as the relation spells them
+// (store.TextVersionParts), so the pass compares a row with the whole vector the relation answers
+// once it is narrowed, and the restore writes that vector back.
+var specVectorParts = store.TextVersionPartsOf("v.search", "av.search")
+
 // specVectorSourceSQL joins an issue row v of the keyword table to the version of its primary
 // document that it names (av, none where it names none) and makes the two parts its whole vector
-// recomposes from, once for each row (offset 0 keeps the planner from copying them into each
-// expression that reads them): w.head, the key and the title at weight A with their positions
-// (ts_filter(v.search, '{a}')), and w.spec, the spec version's vector at weight C. A whole vector
-// is head || C(spec), where the spec's positions follow the head's, and ts_filter keeps of a
-// lexeme of both only its positions at weight A, so the join of the two parts gives the whole
-// vector again exactly where av.search is the vector issue_search_vector made of the same
-// markdown. It is the source of the pass's decision (specVectorDecisionSQL) and of the narrowed
-// vector (specVectorNarrowedSQL), and of a restore that writes a narrowed row whole again
-// (specVectorWholeSQL): ts_filter of a narrowed row keeps its head too, since a stripped lexeme
-// has no position to keep.
-const specVectorSourceSQL = `
+// recomposes from (specVectorParts), once for each row (offset 0 keeps the planner from copying
+// them into each expression that reads them): w.head, the key and the title at weight A with their
+// positions (ts_filter(v.search, '{a}')), and w.spec, the spec version's vector at weight C, the
+// one read of av.search's value. A whole vector is head || C(spec), where the spec's positions
+// follow the head's, and ts_filter keeps of a lexeme of both only its positions at weight A, so
+// the join of the two parts gives the whole vector again exactly where av.search is the vector
+// issue_search_vector made of the same markdown. It is the source of the pass's decision
+// (specVectorDecisionSQL) and of the narrowed vector (specVectorNarrowedSQL), and of a restore
+// that writes a narrowed row whole again (specVectorWholeSQL): ts_filter of a narrowed row keeps
+// its head too, since a stripped lexeme has no position to keep.
+var specVectorSourceSQL = `
 	  left join public.artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
-	  cross join lateral (select ts_filter(v.search, '{a}') as head, setweight(av.search, 'C') as spec offset 0) w`
+	  cross join lateral (select ` + specVectorParts.Head + ` as head, ` + specVectorParts.Spec + ` as spec offset 0) w`
 
-// specVectorWholeSQL is an issue row's whole vector made again from its parts (specVectorSourceSQL).
-const specVectorWholeSQL = `w.head || w.spec`
+// specVectorWholeSQL is an issue row's whole vector made again from its parts as
+// specVectorSourceSQL makes them, joined as the relation joins them (store.TextVersionParts.Whole).
+var specVectorWholeSQL = store.TextVersionParts{Head: "w.head", Spec: "w.spec"}.Whole()
 
 // specVectorNarrowedSQL is what a row the pass marks 'version' stores in place of its whole
 // vector: the key and the title with their positions, and the spec's lexemes without positions
-// or weights, which the GIN index still holds.
-const specVectorNarrowedSQL = `w.head || strip(av.search)`
+// or weights, which the GIN index still holds. strip of w.spec is strip(av.search) byte for byte,
+// since setweight keeps every lexeme and strip drops the weight it gave them.
+const specVectorNarrowedSQL = `w.head || strip(w.spec)`
 
 // specVectorDecisionSQL decides an issue row v, which must be whole, joined as specVectorSourceSQL
 // joins it: 'version' where its vector equals its whole vector made again from its parts
@@ -106,10 +115,10 @@ const specVectorNarrowedSQL = `w.head || strip(av.search)`
 //
 // It never raises: the case tests the guard before the comparison, and PostgreSQL evaluates a
 // case's arms in order.
-const specVectorDecisionSQL = `case
+var specVectorDecisionSQL = `case
 	         when av.markdown is null then 'row'
 	         when av.search is null then null
-	         when length(av.search) = 0 or ` + specVectorBoundSQL + ` then 'row'
+	         when length(w.spec) = 0 or ` + specVectorBoundSQL + ` then 'row'
 	         when v.search = (` + specVectorWholeSQL + `) then 'version'
 	         else 'row'
 	       end`
@@ -127,16 +136,20 @@ const specVectorDecisionSQL = `case
 // the restore leaves such a row as it stands (restoreQuery).
 const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000`
 
-// sweepCandidatesSQL is what a batch reads of each issue row it may take: whether it is replaced
-// (a later row of the same issue) and unmarked, and the bytes of its vectors, its own stored
-// search and its spec version's (sweepBytes), as pg_column_size gives them of the stored values,
-// for a row that is both. Over the table k.
+// sweepCandidatesSQL is what a batch reads of each issue row it may take, over the table k: its
+// mark, read once (m: spec_vector and spec_vector_bytes, null for a row with none); whether it is
+// unmarked and replaced (a later row of the same issue), the mark tested first, so a marked row
+// reads no later row; and, for a row that is both, the bytes of its vectors, its own stored search
+// and its spec version's (sweepBytes), as pg_column_size gives them of the stored values.
 const sweepCandidatesSQL = `
+	  left join lateral (
+	    select s.spec_vector, s.spec_vector_bytes from public.search_text_versions_spec s
+	     where s.id = k.id and s.event_seq = k.event_seq
+	    offset 0) m on true
 	  cross join lateral (
-	    select exists (select from public.search_text_versions l
-	                    where l.kind = 'issue' and l.id = k.id and l.event_seq > k.event_seq)
-	       and not exists (select from public.search_text_versions_spec s
-	                        where s.id = k.id and s.event_seq = k.event_seq) as candidate
+	    select m.spec_vector is null
+	       and exists (select from public.search_text_versions l
+	                    where l.kind = 'issue' and l.id = k.id and l.event_seq > k.event_seq) as candidate
 	    offset 0) c
 	  cross join lateral (
 	    select case when c.candidate
@@ -154,19 +167,17 @@ const sweepCandidatesSQL = `
 // null where none is. The keys are read through the primary key, in its order; the rows a batch
 // takes are read again by their keys.
 const sweepFromQuery = `
-	select k.id, k.event_seq, c.candidate, coalesce(b.bytes, 0), m.marked, m.stored
+	select k.id, k.event_seq, c.candidate, coalesce(b.bytes, 0),
+	       case when m.spec_vector = 'version' then m.spec_vector_bytes end,
+	       case when m.spec_vector = 'version'
+	         then (select pg_column_size(a.search) from public.artifact_versions a
+	                where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version)
+	       end
 	  from (select t.id, t.event_seq, t.search, t.spec_artifact_id, t.spec_version
 	          from public.search_text_versions t
 	         where t.kind = 'issue' and (t.kind, t.id, t.event_seq) > ('issue', $1::text, $2::integer)
 	         order by t.kind, t.id, t.event_seq
 	         limit $3) k` + sweepCandidatesSQL + `
-	  left join lateral (
-	    select s.spec_vector_bytes as marked,
-	           (select pg_column_size(a.search) from public.artifact_versions a
-	             where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version) as stored
-	      from public.search_text_versions_spec s
-	     where s.id = k.id and s.event_seq = k.event_seq and s.spec_vector = 'version'
-	    offset 0) m on true
 	 order by k.id, k.event_seq`
 
 // sweepKeysQuery reads the replaced and unmarked issue rows of the issues $1, by the primary key's
@@ -186,7 +197,7 @@ const sweepKeysQuery = `
 // many rows it decided, how many it narrowed and marked, the bytes of their vectors before and
 // after, the keys of the rows it decided 'row', in the key's order, and how many it left for a
 // later sweep.
-const sweepNarrowQuery = `
+var sweepNarrowQuery = `
 	with decided as materialized (
 	  select v.id, v.event_seq, x.spec_vector, pg_column_size(v.search) as whole_bytes,
 	         pg_column_size(av.search) as spec_bytes,
@@ -363,49 +374,68 @@ type sweepRow struct {
 	bytes int64
 }
 
+// batchFull is whether a batch of the pass or of the restore that has taken rows rows, of
+// bytesRead bytes of vectors, is full before a row of bytes more: it holds maxSweepRows rows, or
+// it holds one and the row would take it past sweepBytes. The first row is in a batch whatever its
+// bytes, so a row whose vectors pass the bound alone is a batch alone.
+func (f *filler) batchFull(rows int, bytesRead, bytes int64) bool {
+	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > sweepBytes)
+}
+
 // sweepFrom writes one batch of a first sweep: it reads at most sweepKeysRead keys of issue rows
 // after the key after, in the primary key's order, and takes of them the replaced and unmarked
-// rows within the batch's bounds (maxSweepRows, sweepBytes). Its next is the last key it read, or,
-// where a bound cut it, the key before the first row it did not take; it is done where it read
-// fewer keys than sweepKeysRead and took every row it read. It counts each row marked 'version' up
-// to next whose spec vector is gone or changed size since the pass compared it (changed), so a
-// whole first sweep checks each such row once.
+// rows within the batch's bounds (maxSweepRows, sweepBytes). It reads them in pages of
+// maxSweepRows+1 keys (sweepFromQuery), each after the last key the one before read, and reads
+// another only while no bound has cut it, the last page came back full and it has read fewer than
+// sweepKeysRead keys, so a batch that a bound cuts reads no page past the one it was cut in. The
+// pages read the rows one statement would: every writer of the table locks the fill's cursor row,
+// which the batch holds. Its next is the last key it read, or, where a bound cut it, the key
+// before the first row it did not take; it is done where it read fewer keys than sweepKeysRead
+// and took every row it read. It counts each row marked 'version' up to next whose spec vector is
+// gone or changed size since the pass compared it (changed), so a whole first sweep checks each
+// such row once.
 func (f *filler) sweepFrom(ctx context.Context, after sweepKey) (sweepResult, error) {
 	return f.sweep(ctx, func(ctx context.Context, tx pgx.Tx, result *sweepResult) ([]sweepRow, error) {
-		rows, err := tx.Query(ctx, sweepFromQuery, after.ID, after.Seq, sweepKeysRead)
-		if err != nil {
-			return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
-		}
-		defer rows.Close()
 		var taken []sweepRow
 		next, cut := after, false
-		for rows.Next() {
-			var row sweepRow
-			var candidate bool
-			var marked, stored *int32
-			if err := rows.Scan(&row.key.ID, &row.key.Seq, &candidate, &row.bytes, &marked, &stored); err != nil {
+		for {
+			page := min(f.maxSweepRows+1, sweepKeysRead-result.keys)
+			rows, err := tx.Query(ctx, sweepFromQuery, next.ID, next.Seq, page)
+			if err != nil {
 				return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
 			}
-			result.keys++
-			if cut {
-				continue
-			}
-			if marked != nil && (stored == nil || *stored != *marked) {
-				result.changed++
-				result.changedRows = firstChanged(result.changedRows, []changedSpecVector{{key: row.key, marked: *marked, stored: stored}})
-			}
-			if candidate {
-				if len(taken) == f.maxSweepRows || (len(taken) > 0 && result.bytesRead+row.bytes > sweepBytes) {
-					cut = true
-					continue
+			read := 0
+			for rows.Next() {
+				var row sweepRow
+				var candidate bool
+				var marked, stored *int32
+				if err := rows.Scan(&row.key.ID, &row.key.Seq, &candidate, &row.bytes, &marked, &stored); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
 				}
-				taken = append(taken, row)
-				result.bytesRead += row.bytes
+				read++
+				if marked != nil && (stored == nil || *stored != *marked) {
+					result.changed++
+					result.changedRows = firstChanged(result.changedRows, []changedSpecVector{{key: row.key, marked: *marked, stored: stored}})
+				}
+				if candidate {
+					if f.batchFull(len(taken), result.bytesRead, row.bytes) {
+						cut = true
+						break
+					}
+					taken = append(taken, row)
+					result.bytesRead += row.bytes
+				}
+				next = row.key
 			}
-			next = row.key
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
+			}
+			result.keys += read
+			if cut || read < page || result.keys == sweepKeysRead {
+				break
+			}
 		}
 		result.next, result.done = next, !cut && result.keys < sweepKeysRead
 		return taken, nil
@@ -432,7 +462,7 @@ func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, err
 			if result.full {
 				continue
 			}
-			if len(taken) == f.maxSweepRows || (len(taken) > 0 && result.bytesRead+row.bytes > sweepBytes) {
+			if f.batchFull(len(taken), result.bytesRead, row.bytes) {
 				result.full = true
 				continue
 			}
@@ -620,7 +650,10 @@ type specVectorPass struct {
 // kept, which arms no timer and sends no statement; and, for the next fill pass to try again,
 // once a batch wrote nothing for a process of an earlier build in the fleet (said once while it
 // lasts, sweepHeldMessage) or for a reset of the log (which the fill's next batch empties the
-// table of), or failed, with its error. The caller reads an error that ended the hold with lost.
+// table of), or failed, with its error, after a rest as long as the failed batch ran, so a batch
+// that keeps failing (on its statement bound, say) takes no more of a backend than one that
+// writes; a batch that found the hold lost (duty.ErrHoldLost) answers at once, since the pass
+// ends with the hold. The caller reads an error that ended the hold with lost.
 func (r *runner) specVectors(held context.Context, pass *specVectorPass, until time.Time) (bool, error) {
 	f := r.fill
 	for {
@@ -637,6 +670,7 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, until t
 		var result sweepResult
 		var err error
 		var round []string
+		started := f.clock.Now()
 		if !pass.swept {
 			if pass.batches == 0 {
 				clear(f.kept)
@@ -650,6 +684,11 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, until t
 		}
 		switch {
 		case err != nil:
+			if !errors.Is(err, duty.ErrHoldLost) {
+				if rested := f.rest(held, f.clock.Now().Sub(started)); rested != nil {
+					return false, rested
+				}
+			}
 			return false, err
 		case result.held:
 			if !pass.held {

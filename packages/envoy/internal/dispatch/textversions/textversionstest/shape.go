@@ -1,6 +1,7 @@
 package textversionstest
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"math"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -422,9 +424,7 @@ func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 			values ($1::uuid, $2, $3, 'application/pdf', $4, '[]')`, issue.Artifact, number, []byte(content), len(content)); err != nil {
 			t.Fatalf("insert version %d of %s's primary document, with no markdown: %v", number, issue.Key, err)
 		}
-		key := issue.Key
-		return model.Event{IssueKey: &key, Type: "artifact.version", Actor: author,
-			Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": len(content)}}}
+		return issue.versionEvent(number, len(content))
 	}
 	markdown := w.corpus.edit(w.rng, w.prior[issue.N])
 	w.prior[issue.N], issue.Markdown = markdown, markdown
@@ -505,16 +505,34 @@ func (w *shapeWriter) writeDiffering() {
 	}
 	for _, index := range w.rng.Perm(len(candidates))[:differing] {
 		version := candidates[index]
-		if tag, err := w.database.Pool.Exec(t.Context(), `
-			update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
-			 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
-		}
+		WriteDifferingSpecVector(t, w.database.Pool, version)
 		w.shape.Differing = append(w.shape.Differing, version)
 	}
 	slices.SortFunc(w.shape.Differing, func(a, b SpecVersion) int {
 		return strings.Compare(fmt.Sprintf("%s/%06d", a.Issue, a.Number), fmt.Sprintf("%s/%06d", b.Issue, b.Number))
 	})
+}
+
+// Execer is what WriteDifferingSpecVector writes through: a store's pool, or a transaction a test
+// holds.
+type Execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// WriteDifferingSpecVector writes the stored document vector of version, through db, as one that
+// differs from the vector issue_search_vector makes of its markdown: its first lexeme deleted, so
+// no issue row that names the version recomposes from it, and the keyword table's pass keeps such
+// a row whole. It fails t unless it wrote that one row, whose vector must hold a lexeme.
+// WriteProductionShape writes its Differing versions so, and the search test of the API at a past
+// time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one of its issues' spec
+// versions.
+func WriteDifferingSpecVector(t testing.TB, db Execer, version SpecVersion) {
+	t.Helper()
+	if tag, err := db.Exec(t.Context(), `
+		update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
+		 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
+	}
 }
 
 // HalvedSpec is the halved spec's markdown (halvedRepeats, halvedWords): its document vector holds

@@ -29,8 +29,10 @@ import (
 //     table's GIN index on the vector each row stores (match_search) with
 //     search_text_versions_match of the query, and keeps and ranks the versions whose whole
 //     vector (search) the query matches (searchAsOfVersions), since an issue version that the
-//     keyword fill's background pass narrowed stores its spec's lexemes without positions. A
-//     comment or a message that has a present deleted_at gives no hit (decision 14).
+//     keyword fill's background pass narrowed stores its spec's lexemes without positions. The
+//     relation puts a whole vector together once for each version the index matched at the cut,
+//     and the recheck and the rank read that one value. A comment or a message that has a
+//     present deleted_at gives no hit (decision 14).
 //   - The keyword arms of comments, asks and messages read each post's issue at the cut once for
 //     all its matched posts, and a post's own columns from its present row; a column a write
 //     changes they read from the shadow only where a filter or the page needs it
@@ -61,10 +63,13 @@ import (
 //     query matches matches too (migration 20261202072449). That query is a scalar subquery, so
 //     the function runs once for the statement and the index and its recheck read one value.
 //     It carries each version's whole vector, search, which the relation puts together for a
-//     narrowed row from the row and its spec version's vector (store.TextVersions). It is
-//     MATERIALIZED: it reads the table's GIN index once, and puts a whole vector together once for
-//     each version the index matched that held at the cut, after the relation's test for a later
-//     version, for both the recheck and the rank of text_matched to read.
+//     narrowed row from the row and its spec version's vector (store.TextVersions). It is NOT
+//     MATERIALIZED, so no copy of each matched vector is written into a tuplestore, and its
+//     select ends with offset 0, so the planner neither flattens it into text_matched nor pushes
+//     a condition of text_matched into it: text_matched reads its rows as they come, the table's
+//     GIN index is read once, and the relation puts a whole vector together once for each version
+//     the index matched that held at the cut, after the relation's test for a later version, for
+//     both the recheck and the rank of text_matched to read.
 //   - text_matched, the versions of text_index_matches whose whole vector the query of q
 //     matches, which the keyword arms read. It is MATERIALIZED: as one relation joined by each
 //     arm, the planner took the table's versions at the cut as the outer side, for an estimate of
@@ -90,8 +95,8 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 		onlyKinds = " and not (" + exclude + ")"
 	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
-		"text_index_matches as materialized (select " + columns + "v.search from text_versions v" +
-		" where v.match_search @@ (select search_text_versions_match(q.tsq) from q)" + onlyKinds + "),\n" +
+		"text_index_matches as not materialized (select " + columns + "v.search from text_versions v" +
+		" where v.match_search @@ (select search_text_versions_match(q.tsq) from q)" + onlyKinds + " offset 0),\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
 		" as r from text_index_matches v, q where v.search @@ q.tsq),\n" + posts + searchAsOfIssues
 }

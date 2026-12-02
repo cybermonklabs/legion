@@ -2281,13 +2281,13 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
 - After each fill pass that ends without an error, the holder runs the spec vector pass, which narrows each issue version that a later version of the same issue replaced, so its row stores its spec's vector once (`textversions`' `specvectors.go`; migration `20261202072449_search_text_versions_spec`, Database migrations, below).
   Its work is the first sweep of each hold, which walks the issue rows by the primary key from a cursor in memory, and once that sweep has ended the issues whose versions the fill's batches wrote since, which the fill keeps in memory.
   A process that loses the hold or restarts forgets both, and the next holder's first sweep starts from the first issue row.
-  A batch takes at most 200 replaced rows with no mark and at most 2 MB of their vectors and their spec versions' vectors, and a batch of a first sweep reads at most 5,000 keys.
+  A batch takes at most 200 replaced rows with no mark and at most 2 MB of their vectors and their spec versions' vectors, and a batch of a first sweep reads at most 5,000 keys, in pages of 201, and no page past the one where a bound cut it.
   A batch is one transaction, with a `lock_timeout` of 1 s and the fill's `statement_timeout` for the bytes it reads: it locks the cursor row as a fill batch does, and writes nothing where `duty_holds` no longer names this holder, where the log was reset under the cursor, or while a process of an earlier build is in the fleet ("Two builds at once", above).
   It narrows a row and writes its mark in one statement.
   Before each batch the pass waits out the pause above, and after each it rests for as long as the batch ran.
   It gives way to a fill pass once an event's commit wakes the fill during a rest, or once the fill's read of the horizon again is due.
   With the first sweep ended and no issue kept, it arms no timer and sends no statement, so a fill that is caught up still sends none but its hold's renewal.
-  A batch that fails is logged, and the pass tries again after the next fill pass; it never stops the fill.
+  A batch that fails rests as long as it ran, as every batch does, and is logged, and the pass tries again after the next fill pass; it never stops the fill.
 
 - The fill logs when it takes, loses or releases its hold, when it pauses and continues, when it finds a reset log, and when it keeps a cut body.
   While it catches up, it logs a progress line at most every 30 s.
@@ -3849,7 +3849,8 @@ the keyword fill's pass of this build stores a replaced issue version's spec vec
 The command writes each such row whole again, `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')`, which is what this build reads it as, and deletes its mark in the same statement, so no read sees a narrowed row without its mark.
 It works in batches of at most 200 rows and 2 MB of vectors, each one transaction with the pass's `lock_timeout` of 1 s and statement bound, resting as long as each batch ran, and then deletes every `'row'` mark.
 A row whose spec version's vector is gone (`artifact_versions.search` null) keeps its narrowed vector and its mark, and the command names the first ten such rows and exits 1.
-Each batch reads the fleet first and writes nothing while a live process of this build serves and no process of an earlier build is in the fleet, since that process's pass would narrow again what the batch writes:
+Each batch first locks the fill's cursor row, as a batch of the pass does, so it waits for a batch of the pass under way, which may have read the fleet just before a process of an earlier build started, and then reads the marks that batch wrote; a batch that waits longer than 1 s fails, and the command can be run again.
+Each batch then reads the fleet and writes nothing while a live process of this build serves and no process of an earlier build is in the fleet, since that process's pass would narrow again what the batch writes:
 start a process of the build you roll back to first, whose row at 0 holds every pass of this build ("Two builds at once", above), or stop every process, then run the command.
 A run stopped anywhere leaves each row whole and unmarked or narrowed and marked, so it can be run again at any time.
 

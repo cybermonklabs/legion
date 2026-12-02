@@ -5,7 +5,8 @@
 // events (WrittenIssue.Event, WrittenIssue.InsertVersion) and their append through the broker
 // (AppendEvents, and in a transaction of their own CommitEvents), an issue's run of events of
 // every type a keyword rule reads (WriteIssue), a fixture of production's shape
-// (WriteProductionShape), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
+// (WriteProductionShape) and a spec version's document vector that differs from its markdown's
+// (WriteDifferingSpecVector), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
 // RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), the fill's cursor (Cursor), the fill run as a
 // serving process runs it (StartFill), and the switch that holds the fill's spec-vector pass
 // (HoldSpecVectors). A later rules version or a change of the schema changes them here, once, for
@@ -263,9 +264,15 @@ func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model
 func (issue WrittenIssue) InsertVersion(t testing.TB, tx pgx.Tx, number int, markdown string) model.Event {
 	t.Helper()
 	issue.insertVersion(t, tx, number, markdown)
+	return issue.versionEvent(number, len(markdown))
+}
+
+// versionEvent is the artifact.version event of version number of the issue's primary document,
+// of size bytes, as the route that writes a version appends it.
+func (issue WrittenIssue) versionEvent(number, size int) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: "artifact.version", Actor: author,
-		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": len(markdown)}}}
+		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": size}}}
 }
 
 // insertVersion writes version number of the issue's primary document, of markdown, in tx.
