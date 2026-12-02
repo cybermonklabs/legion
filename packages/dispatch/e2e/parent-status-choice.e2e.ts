@@ -1718,8 +1718,9 @@ test("parent-status-choice: a late place whose list cannot be read at its landin
 
 // A card is held in the slot a write still out drew it in only while a board move of it is not
 // done: a write that moves no card - a priority pick - leaves it to be drawn in Dispatch's order
-// (`heldByMoves`, board-moves.ts). Here the only card in Backlog is a lone card, and the
-// parent's children rank before it. The reader drops the parent's card onto the lone card, which
+// (`heldByMoves`, board-moves.ts). Here the only card in Backlog is a lone card, the parent's
+// children rank before it, and the parent after it, so only a place the move writes puts the
+// parent at the head of Backlog. The reader drops the parent's card onto the lone card, which
 // puts it at the head of Backlog, chooses Move them with it and presses Escape while that change
 // is held at the route; then sets the lone card's priority, whose save is held at the route too;
 // then the change lands, and the children come into Backlog. The rank assertion fails where the
@@ -1736,10 +1737,15 @@ test("parent-status-choice: a head drop whose card below has a priority pick out
   const parent = tree.parent.key;
   const lone = await createIssue({ force: true, project: "CORE", title: "Pick lone card" });
   await patchIssue(lone.key, { status: "backlog" });
-  const [working, last] = await Promise.all([getIssue(tree.working.key), getIssue(lone.key)]);
+  await patchIssue(parent, { rank: { after: lone.key } });
+  const [working, last, card] = await Promise.all([
+    getIssue(tree.working.key),
+    getIssue(lone.key),
+    getIssue(parent),
+  ]);
   expect(
-    working.rank < last.rank,
-    "the seed does not rank the moved child before the lone card"
+    working.rank < last.rank && last.rank < card.rank,
+    "the seed does not rank the moved child before the lone card and the parent after it"
   ).toBe(true);
   const context = await asUser(browser, "alice");
   try {
