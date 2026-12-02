@@ -1035,7 +1035,7 @@ ci.yaml's tool-fallback and tool-fallback-arm jobs, the live proof of the second
 source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
-drives, the actions it installs through, and the two files a row's version is
+drives, the ten actions it installs through, and the two files a row's version is
 pinned in that the job itself reads (.bun-version for the bun rows and the
 worker image's Dockerfile for mise, jj and uv).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
@@ -2837,8 +2837,9 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs the tools through the source .github/ci-tools.yaml
-names for each, and then serves corrupted payloads and reads the refusal of every one of them.
+the host the first source is on, installs all ten tools through the source
+.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
+the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
 work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
@@ -2855,7 +2856,7 @@ binary a third party installed seeds mise's install directory from that staged p
 rather than downloading one inside the fault.
 That is what keeps ci-ok green during the very outage this job proves survivable: this job
 is in ci-ok's `needs:`, and its filter selects ci.yaml, .bun-version, the worker image's
-Dockerfile, the manifest and the helper beside it, and the install actions, so
+Dockerfile, the manifest and the helper beside it, and the ten actions, so
 a step of it that waited on a release host would turn every pull request touching one of
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
@@ -2910,11 +2911,11 @@ and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the 
 it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
 assertion reads while the job's own result says nothing happened.
 So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on an install
+are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-nine installs
 there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
 would satisfy that control and leave the job green, where the job's own ceiling would have
 cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the installs with nowhere to go by the control step, the corrupted cases by
+the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
 `report` itself - and why a new bound on a step some later assertion accepts the failure of
 needs the same treatment or none at all (dispatch://INFRA-2605).
 
@@ -2958,9 +2959,9 @@ action over the same manifest through the same helper, so one filter decides bot
 neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, sqlc-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64.
-Each is installed once from its release asset and once under the fault, where it must read its
-ghcr copy. The job probes the proxy before each install so it can attribute the 504. Those faulted
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
+release asset and once under the fault, where each must read its ghcr copy and each install's
+own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red gives.
 
@@ -3411,7 +3412,7 @@ does in dispatch-browser-nightly.yaml's call, which declares these same two.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the vet of the module as darwin compiles it, the check that no
+two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
 internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
@@ -3427,13 +3428,6 @@ Postgres service: nothing here opens a database. It restores go-envoy rather tha
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
-
-### Check delivery queries and generated Go with sqlc
-
-sqlc checks the delivery queries against the up migrations selected in `delivery/sqlc.yaml`.
-It reads SQL files, not a running database. The checks over the migrations took about
-11 seconds in the development pod. `sqlc diff` is the generator's own check mode: it
-fails when the generated Go differs, as `openapi --check` does for the OpenAPI document.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 

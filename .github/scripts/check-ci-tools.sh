@@ -81,7 +81,7 @@
 #      helm the render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
-#      The crane, changie, gotestsum, sqlc, elan, pulumi-cli and temurin-jre rows are their own pins.
+#      The crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on

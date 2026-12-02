@@ -5,8 +5,6 @@ body: |-
     When the stored block schema is newer than the build, only the block schema reader ignores unknown keys on schema nodes.
     Dispatch uses `store.Queryer` as its shared database read interface.
     Tests compare PostgreSQL CHECK constraints with the corresponding Go rules.
-    The sqlc pilot generates Go for delivery queries without changing production reads.
-    CI checks the pilot's SQL and generated Go.
 time: 2026-12-02T22:47:52Z
 custom:
     Issue: INFRA-7375
