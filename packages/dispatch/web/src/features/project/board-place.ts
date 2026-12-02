@@ -15,22 +15,26 @@ import { defineWriteKind } from "../writes/write-store";
  */
 
 /** Why a place a move made wrote nothing: the card stands otherwise than the press of that move
- *  read it, Dispatch did not answer the read of it, or that press could record no standing to
- *  hold the card to, since a change of the card's own was still out as it was moved
- *  (`outstanding`, `board-moves.ts`'s `commit`). */
-export type PlaceNotKeptWhy = "changed" | "outstanding" | "unread";
+ *  read it, Dispatch did not answer the read of it, that press could record no standing to hold
+ *  the card to, since a change of the card's own was still out as it was moved (`outstanding`,
+ *  `board-moves.ts`'s `commit`), or the board's list was gone when the place came to be planned,
+ *  so no place could be planned (`unlisted`, `board-moves.ts`'s `placeUnlisted`). */
+export type PlaceNotKeptWhy = "changed" | "outstanding" | "unlisted" | "unread";
 
 /** What the board says of the place of `key` a move made and did not write. A place is written
  *  whole or not at all, so nothing of it went out and the card keeps the place Dispatch holds
- *  it at. A place refused for want of a standing (`outstanding`) is refused the same way however
- *  often it is made again, so its words say what the reader can do instead: move the card again,
- *  which records a standing of its own (`boardPlaceWrite`'s `retries`). */
+ *  it at. A place refused for want of a standing (`outstanding`) or of a list (`unlisted`) is
+ *  refused the same way however often it is made again, so its words say what the reader can do
+ *  instead: move the card again, which records a standing and plans a place of its own
+ *  (`boardPlaceWrite`'s `retries`). */
 export function placeNotKeptMessage(key: string, why: PlaceNotKeptWhy): string {
   switch (why) {
     case "changed":
       return `${key} changed since you moved it, so the place you moved it to was not kept.`;
     case "outstanding":
       return `${key} had a change of its own still out when you moved it, so the place you moved it to was not kept. Move it again on the board to place it.`;
+    case "unlisted":
+      return `The board could not be read to place ${key}, so the place you moved it to was not kept. Move it again on the board to place it.`;
     case "unread":
       return `${key} could not be read, so the place you moved it to was not kept.`;
   }
@@ -72,11 +76,14 @@ function stillStands(now: PressedCard, at: PressedCard): boolean {
 /** One place of the board as the write store keeps it: the card, the standing it must still be
  *  at - `null` where the press of its move could record none - and what the PATCH writes, the
  *  card's rank, its priority for a move into another lane, and its status where the move's own
- *  PATCH carries it. */
+ *  PATCH carries it. A place marked `unlisted` is one that could not be planned, since the
+ *  board's list was gone or could not be read: it records no standing and writes nothing, and
+ *  goes only so that the store keeps its refusal where the reader reads it (`placeAttempt`). */
 export interface BoardPlace {
   readonly at: PressedCard | null;
   readonly input: Pick<UpdateIssueInput, "priority" | "rank" | "status">;
   readonly key: string;
+  readonly unlisted?: true;
 }
 
 const keptPlace = shape.record({
@@ -100,6 +107,7 @@ const keptPlace = shape.record({
     status: shape.optional(shape.nullable(shape.string)),
   }),
   key: shape.string,
+  unlisted: shape.optional(shape.oneOf(true)),
 }) satisfies Shape<BoardPlace>;
 
 /** One attempt of the place `place`: Dispatch's answer to a read of the card, which must still
@@ -112,7 +120,8 @@ const keptPlace = shape.record({
  *
  *  A place whose press could record no standing (`at` is `null`) holds the card to nothing, so
  *  nothing of it is written: it is refused before any read, and the board says the card had a
- *  change of its own still out when it was moved.
+ *  change of its own still out when it was moved. A place that could not be planned
+ *  (`unlisted`) is refused the same way, before anything goes out, in its own words.
  *
  *  Only the attempt that sends the first PATCH of this place under a key reads and compares: one
  *  made where the key has carried nothing (`AttemptBounds.carried`). An attempt made again under
@@ -127,6 +136,9 @@ export async function placeAttempt(
   bounds: AttemptBounds
 ): Promise<Issue | null> {
   const { at, input, key } = place;
+  if (place.unlisted === true) {
+    throw new PlaceNotKept(key, "unlisted");
+  }
   if (bounds.carried === null) {
     if (at === null) {
       throw new PlaceNotKept(key, "outstanding");
@@ -154,9 +166,10 @@ export const boardPlaceWrite = defineWriteKind<BoardPlace>({
   kept: keptPlace,
   name: "board-place",
   resume: (place) => (bounds) => placeAttempt(place, bounds),
-  /** A place whose press recorded no standing (`at` is `null`) is refused before anything goes
-   *  out, on every attempt, so no Retry of it is offered: Discard, and the board, where the
-   *  reader moves the card again (`placeNotKeptMessage`). A place refused because the card
-   *  changed, or could not be read, reads the card again on a Retry. */
+  /** A place with no standing (`at` is `null`) - one whose press recorded none, and every place
+   *  that could not be planned (`unlisted`) - is refused before anything goes out, on every
+   *  attempt, so no Retry of it is offered: Discard, and the board, where the reader moves the
+   *  card again (`placeNotKeptMessage`). A place refused because the card changed, or could not
+   *  be read, reads the card again on a Retry. */
   retries: (write) => write.detail.at !== null,
 });

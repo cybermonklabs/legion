@@ -252,10 +252,13 @@ export function IssueHeader({
   // the focus back and gone by the time the row runs, so a row the reader reached from the page
   // itself asks with the focus on no control, and the question would give the focus back to
   // nothing at all - the page's body - at every way out.
-  // Each is a write of the issue and moves nobody: the palette that offers it took the focus.
+  // Close issue and Reopen move the reader: each hands the focus to the header's own button where
+  // it stands on no control, and may open the question from it. The priority rows are writes of
+  // the issue and move nobody. No row binds a key, so the page's watches over the reader's place
+  // never read these effects (`effectOf`); each still says what its row does.
   useKeymap("issue", [
     {
-      effect: "moves nothing",
+      effect: "moves the reader",
       id: "close",
       keys: [],
       label: "Close issue",
@@ -267,7 +270,7 @@ export function IssueHeader({
       when: () => !isClosed && !statusBusy,
     },
     {
-      effect: "moves nothing",
+      effect: "moves the reader",
       id: "reopen",
       keys: [],
       label: "Reopen issue",
