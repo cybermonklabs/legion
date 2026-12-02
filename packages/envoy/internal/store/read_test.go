@@ -330,7 +330,7 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 	reg, kv := coldRegistry(t, conn)
 	stale := time.Now().Add(-20 * time.Minute).UnixMilli()
 	for _, sessionID := range []string{"ses_dead", "ses_rewritten"} {
-		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications." + sessionID}, UpdatedAt: stale})
+		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: stale})
 		if _, err := reg.Get(context.Background(), sessionID); err != nil {
 			t.Fatalf("warm %s: %v", sessionID, err)
 		}
@@ -409,7 +409,7 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	waitFor(t, 5*time.Second, reg.watcher.Following)
 
 	stale := time.Now().Add(-20 * time.Minute).UnixMilli()
-	putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_x", MachineID: "m1", Topics: []string{"notifications.old"}, UpdatedAt: stale})
+	putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_x", MachineID: "m1", Topics: []string{"notifications.agent.ses_x"}, UpdatedAt: stale})
 	waitFor(t, 5*time.Second, func() bool { _, ok := reg.Cached("ses_x"); return ok })
 
 	js, err := conn.JetStream()
