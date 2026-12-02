@@ -123,7 +123,7 @@ env:
     packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/githubappjwt/ packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
-    packages/envoy/internal/metrics/
+    packages/envoy/internal/metrics/ packages/envoy/internal/nettimeout/
     packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/ratelimit/ packages/envoy/internal/redirects/
     packages/envoy/internal/serverwait/ packages/envoy/internal/tlsalert/ packages/envoy/internal/weborigin/

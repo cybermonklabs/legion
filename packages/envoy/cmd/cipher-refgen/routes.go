@@ -83,6 +83,16 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 		if !ok || len(call.Args) == 0 {
 			return nil, fmt.Errorf("%s: a route's handler is adapter((*server).handler) or adapter((*pkg.Type).handler)", src.at(row))
 		}
+		// A route bounded below wire.RequestDeadline wraps its adapter in bounded(bound,
+		// adapter(…)), which sets how long the route may work and nothing else: the adapter inside
+		// is what fixes its authentication and names its handler.
+		if fun, isIdent := call.Fun.(*ast.Ident); isIdent && fun.Name == "bounded" {
+			inner, isCall := call.Args[len(call.Args)-1].(*ast.CallExpr)
+			if len(call.Args) != 2 || !isCall || len(inner.Args) == 0 {
+				return nil, fmt.Errorf("%s: a bounded route's handler is bounded(bound, adapter((*server).handler))", src.at(row))
+			}
+			call = inner
+		}
 		// The handler is the adapter's last argument: the two account adapters take the power
 		// the row declares before it (routes_table.go), and every other adapter takes the
 		// handler alone.
