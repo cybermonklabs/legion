@@ -58,7 +58,7 @@ func TestARestoreOfTheRuledDatabaseServesTheSameTrees(t *testing.T) {
 	})
 
 	t.Run("pre-rule table restored into the ruled database", func(t *testing.T) {
-		execTreeRule(t, database, `truncate text_trees`)
+		seedExec(t, database, "an empty tree table for the legacy restore", `truncate text_trees`)
 		runTreeRulePGTool(t, restore, databaseURL, "--exit-on-error", legacyDump)
 		documents := []string{fixture.cutDocument, fixture.keptDocument}
 		for _, text := range documents {
@@ -72,12 +72,12 @@ func TestARestoreOfTheRuledDatabaseServesTheSameTrees(t *testing.T) {
 		// The first fill finished just now. Move its recorded completion past the grace period
 		// so this pass drops the older parser version as well as a row past the age bound.
 		version := pmdoc.DisplayTreeVersionNow()
-		execTreeRule(t, database, `update text_tree_rebuild set done_at = now() - interval '25 hours' where version = $1`, version)
+		seedExec(t, database, "a fill finished before the grace period", `update text_tree_rebuild set done_at = now() - interval '25 hours' where version = $1`, version)
 		if old := countTreeRuleRows(t, database, `where version < $1`, version); old == 0 {
 			t.Fatal("the pre-rule restore did not bring back any rows below the parser version bound")
 		}
 		aged := pmdoc.TextSum(fixture.agedComment)
-		execTreeRule(t, database, `update text_trees set created_at = now() - interval '31 days'
+		seedExec(t, database, "a tree past the age bound", `update text_trees set created_at = now() - interval '31 days'
 			where version = $1 and mode = $2 and sum = $3`, version, int16(pmdoc.DisplayLatest), aged[:])
 		const oldEnough = `where created_at < now() - interval '30 days'`
 		if old := countTreeRuleRows(t, database, oldEnough); old != 1 {

@@ -81,23 +81,15 @@ func seedBeforeTreeRule(t *testing.T, database *store.Store) {
 		if len(tree) == 0 {
 			t.Fatalf("no display tree of %q", *text)
 		}
-		execTreeRule(t, database, `insert into text_trees (sum, mode, version, tree)
+		seedExec(t, database, "the display tree at both parser versions", `insert into text_trees (sum, mode, version, tree)
 			values ($1, $2, $3, $5), ($1, $2, $4, $5) on conflict do nothing`,
 			sum[:], int16(pmdoc.DisplayLatest), version, version-1, []byte(tree))
 	}
 	// Some writers also stored their own text, such as priority descriptions and issue
 	// components reasons. Keep those legacy rows at both parser versions too.
-	execTreeRule(t, database, `insert into text_trees (sum, mode, version, tree)
+	seedExec(t, database, "the writers' trees at the previous parser version", `insert into text_trees (sum, mode, version, tree)
 		select sum, mode, $1, tree from text_trees where version = $2 and mode = $3 on conflict do nothing`,
 		version-1, version, int16(pmdoc.DisplayLatest))
-}
-
-// execTreeRule runs one statement against the test's database.
-func execTreeRule(t *testing.T, database *store.Store, query string, args ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), query, args...); err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
 }
 
 // applyTreeRule runs the release's migrations and waits for the first fill to complete.
@@ -247,6 +239,7 @@ type treeRuleRead struct {
 	name, target, textPath, treePath string
 	mode                             pmdoc.DisplayMode
 	asks                             bool
+	unsettled                        bool
 	event                            string
 	text                             string // The input text when the route leaves it out, or the expected text if textPath is set.
 	footnotes                        []string
@@ -324,7 +317,7 @@ func (row treeRuleRead) read(t *testing.T, handler http.Handler) treeRuleAnswer 
 	if row.asks && (string(treeRuleJSONAt(raw, "asks.0.state")) != `"answered"` || strings.Contains(text, `state="answered"`)) {
 		t.Fatalf("%s: want an answered ask beside the markdown, not in its attributes: %s", row.name, cutBody(string(raw)))
 	}
-	if row.name == "unsettled document edit" && string(treeRuleJSONAt(raw, "unsettled")) != "true" {
+	if row.unsettled && string(treeRuleJSONAt(raw, "unsettled")) != "true" {
 		t.Fatalf("%s: versioned unexpectedly: %s", row.name, cutBody(string(raw)))
 	}
 	tree := treeRuleJSONAt(raw, row.treePath)
@@ -504,7 +497,7 @@ func newTreeRuleFixture(t *testing.T) treeRuleFixture {
 		t.Fatalf("create the document's indexed ask: %d %s", createdAsk.Code, createdAsk.Body.String())
 	}
 	blockAsk := idOf(t, "document ask", createdAsk)
-	execTreeRule(t, database, `update asks set block_id = 'decision', block_artifact_id = $2 where id = $1`,
+	seedExec(t, database, "the document ask's attachment to its block", `update asks set block_id = 'decision', block_artifact_id = $2 where id = $1`,
 		blockAsk, answeredDoc.PrimaryArtifactID)
 	write(http.MethodPost, "/api/v1/asks/"+blockAsk+"/answer", map[string]any{
 		"selected": []string{"REST"}, "text": "Use REST.",
@@ -580,7 +573,7 @@ func newTreeRuleFixture(t *testing.T) treeRuleFixture {
 			{name: "dashboard document with an answered ask", target: answeredText, textPath: "markdown", treePath: "markdown_tree", asks: true},
 			{name: "kept document with an answered ask", target: answeredText, textPath: "markdown", treePath: "markdown_tree"},
 			{name: "latest kept version", target: artifact + "/text", textPath: "markdown", treePath: "markdown_tree", text: keptDocument},
-			{name: "unsettled document edit", target: "/api/v1/artifacts/" + live.ID + "/text", textPath: "markdown", treePath: "markdown_tree"},
+			{name: "unsettled document edit", target: "/api/v1/artifacts/" + live.ID + "/text", textPath: "markdown", treePath: "markdown_tree", unsettled: true},
 			{name: "document at a cut v1", target: withAsOf(t, artifact+"/text", cut), textPath: "markdown", treePath: "markdown_tree", text: cutDocument},
 			// v2AsOf rejects a cut on every v2 document route. Read its include=text row now.
 			{name: "latest kept version v2", target: v2Artifact, textPath: "markdown", treePath: "markdown_tree", text: keptDocument},
