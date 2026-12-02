@@ -293,6 +293,17 @@
       "jj": false
     },
     {
+      "script": "live-rig-smoke.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -367,6 +378,17 @@
       "evidence_variable": "",
       "timeout_minutes": 20,
       "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql and openssl, and it starts no container",
+      "jj": false
+    },
+    {
+      "script": "tar-pin.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "TAR_PIN_EVIDENCE_DIR",
+      "timeout_minutes": 10,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the alpine 3.24.4, ubuntu 26.04 and debian trixie-slim copies .github/ci-images.yaml makes by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the label's merge commit and the nightly's main both run it, the nightly being what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
       "jj": false
     },
     {
@@ -498,6 +520,10 @@
     {
       "script": "leak-guard-image-probe.sh",
       "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against scratch repositories on the Job's emptyDir, which it pushes to through a git daemon it serves on 127.0.0.1 or, for a push that can only write to a local path, by their path, and judges nothing a runner could give it"
+    },
+    {
+      "script": "merger-queued-conflict.sh",
+      "needs": "the pinned Oh My Pi every merger pane runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it in the file MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names (by default /var/run/model-gateway-key/key, where a Legion role pod mounts the gateway's key; a Job of the cluster's builds namespace, which holds no key, writes the pod's own Google identity token for the gateway's audience into that file and mints it again before the token in it ends), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3, jq and bun with this repository's node_modules, a clone with origin/main and the history down to `git merge-base origin/main HEAD`, for the base arm's prompts, which a shallow CI checkout lacks, and the wall clock of the eighteen runs of real sessions the driver plans for a full run, each bounded at twenty minutes; MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
     },
     {
       "script": "pack-memory-job.sh",
