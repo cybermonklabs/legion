@@ -23,14 +23,15 @@ import (
 const (
 	ScopePerson  = "person"
 	ScopeApprove = "approve"
-	// ScopeP0 is the right to make work P0. A write that names a priority of 0 on an issue whose
-	// own priority is not 0 needs it. A move under another parent, and a clear of an issue's own
-	// priority, need it where they make the issue, or an issue under it that takes its priority
-	// from it, go to P0 by the priority it takes from an issue above it (api's
-	// refuseResolvedP0WithoutScope). A new issue with no priority of its own under a parent that
-	// reads P0 needs it too, unless the writer's session is that parent's architect (api's
-	// refuseNewChildP0WithoutScope). A move that sets no parent needs none, since a detach makes
-	// no issue P0. A person's own sign-in holds it. A personal token holds it only where its maker
+	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
+	// that priority is already 0. A move under another parent or a clear of the issue's own
+	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
+	// (api's decidePatchP0). A detach never makes an issue P0.
+	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
+	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// A broker credential that proves the controller session of the written issue's project can
+	// make these P0 writes without the scope, subject to the credential's project restriction.
+	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 )
@@ -1934,6 +1935,16 @@ type BasisLearnedAt struct {
 // no branch and a pull request on a branch another check names is open. It is
 // no_pull_request_on_branches where no open or merged pull request matches the check's branches.
 //
+// At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope
+// and whether a part is open. It answers as a subject at that commit does, with Results and
+// Commit as below. Reason is PassStandsReasonFail if only a fail stands,
+// PassStandsReasonNoResult if nothing stands, and PassStandsReasonPassAndFail if both count.
+// Dispatch reads CI at that commit in each repository where it heads an open or merged pull
+// request of the issue. If any of those reads fails, Reason is PassStandsReasonReadFailed.
+// Otherwise the first matching head supplies `ci`, and results at that commit decide the verdict.
+// With no matching head (not_derived_at), or no head to read at all (no_head), Dispatch reads no
+// run at the named commit and answers from the results recorded at that commit alone.
+//
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
 // where no result counts, PassStandsReasonPassAndFail where a pass and a fail count at its
@@ -1983,7 +1994,8 @@ type PassStandsSubject struct {
 // subject to name it at (CheckPassStands). PassStandsReasonFail, PassStandsReasonNoResult and
 // PassStandsReasonNotPlaced are an `after_merge` or `default_branch` check's own: its newest
 // result that counts is a fail, no result counts, or its newest result is one Dispatch could not
-// place.
+// place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
+// PassStandsReasonNoResult too, for that commit alone.
 const (
 	PassStandsReasonPassAndFail = "pass_and_fail"
 	PassStandsReasonReadFailed  = "read_failed"
@@ -2251,17 +2263,21 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. With no named commit, Dispatch reads it at the subjects of the check's comparison.
-// Each subject carries its own read, and the check's own `ci` is the read of the highest-numbered
-// open pull request in scope or the sole merged subject. With ?at=, Dispatch reads the issue-wide
-// heads and the check's own `ci` answers for the named commit.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge. It also reads the named commit in each repository where it
+// heads an open or merged pull request of the issue. The first matching head supplies `ci`.
+// The check's pass_stands, not its `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
 // each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
 // is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
-// that is none of the heads the check is derived at (the case not_derived_at), Commit is that
-// commit and Repo is not set: Dispatch read no check run there. Result is the id of the
+// that heads no open or merged pull request of the issue (the case not_derived_at), Commit is
+// that commit and Repo is not set: Dispatch read no check run there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
@@ -2893,6 +2909,8 @@ type IssueEventPayload struct {
 	Ancestors    []string      `json:"ancestors,omitzero"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
+	// P0Role is present only on the main event of a write that needed the controller's authority.
+	P0Role string `json:"p0_role,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
