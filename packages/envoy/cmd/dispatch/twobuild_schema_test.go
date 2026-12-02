@@ -110,7 +110,7 @@ func TestAnEarlierBuildServesTheSchemaWithNoMappingTable(t *testing.T) {
 		t.Fatalf("JetStream context: %v", err)
 	}
 	waitForBound(t, previous, builds.previousName(), bus.DispatchDeliveryDurable, 0, 60*time.Second)
-	publishMergedPullRequestWith(t, js, schemaPullRequest, "twobuild-schema-"+key, map[string]string{
+	publishMergedPullRequest(t, js, schemaPullRequest, "twobuild-schema-"+key, map[string]string{
 		"head_ref": "legion/" + key,
 		"body":     "The work of dispatch://" + key + ".",
 	})

@@ -820,7 +820,7 @@ jobs:
   # The previous Dispatch build dispatch-two-builds restores, filled in main's scope.
   # why: .github/ci-notes/ci-caches.md#the-previous-dispatch-build
   dispatch-builds:
-    # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
+    # Main alone: a dispatched run on another branch would save the build in that branch's scope,
     # which only that branch's runs read.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04

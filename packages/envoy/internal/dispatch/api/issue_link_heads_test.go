@@ -22,11 +22,7 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('WIDG', 'WIDG', 'alice')
-	`); err != nil {
-		t.Fatalf("seed project WIDG: %v", err)
-	}
+	createTestProject(t, handler, "WIDG")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "WIDG", "title": "Link the pull request", "force": true,
 	}, "alice")

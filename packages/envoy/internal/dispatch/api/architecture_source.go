@@ -131,7 +131,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -266,7 +266,7 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 // does not have.
 func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -319,7 +319,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -417,7 +417,7 @@ func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo strin
 }
 
 // sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository.
-func (s *server) sourcePathRepo(r *http.Request) (owner, name string, err error) {
+func sourcePathRepo(r *http.Request) (owner, name string, err error) {
 	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
 

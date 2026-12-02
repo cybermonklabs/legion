@@ -45,10 +45,11 @@ const mainIssueComponentsLateral = `
 		from owner o
 	) comp on true`
 
-// mainIssueRepoLateral is main's repository lateral, except for the one read this change moved:
-// it reads the project's default from projects.default_repo. So the comparison proves that each
-// read resolves an issue's repository as main's lateral does, and that an issue whose chain names
-// no repository resolves to its project's default_repo.
+// mainIssueRepoLateral is main's repository lateral, except for the one read dispatch://INFRA-4402
+// moved (migration 20261119000230): where main read the project's default from the repository
+// mapping's row marked is_default, this copy reads it from projects.default_repo. So the comparison
+// proves that each read resolves an issue's repository as main's lateral does, and that an issue
+// whose chain names no repository resolves to its project's default_repo.
 const mainIssueRepoLateral = `
 	left join lateral (
 		with recursive chain as (

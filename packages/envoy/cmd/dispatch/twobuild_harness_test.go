@@ -74,24 +74,19 @@ type previousBuild struct {
 	commit string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD (openBuild).
+// openPreviousBuild reads the build DISPATCH_PREVIOUS_BUILD names. It skips the test when the
+// variable is unset, naming the build-dispatch-build.sh arguments that build it, and fails it when
+// the directory the variable names lacks any part a row reads.
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openBuild(t, previousBuildVariable, "--previous-release")
-}
-
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
-func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
-	t.Helper()
-	dir, set := os.LookupEnv(variable)
+	const buildArguments = "--previous-release"
+	dir, set := os.LookupEnv(previousBuildVariable)
 	if !set {
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
-			variable, buildArguments, variable)
+			previousBuildVariable, buildArguments, previousBuildVariable)
 	}
 	if dir == "" {
-		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
+		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", previousBuildVariable)
 	}
 	var missing []string
 	for _, part := range previousBuildParts {
@@ -109,7 +104,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	}
 	if len(missing) > 0 {
 		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
-			variable, dir, strings.Join(missing, ", "), buildArguments)
+			previousBuildVariable, dir, strings.Join(missing, ", "), buildArguments)
 	}
 	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {

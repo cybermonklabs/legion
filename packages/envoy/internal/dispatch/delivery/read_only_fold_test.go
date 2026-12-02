@@ -217,7 +217,8 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
-				pool, ctx, attributor, answers := foldSetup(t, history.steps)
+				pool, ctx, answers := foldSetup(t, history.steps)
+				attributor := NewAttributor()
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
 				for _, question := range foldQuestions(t, history.steps) {
@@ -585,7 +586,8 @@ func (q foldQuestion) String() string {
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
-			pool, ctx, attributor, answers := foldSetup(t, history.steps)
+			pool, ctx, answers := foldSetup(t, history.steps)
+			attributor := NewAttributor()
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
 				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+
 					"column but checked_at (HeadAnswers.Add, plan D33)", held, runs)
@@ -809,13 +811,12 @@ func manyAnswers() []foldStep {
 // foldSetup makes one history's database, which the test owns: the fold issues (seedFoldIssues)
 // and then each step that comes before the answers, a writer's step run through the writer's own
 // statement and a rule-0 step through stampLegacyAttributionRule (foldWrite). It answers the
-// pool, the test's context, the Attributor seedFoldIssues answers, and the
-// request's answers, added in the order the request read them. It fails where a writer's step or
-// a rule-0 step comes after an answer of the request.
-func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *Attributor, HeadAnswers) {
+// pool, the test's context and the request's answers, added in the order the request read them.
+// It fails where a writer's step or a rule-0 step comes after an answer of the request.
+func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, HeadAnswers) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	attributor := seedFoldIssues(t, ctx, pool)
+	seedFoldIssues(t, ctx, pool)
 	var answers HeadAnswers
 	answering := false
 	for index, step := range steps {
@@ -830,7 +831,7 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *A
 		}
 		foldWrite(t, ctx, pool, step)
 	}
-	return pool, ctx, attributor, answers
+	return pool, ctx, answers
 }
 
 // at is minute minutes past 9:00 on 2026-11-20, in UTC: the times of the fold histories.
@@ -917,10 +918,10 @@ func foldHead(repo string, number int, commit string) PullRequestHead {
 	}
 }
 
-// seedFoldIssues writes foldIssue, of deliveryRepo, and foldLinkingIssue, of gadgetsRepo, and
-// links foldLinkingIssue to deliveryRepo's pull request 5. It answers the Attributor the fold's
-// reads are made with.
-func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attributor {
+// seedFoldIssues writes foldIssue, of deliveryRepo, and foldLinkingIssue, of gadgetsRepo, links
+// foldLinkingIssue to deliveryRepo's pull request 5, and checks that an Attributor reads that link
+// alone (LinkedPullRequests).
+func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if key := seedHeadIssue(t, ctx, pool, 701); key != foldIssue {
 		t.Fatalf("seeded %s, want %s", key, foldIssue)
@@ -939,7 +940,6 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attrib
 	if err != nil || len(linked) != 1 || linked[0] != (LinkedPullRequest{Repo: deliveryRepo, Number: 5}) {
 		t.Fatalf("the pull requests %s links = %v, %v; want %s#5 alone", foldLinkingIssue, linked, err, deliveryRepo)
 	}
-	return attributor
 }
 
 // foldWrite runs a step that comes before the answers: a writer's step through the writer's own

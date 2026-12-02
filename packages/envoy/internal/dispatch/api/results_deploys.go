@@ -57,7 +57,7 @@ func deployWriterOf(actor model.Actor) model.Actor {
 	return actor.Recorded()
 }
 
-func (s *server) deployRepository(value string) (string, error) {
+func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
 		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
@@ -119,7 +119,7 @@ func deployStatus(created bool) int {
 // take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409
 // DEPLOY_NOT_NEWEST for a deploy older than the program's current one.
 func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input deployInput) (model.Deploy, bool, error) {
-	repo, err := s.deployRepository(input.Repo)
+	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
@@ -187,7 +187,7 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 // currentDeploysIn answers the repository value names, as Dispatch stores it (deployRepository),
 // and each of its programs' current deploy, ordered by program.
 func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []model.Deploy, error) {
-	repo, err := s.deployRepository(value)
+	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err
 	}

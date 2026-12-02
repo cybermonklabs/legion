@@ -1201,23 +1201,16 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 // of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, repository string
-	}{
-		{name: "the project's default repository", repository: "Example-Org/Example-Repo"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newSpecResultsRig(t)
-			token := rig.token(func(answer *ciphertoken.Introspection) {
-				answer.Session = "ci-results:" + row.repository + "/.github/workflows/ci-results.yaml"
-				answer.CI.Repository = row.repository
-				answer.CI.WorkflowRef = row.repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-			})
-			result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
-			if got := result.Attestation.Predicate.Run.Repository; got != row.repository {
-				t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, row.repository)
-			}
-		})
+	const repository = "Example-Org/Example-Repo"
+	rig := newSpecResultsRig(t)
+	token := rig.token(func(answer *ciphertoken.Introspection) {
+		answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
+		answer.CI.Repository = repository
+		answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
+	})
+	result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
+	if got := result.Attestation.Predicate.Run.Repository; got != repository {
+		t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, repository)
 	}
 }
 

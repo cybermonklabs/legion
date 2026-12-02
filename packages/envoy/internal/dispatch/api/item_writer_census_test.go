@@ -69,12 +69,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // broker's hold store's five writers share a third - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it
-// (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
-// rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
-// keeps every entry in one of the two. That any of them still takes or holds it is read off no
-// entry here.
+// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
+// opened rest on the lock that caller took, which no test here or there drives; the gap map
+// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps
+// every entry in one of the two. That any of them still takes or holds it is read off no entry
+// here.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_deliveries.go": {
 		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +

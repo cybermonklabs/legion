@@ -234,16 +234,11 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 // every merged row stored under an older rule. That re-read is the reconcile's refresh, which
 // makes no read of the first commit, so pullRequestFake counts no handling for it, and the one
 // repeat the row can see is a NATS redelivery.
-func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string) uint64 {
-	t.Helper()
-	return publishMergedPullRequestWith(t, js, number, delivery, nil)
-}
-
-// publishMergedPullRequestWith is publishMergedPullRequest with fields put over the payload's own
-// members, by name: a row whose pull request names its issue gives its head branch (head_ref) and
-// its body here (TestAnEarlierBuildServesTheSchemaWithNoMappingTable). With no fields the payload
-// is publishMergedPullRequest's.
-func publishMergedPullRequestWith(t *testing.T, js natsgo.JetStreamContext, number int, delivery string, fields map[string]string) uint64 {
+//
+// A row whose pull request names its issue gives its head branch (head_ref) and its body in
+// fields (TestAnEarlierBuildServesTheSchemaWithNoMappingTable), which are put over the payload's
+// own members, by name; nil fields leave the payload as above.
+func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string, fields map[string]string) uint64 {
 	t.Helper()
 	members := map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
@@ -381,7 +376,7 @@ func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamConte
 	}
 	sequences := make(map[int]uint64, len(numbers))
 	for _, number := range numbers {
-		sequences[number] = publishMergedPullRequest(t, js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
+		sequences[number] = publishMergedPullRequest(t, js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))), nil)
 	}
 	// The holder stops with the messages part handled: past the first ten, well before the last,
 	// at 300 ms a message.

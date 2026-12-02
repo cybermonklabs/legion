@@ -75,9 +75,6 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Made, never nil, so a request that names no excluded repository stores an empty list.
-	excludedRepos := make([]string, len(input.ExcludedRepos))
-	copy(excludedRepos, input.ExcludedRepos)
 	for name, value := range map[string]string{
 		"deploy_workflow_path":    input.DeployWorkflowPath,
 		"pr_checks_workflow_path": input.PRChecksWorkflowPath,
@@ -115,7 +112,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		ProductionApplyStepName: optionalJobName(input.ProductionApplyStepName),
 		PRChecksWorkflowPath:    input.PRChecksWorkflowPath,
 		PopulationAuthors:       input.PopulationAuthors,
-		ExcludedRepos:           excludedRepos,
+		ExcludedRepos:           input.ExcludedRepos,
 		StagingE2EJobName:       optionalJobName(input.StagingE2EJobName),
 		StagingApplyJobName:     optionalJobName(input.StagingApplyJobName),
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
