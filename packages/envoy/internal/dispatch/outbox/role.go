@@ -1133,7 +1133,7 @@ type KeptLaneReader interface {
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
 	// StreamID is the stream's identity (bus.StreamIDMetadataKey), and bus.ErrNoStreamID for a
 	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
-	// start again in a stream created again since it was written (keptExpiryStart).
+	// start again in a stream created again since it was written (keptNoticeStart).
 	StreamID(ctx context.Context) (string, error)
 }
 

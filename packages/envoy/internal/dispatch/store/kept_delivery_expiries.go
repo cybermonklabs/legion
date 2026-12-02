@@ -24,12 +24,13 @@ import (
 // deletes a row past the bound.
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
 
-// KeptDeliveryExpiry names one copy of Dispatch's delivery of a post to a role that the listener
-// kept for the role's first holder (kept_delivery_expiries): the copy's envelope id, which every
-// attempt of the post that the copy carried records, the role it was kept for, and the post, a
-// comment or a message by its kind and its id. The four are the table's key, so a record of one
-// role's copy is never read as another role's, whatever envelope id and post a notice names.
-type KeptDeliveryExpiry struct {
+// KeptDeliveryCopy names one copy of Dispatch's delivery of a post to a role that the listener
+// kept for the role's next holder (kept_delivery_expiries, kept_delivery_forwards): the copy's
+// envelope id, which every attempt of the post that the copy carried records, the role it was kept
+// for, and the post, a comment or a message by its kind and its id. The four are each table's key,
+// so a record of one role's copy is never read as another role's, whatever envelope id and post a
+// notice names.
+type KeptDeliveryCopy struct {
 	EnvelopeID string
 	Role       string
 	PostKind   string
@@ -42,7 +43,7 @@ type KeptDeliveryExpiry struct {
 // (internal/dispatch/outbox, settleKeptDelivery), made under the lock on the post's owner that
 // ReadKeptDeliveryExpiry's caller holds too, so the two never interleave on one post. A copy
 // recorded already keeps a forward_unconfirmed that was true, whatever a later notice says.
-func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry, forwardUnconfirmed bool) error {
+func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, forwardUnconfirmed bool) error {
 	_, err := tx.Exec(ctx, `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
 		values ($1, $2, $3, $4, $5)
@@ -58,7 +59,7 @@ func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliver
 // queued under the copy's envelope (internal/dispatch/api, settleDeliveryAttempt), made under the
 // lock on the post's owner, which the outbox's record is made under as well: a record made before
 // the attempt settled is found here, and one made after it finds the attempt queued and settles it.
-func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry) (forwardUnconfirmed, found bool, err error) {
+func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (forwardUnconfirmed, found bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select forward_unconfirmed from kept_delivery_expiries
 		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
@@ -75,7 +76,7 @@ func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryE
 // PruneKeptDeliveryExpiries deletes every kept_delivery_expiries row the outbox recorded more than
 // KeptDeliveryExpiryRetention ago on the database's clock, and answers how many it deleted. It is
 // the outbox's, in the expiry pass that records the rows (internal/dispatch/outbox,
-// pruneKeptDeliveryExpiries), and it is one statement, fenced in its own SQL on the duty hold the
+// pruneKeptDeliveryRecords), and it is one statement, fenced in its own SQL on the duty hold the
 // outbox runs under, as the outbox's own statements are (expiryRecordQuery): it deletes nothing
 // unless duty_holds names holder live for hold on the database's clock. The table holds a row only
 // for each copy whose end was recorded inside the bound, so the statement reads all of it rather

@@ -497,7 +497,7 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 // message ids, read in one pass; a store under the copy's own message id (bus.KeptExpiryMsgID) by
 // a walk that took the first one's claim over, which the stream already holds; and both notices
 // read again from the stream's start once the cursor names a stream created again since, at a
-// sequence past every notice this stream holds (keptExpiryStart). Each later read finds the
+// sequence past every notice this stream holds (keptNoticeStart). Each later read finds the
 // attempt failed with its envelope cleared, and settles nothing and appends nothing. With the
 // cursor's set back only naming this stream, the read starts past both notices and the cursor
 // stays where the other stream's left it.
@@ -844,7 +844,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("begin the API's settle: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			ended := store.KeptDeliveryExpiry{EnvelopeID: earlyEnvelope, Role: role, PostKind: kind.post, PostID: early.ID}
+			ended := store.KeptDeliveryCopy{EnvelopeID: earlyEnvelope, Role: role, PostKind: kind.post, PostID: early.ID}
 			if forward, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !forward {
 				t.Fatalf("the settle reads the early copy's end as forward %t, found %t, %v; want found, with its forward unconfirmed", forward, found, err)
 			}

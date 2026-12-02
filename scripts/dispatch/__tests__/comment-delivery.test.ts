@@ -319,6 +319,23 @@ describe("the pairs and the comments", () => {
     expect(holderLeft.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
   });
 
+  // A mention Dispatch kept for a role is settled sent, naming the role's session, once the
+  // listener forwards the kept copy to that session (Dispatch's outbox, settleKeptForward). Its
+  // newest attempt then names the session and is no kept mention: the pair is judged by that
+  // session's receipt, as any mention the listener handed a session is.
+  test("a role mention kept for the role and then sent to its holder is judged by the holder's receipt, not as kept", () => {
+    const keptThenSent = queuedRoleMention("", SESSION_A);
+    const comments = keptThenSent.comments.replace(",steer,queued,", ",steer,sent,");
+    expect(comments).not.toBe(keptThenSent.comments);
+    const sent = judged(judge({ ...keptThenSent, comments }), REPLY);
+    expect(sent.pairs[0]?.pair).toMatchObject({
+      mentionAttemptSessionId: SESSION_A,
+      mentionState: "sent",
+    });
+    expect(["mention-kept", "mention-queued"]).not.toContain(sent.verdict.cause);
+    expect(["not-running", "running-no-row"]).toContain(sent.verdict.cause);
+  });
+
   test("not-running reads the checked session's start too, and an end left empty means still running", () => {
     const early = input.receipts.replace(
       `${id(10)}\t1010\tsession:${SESSION_A}\ttrue\t${SESSION_A}\tnot_received\t\t\t\t\t\t2026-10-01T00:00:00.000Z\t2026-10-31T00:00:00.000Z`,

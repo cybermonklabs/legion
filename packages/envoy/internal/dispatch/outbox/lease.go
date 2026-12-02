@@ -164,9 +164,9 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
-	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
-	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
-	// pass reads and writes it.
+	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries and
+	// kept_delivery_forwards (pruneKeptDeliveryRecords), zero before its first prune. Only the
+	// goroutine that runs the pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
 }
 

@@ -776,8 +776,9 @@ func commentDeliveryReceipt(
 // this mention is the outbox's fallback pass's (publishFallbackCopies in internal/dispatch/outbox).
 //
 // A send that reported the copy the listener kept for a role queued settles failed instead when
-// the outbox has read the listener's notice that the copy ended before this settle
-// (settleDeliveryAttempt, keptDeliveryExpired), so the attempt ends settled whichever came first.
+// the outbox has read the listener's notice that the copy ended before this settle, and sent to the
+// role's session when it has read the notice that the copy reached that session
+// (settleDeliveryAttempt, keptDeliveryEnded), so the attempt ends settled whichever came first.
 func (s *server) completeCommentDelivery(
 	ctx context.Context,
 	comment model.Comment,
@@ -792,9 +793,13 @@ func (s *server) completeCommentDelivery(
 	return settleDeliveryAttempt(ctx, s, sent,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-			state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)
+			ended, err := keptDeliveryEnded(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)
 			if err != nil {
 				return model.CommentDelivery{}, err
+			}
+			session := sent.SessionID
+			if ended.session != "" {
+				session = &ended.session
 			}
 			return scanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries
@@ -803,8 +808,8 @@ func (s *server) completeCommentDelivery(
 				  and state = 'pending' and claimed_at = $4
 				returning `+commentDeliveryColumns,
 				comment.ID, sent.Target, claim.attempt, claim.claimedAt,
-				envelopeID, state, failure, sent.Duplicate,
-				sent.SessionID, sent.ResolveError,
+				ended.envelopeID, ended.state, ended.failure, sent.Duplicate,
+				session, sent.ResolveError,
 			))
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {

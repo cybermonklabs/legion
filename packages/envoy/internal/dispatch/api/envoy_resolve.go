@@ -727,8 +727,9 @@ func receiptError(failure *string) string {
 // first. Every row the transaction can leave is of the same attempt, so its receipt has that owner
 // too. A delivery's settle (completeCommentDelivery, completeMessageDelivery) first reads, under
 // the owner lock, whether the outbox already read the listener's notice that the copy it kept for
-// a role ended (keptDeliveryExpired), and finding it writes the attempt failed in place of queued,
-// in its one guarded update, so the receipt states that failure.
+// a role ended or reached the role's session (keptDeliveryEnded), and finding it writes the attempt
+// failed, or sent to that session, in place of queued, in its one guarded update, so the receipt
+// states that outcome.
 //
 // stated queues what the attempt states in the node and tuple store in the batch that appends the
 // receipt, right after the receipt: the node of the session a sent attempt reached
@@ -793,32 +794,58 @@ func settleDeliveryAttempt[T any](
 	return attempt, nil
 }
 
-// keptDeliveryExpired is the state, error and envelope an attempt of post records, given the ones
-// its send reported: state, failure and envelopeID as they are, or, when the send reported the
-// copy the listener kept for a role (target, "role:" and the role, routeRole) as queued under
-// envelopeID and the outbox has already read the listener's notice that that copy ended with no
-// session taking it (store.ReadKeptDeliveryExpiry, kept_delivery_expiries), failed, the failure
-// that says whether the copy's forward may have reached the role's holder
-// (model.KeptDeliveryExpiredError), and no envelope - what the outbox's own settle would have left
-// had it found the attempt queued. It reads, in tx, under the post's owner lock, which is what
-// orders it against the outbox's record of the notice, and answers any other attempt as reported
-// without a read: one that is not queued, names no envelope, or is not to a role. The record names
-// the role the attempt targets, so a notice stored for another role's copy is never found for it.
-func keptDeliveryExpired(
+// keptDeliveryEnd is what an attempt of a post records once keptDeliveryEnded has read whether the
+// copy the listener kept for its role ended or reached the role's session: its state, its error
+// and its envelope, and session, the session the copy reached, empty where the attempt names the
+// one its send reported.
+type keptDeliveryEnd struct {
+	state      string
+	failure    *string
+	envelopeID *string
+	session    string
+}
+
+// keptDeliveryEnded is what an attempt of post records, given the state, error and envelope its
+// send reported: those as they are, or, when the send reported the copy the listener kept for a
+// role (target, "role:" and the role, routeRole) as queued under envelopeID and the outbox has
+// already read the listener's notice of that copy, what the outbox's own settle would have left had
+// it found the attempt queued:
+//
+//   - the copy reached the role's session (store.ReadKeptDeliveryForward, kept_delivery_forwards):
+//     sent, naming that session, with the envelope kept (settleKeptForward in
+//     internal/dispatch/outbox). A copy recorded as forwarded is answered so even where its end was
+//     recorded too, since the session has the message;
+//   - the copy ended with no session taking it (store.ReadKeptDeliveryExpiry,
+//     kept_delivery_expiries): failed, the failure that says whether the copy's forward may have
+//     reached the role's holder (model.KeptDeliveryExpiredError), and no envelope.
+//
+// It reads, in tx, under the post's owner lock, which is what orders it against the outbox's record
+// of either notice, and answers any other attempt as reported without a read: one that is not
+// queued, names no envelope, or is not to a role. Each record names the role the attempt targets,
+// so a notice stored for another role's copy is never found for it.
+func keptDeliveryEnded(
 	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
-) (string, *string, *string, error) {
+) (keptDeliveryEnd, error) {
+	reported := keptDeliveryEnd{state: state, failure: failure, envelopeID: envelopeID}
 	role := routeRole(target)
 	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
-		return state, failure, envelopeID, nil
+		return reported, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
+	kept := store.KeptDeliveryCopy{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID}
+	session, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, kept)
 	if err != nil {
-		return "", nil, nil, err
+		return keptDeliveryEnd{}, err
 	}
-	if !found {
-		return state, failure, envelopeID, nil
+	if forwarded {
+		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
 	}
-	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
-	return model.DeliveryStateFailed, &expired, nil, nil
+	forwardUnconfirmed, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
+	if err != nil {
+		return keptDeliveryEnd{}, err
+	}
+	if !expired {
+		return reported, nil
+	}
+	failed := model.KeptDeliveryExpiredError(forwardUnconfirmed)
+	return keptDeliveryEnd{state: model.DeliveryStateFailed, failure: &failed}, nil
 }

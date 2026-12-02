@@ -39,3 +39,25 @@ func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 	require.Equal(t, notice, read)
 	require.Equal(t, bus.KeptExpiryMsgID(expiryNoticeRole, 3), stored.MsgID)
 }
+
+// The listener's user stores a forward notice the way its walk does (bus.Client.PublishKeptCopyForwarded),
+// under the copy's own message id (bus.KeptForwardedMsgID), and Dispatch's user reads the same
+// notice back with the stored-message read its outbox makes (readKeptForwards), on the hub's image
+// with the grant rows' users: the forward subject lies under the kept prefix the expiry subject
+// does, so the grants that let the two users write and read an expiry notice serve it unchanged.
+func TestAListenersUserStoresAForwardNoticeDispatchReadsBack(t *testing.T) {
+	hub := startExpiryGrantHub(t)
+	ctx := testnats.Context(t)
+	notice := bus.KeptCopyForwarded{EventID: "evt_forwarded", SourceEventID: "dispatch-post:message:6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c",
+		Role: expiryNoticeRole, Session: "ses_holder", DedupeKey: bus.PublishDedupePrefix + "k1", Sequence: 3, KeptAt: 1, ForwardedAt: 2}
+	require.NoError(t, hub.owner.PublishKeptCopyForwarded(ctx, notice))
+	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
+	require.NoError(t, err, "Dispatch's user connects")
+	t.Cleanup(outbox.Close)
+	stored, err := outbox.NextStoredMessage(ctx, bus.KeptForwardedSubjectPrefix+">", 1)
+	require.NoError(t, err, "Dispatch's user reads the notice")
+	var read bus.KeptCopyForwarded
+	require.NoError(t, json.Unmarshal(stored.Data, &read))
+	require.Equal(t, notice, read)
+	require.Equal(t, bus.KeptForwardedMsgID(expiryNoticeRole, 3), stored.MsgID)
+}

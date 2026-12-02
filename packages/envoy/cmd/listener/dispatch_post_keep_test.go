@@ -755,3 +755,138 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 		})
 	}
 }
+
+// forwardLine is the line a walk writes once it stored the forward notice of a copy of Dispatch's
+// delivery (tellDispatchForwarded).
+const forwardLine = "listener told Dispatch a kept role message reached the role's holder"
+
+// storedForward is one forward notice as the stream holds it: the stored message and its body.
+type storedForward struct {
+	stored bus.StoredMessage
+	notice bus.KeptCopyForwarded
+}
+
+// forwardNotices is every forward notice the stream holds for role, in stream order.
+func (r *hourRig) forwardNotices(role string) []storedForward {
+	r.t.Helper()
+	var found []storedForward
+	for _, stored := range r.stored(bus.KeptForwardedSubject(role)) {
+		held := storedForward{stored: stored}
+		if err := json.Unmarshal(stored.Data, &held.notice); err != nil {
+			r.t.Fatalf("decode the forward notice stored at %d: %v", stored.Sequence, err)
+		}
+		found = append(found, held)
+	}
+	return found
+}
+
+// rewindKeptCursor writes role's drain cursor back to before the copy stored at seq, so the role's
+// next walk reads that copy again, as a walk that ended between a forward and its confirm leaves
+// it to the next one.
+func (r *hourRig) rewindKeptCursor(role string, seq uint64) {
+	r.t.Helper()
+	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	if err != nil {
+		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	body, err := json.Marshal(bus.KeptRoleCursor{Kept: seq - 1})
+	if err != nil {
+		r.t.Fatalf("encode the rewound cursor: %v", err)
+	}
+	if _, err := r.client().PublishCursorAt(r.ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
+		r.t.Fatalf("rewind role %s's drain cursor to before %d: %v", role, seq, err)
+	}
+}
+
+// The walk that forwards a copy of Dispatch's delivery of a post to the role's live holder stores
+// one forward notice on the role's forward subject before it confirms the copy: it names the
+// holder, the copy's envelope, the post and the copy's stream sequence, under the copy's own
+// message id, which Dispatch's outbox settles the delivery's attempts delivered by. A copy the
+// listener kept for a sender session, and a copy Dispatch's outbox kept, are forwarded and store no
+// forward notice. A second walk over the same copy, whether it forwards the copy again or ends it as
+// one the holder took already, tells Dispatch again under the same message id, and the stream holds
+// the one notice. At this change's base the walk stores no notice of a forward.
+func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *testing.T) {
+	t.Parallel()
+	holderEntry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}}
+
+	t.Run("a Dispatch's delivery forwarded to the holder: one notice naming the holder", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-delivery-told"
+			holder = "ses_forward_delivery_holder"
+		)
+		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		rig.sweep()
+		if notices := rig.forwardNotices(role); len(notices) != 0 {
+			t.Fatalf("with no holder the stream holds forward notices %+v, want none", notices)
+		}
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, held.sequence)
+		rig.waitReported(role, hourForwardLine, 1)
+
+		if forwarded := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwarded) != 1 || forwarded[0].SourceEventID != held.item.SourceEventID {
+			t.Fatalf("the holder's agent subject holds %+v, want the one forward of the copy", forwarded)
+		}
+		notices := rig.forwardNotices(role)
+		if len(notices) != 1 {
+			t.Fatalf("the stream holds %d forward notices for role %s, want one: %+v", len(notices), role, notices)
+		}
+		want := bus.KeptCopyForwarded{
+			EventID: held.item.EventID, SourceEventID: bus.DispatchPostEventID(deliveredPost), Role: role, Session: holder,
+			DedupeKey: held.item.DedupeKey, Sequence: held.sequence, KeptAt: held.stored.UnixMilli(), ForwardedAt: notices[0].notice.ForwardedAt,
+		}
+		if notices[0].notice != want || want.ForwardedAt < want.KeptAt {
+			t.Fatalf("the forward notice is %+v, want %+v forwarded at or after its keep", notices[0].notice, want)
+		}
+		if msgID := bus.KeptForwardedMsgID(role, held.sequence); notices[0].stored.MsgID != msgID {
+			t.Fatalf("the forward notice is stored under message id %q, want %q", notices[0].stored.MsgID, msgID)
+		}
+		if expired := rig.expiryNotices(role); len(expired) != 0 {
+			t.Fatalf("the stream holds expiry notices %+v, want none for a copy the holder took", expired)
+		}
+	})
+
+	t.Run("b a sender's copy and an outbox copy are forwarded and store no forward notice", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-not-dispatch"
+			holder = "ses_forward_not_dispatch_holder"
+		)
+		rig.kept(rig.listeners[0], roleMessage(role, "ses_forward_sender", "From a session"))
+		outbox := rig.keep(role, outboxCopy(role, "", "From the outbox"))
+		rig.sweep()
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, outbox.sequence)
+		rig.waitReported(role, hourForwardLine, 2)
+
+		if forwarded := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwarded) != 2 {
+			t.Fatalf("the holder's agent subject holds %+v, want both copies forwarded", forwarded)
+		}
+		if notices := rig.forwardNotices(role); len(notices) != 0 {
+			t.Fatalf("the stream holds forward notices %+v, want none for copies Dispatch did not deliver", notices)
+		}
+	})
+
+	t.Run("c a second walk over the copy tells Dispatch again and the stream holds one notice", func(t *testing.T) {
+		rig := newHourRig(t)
+		const (
+			role   = "forward-delivery-again"
+			holder = "ses_forward_delivery_again_holder"
+		)
+		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		rig.sweep()
+		rig.claim(rig.listeners[1], holder, role, holderEntry)
+		rig.waitPassed(role, held.sequence)
+		rig.waitReported(role, forwardLine, 1)
+
+		rig.rewindKeptCursor(role, held.sequence)
+		rig.sweep()
+		rig.waitPassed(role, held.sequence)
+		rig.waitReported(role, forwardLine, 2)
+
+		if notices := rig.forwardNotices(role); len(notices) != 1 || notices[0].notice.Session != holder || notices[0].notice.Sequence != held.sequence {
+			t.Fatalf("after two walks over the copy the stream holds forward notices %+v, want the one naming %s and %d", notices, holder, held.sequence)
+		}
+	})
+}

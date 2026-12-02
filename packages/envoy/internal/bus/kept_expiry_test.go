@@ -46,6 +46,15 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	if got, want := KeptExpiredSubject(role), "notifications.envoy.kept.expired.reviewer"; got != want {
 		t.Errorf("KeptExpiredSubject = %q, want %q", got, want)
 	}
+	// A copy's forward notice and its expiry notice are stored under ids of their own on subjects
+	// of their own, so neither is taken for a repeat of the other, and a Dispatch that reads one
+	// subject never reads the other's notices.
+	if got, want := KeptForwardedMsgID(role, 42), "envoy.kept-forwarded.reviewer.42"; got != want {
+		t.Errorf("KeptForwardedMsgID = %q, want %q", got, want)
+	}
+	if got, want := KeptForwardedSubject(role), "notifications.envoy.kept.forwarded.reviewer"; got != want {
+		t.Errorf("KeptForwardedSubject = %q, want %q", got, want)
+	}
 }
 
 // The source_event_id the publish route writes for a Dispatch delivery names its post in one
@@ -138,6 +147,9 @@ func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 				item := contracts.Envelope{Source: "dispatch", SourceSession: session, SourceEventID: sourceEventID, DedupeKey: key}
 				copyKind := ClassifyKeptCopy(item)
 				noticeKind := KeptCopyExpiry{SourceEventID: sourceEventID, DedupeKey: key}.CopyKind()
+				if forwardKind := (KeptCopyForwarded{SourceEventID: sourceEventID, DedupeKey: key}).CopyKind(); forwardKind != noticeKind {
+					t.Errorf("under key %q with source event id %q an expiry notice names kind %d and a forward notice kind %d", key, sourceEventID, noticeKind, forwardKind)
+				}
 				answeredFor := copyKind == KeptCopyOutbox || copyKind == KeptCopyDispatchDelivery
 				if answeredFor && noticeKind != copyKind {
 					t.Errorf("a copy under key %q with source event id %q is kind %d, and its notice names kind %d", key, sourceEventID, copyKind, noticeKind)
