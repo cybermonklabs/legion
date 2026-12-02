@@ -490,6 +490,39 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				worker, testerToken, timestampValue(testerAt))
 		}
 	})
+
+	// A, then B; B's claim ends (its session leaves the set) and is retried in the same session.
+	// B took architect from A when it first took it, so A's replaced_at is that time, B's
+	// started_at, and not the time B's retried claim came back: replaced_by and replaced_at name
+	// the session that took the role after A's last hold and the time it did
+	// (dispatch://INFRA-7342/comment/76d55b0b-b3f9-4031-a027-72aa58446b41).
+	t.Run("a successor whose claim ends and comes back replaced its predecessor when it first took the role", func(t *testing.T) {
+		t.Parallel()
+		key := createInteractionIssue(t, handler, "BACK", "Successor retried", "spec").Key
+		atA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
+		awaitDatabasePast(t, database, atA)
+		firstB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
+		awaitDatabasePast(t, database, firstB)
+		publishRoleHolders(t, handler, key, []issueRoleHolder{})
+		againB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
+		if !againB.After(firstB) {
+			t.Fatalf("the retried pair was recorded at %s, not after B's first take at %s", timestampValue(againB), timestampValue(firstB))
+		}
+
+		answer := readCollaborators(t, handler, key)
+		if got, want := answer.sessionIDs(), []string{"ses-b", "ses-a"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %v, want %v (ses-b holds architect)", got, want)
+		}
+		if b := answer.Agents[0].Legion; b == nil || b.StartedAt != timestampValue(firstB) || b.ReplacedBy != nil || b.ReplacedAt != nil {
+			t.Fatalf("ses-b legion = %+v, want architect started at %s and replaced by none", b, timestampValue(firstB))
+		}
+		if a := answer.Agents[1].Legion; a == nil || a.StartedAt != timestampValue(atA) ||
+			a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
+			a.ReplacedAt == nil || *a.ReplacedAt != timestampValue(firstB) {
+			t.Fatalf("ses-a legion = %+v, want replaced by ses-b at %s, when ses-b took architect from it, not at %s, when ses-b's retried claim came back",
+				a, timestampValue(firstB), timestampValue(againB))
+		}
+	})
 }
 
 // The view asks no listener: whether the configured listener errors, never answers, or none is
