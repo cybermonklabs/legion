@@ -88,6 +88,8 @@ func main() {
 	switch os.Args[1] {
 	case "proxy":
 		err = runProxy(os.Args[2:])
+	case "copy":
+		err = runCopy(os.Args[2:])
 	case "seed":
 		err = runSeed(os.Args[2:])
 	case "seed-refs":

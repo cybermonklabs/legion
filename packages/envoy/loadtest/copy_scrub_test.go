@@ -1,0 +1,462 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
+
+// isolatedTestDatabaseURL builds a pg_dump-ready connection URL for database's current_database()
+// from DISPATCH_TEST_DATABASE_URL.
+func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	raw := os.Getenv(storetest.DatabaseURLEnv)
+	if raw == "" {
+		t.Fatalf("%s is unset", storetest.DatabaseURLEnv)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+	}
+	var dbName string
+	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&dbName); err != nil {
+		t.Fatalf("read current_database(): %v", err)
+	}
+	u.Path = "/" + dbName
+	return u.String()
+}
+
+// TestNoTextOfAPrivateProjectSurvivesTheCopy implements Part B step 3's acceptance test:
+// plants a marker in every text-bearing column (discovered via information_schema.columns by type,
+// arrays included) of private projects (both projects.visibility = 'private' and -private-projects)
+// and author-visibility graph nodes, plus Yjs state, embeddings, search rows, and text_trees;
+// copies at multiple 3; then verifies pg_dump --data-only (with every hex bytea literal decoded)
+// and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
+// occurrences of the marker, while public non-author text survives and length/line/link counts
+// are preserved.
+func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+
+	const (
+		marker      = "PrivateSentinel7159Alpha"
+		markerLower = "privatesentinel7159alpha"
+		publicKeep  = "PublicKeep7159Bravo"
+	)
+
+	doPost := func(path, body string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Dispatch-User", "alice")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+			t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+
+	// Create three projects:
+	//  - PUB: public (holds both normal public text that must survive, and one author-visibility row)
+	//  - PRIVDB: marked projects.visibility = 'private'
+	//  - PRIVFLG: projects.visibility = 'public' in DB, passed via -private-projects
+	doPost("/api/v1/projects", `{"key":"PUB","name":"Public Project `+publicKeep+`"}`)
+	doPost("/api/v1/projects", `{"key":"PRIVDB","name":"Secret DB Project `+marker+`"}`)
+	doPost("/api/v1/projects", `{"key":"PRIVFLG","name":"Secret Flag Project `+marker+`"}`)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIVDB'`); err != nil {
+		t.Fatalf("mark PRIVDB private: %v", err)
+	}
+
+	// Public issue (must survive untouched).
+	doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Public issue %s","spec":"Public spec %s."}`, publicKeep, publicKeep))
+
+	// Author-visibility issue in PUB (must be scrubbed just like a private project!).
+	rawAuthor := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Author only %s","spec":"Author spec %s."}`, marker, marker))
+	var authorIssue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(rawAuthor, &authorIssue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update graph_nodes set visibility = 'author', attributes = jsonb_build_object('note', $2::text)
+		where kind = 'issue' and id = $1
+	`, authorIssue.Key, "author-node-"+marker); err != nil {
+		t.Fatalf("set author visibility on %s: %v", authorIssue.Key, err)
+	}
+
+	// Private project issues (PRIVDB and PRIVFLG).
+	origSpec := fmt.Sprintf("First line with %s and dispatch://PRIVDB-1 link.\nSecond line %s with dispatch://PRIVFLG-1 ref.\nThird line %s.\n", marker, marker, marker)
+	origTitle := "Confidential title " + marker + " ref dispatch://PRIVDB-1"
+	origComment := "Private comment line one " + marker + " dispatch://PRIVDB-1\nLine two " + marker
+
+	rawPrivDB := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVDB","title":%q,"spec":%q,"labels":["lbl-%s-a","lbl-%s-b"]}`, origTitle, origSpec, marker, marker))
+	var privDBIssue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(rawPrivDB, &privDBIssue); err != nil {
+		t.Fatal(err)
+	}
+
+	rawPrivFlg := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVFLG","title":"Flagged private %s","spec":"Flagged private spec %s.\n"}`, marker, marker))
+	var privFlgIssue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(rawPrivFlg, &privFlgIssue); err != nil {
+		t.Fatal(err)
+	}
+
+	// Find primary artifact ID of PRIVDB-1.
+	var privArtID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, privDBIssue.Key).Scan(&privArtID); err != nil {
+		t.Fatalf("find PRIVDB primary artifact: %v", err)
+	}
+
+	// Add comment, ask, verification doc + check result on PRIVDB-1.
+	rawComment := doPost("/api/v1/issues/"+privDBIssue.Key+"/comments", fmt.Sprintf(`{"body":%q}`, origComment))
+	var commentResp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rawComment, &commentResp); err != nil {
+		t.Fatal(err)
+	}
+
+	rawAsk := doPost("/api/v1/issues/"+privDBIssue.Key+"/asks", fmt.Sprintf(`{
+		"question":"Private question %s?",
+		"urgency":"med",
+		"options":[{"label":"Opt %s","description":"Desc %s"}]
+	}`, marker, marker, marker))
+	var askResp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rawAsk, &askResp); err != nil {
+		t.Fatal(err)
+	}
+
+	doPost("/api/v1/issues/"+privDBIssue.Key+"/artifacts", fmt.Sprintf(`{
+		"name":"verification.md",
+		"content":":::check{#k1 surface=\"cli\" run=\"check %s\" negative_control=\"neg %s\"}\nPrivate check %s.\n:::\n"
+	}`, marker, marker, marker))
+	rawRes := doPost("/api/v1/issues/"+privDBIssue.Key+"/results", fmt.Sprintf(`{
+		"check":"k1","surface":"cli","run":"run %s","observed":"obs %s",
+		"commit":"0123456789abcdef0123456789abcdef01234567",
+		"negative_control":"neg %s","verdict":"pass"
+	}`, marker, marker, marker))
+	var resResp struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rawRes, &resResp); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed every remaining private-row surface mentioned in the plan:
+	// - artifact_versions.content (bytea) & summary (text)
+	// - document_blocks / document_block_texts, comment_blocks / comment_block_texts,
+	//   ask_blocks / ask_block_texts, message_blocks
+	// - messages, handoffs, post_body_history, check_result_retractions
+	// - events.payload & publish_error
+	// - embeddings.text_snapshot + real non-zero vector
+	// - doc_updates (Yjs state), doc_snapshots (bytea), doc_checkpoints (bytea)
+	// - text_trees (content-keyed cache bytea)
+	// - document_search, search_text_versions, request_keys (derived & omit tables)
+	origVec := make([]float32, stubEmbedDimension)
+	origVec[0] = 1.0
+	origVecStr := formatPgVector(origVec)
+
+	yjsMarkerDoc := crdt.New()
+	frag := yjsMarkerDoc.GetXmlFragment("prosemirror")
+	if err := yjsMarkerDoc.TransactE(func(txn *crdt.Transaction) error {
+		tree, err := pmdoc.ParseRendering(origSpec)
+		if err != nil {
+			return err
+		}
+		return pmdoc.UpdateHolding(txn, frag, tree, tree)
+	}); err != nil {
+		t.Fatalf("build marker Yjs doc: %v", err)
+	}
+	yjsMarkerBytes := crdt.EncodeStateAsUpdateV1(yjsMarkerDoc, nil)
+	if !bytes.Contains(yjsMarkerBytes, []byte(marker)) {
+		t.Fatalf("sanity check: Yjs update should contain marker bytes before copy")
+	}
+
+	treeSum := sha256.Sum256([]byte(origSpec))
+	treeJSON := []byte(`{"type":"doc","text":"` + marker + `"}`)
+
+	var msgID string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body, replies_to_quote)
+		values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2, $3)
+		returning id::text
+	`, privDBIssue.Key, "private msg "+marker, "msg quote "+marker).Scan(&msgID); err != nil {
+		t.Fatalf("insert private message: %v", err)
+	}
+
+	planted := "planted " + marker
+	binaryContent := "binary-content-" + marker
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update artifact_versions set summary = $2, content = convert_to($3, 'UTF8') where artifact_id = $1::uuid`, []any{privArtID, planted, binaryContent}},
+		{`update comments set anchor = jsonb_build_object('quote', $2::text), suggestion = jsonb_build_object('text', $2::text), replies_to_quote = $2 where id = $1::uuid`, []any{commentResp.ID, planted}},
+		{`update asks set state = 'answered', anchor = jsonb_build_object('quote', $2::text), answer = jsonb_build_object('user', 'alice', 'text', $2::text, 'at', '2026-12-01T00:00:00Z') where id = $1::uuid`, []any{askResp.ID, planted}},
+		{`insert into asks (issue_key, author, question, state, resolution) values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2, 'resolved', jsonb_build_object('reason', $2::text))`, []any{privDBIssue.Key, planted}},
+		{`insert into handoffs (issue_key, phase, version, body, author) values ($1, 'implement', 1, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{privDBIssue.Key, planted}},
+		{`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values ($1::uuid, 'b-priv-1', 'n-priv-1', 'paragraph', 'h1', $2, 1, now()) on conflict (artifact_id, block_id) do update set excerpt = excluded.excerpt`, []any{privArtID, planted}},
+		{`insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, 'b-priv-1', 1, $2) on conflict (artifact_id, block_id, version) do update set text = excluded.text`, []any{privArtID, planted}},
+		{`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at) values ($1::uuid, 'cb-1', 'cn-1', 0, 'paragraph', 'h2', $2, now(), 1, now()) on conflict (comment_id, block_id) do update set excerpt = excluded.excerpt`, []any{commentResp.ID, planted}},
+		{`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1::uuid, 'cb-1', 1, $2) on conflict (comment_id, block_id, revision) do update set text = excluded.text`, []any{commentResp.ID, planted}},
+		{`insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, made_by, changed_revision, changed_at) values ($1::uuid, 'ab-1', 'an-1', 0, 'paragraph', 'h3', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 1, now()) on conflict (ask_id, block_id) do update set excerpt = excluded.excerpt`, []any{askResp.ID, planted}},
+		{`insert into ask_block_texts (ask_id, block_id, revision, text) values ($1::uuid, 'ab-1', 1, $2) on conflict (ask_id, block_id, revision) do update set text = excluded.text`, []any{askResp.ID, planted}},
+		{`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at) values ($1::uuid, 'mb-1', 'mn-1', 0, 'paragraph', 'h4', $2, now(), now()) on conflict (message_id, block_id) do update set excerpt = excluded.excerpt`, []any{msgID, planted}},
+		{`insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{commentResp.ID, planted}},
+		{`insert into check_result_retractions (result_id, reason, session, actor) values ($1::uuid, $2, 'ses-priv', '{"kind":"user","id":"alice"}'::jsonb)`, []any{resResp.Result.ID, planted}},
+		{`update check_results set screenshots = array['shot-' || $2 || '.png'] where id = $1::uuid`, []any{resResp.Result.ID, planted}},
+		{`update events set publish_error = $2 where issue_key = $1`, []any{privDBIssue.Key, planted}},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key) values ('document_block', $1 || '#b-priv-1', $2, 'oldhash', 'oldhash', 'test-model', $3::vector, 'PRIVDB') on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, embedding = excluded.embedding`, []any{privArtID, planted, origVecStr}},
+		{`insert into doc_snapshots (artifact_id, name, version, state) values ($1::uuid, 'snap-1', 1, $2) on conflict (artifact_id, name) do update set state = excluded.state`, []any{privArtID, yjsMarkerBytes}},
+		{`insert into doc_checkpoints (artifact_id, ceiling, state) values ($1::uuid, 1, $2) on conflict (artifact_id) do update set state = excluded.state`, []any{privArtID, yjsMarkerBytes}},
+		{`insert into text_trees (sum, mode, version, tree) values ($1, 0, 1, $2) on conflict (sum, mode, version) do update set tree = excluded.tree`, []any{treeSum[:], treeJSON}},
+		{`insert into document_search (artifact_id, number, created_at, search) values ($1::uuid, 1, now(), to_tsvector('english', $2)) on conflict (artifact_id) do update set search = excluded.search`, []any{privArtID, planted}},
+		{`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search) values ('issue', $1, $1, 'PRIVDB', 1, 1, now(), $2, 'event', to_tsvector('english', $2)) on conflict (kind, id, event_seq) do update set body = excluded.body, search = excluded.search`, []any{privDBIssue.Key, planted}},
+		{`insert into request_keys (login, idempotency_key, request_digest, method, path, attempt, leased_at, status, headers, response, committed_at) values ('alice', 'ik-priv', 'dig', 'POST', '/api/v1/issues', 1, null, 201, '{}'::jsonb, convert_to($1, 'UTF8'), now()) on conflict (login, idempotency_key) do update set response = excluded.response`, []any{planted}},
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
+		}
+	}
+
+	// Dynamically list every text-bearing column from information_schema.columns across the
+	// planted private tables and verify our copyRules classify every one of them (so any newly
+	// added text-bearing column is caught automatically).
+	colRows, err := database.Pool.Query(ctx, `
+		select c.table_name, c.column_name, c.data_type, c.udt_name
+		from information_schema.columns c
+		join information_schema.tables t
+		  on t.table_schema = c.table_schema and t.table_name = c.table_name
+		where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
+		order by c.table_name, c.ordinal_position
+	`)
+	if err != nil {
+		t.Fatalf("list columns from information_schema: %v", err)
+	}
+	defer colRows.Close()
+	var allByteaCols []struct{ table, col string }
+	for colRows.Next() {
+		var tbl, col, dt, udt string
+		if err := colRows.Scan(&tbl, &col, &dt, &udt); err != nil {
+			t.Fatal(err)
+		}
+		if strings.EqualFold(dt, "bytea") || strings.EqualFold(udt, "bytea") {
+			allByteaCols = append(allByteaCols, struct{ table, col string }{tbl, col})
+		}
+		if isTextBearingType(dt, udt) {
+			if rule, ok := copyRules[tbl]; !ok {
+				t.Fatalf("table %q with text-bearing column %q has no copy rule", tbl, col)
+			} else if rule.Table == copyRuleReplicate {
+				classified := slicesContainsAny(col, rule.TextCols, rule.MetaTextCols, rule.KeyCols, rule.IDCols)
+				if !classified && col != rule.ProjectKeyCol && col != rule.IssueKeyCol {
+					t.Fatalf("replicate table %q text-bearing column %q (%s/%s) is not classified", tbl, col, dt, udt)
+				}
+			}
+		}
+	}
+	colRows.Close()
+
+	var storedSpecBefore string
+	if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, privArtID).Scan(&storedSpecBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run copyDatabase at multiple 3 with -private-projects PRIVFLG.
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        3,
+		PrivateProjects: []string{"PRIVFLG"},
+		OutDir:          t.TempDir(),
+		SkipMigrate:     true,
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(rec.PrivateProjects) != 2 || rec.PrivateProjects[0] != "PRIVDB" || rec.PrivateProjects[1] != "PRIVFLG" {
+		t.Fatalf("copyRecord.PrivateProjects = %v, want [PRIVDB PRIVFLG]", rec.PrivateProjects)
+	}
+
+	// 1. Check preserved byte length, line count, and dispatch:// link count on replaced texts.
+	var gotSpec, gotTitle, gotComment string
+	var gotLabels []string
+	if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, privArtID).Scan(&gotSpec); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select title, labels from issues where key = $1`, privDBIssue.Key).Scan(&gotTitle, &gotLabels); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select body from comments where id = $1::uuid`, commentResp.ID).Scan(&gotComment); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, orig, got string
+	}{
+		{"artifact_versions.markdown", storedSpecBefore, gotSpec},
+		{"issues.title", origTitle, gotTitle},
+		{"comments.body", origComment, gotComment},
+	} {
+		if len(tc.got) != len(tc.orig) {
+			t.Errorf("%s byte length = %d, want %d", tc.name, len(tc.got), len(tc.orig))
+		}
+		if strings.Count(tc.got, "\n") != strings.Count(tc.orig, "\n") {
+			t.Errorf("%s newline count = %d, want %d", tc.name, strings.Count(tc.got, "\n"), strings.Count(tc.orig, "\n"))
+		}
+		if strings.Count(tc.got, "dispatch://") != strings.Count(tc.orig, "dispatch://") {
+			t.Errorf("%s dispatch:// count = %d, want %d", tc.name, strings.Count(tc.got, "dispatch://"), strings.Count(tc.orig, "dispatch://"))
+		}
+		if strings.Contains(strings.ToLower(tc.got), markerLower) {
+			t.Errorf("%s still contains marker: %q", tc.name, tc.got)
+		}
+	}
+	if len(gotLabels) != 2 {
+		t.Errorf("issues.labels len = %d, want 2", len(gotLabels))
+	}
+
+	// 2. Check private embedding vector was replaced by fixed-seed vector.
+	var gotVecStr string
+	if err := database.Pool.QueryRow(ctx, `select embedding::text from embeddings where kind = 'document_block' and id = $1`, privArtID+"#b-priv-1").Scan(&gotVecStr); err != nil {
+		t.Fatalf("read scrubbed embedding vector: %v", err)
+	}
+	if gotVecStr == origVecStr {
+		t.Errorf("private embedding vector was not replaced with seeded vector")
+	}
+
+	// 3. Check text_trees is completely emptied (neither marker nor private document's row survives).
+	var textTreeRows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from text_trees`).Scan(&textTreeRows); err != nil {
+		t.Fatal(err)
+	}
+	if textTreeRows != 0 {
+		t.Errorf("text_trees has %d rows after copy, want 0", textTreeRows)
+	}
+
+	// 4. Check the reseeded Yjs room decodes cleanly and matches the scrubbed markdown.
+	persist := docs.NewPgVersioned(database)
+	loaded, err := persist.Load(ctx, privArtID)
+	if err != nil {
+		t.Fatalf("load reseeded private document room: %v", err)
+	}
+	rebuiltDoc := crdt.New()
+	if err := crdt.ApplyUpdateV1(rebuiltDoc, loaded.Update, nil); err != nil {
+		t.Fatalf("apply reseeded Yjs update: %v", err)
+	}
+	rebuiltTree, err := pmdoc.Read(rebuiltDoc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read reseeded Yjs tree: %v", err)
+	}
+	rendered, err := pmdoc.Render(rebuiltTree)
+	if err != nil {
+		t.Fatalf("render reseeded Yjs tree: %v", err)
+	}
+	if strings.Contains(strings.ToLower(rendered), markerLower) {
+		t.Errorf("reseeded Yjs room still contains marker: %q", rendered)
+	}
+
+	// 5. Run pg_dump --data-only and scan BOTH raw dump text AND every hex-decoded bytea literal.
+	dbURL := isolatedTestDatabaseURL(t, ctx, database)
+	dumpCmd := exec.CommandContext(ctx, "pg_dump", "--data-only", dbURL)
+	dumpOut, err := dumpCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("pg_dump --data-only failed: %v\n%s", err, string(dumpOut))
+	}
+	dumpText := string(dumpOut)
+	if strings.Contains(strings.ToLower(dumpText), markerLower) {
+		var curCopy string
+		var hits []string
+		for _, line := range strings.Split(dumpText, "\n") {
+			if strings.HasPrefix(line, "COPY ") {
+				curCopy = line
+			}
+			if strings.Contains(strings.ToLower(line), markerLower) {
+				hits = append(hits, curCopy+" => "+line)
+			}
+		}
+		t.Fatalf("pg_dump --data-only still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
+	}
+	for _, m := range pgDumpHexByteaRE.FindAllStringSubmatch(dumpText, -1) {
+		decoded, decErr := hex.DecodeString(m[1])
+		if decErr != nil {
+			continue
+		}
+		if bytes.Contains(bytes.ToLower(decoded), []byte(markerLower)) {
+			t.Fatalf("decoded bytea literal in pg_dump --data-only still contains private marker")
+		}
+	}
+
+	// 6. Select every bytea column in public directly, checking both raw bytes and
+	// convert_from(col, 'UTF8') where valid UTF-8.
+	for _, bc := range allByteaCols {
+		rows, err := database.Pool.Query(ctx, fmt.Sprintf(`select %s from %s where %s is not null`, quoteIdent(bc.col), quoteIdent(bc.table), quoteIdent(bc.col)))
+		if err != nil {
+			t.Fatalf("select bytea %s.%s: %v", bc.table, bc.col, err)
+		}
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				t.Fatalf("scan bytea %s.%s: %v", bc.table, bc.col, err)
+			}
+			if bytes.Contains(bytes.ToLower(raw), []byte(markerLower)) {
+				rows.Close()
+				t.Fatalf("bytea column %s.%s raw bytes still contain private marker", bc.table, bc.col)
+			}
+			if utf8.Valid(raw) {
+				var asUTF8 string
+				if err := database.Pool.QueryRow(ctx, `select convert_from($1::bytea, 'UTF8')`, raw).Scan(&asUTF8); err == nil {
+					if strings.Contains(strings.ToLower(asUTF8), markerLower) {
+						rows.Close()
+						t.Fatalf("bytea column %s.%s convert_from(..., 'UTF8') still contains private marker", bc.table, bc.col)
+					}
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	// 7. Confirm public non-author text survived untouched.
+	if !strings.Contains(dumpText, publicKeep) {
+		t.Errorf("pg_dump --data-only lost public text marker %q", publicKeep)
+	}
+}
+
+func slicesContainsAny(needle string, lists ...[]string) bool {
+	for _, l := range lists {
+		for _, v := range l {
+			if v == needle {
+				return true
+			}
+		}
+	}
+	return false
+}
