@@ -17,6 +17,7 @@ import (
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
 type API interface {
+	PrepareIssueSeed(markdown string) (PreparedSeed, error)
 	SeedText(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)

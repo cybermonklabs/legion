@@ -623,6 +623,10 @@ func joinedSchemaError(err error, start func() error) error {
 // reconciliation never come here: what a browser wrote is already stored, so it is never refused,
 // and a pointer of its at a block no document holds stays unresolved.
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) error {
+	return refuseBlockPointersWithTypes(ctx, tx, artifactID, introduced, offsets, nil)
+}
+
+func refuseBlockPointersWithTypes(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset, types map[string]string) error {
 	return pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
@@ -630,7 +634,10 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, intr
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		if types == nil {
+			return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		}
+		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets)
 	})
 }
 
@@ -716,6 +723,7 @@ type PreparedSeed struct {
 	readBack           pmdoc.WrittenReadBack
 	update             []byte
 	introducedPointers []pmdoc.BlockPointer
+	blockTypes         map[string]string
 	checks             []introducedCICheck
 	progress           pmdoc.TaskProgress
 }
@@ -723,10 +731,36 @@ type PreparedSeed struct {
 // TaskProgress returns the count of task items in the seed's read-back.
 func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
 
+// ReadBackOf returns the seed's read-only tree when it was parsed from markdown.
+func (seed PreparedSeed) ReadBackOf(markdown string) *pmdoc.Node {
+	if seed.readBack.Markdown != markdown {
+		return nil
+	}
+	return seed.readBack.Tree
+}
+
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
 // the document's address.
 func PrepareSeed(markdown string) (PreparedSeed, error) {
 	return prepareSeed(markdown, maxUpdateItems)
+}
+
+// PrepareIssueSeed also prepares the reference index inputs used by an issue's first version.
+// It uses the same origins and inline block bound as IndexDocumentReferences.
+func (s *Service) PrepareIssueSeed(markdown string) (PreparedSeed, error) {
+	seed, err := PrepareSeed(markdown)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	rendered := seed.rendered
+	index := &preparedSeedIndex{mentions: text.PrepareMentions(rendered.markdown, s.origins)}
+	if len(rendered.offsets) <= s.blockIndexBound {
+		index.blocks = offsetBlocks(rendered.offsets)
+		index.blockIndex = refs.PrepareBlockIndex(rendered.markdown, index.blocks,
+			referencePointers(rendered.seed.pointers), index.mentions.Offsets(), s.origins)
+	}
+	rendered.seed.index = index
+	return seed, nil
 }
 
 func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
@@ -743,11 +777,17 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	}
 	stamp, err := stampTree(read.Tree)
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
+	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
+	var blockTypes map[string]string
+	if len(introduced) != 0 {
+		blockTypes = refs.BlockTypes(offsetBlocks(rendered.offsets))
+	}
 	return PreparedSeed{
 		rendered:           rendered,
 		readBack:           read,
 		update:             update,
-		introducedPointers: pmdoc.IntroducedBlockPointers(rendered.tree, nil),
+		introducedPointers: introduced,
+		blockTypes:         blockTypes,
 		checks:             checks,
 		progress:           pmdoc.CountTasks(read.Tree),
 	}, nil
@@ -783,7 +823,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID string, prepared Prep
 	if !joined {
 		return "", errUnjoined
 	}
-	if err := refuseBlockPointers(ctx, tx, artifactID, prepared.introducedPointers, prepared.rendered.offsets); err != nil {
+	if err := refuseBlockPointersWithTypes(ctx, tx, artifactID, prepared.introducedPointers, nil, prepared.blockTypes); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {
@@ -2794,12 +2834,13 @@ type renderedTree struct {
 	seed *seedRenderingMetadata
 }
 
-// seedRenderingMetadata holds the stamp and pointer list computed before a seed is written.
+// seedRenderingMetadata holds facts computed before a seed is written.
 // A nil *seedRenderingMetadata means the rendering was not made by PrepareSeed.
 type seedRenderingMetadata struct {
 	stamp    RenderStamp
 	stampErr error
 	pointers []pmdoc.BlockPointer
+	index    *preparedSeedIndex
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:

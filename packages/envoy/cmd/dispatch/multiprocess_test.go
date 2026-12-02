@@ -351,6 +351,98 @@ func TestALiveStreamOnOneProcessCarriesTheOtherProcessesEvent(t *testing.T) {
 	})
 }
 
+func TestTwoProcessesNumberACreateStormInOneProjectDenselyAndOnce(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	project := uniqueProjectKey(t, "NUM")
+	support := uniqueProjectKey(t, "SUP")
+	pair.a.createProject(t, project, "Numbered storm")
+	// An existing parent in another project leaves every number on the measured board unused.
+	pair.a.createProject(t, support, "Parent project")
+	parent, _ := pair.a.createIssueIn(t, support, "Parent of half the storm", "")
+
+	const count, workers = 200, 16
+	type result struct {
+		index int
+		httpAnswer
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, count)
+	processes := [2]*dispatchProcess{pair.a, pair.b}
+	for worker := range workers {
+		go func() {
+			process := processes[worker%2]
+			header := asUser(dispatchTestLogin)
+			<-start
+			for i := worker; i < count; i += workers {
+				body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":"Storm spec.","force":true`, project, fmt.Sprintf("Storm issue %d", i))
+				if (i/2)%2 == 0 {
+					body += fmt.Sprintf(`,"parent":%q`, parent)
+				}
+				answer, err := process.trySend(http.MethodPost, "/api/v1/issues", body+"}", header)
+				results <- result{i, answer, err}
+			}
+		}()
+	}
+	close(start)
+	numbers := make([]bool, count+1)
+	for range count {
+		result := testwait.Receive(t, "a create from either process to answer", results)
+		if result.err != nil || result.status != http.StatusCreated {
+			t.Errorf("create %d on %s: err=%v status=%d body=%s", result.index, pair.name(processes[result.index%2]), result.err, result.status, result.body)
+			continue
+		}
+		var issue model.Issue
+		if err := json.Unmarshal(result.body, &issue); err != nil {
+			t.Errorf("decode create %d: %v", result.index, err)
+			continue
+		}
+		if n := issue.Number; n < 1 || n > count || numbers[n] || issue.Key != fmt.Sprintf("%s-%d", project, n) {
+			t.Errorf("create %d: key=%q number=%d, want a new number in 1..%d", result.index, issue.Key, n, count)
+		} else {
+			numbers[n] = true
+		}
+	}
+
+	// Every create appends to this board, including children of a parent on another board.
+	// The ranks must increase in number order, the order in which the creates took the lock.
+	rows, err := pair.database.Pool.Query(t.Context(),
+		`select number, rank, parent_key from issues where project_key = $1 order by number`, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var seen, children int
+	var previous string
+	for rows.Next() {
+		var number int
+		var rank string
+		var under *string
+		if err := rows.Scan(&number, &rank, &under); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if number != seen || rank <= previous {
+			t.Errorf("stored issue %d: number=%d rank=%q, want number %d and rank after %q in C order", seen, number, rank, seen, previous)
+		}
+		previous = rank
+		if under != nil {
+			children++
+			if *under != parent {
+				t.Errorf("issue %d has parent %s, want %s", number, *under, parent)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if seen != count || children != count/2 {
+		t.Fatalf("stored issues=%d children=%d, want %d and %d", seen, children, count, count/2)
+	}
+}
+
 // ───── test sessions ────────────────────────────────────────────────────────
 
 const (

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func mustPrepareSeed(t testing.TB, markdown string) PreparedSeed {
@@ -99,5 +100,38 @@ func TestPrepareSeedRefusesAnUpdatePastTheItemCap(t *testing.T) {
 	_, err := prepareSeed(markdown, cap)
 	if want := "seed live document: " + itemCapRefusal(items, cap).Error(); !errors.Is(err, ErrDocumentTooLarge) || err.Error() != want {
 		t.Fatalf("prepare a seed above the item cap = %v, want %q", err, want)
+	}
+}
+
+func TestPrepareIssueSeedReadsMentionsEvenWhenBlocksAreDeferred(t *testing.T) {
+	t.Parallel()
+	const markdown = "# Title\n\nSee https://served.example.test/issues/DOC-1 and DOC-2.\n"
+	origins := text.NewOrigins("https://primary.example.test", "https://served.example.test")
+	for _, row := range []struct {
+		name   string
+		bound  int
+		inline bool
+	}{
+		{"inline blocks", 20, true},
+		{"deferred blocks", 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service := &Service{origins: origins, blockIndexBound: row.bound}
+			seed, err := service.PrepareIssueSeed(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := seed.rendered.seed.index
+			if (index.blockIndex != nil) != row.inline {
+				t.Fatalf("prepared inline blocks = %t, want %t (render has %d block offsets)", index.blockIndex != nil, row.inline, len(seed.rendered.offsets))
+			}
+			explicit, err := index.mentions.Resolve(nil)
+			if err != nil || len(explicit) != 1 || explicit[0].Kind != "issue" || explicit[0].ID != "DOC-1" {
+				t.Fatalf("prepared explicit mentions = %+v, err=%v; want dashboard link to DOC-1", explicit, err)
+			}
+			if got := index.mentions.Offsets(); len(got) != 2 {
+				t.Fatalf("prepared explicit and bare mention offsets = %v, want two", got)
+			}
+		})
 	}
 }

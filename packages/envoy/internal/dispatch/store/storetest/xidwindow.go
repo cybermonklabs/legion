@@ -500,7 +500,7 @@ type XidTransaction struct {
 	Unseen time.Time
 }
 
-// XidWindow is the part of a transaction during which it held its xid, as D6 judges it.
+// XidWindow is the part of a transaction from its xid or a named opener through COMMIT.
 type XidWindow struct {
 	Transaction XidTransaction
 	// Statements are the transaction's statements from the window's first through COMMIT, and
@@ -684,7 +684,8 @@ type XidReport struct {
 	Unsighted []XidTransaction
 	// Unjudged are the operation's transactions that rolled back or were still open when the
 	// operation returned.
-	Unjudged []XidTransaction
+	Unjudged   []XidTransaction
+	openingSQL string
 	// Problems are the reasons the rig cannot judge the operation: its verdict would be about the
 	// rig, not the code under test.
 	Problems []string
@@ -750,7 +751,11 @@ func xidAssigned(sql string, tag pgconn.CommandTag) bool {
 // has its thread not held, so its gaps and statements are unread for that one reason: the window is
 // UNKNOWN, one problem naming it in place of theirs.
 func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
-	report := &XidReport{Duration: duration, Polls: len(polls)}
+	return analyzeWindows(statements, polls, duration, reading, "")
+}
+
+func analyzeWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading, openingSQL string) *XidReport {
+	report := &XidReport{Duration: duration, Polls: len(polls), openingSQL: openingSQL}
 	for i := 1; i < len(polls); i++ {
 		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
 	}
@@ -812,14 +817,23 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 			}
 			transaction.Unseen = sample.sent
 		}
-		// A transaction whose statements show no write of their own and that no poll saw took no
-		// xid to judge: an operation with no window at all is the report's own rig problem
-		// (problems).
-		if transaction.Sighted.IsZero() && xidFirstWrote(transaction) < 0 {
-			report.Unsighted = append(report.Unsighted, transaction)
-			continue
+		var window XidWindow
+		if openingSQL != "" {
+			first := slices.IndexFunc(transaction.Statements, func(s XidStatement) bool {
+				return s.SQL == openingSQL || strings.HasPrefix(s.SQL, openingSQL+"; ")
+			})
+			if first < 0 {
+				continue
+			}
+			window = measuredWindow(transaction, first, reading)
+		} else {
+			// Without a sighting or a write of its own, the transaction gives us no xid to judge.
+			if transaction.Sighted.IsZero() && xidFirstWrote(transaction) < 0 {
+				report.Unsighted = append(report.Unsighted, transaction)
+				continue
+			}
+			window = xidWindowOf(transaction, reading)
 		}
-		window := xidWindowOf(transaction, reading)
 		if XidJudgesGaps() {
 			unheld := transaction.Statements[0].unheldMemory
 			if unheld != "" && len(window.Gaps) > 0 {
@@ -902,6 +916,10 @@ func xidWindowOf(transaction XidTransaction, reading *xidTraceReading) XidWindow
 	if wrote := xidFirstWrote(transaction); wrote >= 0 && (transaction.Sighted.IsZero() || wrote < first) {
 		first = wrote
 	}
+	return measuredWindow(transaction, first, reading)
+}
+
+func measuredWindow(transaction XidTransaction, first int, reading *xidTraceReading) XidWindow {
 	window := XidWindow{Transaction: transaction, Statements: transaction.Statements[first:]}
 	window.Start = window.Statements[0].Start
 	window.End = window.Statements[len(window.Statements)-1].End
@@ -968,6 +986,9 @@ func XidMillis(d time.Duration) string {
 func (r *XidReport) problems() []string {
 	problems := r.Problems
 	if len(r.Windows) == 0 {
+		if r.openingSQL != "" {
+			return append(slices.Clone(problems), fmt.Sprintf("no committed transaction of the operation ran the opening statement (%s); the rig judged nothing", xidSQL(r.openingSQL)))
+		}
 		problems = append(slices.Clone(problems), fmt.Sprintf(
 			"no transaction of the operation held an xid: none wrote a row a statement's result showed and no poll saw one hold an xid (%d polls, %d unsighted, %d unjudged transactions); the rig judged nothing",
 			r.Polls, len(r.Unsighted), len(r.Unjudged)))

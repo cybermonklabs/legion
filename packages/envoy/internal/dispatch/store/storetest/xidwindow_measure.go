@@ -37,6 +37,22 @@ type xidPoll struct {
 // rig takes one of its own.
 func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *XidReport {
 	t.Helper()
+	return x.measure(t, pool, "", operation)
+}
+
+// MeasureFromStatement judges committed transactions of the marked operation from the first
+// execution of openingSQL through COMMIT, whether or not they took an xid. When pgx sends the
+// opener first in a batch, the rig counts that batch as one statement, as in an xid window.
+func (x *XidTracer) MeasureFromStatement(t testing.TB, pool *store.Pool, openingSQL string, operation func()) *XidReport {
+	t.Helper()
+	if openingSQL == "" {
+		t.Fatal("xid rig: no opening statement specified")
+	}
+	return x.measure(t, pool, openingSQL, operation)
+}
+
+func (x *XidTracer) measure(t testing.TB, pool *store.Pool, openingSQL string, operation func()) *XidReport {
+	t.Helper()
 	requireMeasuredAlone(t)
 	xidMeasuring.Lock()
 	defer xidMeasuring.Unlock()
@@ -195,7 +211,7 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 			t.Fatalf("XID RIG PROBLEM (not a finding about the code): %v", err)
 		}
 	}
-	return analyzeXidWindows(statements, polls, finished.Sub(started), reading)
+	return analyzeWindows(statements, polls, finished.Sub(started), reading, openingSQL)
 }
 
 // doneStatements takes the capture's spans and answers the statements of those done by now: end

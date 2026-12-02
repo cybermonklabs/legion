@@ -36,11 +36,26 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 		starts[i] = mention.Offset
 	}
 	holders := innermostBlocks(blocks, starts)
+	return mentionExcerpts(located, func(i, _ int) (model.GraphExcerpt, bool) {
+		if holders[i] < 0 {
+			return model.GraphExcerpt{}, false
+		}
+		block := blocks[holders[i]]
+		return model.GraphExcerpt{BlockID: block.ID, Text: BlockExcerpt(markdown[block.From:block.To], origins)}, true
+	})
+}
+
+// MentionExcerpts selects excerpts only for the resolved targets, without cutting the text again.
+func (p *PreparedBlockIndex) MentionExcerpts(located []text.Located) map[Target]model.GraphExcerpt {
+	return mentionExcerpts(located, func(_, offset int) (model.GraphExcerpt, bool) {
+		excerpt, found := p.mentionHeads[offset]
+		return excerpt, found
+	})
+}
+
+func mentionExcerpts(located []text.Located, excerptOf func(index, offset int) (model.GraphExcerpt, bool)) map[Target]model.GraphExcerpt {
 	excerpts := make(map[Target]model.GraphExcerpt)
 	for i, mention := range located {
-		if holders[i] < 0 {
-			continue
-		}
 		target, ok := TargetOf(mention.Ref)
 		if !ok {
 			continue
@@ -48,10 +63,8 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 		if _, found := excerpts[target]; found {
 			continue
 		}
-		block := blocks[holders[i]]
-		excerpts[target] = model.GraphExcerpt{
-			BlockID: block.ID,
-			Text:    BlockExcerpt(markdown[block.From:block.To], origins),
+		if excerpt, found := excerptOf(i, mention.Offset); found {
+			excerpts[target] = excerpt
 		}
 	}
 	return excerpts

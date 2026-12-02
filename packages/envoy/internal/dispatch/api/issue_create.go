@@ -330,6 +330,26 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
+	var markdown string
+	hasSpec := input.Spec != nil && strings.TrimSpace(*input.Spec) != ""
+	if hasSpec {
+		markdown = *input.Spec
+	}
+	prepared, err := s.deps.Docs.PrepareIssueSeed(markdown)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actorJSON, err := encodeJSON(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var parentRef *string
+	if parentKey != "" {
+		parentRef = &parentKey
+	}
+
 	// Whether the credential is a person's, for the check of a create under a parent
 	// (refuseSpecWriter), read before the transaction opens (specWriterOf). A create under no
 	// parent is not checked and reads nothing for it.
@@ -405,16 +425,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// the gated steps' publish), so none of them holds the row while it waits on the lock this
 	// create holds.
 	//
-	// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
-	// task count, its reference index and the advice all run here, before the update of the
-	// project's next_number - the create's first write, which every later statement follows - so
-	// none of that work holds the transaction's id. The issue's key is read now, in the statement
-	// after the lock: next_number is written by an issue create alone, under the project's owner
-	// lock this one holds, so the update below takes exactly this number. The spec's id is taken
-	// in the same read, before its row is written (gen_random_uuid assigns no transaction id), so
-	// the document's writes, which name it, are queued here with its version, its task count and
-	// its index, and run in the write phase after the artifact's insert. An issue created without
-	// a spec gets an empty primary document.
+	// The create's read phase (INFRA-636) holds no transaction id. The spec's text checks,
+	// rendering, encoding, task count and reference scan finish before BEGIN (PrepareIssueSeed).
+	// The dependency locks and the parent's checks come first in the transaction. Under the
+	// project's owner lock, the create reads the number and spec id, dates and registers the
+	// pending address, checks and queues the seed, version, task count and reference index, and
+	// reads the advice.
+	// Only then does it update next_number, its first write. The owner lock ensures the update
+	// takes exactly the number read here; the document writes name the id read here and run
+	// after the artifact's insert. An issue created without a spec gets an empty primary document.
 	var number int
 	var artifactID string
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
@@ -424,11 +443,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	key := fmt.Sprintf("%s-%d", input.Project, number)
-	actorJSON, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// The spec's row and its node are dated with one time read from the database's clock under
 	// the project's owner lock this create holds (graphstore.StatementTime), as every create of a
 	// document dates them. It is read here, in the read phase, so it holds no transaction id.
@@ -437,10 +451,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	var markdown string
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		markdown = *input.Spec
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -461,11 +471,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	prepared, err := docs.PrepareSeed(markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, prepared, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -479,9 +484,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The spec is a stored text, so its display tree is stored once this transaction commits
 	// (docs.Ledger.storeVersionTrees); this route queues the version row itself.
 	ledger.WroteVersionText(artifactID, markdown)
-	// The advice's block counts reuse the seed's read-back instead of parsing the same markdown
-	// again (documentBlocksFor).
-	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
 	// The count is queued after the version's insert, so it names that version (LEGION-542).
 	if err := docs.RecordPreparedTaskProgress(documentCtx, tx, artifactID, prepared.TaskProgress()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -491,10 +493,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	var parentRef *string
-	if parentKey != "" {
-		parentRef = &parentKey
 	}
 	// A new issue is in triage (the column's default), and its row - its labels and its parent -
 	// is not written yet (writeAdviceBefore).
@@ -710,8 +708,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
+	if advice != nil && hasSpec {
+		advice.documentBlocks = documentBlocksFor(prepared.ReadBackOf(markdown), markdown)
 	}
 	// The related-item check runs after the write committed, whatever writeAdvice
 	// answered, and waits at most relatedAllowance; its result rides the advice, or advice of its

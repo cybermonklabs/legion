@@ -2544,7 +2544,10 @@ RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bou
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
 RACE_IMPOSSIBLE_ALONE_PACKAGES = ("internal/dispatch/store/storetest",)
 RACE_IMPOSSIBLE_ALONE_TESTS = {
-    "internal/dispatch/api": {"TestAPriorityListAnswersWithinItsBoundOnEveryPlan"},
+    "internal/dispatch/api": {
+        "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+        "TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms",
+    },
     "internal/cipher/natscallout": {"TestACalloutStormAfterAServerRestartAdmitsEveryConnection"},
 }
 

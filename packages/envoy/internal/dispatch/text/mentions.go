@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -53,42 +54,83 @@ type Prefix struct {
 // as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
 // makes.
 func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
+	if r == nil {
+		return ExtractAt(body, origins), nil
+	}
+	return PrepareMentions(body, origins).Resolve(r)
+}
+
+// PreparedMentions holds the references and candidates read from a body without a resolver.
+type PreparedMentions struct {
+	located    []Located
+	candidates []bareMention
+	keys       []string
+	hasID      bool
+	prefixes   []Prefix
+	prefixAt   []int
+}
+
+// PrepareMentions scans the body once, before the lookups Resolve makes.
+func PrepareMentions(body string, origins Origins) PreparedMentions {
 	spans := referencePattern.FindAllStringIndex(body, -1)
 	located, code := extractSpans(body, origins, spans, true)
+	candidates, keys, hasID := bareCandidates(body, spans)
+	for i := range candidates {
+		candidates[i].inCode = inCode(code, candidates[i].offset)
+	}
+	prefixes, prefixAt := mentionPrefixes(located)
+	return PreparedMentions{located, candidates, keys, hasID, prefixes, prefixAt}
+}
+
+// Offsets returns the byte offsets of all possible mentions, in body order.
+func (m PreparedMentions) Offsets() []int {
+	offsets := make([]int, 0, len(m.located)+len(m.candidates))
+	for _, item := range m.located {
+		offsets = append(offsets, item.Offset)
+	}
+	for _, item := range m.candidates {
+		offsets = append(offsets, item.offset)
+	}
+	slices.Sort(offsets)
+	return offsets
+}
+
+// Resolve looks up the prepared candidates, without scanning the body again.
+// With no resolver it returns only the grammar's explicit references.
+func (m PreparedMentions) Resolve(r Resolver) ([]Located, error) {
+	located := m.located
 	if r == nil {
 		return located, nil
 	}
-	if err := resolvePrefixes(located, r); err != nil {
+	var err error
+	if located, err = resolvePrefixes(located, m.prefixes, m.prefixAt, r); err != nil {
 		return nil, err
 	}
 
-	candidates, keys, hasID := bareCandidates(body, spans)
-	if len(candidates) == 0 {
+	if len(m.candidates) == 0 {
 		return located, nil
 	}
 	var issues map[string]bool
-	if len(keys) > 0 {
-		var err error
-		if issues, err = r.Issues(keys); err != nil {
+	if len(m.keys) > 0 {
+		if issues, err = r.Issues(m.keys); err != nil {
 			return nil, err
 		}
 	}
 	var questions map[string]Ref
-	if hasID {
-		var err error
+	if m.hasID {
 		if questions, err = r.Questions(); err != nil {
 			return nil, err
 		}
 	}
 
-	resolved := make([]Located, 0, len(candidates))
-	for _, item := range candidates {
+	resolved := make([]Located, 0, len(m.candidates))
+	for _, item := range m.candidates {
 		if item.key != "" {
 			if issues[item.key] {
 				resolved = append(resolved, Located{
 					Ref:    Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: inCode(code, item.offset),
+					InCode: item.inCode,
 				})
 			}
 			continue
@@ -97,7 +139,7 @@ func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 			resolved = append(resolved, Located{
 				Ref:    ref,
 				Offset: item.offset,
-				InCode: inCode(code, item.offset),
+				InCode: item.inCode,
 			})
 		}
 	}
@@ -122,6 +164,7 @@ type bareMention struct {
 	offset int
 	key    string // set for a key
 	id     string // the run after `#`, set for a `#id`
+	inCode bool
 }
 
 // bareCandidates reads the gaps between spans, the reference spans of body, for the keys and
@@ -170,18 +213,8 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 	return candidates, keys, hasID
 }
 
-// resolvePrefixes rewrites each reference of located whose item id or block id is written short to
-// the whole id the resolver answers with, keeping the reference's offset: one call for the whole
-// body, and none when the body writes every id whole. Only an ask, a comment, a message and a
-// block carries an id a prefix can name, so no other reference is asked about; an exact id is
-// never asked about either (IsIDPrefix), since it needs no resolving. A short id the resolver
-// leaves out - it names nothing, or two items or more - stays exactly as the text writes it, as
-// does one whose whole id would carry the reference past the bounds the index keys (inBound).
-func resolvePrefixes(located []Located, r Resolver) error {
-	var prefixes []Prefix
-	// The reference each prefix was read from, in step with prefixes: whether it is the item's
-	// id or its block's is the prefix's own Block.
-	var at []int
+// mentionPrefixes finds the item ids and block ids that may name targets by prefix.
+func mentionPrefixes(located []Located) (prefixes []Prefix, at []int) {
 	for index, item := range located {
 		if IsIDPrefix(item.Block) {
 			prefixes = append(prefixes, Prefix{Ref: item.Ref, Block: true})
@@ -192,12 +225,21 @@ func resolvePrefixes(located []Located, r Resolver) error {
 			at = append(at, index)
 		}
 	}
+	return prefixes, at
+}
+
+// resolvePrefixes resolves all short ids in one call. A missing or ambiguous result, or one
+// whose whole id would exceed the reference bounds, leaves the original reference alone.
+func resolvePrefixes(located []Located, prefixes []Prefix, at []int, r Resolver) ([]Located, error) {
 	if len(prefixes) == 0 {
-		return nil
+		return located, nil
 	}
 	resolved, err := r.Items(prefixes)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if len(resolved) != 0 {
+		located = slices.Clone(located)
 	}
 	for index, whole := range resolved {
 		if index < 0 || index >= len(at) || whole == "" {
@@ -213,7 +255,7 @@ func resolvePrefixes(located []Located, r Resolver) error {
 			located[at[index]].Ref = ref
 		}
 	}
-	return nil
+	return located, nil
 }
 
 // isItemKind reports whether kind is an item whose id is a uuid: an ask, a comment or a message.

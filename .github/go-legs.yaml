@@ -511,6 +511,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/rankorder
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep

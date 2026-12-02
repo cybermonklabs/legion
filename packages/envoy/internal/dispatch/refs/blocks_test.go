@@ -842,6 +842,39 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	}
 }
 
+func TestPreparedBlockIndexKeepsMentionHoldersAndExcerpts(t *testing.T) {
+	t.Parallel()
+	const lead = "dispatch://CORE-1\n\n"
+	const paragraph = "See [the issue](https://dispatch.test/issues/CORE-1) and dispatch://CORE-2."
+	markdown := lead + paragraph
+	origins := text.NewOrigins("https://dispatch.test")
+	blocks := []model.ArtifactBlock{
+		{ID: "para", Type: "paragraph", From: len(lead), To: len(markdown)},
+		{ID: "para", Type: "paragraph", From: len(lead) + len("See "), To: len(lead) + strings.Index(paragraph, " and")},
+	}
+	mentions := text.PrepareMentions(markdown, origins)
+	located, err := mentions.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := PrepareBlockIndex(markdown, blocks, nil, mentions.Offsets(), origins)
+	if got, want := prepared.MentionExcerpts(located), MentionExcerpts(markdown, blocks, located, origins); len(got) != 2 || !maps.Equal(got, want) {
+		t.Fatalf("prepared excerpts = %+v, want %+v with two targets", got, want)
+	}
+	got := appendMentionPairs(prepared.pairs, prepared.pointed, located, func(_, offset int) string {
+		return prepared.holders[offset]
+	})
+	want := blockPairs(prepared.nodes, located, nil)
+	if len(got) != 2 || !slices.EqualFunc(got, want, func(a, b blockPair) bool {
+		return a.blockID == b.blockID && a.kind == b.kind && a.target == b.target && slices.Equal(a.toTypes, b.toTypes)
+	}) {
+		t.Fatalf("prepared pairs = %+v, want %+v with two targets", got, want)
+	}
+	if len(prepared.texts) != 1 || prepared.texts[0].excerpt != BlockExcerpt(paragraph, origins) {
+		t.Fatalf("prepared first holder's text = %+v, want one entry for %q", prepared.texts, paragraph)
+	}
+}
+
 // A mention starts at the tightest block whose [From, To) holds its start: a child inside its
 // parent, the parent between its children, and no block at all between top-level blocks or past
 // the last one. A block ending where a mention starts does not hold it.
