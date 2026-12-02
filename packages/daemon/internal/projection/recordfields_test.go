@@ -202,8 +202,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own. Its hold took it out of step, so the role
-	// of its running step, which no phase names, is served beside the phase the hold left.
+	// suppressed by its tree's linger, not by its own. It stands in awaiting_person, so its view
+	// serves no `stepRole`: the role of a running step is served only where the issue stands at step
+	// (record.StandsAt, record.ObservationOf), and that key is read off the issue at step below.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
@@ -329,8 +330,17 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Unapproved:   &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 
+	// An issue at step, the step of checker, a role the deployment defines, whose view carries the
+	// role of its running step (`stepRole`): the held child above stands in awaiting_person, where
+	// no step runs, so that key is read off this one (servedKeys' elsewhere).
+	const atStep = "LEGION-505"
+	stepIssue := record.Issue{
+		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", StepRole: "checker",
+	}
+
 	store := projectionStore{
-		issues:      []record.Issue{tree, issue, waitingIssue},
+		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
 		assignments: map[string][]record.Assignment{root: {drawn}},
 	}
 	state, err := Project(context.Background(), Inputs{
@@ -420,13 +430,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// memory fields are built from the assignment record, which has a table of its own
 		// (api.AssignmentRecordFields, the subtest below).
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
-			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"}, wire(t, state.Issues[waiting]))
+			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"},
+			wire(t, state.Issues[waiting]), wire(t, state.Issues[atStep]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
 			"generation": issue.Generation, "status": issue.Status,
 			"lingerUntil": issue.LingerUntil,
-			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From, "stepRole": issue.StepRole,
+			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
 			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
 			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,
