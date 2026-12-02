@@ -1437,24 +1437,24 @@ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	return seen.lastSeen
 }
 
-// ListEntry is a single entry from List(), keyed by session ID, with the state its record puts
-// its session in. The row's last registration is its SessionEntry.UpdatedAt, which the listener's
-// routes answer as last_seen.
+// ListEntry is a single entry from List() or ListByIDs, keyed by session ID, with the state its
+// record puts its session in. The row's last registration is its SessionEntry.UpdatedAt, which
+// the listener's routes answer as last_seen.
 type ListEntry struct {
 	SessionID string `json:"session_id"`
 	SessionEntry
 	State State `json:"state"`
 }
 
-// ListOption selects which states List answers for. It is an option rather than an argument so
-// that List() stays the live-only listing every caller already writes, and only the caller that
-// wants more names what it wants.
+// ListOption selects which states List and ListByIDs answer for. It is an option rather than an
+// argument so that List() stays the live-only listing every caller already writes, and only the
+// caller that wants more names what it wants.
 type ListOption func(*listOpts)
 
 type listOpts struct{ unresponsive bool }
 
-// IncludeUnresponsive adds the unresponsive rows to the live ones List answers with, for a caller
-// that must show, or route to, a session that has stopped answering but is not gone.
+// IncludeUnresponsive adds the unresponsive rows to the live ones List and ListByIDs answer with,
+// for a caller that must show, or route to, a session that has stopped answering but is not gone.
 func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
 }
@@ -1470,25 +1470,68 @@ func IncludeUnresponsive() ListOption {
 // can't hang on a slow KV leader the way the old Keys()+per-key Get() loop did. It never refuses:
 // whether the copy can be served at all is Servable's to say.
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
-	var opts listOpts
-	for _, o := range include {
-		o(&opts)
-	}
+	opts := listOptions(include)
 	now := r.now()
 	r.mu.RLock()
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
 		state := r.stateOf(cs.entry, now)
-		if state == Gone || (state == Unresponsive && !opts.unresponsive) {
+		if !opts.includes(state) {
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
 	}
 	r.mu.RUnlock()
+	sortListEntries(entries)
+	return entries, nil
+}
+
+// ListByIDs returns the cached registrations of the given distinct ids, sorted by SessionID.
+// It looks up only those keys, leaving out missing and gone sessions. Like List, it uses the
+// shared lock, makes no bus read, and includes unresponsive sessions only when asked.
+func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
+	opts := listOptions(include)
+	now := r.now()
+	entries := make([]ListEntry, 0, len(ids))
+	r.mu.RLock()
+	for _, id := range ids {
+		cs, ok := r.cache.Get(id)
+		if !ok {
+			continue
+		}
+		state := r.stateOf(cs.entry, now)
+		if !opts.includes(state) {
+			continue
+		}
+		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	}
+	r.mu.RUnlock()
+	sortListEntries(entries)
+	return entries, nil
+}
+
+// listOptions applies the caller's state options to the live-only default.
+func listOptions(include []ListOption) listOpts {
+	var opts listOpts
+	for _, option := range include {
+		option(&opts)
+	}
+	return opts
+}
+
+// includes reports whether either list answers a session in state under the caller's options.
+func (opts listOpts) includes(state State) bool {
+	return state != Gone && (state != Unresponsive || opts.unresponsive)
+}
+
+// sortListEntries orders both listings by the session ids they answer.
+func sortListEntries(entries []ListEntry) {
+	if len(entries) < 2 {
+		return
+	}
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].SessionID < entries[j].SessionID
 	})
-	return entries, nil
 }
 
 // storedLocked and removedLocked are what the cache records beside its copy when the copy stores

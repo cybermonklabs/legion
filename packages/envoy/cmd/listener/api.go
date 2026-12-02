@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1745,7 +1747,8 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 
 // listedSessions is the one listing of sessions, which GET /v1/sessions answers and the
 // envoy_active_sessions gauge counts: the session copy's rows, once both copies a row is built from
-// can be served. A row joins the interest copy for its topics, so a session copy that can be
+// can be served, and only the rows of ids where ids is not nil (session.SessionRegistry.ListByIDs,
+// GET /v1/sessions?ids=). A row joins the interest copy for its topics, so a session copy that can be
 // served beside an interest copy that cannot would answer rows stripped of their subscriptions.
 // Servable reads each watcher's state only, never a cache, so the check takes no cache lock. Its
 // error is kvwatch.ErrRefilling while either copy cannot be served (writeListRefilling).
@@ -1754,12 +1757,15 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 // (session.IncludeUnresponsive). The default stays live-only because almost every caller of this
 // route is choosing a session to address now; a caller that must see, or route to, a session that
 // has stopped answering asks for it by name.
-func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, include ...session.ListOption) ([]session.ListEntry, error) {
+func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, ids []string, include ...session.ListOption) ([]session.ListEntry, error) {
 	if err := registry.Servable(); err != nil {
 		return nil, err
 	}
 	if err := sessions.Servable(); err != nil {
 		return nil, err
+	}
+	if ids != nil {
+		return sessions.ListByIDs(ids, include...)
 	}
 	return sessions.List(include...)
 }
@@ -1795,10 +1801,36 @@ func includes(r *http.Request, value string) bool {
 	return slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), value)
 }
 
+// sessionQueryIDs reads the ids selector of GET /v1/sessions: the distinct ids of the
+// comma-separated list, each trimmed, blanks left out, in the order first named, and an empty
+// list where it names none. ok is false where it names more than listenerwire.MaxSessionQueryIDs
+// distinct ids, which the route refuses.
+func sessionQueryIDs(selector string) (ids []string, ok bool) {
+	ids = []string{}
+	seen := map[string]struct{}{}
+	for field := range strings.SplitSeq(selector, ",") {
+		id := strings.TrimSpace(field)
+		if id == "" {
+			continue
+		}
+		if _, found := seen[id]; found {
+			continue
+		}
+		if len(ids) == listenerwire.MaxSessionQueryIDs {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
 // sessionsHandler answers GET /v1/sessions with listedSessions, enriching each row from the
 // interest copy and the role claims alone (listedSessionInfo). Each row carries the state its
-// last registration puts it in and that registration as last_seen, and with include=unresponsive
-// the sessions that have stopped answering are listed too. Each row's roles are those whose
+// last registration puts it in and that registration as last_seen. With include=unresponsive,
+// sessions that have stopped answering are listed too. An ids parameter selects only the named
+// sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none selects none. Both
+// listings apply the directory, title and edge project filters. Each row's roles are those whose
 // claims name the session; a claims view that cannot answer is a read that did not answer and
 // ends the request with the bus-unavailable 503. While either copy cannot be served it answers
 // the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
@@ -1810,11 +1842,19 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		var ids []string
+		if r.URL.Query().Has("ids") {
+			var ok bool
+			if ids, ok = sessionQueryIDs(r.URL.Query().Get("ids")); !ok {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
+				return
+			}
+		}
 		var include []session.ListOption
 		if includes(r, string(session.Unresponsive)) {
 			include = append(include, session.IncludeUnresponsive())
 		}
-		entries, err := listedSessions(registry, sessions, include...)
+		entries, err := listedSessions(registry, sessions, ids, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
 			writeListRefilling(w)
 			return
@@ -2126,12 +2166,43 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
+// literalInterestSubject reports whether topic names one NATS subject, not a wildcard filter.
+func literalInterestSubject(topic string) bool {
+	if bus.CheckFilterSubject(topic) != nil {
+		return false
+	}
+	for token := range strings.SplitSeq(topic, ".") {
+		if token == "*" || token == ">" {
+			return false
+		}
+	}
+	return true
+}
+
+// matchingInterestTopics keeps the stored spelling and order of the patterns that match subject
+// in any of their forms. It leaves the stored slice untouched and returns an empty slice on no match.
+func matchingInterestTopics(topics []string, subject string) []string {
+	matched := []string{}
+	for _, topic := range topics {
+		for _, form := range contracts.TopicForms(topic) {
+			if routing.Match(form, subject) {
+				matched = append(matched, topic)
+				break
+			}
+		}
+	}
+	return matched
+}
+
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
 // carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
-// lists only the rows whose topics match that subject in either name form, stopped rows included
-// (store.Registry.ListMatching), and refuses as the whole list does. GET /v1/interests/<session_id>
-// reads within sendRequestBudget of the request's own context: a cache miss is read through to the
-// bucket, the bucket's word that the key is absent is a 404, a record this build cannot decode is
+// lists the full rows whose topics match that subject in either name form, stopped rows included
+// (store.Registry.ListMatching). On either GET, `topic` instead narrows each row to its topics
+// matching one literal subject; the list omits rows with no match. A request may not combine
+// `topic` with `subject`, or name an empty or nonliteral topic. The list refuses while the
+// interest copy is refilling, with either filter or neither. GET /v1/interests/<session_id>
+// reads within sendRequestBudget of the request's own context: a cache miss is read through to
+// the bucket, whose word that the key is absent is a 404. A record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
 // bus-unavailable 503 with Retry-After: 1 (a key NATS refuses is still the 413 or 400
 // writeBusUnavailable gives it). DELETE removes within the same budget, and answers store work that
@@ -2144,8 +2215,8 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
 // narrowed by the token: reading another session's record is what those are for. The edge listener
 // is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
-// the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
-// repository reader, nil on every other listener).
+// the topics of its token's projects alone (edgeShownTopics), before any topic narrowing.
+// repositories is the edge's repository reader, nil on every other listener.
 func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
@@ -2154,12 +2225,35 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			refusal.write(w)
 			return
 		}
+		var topic, subject string
+		if r.Method == http.MethodGet {
+			query := r.URL.Query()
+			subject = query.Get("subject")
+			if query.Has("topic") {
+				if query.Has("subject") {
+					writeJSONError(w, http.StatusBadRequest, "topic and subject cannot be used together", "topic", "subject")
+					return
+				}
+				topic = strings.TrimSpace(query.Get("topic"))
+				if !literalInterestSubject(topic) {
+					writeJSONError(w, http.StatusBadRequest, "topic must name one literal subject", "topic")
+					return
+				}
+			}
+		}
 		if sessionID == "" {
 			if r.Method != http.MethodGet {
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.ListMatching(r.URL.Query().Get("subject"))
+			var items []store.Interest
+			var err error
+			if topic == "" {
+				items, err = registry.ListMatching(subject)
+			} else if err = registry.Servable(); err == nil {
+				items = registry.MatchAllMachines(topic)
+				slices.SortFunc(items, func(a, b store.Interest) int { return cmp.Compare(a.SessionID, b.SessionID) })
+			}
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2170,6 +2264,12 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
 			for _, item := range items {
+				if topic != "" {
+					item.Topics = matchingInterestTopics(item.Topics, topic)
+					if len(item.Topics) == 0 {
+						continue
+					}
+				}
 				rows = append(rows, interestRowFor(sessions, item))
 			}
 			writeJSON(w, http.StatusOK, rows)
@@ -2196,6 +2296,9 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 				return
 			}
 			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
+			if topic != "" {
+				item.Topics = matchingInterestTopics(item.Topics, topic)
+			}
 			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
 		case http.MethodDelete:
 			// The administrator's removal: it frees every role claim the session holds,
