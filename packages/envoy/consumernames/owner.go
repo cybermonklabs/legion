@@ -150,7 +150,7 @@ func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.Co
 		return fmt.Errorf("%w: %s %s", ErrUnexpectedConsumer, info.Name, why)
 	}
 	if n.cfg.Adopt != nil {
-		return n.cfg.Adopt(ctx, sel.Logical, info)
+		return n.cfg.Adopt(ctx, sel.Logical, *op, info)
 	}
 	return nil
 }

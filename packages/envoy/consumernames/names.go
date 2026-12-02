@@ -75,12 +75,13 @@ type Config struct {
 	// Adopt, when set, checks a candidate the server holds that this call did not see created
 	// (Step 0, or a create whose outcome was unknown) before it is published, beside the start
 	// the operation reserved (adoptable): every setting the family's create gives that no
-	// correction in place reaches, the settings nats-server refuses to update among them. An error
-	// wrapping ErrUnexpectedConsumer, naming the candidate, refuses it; any other error is a read
-	// that failed, which the call returns as it is. Either leaves the operation open. The settings
-	// an update can change, the filters among them, are the caller's to correct in place before it
-	// delivers from the consumer.
-	Adopt func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	// correction in place reaches, the settings nats-server refuses to update among them. op is
+	// the open operation being settled, whose Old names any predecessor the candidate replaces.
+	// An error wrapping ErrUnexpectedConsumer, naming the candidate, refuses it; any other error
+	// is a read that failed, which the call returns as it is. Either leaves the operation open.
+	// The settings an update can change, the filters among them, are the caller's to correct in
+	// place before it delivers from the consumer.
+	Adopt func(ctx context.Context, logical string, op Op, info *jetstream.ConsumerInfo) error
 	// Floor is the family's ack floor of a consumer's info.
 	Floor func(*jetstream.ConsumerInfo) uint64
 	// StreamID reads the stream's identity, which a last floor must carry to count.

@@ -262,6 +262,10 @@ type freshNaming struct {
 	// from it (predecessorOf). It holds one consumer at the most, and the take-over drops it when it
 	// ends (takeOverFresh).
 	replaced *natsgo.ConsumerInfo
+	// adopted is the create adopt built for a candidate of the take-over under way, kept for
+	// correctAdopted once publish has deleted the candidate's predecessor. It holds one candidate
+	// at the most, and the take-over drops it when it ends (takeOverFresh).
+	adopted *adoptedCreate
 	// current is the physical name this intake delivers from while it delivers, else "".
 	current string
 	// refusals throttles the ERROR line of a refused call, per message, as standbys are.
@@ -269,6 +273,13 @@ type freshNaming struct {
 	// unadmitted is set when a generation's connection was not admitted, and cleared once a probe
 	// connection is (admitted): until then no take-over reserves another candidate.
 	unadmitted bool
+}
+
+// adoptedCreate is the create adopt built for one candidate, kept until correctAdopted runs in the
+// same take-over.
+type adoptedCreate struct {
+	name   string
+	config jetstream.ConsumerConfig
 }
 
 // admissionProbeConnection names the connection a take-over opens, after a generation's connection
@@ -614,17 +625,19 @@ func (d *heldDurable) createConfig(name string, deployed *natsgo.ConsumerInfo) n
 	return config
 }
 
-// adoptionCreate is createConfig for held, a consumer of this durable as the server answers it,
-// read as the listener's adoption check and its correction read a family's create: this build's
-// config, or held's own where a newer build made it.
-func (d *heldDurable) adoptionCreate(held *jetstream.ConsumerInfo) (jetstream.ConsumerConfig, error) {
-	deployed, err := converted[natsgo.ConsumerInfo](held)
+// adoptionCreate is the create createFresh would send for candidate name replacing old, read as
+// the listener's adoption check and its correction read a family's create: createConfig from old
+// where the server still holds a predecessor a newer build made (predecessorOf), else from this
+// build's config, never from the candidate itself. A predecessor the server does not hold leaves
+// this build's config, and a read of old that fails is its own error so the operation stays open.
+func (d *heldDurable) adoptionCreate(ctx context.Context, name, old string) (jetstream.ConsumerConfig, error) {
+	predecessor, err := d.predecessorOf(ctx, old)
 	if err != nil {
-		return jetstream.ConsumerConfig{}, fmt.Errorf("read %s as the nats package types it: %w", held.Name, err)
+		return jetstream.ConsumerConfig{}, fmt.Errorf("read %s's predecessor %s before its adoption: %w", name, old, err)
 	}
-	create, err := converted[jetstream.ConsumerConfig](d.createConfig(held.Name, deployed))
+	create, err := converted[jetstream.ConsumerConfig](d.createConfig(name, predecessor))
 	if err != nil {
-		return jetstream.ConsumerConfig{}, fmt.Errorf("%s's create as the jetstream package types it: %w", held.Name, err)
+		return jetstream.ConsumerConfig{}, fmt.Errorf("%s's create as the jetstream package types it: %w", name, err)
 	}
 	return *create, nil
 }
@@ -632,16 +645,19 @@ func (d *heldDurable) adoptionCreate(held *jetstream.ConsumerInfo) (jetstream.Co
 // adopt is consumernames.Config.Adopt, the listener's check (bus.Client.ConsumerAdoptable): a
 // candidate this take-over did not see created -- one an interrupted take-over left, of this
 // process or another -- is published only when every setting no update changes is as createFresh
-// would have created it, its explicit acks and its deliver subject's kind among them, and it holds
-// no setting this build does not know. A refusal leaves the operation open, so every later
-// take-over refuses again, at ERROR naming the candidate, and the intake delivers nothing. The
-// remedy is the operator's: delete the named candidate from ENVOY_NOTIFICATIONS; the next
-// take-over's Step 0 then finds it gone, retires it once the operation is SettleAge old, and
-// creates a fresh generation at the saved start (consumernames.Names, settleOp). The settings an
-// update changes, its filter among them, are corrected in place before the intake delivers from
-// it (correctAdopted).
-func (d *heldDurable) adopt(ctx context.Context, _ string, candidate *jetstream.ConsumerInfo) error {
-	create, err := d.adoptionCreate(candidate)
+// would have created it for op (adoptionCreate, built from op.Old's predecessor where held, else
+// this build's config, never from the candidate itself), its explicit acks and its deliver
+// subject's kind among them, and it holds no setting this build does not know. A refusal leaves
+// the operation open, so every later take-over refuses again, at ERROR naming the candidate, and
+// the intake delivers nothing. The remedy is the operator's: delete the named candidate from
+// ENVOY_NOTIFICATIONS; the next take-over's Step 0 then finds it gone, retires it once the
+// operation is SettleAge old, and creates a fresh generation at the saved start
+// (consumernames.Names, settleOp). When the candidate is adoptable, its create is kept in
+// freshNaming.adopted for correctAdopted, which corrects the settings an update changes, its
+// filter among them, in place before the intake delivers from it, after publish may have deleted
+// op.Old.
+func (d *heldDurable) adopt(ctx context.Context, _ string, op consumernames.Op, candidate *jetstream.ConsumerInfo) error {
+	create, err := d.adoptionCreate(ctx, candidate.Name, op.Old)
 	if err != nil {
 		return err
 	}
@@ -650,23 +666,33 @@ func (d *heldDurable) adopt(ctx context.Context, _ string, candidate *jetstream.
 		return err
 	}
 	defer release()
-	return client.ConsumerAdoptable(ctx, candidate.Name, create)
+	if err := client.ConsumerAdoptable(ctx, candidate.Name, create); err != nil {
+		return err
+	}
+	d.fresh.adopted = &adoptedCreate{name: candidate.Name, config: create}
+	return nil
 }
 
-// correctAdopted brings current, a candidate Step 0 adopted, to its durable's create in every
-// setting an update changes (bus.CorrectedConfig) -- its filter, ack wait and pending bound among
-// them -- on client, the connection its generation is granted its create on, before the intake
-// binds it. The update goes out as the create does, with the filter after the name, which the
-// generation's grant holds. CorrectedConfig compares the create as the server stores it, so a
-// candidate made by this durable's own create takes no update.
+// correctAdopted brings current, a candidate Step 0 adopted, to the create adopt built for it
+// (freshNaming.adopted, else this build's config where none was kept) in every setting an update
+// changes (bus.CorrectedConfig) -- its filter, ack wait and pending bound among them -- on client,
+// the connection its generation is granted its create on, before the intake binds it. The update
+// goes out as the create does, with the filter after the name, which the generation's grant holds.
+// CorrectedConfig compares the create as the server stores it, so a candidate already matching
+// that create takes no update.
 func (d *heldDurable) correctAdopted(ctx context.Context, client *bus.Client, current string) error {
 	held, err := client.ConsumerInfo(ctx, current)
 	if err != nil {
 		return err
 	}
-	create, err := d.adoptionCreate(held)
-	if err != nil {
-		return err
+	var create jetstream.ConsumerConfig
+	if kept := d.fresh.adopted; kept != nil && kept.name == current {
+		create = kept.config
+	} else {
+		create, err = d.adoptionCreate(ctx, current, "")
+		if err != nil {
+			return err
+		}
 	}
 	next, changed := bus.CorrectedConfig(held.Config, create)
 	if !changed {
@@ -676,9 +702,11 @@ func (d *heldDurable) correctAdopted(ctx context.Context, client *bus.Client, cu
 	if err != nil {
 		return fmt.Errorf("%s's correction as the nats package types it: %w", current, err)
 	}
-	if _, err := client.JS().UpdateConsumer(bus.Stream, update, natsgo.Context(ctx)); err != nil {
+	updated, err := client.JS().UpdateConsumer(bus.Stream, update, natsgo.Context(ctx))
+	if err != nil {
 		return fmt.Errorf("correct %s: %w", current, err)
 	}
+	d.fresh.read[current] = updated
 	return nil
 }
 
@@ -715,7 +743,7 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	if !d.holds() {
 		return nil, notSent(errHoldNotHeld)
 	}
-	predecessor, err := d.predecessorOf(ctx, candidate)
+	predecessor, err := d.predecessorOf(ctx, candidate.old)
 	if err != nil {
 		return nil, notSent(fmt.Errorf("read %s's predecessor %s before its create: %w", name, candidate.old, err))
 	}
@@ -770,31 +798,37 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	return nil, err
 }
 
-// predecessorOf is the consumer candidate replaces as this process last read it, nil for a
-// candidate that replaces none: its info in freshNaming.read, or, once the take-over deleted it
-// before this create, as a replace at the stream's max_consumers does, the one freshNaming.replaced
-// keeps. One this process has not read -- the current of a replace another holder left open, whose
-// start Step 0 finds saved, so it recovers the replace without reading the current -- is read on
-// the candidate's connection, which its generation's grant gives the predecessor's info, and kept
-// in freshNaming.read as freshServer.Info keeps it. A predecessor the server does not hold is nil.
-func (d *heldDurable) predecessorOf(ctx context.Context, candidate *candidateConn) (*natsgo.ConsumerInfo, error) {
-	if candidate.old == "" {
+// predecessorOf is the consumer old as this process last read it, nil for an empty name: its info
+// in freshNaming.read, or, once the take-over deleted it before this call, as a replace at the
+// stream's max_consumers does, the one freshNaming.replaced keeps. One this process has not read
+// -- the current of a replace another holder left open, whose start Step 0 finds saved, so it
+// recovers or adopts the replace without reading the current -- is read on a connection granted
+// its info (grantedFor: the candidate's connection when reserved, the delivering connection, else
+// a cleanup connection), and kept in freshNaming.read as freshServer.Info keeps it. A predecessor
+// the server does not hold is nil.
+func (d *heldDurable) predecessorOf(ctx context.Context, old string) (*natsgo.ConsumerInfo, error) {
+	if old == "" {
 		return nil, nil
 	}
-	if info := d.fresh.read[candidate.old]; info != nil {
+	if info := d.fresh.read[old]; info != nil {
 		return info, nil
 	}
-	if replaced := d.fresh.replaced; replaced != nil && replaced.Name == candidate.old {
+	if replaced := d.fresh.replaced; replaced != nil && replaced.Name == old {
 		return replaced, nil
 	}
-	info, err := candidate.client.JS().ConsumerInfo(bus.Stream, candidate.old, natsgo.Context(ctx))
+	client, release, err := d.grantedFor(ctx, old, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	info, err := client.JS().ConsumerInfo(bus.Stream, old, natsgo.Context(ctx))
 	if errors.Is(err, natsgo.ErrConsumerNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	d.fresh.read[candidate.old] = info
+	d.fresh.read[old] = info
 	return info, nil
 }
 
@@ -860,7 +894,8 @@ func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, err
 // the hold. A take-over that fails leaves what the record says -- an operation open, its start
 // saved inside the stream before anything was created or deleted (startWithin) -- for the next
 // attempt's Step 0, and drops every connection it opened. However it ends, it drops the info it
-// kept of a predecessor it deleted (freshNaming.replaced).
+// kept of a predecessor it deleted (freshNaming.replaced) and any create it kept for an adopted
+// candidate (freshNaming.adopted).
 func (d *heldDurable) takeOverFresh(context.Context) {
 	if !d.holds() {
 		return
@@ -870,7 +905,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	ctx, cancelHeld := context.WithDeadline(finish, d.hold.Deadline())
 	defer cancelHeld()
 	f := d.fresh
-	defer func() { f.replaced = nil }()
+	defer func() { f.replaced, f.adopted = nil, nil }()
 	if !d.admitted(ctx) {
 		return
 	}

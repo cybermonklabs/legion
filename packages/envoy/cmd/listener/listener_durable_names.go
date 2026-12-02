@@ -141,7 +141,7 @@ func durableNames(client *bus.Client, durable string) (*consumernames.Names, *du
 		// (ensureFreshDurable). A refusal is the listener's refusal of the durable
 		// (errListenerDurableRefused), since no retry gets past a candidate only an operator can
 		// repair. It reads on the candidate's own connection, the one its generation is granted on.
-		Adopt: func(ctx context.Context, _ string, adopted *jetstream.ConsumerInfo) error {
+		Adopt: func(ctx context.Context, _ string, _ consumernames.Op, adopted *jetstream.ConsumerInfo) error {
 			conn, err := conns.intake(ctx, adopted.Name)
 			if err != nil {
 				return err
