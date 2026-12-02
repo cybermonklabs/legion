@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
@@ -251,8 +252,18 @@ var gcloudVariables = []string{
 	"CLOUDSDK_CORE_LOG_HTTP",
 }
 
-// GcloudStub is a stand-in gcloud alone on PATH (UseGcloud).
+// GcloudStub is a stand-in gcloud alone on PATH (UseGcloud, UseGcloudThatAnswers).
 type GcloudStub struct{ dir string }
+
+// gcloudCommandsFile is the file, in a stub gcloud's directory, that the stub appends each
+// command line it runs to (recordGcloudCommand) and GcloudStub.Commands reads.
+const gcloudCommandsFile = "commands"
+
+// recordGcloudCommand is the line of a stub gcloud's script, the stub in dir, that appends the
+// command line it runs to gcloudCommandsFile.
+func recordGcloudCommand(dir string) string {
+	return `printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, gcloudCommandsFile))
+}
 
 // UseGcloud puts a stub gcloud alone on PATH for the rest of t, holding a login for each of
 // accounts. It answers `auth list` with them as `gcloud auth list --format=json` lists them, the
@@ -280,7 +291,7 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	environments := shellword.Word(filepath.Join(dir, "environments"))
 	script := strings.Join([]string{
 		"#!/bin/sh",
-		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
+		recordGcloudCommand(dir),
 		`for name in ` + strings.Join(gcloudVariables, " ") + `; do eval "value=\${$name-unset}"; printf '%s=%s\n' "$name" "$value"; done >>` + environments,
 		`printf '%s\n' -- >>` + environments,
 		`case "$1 $2" in`,
@@ -382,13 +393,22 @@ func UseMetadataServer(o *gcp.Options) {
 	o.MetadataPrincipal = defaults.MetadataPrincipal
 }
 
+// UseMetadataServerOn is UseMetadataServer with the bounds of the token and email reads on clk
+// (gcp.MetadataTokenOn, gcp.MetadataPrincipalOn), for a test that moves those bounds itself: a
+// read its stand-in holds (StartPartialMetadataServer) ends only once the test moves clk to the
+// read's bound.
+func UseMetadataServerOn(o *gcp.Options, clk clock.Clock) {
+	o.MetadataToken = gcp.MetadataTokenOn(clk)
+	o.MetadataPrincipal = gcp.MetadataPrincipalOn(clk)
+}
+
 // errUnarmed is the failure of a collaborator Failing stands in for.
 var errUnarmed = errors.New("the test armed no fake for this GCP collaborator")
 
 // Commands is every command line the stub ran, in order.
 func (g GcloudStub) Commands(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(g.dir, "commands"))
+	data, err := os.ReadFile(filepath.Join(g.dir, gcloudCommandsFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -421,9 +441,11 @@ func (g GcloudStub) Dir() string { return g.dir }
 // account, answers `auth print-access-token` with StubTokenPrefix + account, and answers `auth
 // list` (account, active) and `config list` (no auth property) as authList and configList say: ""
 // answers, "fail" fails as gcloud does, naming the failure on its standard error, and "hang"
-// answers nothing for 30 s. It first clears every other source (UseNoADC), and o finds gcloud on
-// PATH (UsePathGcloud).
-func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) {
+// answers nothing for 30 s. It records every command line it runs, as UseGcloud's stub does
+// (GcloudStub.Commands), so a test sees a call it holds has started, but not its environment
+// (GcloudStub.Environments answers no run). It first clears every other source (UseNoADC), and o
+// finds gcloud on PATH (UsePathGcloud).
+func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) GcloudStub {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -439,8 +461,10 @@ func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 		}
 		return "printf '%s\\n' " + shellword.Word(answer)
 	}
+	dir := t.TempDir()
 	script := strings.Join([]string{
 		"#!/bin/sh",
+		recordGcloudCommand(dir),
 		`case "$1 $2" in`,
 		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
 		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
@@ -449,11 +473,11 @@ func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 		"esac",
 		"",
 	}, "\n")
-	dir := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	UsePathGcloud(o)
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
+	return GcloudStub{dir}
 }

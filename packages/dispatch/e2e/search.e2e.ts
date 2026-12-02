@@ -10,7 +10,13 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { commentField, openRefPicker } from "./ref-picker";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchPath,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -330,8 +336,9 @@ test("a search hit of a comment that ends in Legion's footer shows the comment's
   }
 });
 
-// The reference picker of a writing box lists the same comment hit of the search route, and its
-// row draws the comment's plain words from snippet_tree with no text of Legion's footer.
+// The reference picker of a writing box lists the same comment hit of the search route, through
+// the `[[` door, which searches every kind (`#` lists issues alone), and its row draws the
+// comment's plain words from snippet_tree with no text of Legion's footer.
 test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
   browser,
 }) => {
@@ -349,7 +356,7 @@ test("a reference picker row of a comment that ends in Legion's footer shows the
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const list = await openRefPicker(commentField(page), "#pickerfooter");
+    const list = await openRefPicker(commentField(page), "[[pickerfooter");
     const hit = list.getByRole("option", { name: /pickerfooter/ });
     await expect(hit).toHaveCount(1);
     // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
@@ -739,20 +746,17 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
   let holdingRetry = false;
   const retryHeld = Promise.withResolvers<void>();
   try {
-    await page.route(
-      ({ pathname }) => pathname === "/api/v1/search/results" || pathname === "/api/v1/search",
-      async (route) => {
-        const asked = new URL(route.request().url()).searchParams;
-        if (asked.get("q") !== searchTerm) return route.fallback();
-        if (asked.get("keywords_only") === "true") {
-          keystrokeSearches += 1;
-          if (holdingRetry) await retryHeld.promise;
-        } else {
-          pauseSearches += 1;
-        }
-        await route.fulfill(timedOut);
+    await page.route(searchPath, async (route) => {
+      const asked = new URL(route.request().url()).searchParams;
+      if (asked.get("q") !== searchTerm) return route.fallback();
+      if (asked.get("keywords_only") === "true") {
+        keystrokeSearches += 1;
+        if (holdingRetry) await retryHeld.promise;
+      } else {
+        pauseSearches += 1;
       }
-    );
+      await route.fulfill(timedOut);
+    });
     await openSearchFromRail(page, false);
     await page.getByRole("combobox", { name: "Search" }).fill(searchTerm);
 
