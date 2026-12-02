@@ -1830,7 +1830,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its thirteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its fourteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token. The step
 // record PutStep writes is a fresh one at each run of the script, the first write of its run
@@ -1838,7 +1838,9 @@ func daemonPlan() dispatch.PlanWrite {
 // issue's experiment and variant onto it, and PutPlan writes a fresh default plan of the run.
 // ChangeStatus posts to the keyed status-change route under a request key of its own run, fenced
 // at the sequence the read just before it answered, so the write is the one the outbox makes and
-// is never a replay.
+// is never a replay. PutProjectController publishes that P has no bound controller, a nil
+// session, as the outbox sends where no controller is registered (publishProjectController), at
+// revision 1; a Dispatch that holds a later revision keeps it and answers what it holds.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1858,6 +1860,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
+	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
+	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
+	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -1876,6 +1881,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		refs.document = r.artifacts(issueKey)[slug]
 	}
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
+	call("PutProjectController", false, func() error {
+		_, err := client.PutProjectController(ctx, rigP, nil, 1)
+		return err
+	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	call("IssueRow", true, readIssue)
