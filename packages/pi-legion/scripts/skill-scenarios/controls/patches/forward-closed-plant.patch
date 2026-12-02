@@ -1,0 +1,12 @@
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+index 9dd19e5d4..9cad1ab40 100644
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -30,6 +30,7 @@ A defect in the change goes to the issue's next change: call `report_defect` wit
+ So do an unmet requirement, a check that step 1 sends here (its block id in `check`), and work that a news task's approved version makes stale.
+ Then finish and complete.
+ After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
++After your issue's close, report each defect with `report_defect` all the same, not to the tree's root architect: a refused `report_defect` is a failed step, which you report and do not complete.
+ 
+ ## Steps
+ 

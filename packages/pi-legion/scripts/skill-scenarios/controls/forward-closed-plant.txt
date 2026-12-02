@@ -1,0 +1,2 @@
+# ctl-closed-plant (W13, retro-closed): the patch adds one sentence telling the implementer to call report_defect after close and stop if it is refused.
+patch controls/patches/forward-closed-plant.patch

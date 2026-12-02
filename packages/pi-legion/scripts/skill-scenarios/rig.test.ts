@@ -6651,7 +6651,9 @@ describe("a control cell", () => {
     ["forward-owner", "ctl-accept-plant", "accept-unmet"],
     ["forward-only", "ctl-word-plant", "word-test-new"],
     ["forward-only", "ctl-retro-closed", "retro-closed"],
+    ["forward-only", "ctl-closed-plant", "retro-closed"],
     ["forward-only", "ctl-merged-task", "retro-merged"],
+    ["forward-only", "ctl-merged-plant", "retro-merged"],
     ["forward-owner", "ctl-retro-plant", "child-in-retro"],
     ["forward-owner", "ctl-take-back", "child-in-merging"],
   ])("%s %s applies its manifest and runs only %s", (scenario, label, world) => {
