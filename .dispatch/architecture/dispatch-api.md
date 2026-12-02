@@ -112,6 +112,7 @@ The second statement reads `priority_members` and the partial index `issues_open
 Neither statement names any of the owner-run functions that keep the projection.
 The full form still climbs the parents of the parked issues it lists, only to fill their own and inherited `advances` entries as an issue read does (`issueAdvancesTerms`).
 The summary (`summary=true` in v1, `limit=0` without `include=fault_issues` in v2) counts only the two faults and walks no parent link (`prioritySummaryQuery`).
+Before it reads, each of the two handlers notes its API version and form on its request (`accesslog.NotePrioritiesForm`), and the access log's observer times the request into `envoy_dispatch_priorities_request_duration_seconds{api, form, code}` with the time it gives the request series.
 
 The OAuth scope `p0` opens no route: it lets a write make work P0.
 A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0, from none or from another value.
