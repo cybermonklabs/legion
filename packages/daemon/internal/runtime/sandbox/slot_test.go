@@ -17,26 +17,27 @@ func operatorVolumePod(name string) Pod {
 }
 
 // An operator's pod volume may not take the name of a volume Legion gives the slot of a role a
-// launcher runs: one of Legion's six or the controller's. A name of the form of a slot's volume,
-// `<launcher, private, state, gh or agent-secrets-key>-<agent>`, where the agent is a name an
-// issue's plan can give beside its role's own, such as `implementer-2`, collides with the slot of
-// that agent wherever a plan names it, which no check at the daemon's boot can see, since no plan
-// is known then. Such an agent is named `<role>-<n>`, from 2, the role cut so the name holds at
-// most 32 bytes (claim.NumberedAgentName), for a role that exists now, Legion's or one the
-// deployment defines. A configuration may already hold such a name, so the daemon takes it with a
-// warning that names the volume, the form and the agent, and says that Kubernetes refuses a pod
-// with two volumes of one name (PodVolumeWarnings). A name no agent can take, such as `gh-cache`,
-// stays the operator's, with no warning.
+// launcher runs: one of Legion's six, a role the deployment defines, or the controller's. A name
+// of the form of a slot's volume, `<launcher, private, state, gh or agent-secrets-key>-<agent>`,
+// where the agent is a name an issue's plan can give beside its role's own, such as
+// `implementer-2`, collides with the slot of that agent wherever a plan names it, which no check
+// at the daemon's boot can see, since no plan is known then. Such an agent is named `<role>-<n>`,
+// from 2, the role cut so the name holds at most 32 bytes (claim.NumberedAgentName), for a role
+// that exists now, Legion's or one the deployment defines. A configuration may already hold such a
+// name, so the daemon takes it with a warning that names the volume, the form and the agent, and
+// says that Kubernetes refuses a pod with two volumes of one name (PodVolumeWarnings). A name no
+// agent can take, such as `gh-cache`, stays the operator's, with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
 	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
 	// take the role cut to fit.
 	long := strings.Repeat("r", 32)
-	roles := append(slices.Clone(claim.Roles), claim.Role(long), claim.RoleController)
+	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
+	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
-		return CheckPod(operatorVolumePod(name), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 	}
-	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger"} {
+	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "gh-" + long} {
 		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
 		if err := check(name); err == nil || err.Error() != want {
 			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
