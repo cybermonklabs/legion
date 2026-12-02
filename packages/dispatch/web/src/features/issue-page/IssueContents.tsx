@@ -386,6 +386,16 @@ function useScrollerPlace(
     // heading line stuck under it.
     const head = scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight;
     const heading = element.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight;
+    // The scroller's height on the screen. At the page's top the pane stands under the whole
+    // header, lower than the band it sticks under once the page scrolls, so its foot runs past
+    // the screen's: an entry placed in that foot is in the scroller's view and not on the screen.
+    const view = Math.max(
+      0,
+      Math.min(
+        scroller.clientHeight,
+        window.innerHeight - scroller.getBoundingClientRect().top - scroller.clientTop
+      )
+    );
     if (!opened.current) {
       if (!drawn) return;
       opened.current = true;
@@ -402,7 +412,7 @@ function useScrollerPlace(
         line: entries[0]?.offsetHeight ?? 0,
         list: spanIn(scroller, element).top,
         room: scroller.scrollHeight - scroller.clientHeight,
-        view: scroller.clientHeight,
+        view,
       });
       return;
     }
@@ -412,7 +422,7 @@ function useScrollerPlace(
       cover: (head ?? 0) + (heading ?? 0),
       entry: spanIn(scroller, marked),
       scroll: scroller.scrollTop,
-      view: scroller.clientHeight,
+      view,
     });
   }, [current, drawn, section]);
 }

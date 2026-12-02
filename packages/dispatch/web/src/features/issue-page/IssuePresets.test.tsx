@@ -12,7 +12,7 @@ import { useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
+import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -615,5 +615,86 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   } finally {
     phone.unmount();
     restorePhone();
+  }
+});
+
+// The view row's fit (design part 5) at 320 px on Conversation, whose one control draws no
+// signal: the signal giving way changes no size, so no observer reports the draw that followed,
+// and the row stopped with Filter's words still drawn, running past the screen. The row is read
+// again after each draw that changed what gave way. The widths are the design's by touch: a row of
+// 292 px (320 px less the page's 14 px insets), the Outline control 96 px with its word and 36 px
+// without, Conversation's one control 140 px, "Filter" 86 px and its icon 36 px; the stand-in
+// observer reports each element once, as it is first watched.
+test("at 320 px Conversation's row, which has no signal to give, draws Filter's icon and keeps the Outline control's word", async () => {
+  const restoreMatchMedia = stubViewport(320);
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    disconnect(): void {}
+    observe(): void {
+      queueMicrotask(() => this.report([], this));
+    }
+    unobserve(): void {}
+  };
+  const widthOf = (element: Element): number => {
+    if (element.matches("[data-filter-row]")) return 292;
+    const part = element.matches("[data-row-yields]")
+      ? element
+      : element.parentElement?.matches("[data-filter-row]") === true
+        ? element.querySelector("[data-row-yields]")
+        : null;
+    const words = part?.textContent ?? "";
+    switch (part?.getAttribute("data-row-yields")) {
+      case "outline":
+        return words.includes(CONTROL_LABELS.outline) ? 96 : 36;
+      case "signal":
+        return 140;
+      case "filter":
+        return words.includes(CONTROL_LABELS.filter) ? 86 : 36;
+      default:
+        return 0;
+    }
+  };
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return new DOMRect(0, 0, widthOf(this), 36);
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
+      <IssuePresets
+        active="conversation"
+        filter=""
+        issueKey="CORE-1"
+        onFilterChange={() => {}}
+        outline={(compact) => (
+          <button aria-label={compact ? CONTROL_LABELS.outline : undefined} type="button">
+            {compact ? null : CONTROL_LABELS.outline}
+          </button>
+        )}
+        signals={SIGNALS}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-row-yields="filter"]')?.textContent,
+        "Filter kept its words in a row they run past"
+      ).not.toContain(CONTROL_LABELS.filter)
+    );
+    expect(
+      screen.getByRole("button", { name: CONTROL_LABELS.filter }),
+      "Filter's icon form lost its name"
+    ).toBeTruthy();
+    expect(
+      view.container.querySelector('[data-row-yields="outline"]')?.textContent,
+      "the Outline control gave its word away where the row holds it"
+    ).toBe(CONTROL_LABELS.outline);
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    globalThis.ResizeObserver = original;
+    restoreMatchMedia();
   }
 });

@@ -388,7 +388,9 @@ export interface DrawnRow {
   readonly id: string | null;
   /** `aria-level`, as drawn. */
   readonly level: string | null;
-  /** The one line a filter's row draws for its parent, or null where it draws none. */
+  /** The one line a filter's row draws for its parent, or null where it draws none: under its
+   *  words, or under Plan's Steps in the step's one line of links (`[data-node-trail-line]`,
+   *  dispatch://INFRA-6968's design part 5.5), which holds the statement it serves. */
   readonly parent: { readonly id: string; readonly line: string; readonly type: string } | null;
   /** Whether the row's body is pinned open. */
   readonly pinned: boolean;
@@ -445,7 +447,9 @@ export function drawnRows(page: Page): Promise<DrawnRow[]> {
     return rows.map((row) => {
       const firstLine = row.querySelector(selectors.nodeFirstLine);
       const answerLine = row.querySelector(selectors.answerLine);
-      const parentLine = row.querySelector(`[data-node-content] > ${selectors.parentLine}`);
+      const parentLine = row.querySelector(
+        `[data-node-content] > ${selectors.parentLine}, [data-node-content] > [data-node-trail-line] > ${selectors.parentLine}`
+      );
       return {
         answerAuthor: text(answerLine?.querySelector(selectors.answerAuthor) ?? null),
         answerLine: text(answerLine),
@@ -525,12 +529,14 @@ export interface RowLayout {
   readonly byline: { readonly left: number; readonly top: number } | null;
   /** The time's computed colour. */
   readonly bylineColor: string | null;
-  /** The middle of the bullet's mark, its computed fill, and the fill its kind's token resolves
-   *  to. The mark, not its box: a fold control's box reaches past the bullet's column on both
-   *  sides (`NODE_ROW_LAYOUT.foldControl`); and its middle, not its left: a node that holds others
-   *  draws its fold's chevron in a mark wider than a dot (dispatch://INFRA-6968's design part
-   *  5.1), and both stand at the column's middle, where every bullet's does. A requirement's kind
-   *  is a statement's in the spec alone, and a block's anywhere else. */
+  /** The middle of the bullet's mark, its computed colour, and the colour its kind's token
+   *  resolves to. The mark, not its box: a fold control's box reaches past the bullet's column on
+   *  both sides (`NODE_ROW_LAYOUT.foldControl`); and its middle, not its left: a node that holds
+   *  others draws its fold's chevron in a mark wider than a dot (dispatch://INFRA-6968's design
+   *  part 5.1), and both stand at the column's middle, where every bullet's does. A dot is its
+   *  kind's colour as a fill; a fold's chevron is a shape drawn in its kind's colour as its tag's
+   *  words are (`pageKindTag`), so it is read as a text colour. A requirement's kind is a
+   *  statement's in the spec alone, and a block's anywhere else. */
   readonly bullet: { readonly fill: string; readonly kindFill: string; readonly middle: number };
   /** The row's own box: its height, which a one-line row holds to 29 px at 1440 px. */
   readonly height: number;
@@ -592,6 +598,13 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
       requirement: "page-statement",
       result: "page-check",
     };
+    // Where a kind's words take another shade than its dot (`pageKindTag`): a child issue's
+    // deeper pink, a person's ink and an agent's quiet grey.
+    const WORDS: Record<string, string> = {
+      "page-bullet": "page-quiet",
+      "page-child": "page-child-text",
+      "page-person": "page-ink",
+    };
     const rows = [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)];
     return rows
       .filter((row) => row.getClientRects().length > 0)
@@ -617,6 +630,7 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
         const bullet = row.querySelector("[data-node-bullet]");
         const dot = bullet?.querySelector("i") ?? null;
         const mark = (dot ?? bullet)?.getBoundingClientRect();
+        const fold = bullet?.matches("button") === true ? bullet : null;
         // The words' first line: the boxes of their text alone, the first line being those
         // whose top is the first box's.
         const rects: DOMRect[] = [];
@@ -635,7 +649,6 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
         const bylineBox = row.querySelector("[data-node-byline]")?.getBoundingClientRect();
         const time = row.querySelector("[data-node-time]");
         const name = author?.querySelector("[data-author-text], [data-page-chrome]") ?? null;
-        const fold = bullet?.matches("button") === true ? bullet : null;
         const card = row.querySelector("[data-node-card]") ?? row;
         return {
           author:
@@ -643,8 +656,14 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
               ? null
               : { color: getComputedStyle(name).color, name: (name.textContent ?? "").trim() },
           bullet: {
-            fill: dot === null ? "" : getComputedStyle(dot).backgroundColor,
-            kindFill: computed("backgroundColor", kindToken),
+            fill:
+              dot === null
+                ? ""
+                : getComputedStyle(dot)[fold === null ? "backgroundColor" : "color"],
+            kindFill:
+              fold === null
+                ? computed("backgroundColor", kindToken)
+                : computed("color", WORDS[kindToken] ?? kindToken),
             middle: mark === undefined ? -1 : (mark.left + mark.right) / 2,
           },
           byline: bylineBox === undefined ? null : { left: bylineBox.left, top: bylineBox.top },

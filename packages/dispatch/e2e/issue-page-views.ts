@@ -395,16 +395,21 @@ export interface ControlTarget {
  * views' page and every layer drawn over it (`CONTROL_REGIONS`), or, while a layer is open, that
  * layer alone, since it covers the page's controls under it, which the state without it reads -
  * each brought to the middle of the screen and measured there: its drawn box, and
- * `elementFromPoint` at the four corners of the 44 px square centred on it, 1 px inside. A line
- * of a list, and a control inside one, is read by `listLines` instead, and a link inside a
- * sentence is read by neither (`IN_A_SENTENCE`).
+ * `elementFromPoint` at the four corners of the 44 px square centred on it, 1 px inside. Where
+ * bringing it there scrolled the page, the corners are read two frames later, once what sticks
+ * has followed the scroll: a view's heading line, which hangs under the view row, is drawn for
+ * the place the page stood at until a frame after a scroll reads the new one, so read at once it
+ * stood over a control that the scroll brought to the page's top (In short above Verification's
+ * first group, the page scrolled down to a check's facts). A line of a list, and a control inside
+ * one, is read by `listLines` instead, and a link inside a sentence is read by neither
+ * (`IN_A_SENTENCE`).
  */
 export function controlTargets(
   page: Page,
   regions: readonly string[] = CONTROL_REGIONS
 ): Promise<ControlTarget[]> {
   return page.evaluate(
-    ({ controls, lists, outside, regions, sentence }) => {
+    async ({ controls, lists, outside, regions, sentence }) => {
       const seen = new Set<Element>();
       const found: { control: string; height: number; missed: string[] }[] = [];
       const words = (element: Element) =>
@@ -425,7 +430,15 @@ export function controlTargets(
               continue;
             }
             if (!control.checkVisibility({ visibilityProperty: true })) continue;
+            const before = window.scrollY;
             control.scrollIntoView({ block: "center", inline: "center" });
+            if (window.scrollY !== before) {
+              for (let frame = 0; frame < 2; frame += 1) {
+                const drawn = Promise.withResolvers<void>();
+                requestAnimationFrame(() => drawn.resolve());
+                await drawn.promise;
+              }
+            }
             const box = control.getBoundingClientRect();
             if (box.width === 0 || box.height === 0) continue;
             const x = box.left + box.width / 2;
@@ -730,7 +743,10 @@ export function drawnStatementsAndChecks(page: Page): Promise<string[]> {
  *  the first-level row it stands under, or the row itself for a statement or a step. A line the
  *  next group's first line has pushed up under the row ("the next group's heading takes its place
  *  as it comes up", part 5) still names its group, and covers no row: the rows at the column's
- *  top are then read from the row's lower edge. */
+ *  top are then read from the row's lower edge. The line is the one hung under the view row: a
+ *  group's own heading in its view's body carries the same mark, by which the line finds where
+ *  each group starts (`VerificationFilterBody.tsx`'s `GROUP_HEADS`), and is no heading line where
+ *  it passes under the row, a moment before the line takes its name. */
 export interface HeadingReading {
   readonly expected: string | null;
   readonly stuck: readonly { readonly id: string; readonly text: string }[];
@@ -738,51 +754,54 @@ export interface HeadingReading {
 
 export function headingReading(page: Page, view: View): Promise<HeadingReading> {
   return settledValue(`the heading line of ${view}`, () =>
-    page.evaluate((view) => {
-      const row = document.querySelector("[data-issue-page] [data-filter-row]");
-      const rowBottom = row?.getBoundingClientRect().bottom ?? 0;
-      const lines = [
-        ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]"),
-      ];
-      const drawn = lines
-        .filter((line) => line.checkVisibility() && line.getBoundingClientRect().height > 0)
-        .map((line) => {
-          const box = line.getBoundingClientRect();
-          return {
-            bottom: box.bottom,
-            id: line.getAttribute("data-heading-line") ?? "",
-            pushed: box.top < rowBottom - 1 && box.bottom > rowBottom + 1,
-            text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
-            top: box.top,
-          };
-        });
-      const stuck = drawn.filter((line) => line.pushed || Math.abs(line.top - rowBottom) <= 1);
-      const band = Math.max(
-        rowBottom,
-        ...stuck.filter((line) => !line.pushed).map((line) => line.bottom)
-      );
-      const rows = [
-        ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]"),
-      ].filter(
-        (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
-      );
-      const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > band + 1);
-      const top = rows[at];
-      let expected: string | null = null;
-      if (top !== undefined) {
-        const grouped = top.closest("[data-group]")?.getAttribute("data-group") ?? null;
-        if (grouped !== null) expected = grouped;
-        else if (view === "conversation") {
-          for (let index = at; index >= 0; index -= 1) {
-            if (rows[index]?.getAttribute("aria-level") === "1") {
-              expected = rows[index]?.getAttribute("data-node-id") ?? null;
-              break;
+    page.evaluate(
+      ({ bodies, view }) => {
+        const row = document.querySelector("[data-issue-page] [data-filter-row]");
+        const rowBottom = row?.getBoundingClientRect().bottom ?? 0;
+        const lines = [
+          ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]"),
+        ].filter((line) => line.closest(bodies) === null);
+        const drawn = lines
+          .filter((line) => line.checkVisibility() && line.getBoundingClientRect().height > 0)
+          .map((line) => {
+            const box = line.getBoundingClientRect();
+            return {
+              bottom: box.bottom,
+              id: line.getAttribute("data-heading-line") ?? "",
+              pushed: box.top < rowBottom - 1 && box.bottom > rowBottom + 1,
+              text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
+              top: box.top,
+            };
+          });
+        const stuck = drawn.filter((line) => line.pushed || Math.abs(line.top - rowBottom) <= 1);
+        const band = Math.max(
+          rowBottom,
+          ...stuck.filter((line) => !line.pushed).map((line) => line.bottom)
+        );
+        const rows = [
+          ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]"),
+        ].filter(
+          (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
+        );
+        const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > band + 1);
+        const top = rows[at];
+        let expected: string | null = null;
+        if (top !== undefined) {
+          const grouped = top.closest("[data-group]")?.getAttribute("data-group") ?? null;
+          if (grouped !== null) expected = grouped;
+          else if (view === "conversation") {
+            for (let index = at; index >= 0; index -= 1) {
+              if (rows[index]?.getAttribute("aria-level") === "1") {
+                expected = rows[index]?.getAttribute("data-node-id") ?? null;
+                break;
+              }
             }
-          }
-        } else expected = top.getAttribute("data-node-id");
-      }
-      return { expected, stuck: stuck.map(({ id, text }) => ({ id, text })) };
-    }, view)
+          } else expected = top.getAttribute("data-node-id");
+        }
+        return { expected, stuck: stuck.map(({ id, text }) => ({ id, text })) };
+      },
+      { bodies: Object.values(VIEW_BODIES).join(", "), view }
+    )
   );
 }
 

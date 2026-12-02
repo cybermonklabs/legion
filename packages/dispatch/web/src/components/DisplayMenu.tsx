@@ -58,6 +58,11 @@ export interface DisplayMenuProps {
   readonly trigger?: ReactNode;
   /** For a trigger with a look of its own (`PanelTrigger`). */
   readonly triggerClassName?: string;
+  /** Whether the panel widens to its widest choice, each choice one line, from the frame's own
+   *  16rem up to the window's width (`PanelTrigger`): for a page whose list lines are one line
+   *  each (the new issue page's Filter menu, whose Decisions part "Agent decisions that no
+   *  statement rests on" wrapped in 16rem). */
+  readonly widens?: boolean;
 }
 
 /** One of a section's choices: a radio, so the browser reads the section as one pick and the
@@ -150,6 +155,7 @@ export function DisplayMenu({
   size,
   trigger,
   triggerClassName,
+  widens = false,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
   return (
@@ -163,6 +169,7 @@ export function DisplayMenu({
       panelLabel={label}
       size={size}
       triggerClassName={triggerClassName}
+      widens={widens}
     >
       {() => (
         <>

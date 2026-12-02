@@ -364,10 +364,13 @@ function ListIcon(): ReactNode {
  * The Outline control and the Outline sheet it opens (R14, design parts 3.1 and 3.2, the
  * prototype's `#viewbar .ob` and `#sheet`). The view row draws the control first, at its left,
  * wherever the Contents pane does not stand under a view that draws the Contents list
- * (`slots/view-row.tsx`): its 16 px list icon and the word "Outline", at the page's control
- * height with its hit area by touch (part 4). Where even the view row's other controls in their
- * icon form leave it no room for its word, below about 312 px, the view row draws it in its icon
- * form (`compact`, design part 5): the icon alone in a square box, named "Outline".
+ * (`slots/view-row.tsx`): its 16 px list icon, 4 px, and the word "Outline", about 96 px wide as
+ * design part 5 measures it: at 1440 px with the pane hidden the row of seven, the Filter
+ * control's icon form and Keys leave it about 98 px, where a 6 px space gave its word away. It
+ * stands at the page's control height with its hit area by touch (part 4). Where even the view
+ * row's other controls in their icon form leave it no room for its word, below about 312 px, the
+ * view row draws it in its icon form (`compact`, design part 5): the icon alone in a square box,
+ * named "Outline".
  *
  * Its press shows the pane again where the reader hid it and it fits (`usePane`), which stores
  * the preference as shown; everywhere else it opens the sheet: the whole screen below 600 px, and
@@ -427,7 +430,7 @@ export function OutlineSheet({
         aria-haspopup={shows ? undefined : "dialog"}
         aria-label={compact ? CONTROL_LABELS.outline : undefined}
         className={`inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold ${
-          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1.5 px-3"
+          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
         } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
         onClick={() => {
           if (pane.hidden) pane.setHidden(false);

@@ -552,13 +552,13 @@ export function tooltipTexts(page: Page): Promise<string[]> {
   );
 }
 
-/** The whole visible text of the tree, for a reading taken before and after a pointer crosses
- *  it. */
+/** The whole visible text of the outline's tree, for a reading taken before and after a pointer
+ *  crosses its rows. The outline's alone: the Contents pane beside it holds a tree too, whose
+ *  current mark stands on the entry of the row at the column's top (dispatch://INFRA-6968's design
+ *  part 3.2) and draws it in bold, cut to the room bold words leave, so a hover that scrolls a
+ *  row into view moves the mark and changes that entry's cut. */
 export function treeText(page: Page): Promise<string> {
-  return page.evaluate((selectors) => {
-    const drawn = document.querySelector(`${selectors.issuePage} ${selectors.tree}`);
-    return (drawn?.textContent ?? "").replace(/\s+/g, " ").trim();
-  }, SELECTORS);
+  return tree(page).evaluate((drawn) => (drawn.textContent ?? "").replace(/\s+/g, " ").trim());
 }
 
 /** The name of the view the page is on: the pressed toggle's own name at a width that draws the

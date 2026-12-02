@@ -519,9 +519,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
 
 // Row 2. An issue that holds no statement and no check says so in the Verification view's own
 // column once the load has settled, in the page's one line for it, and the line is read inside
-// the tree the view draws and not off the whole page, which says it nowhere else. The body is
-// counted before the page's tree is read, so at a base whose slot draws nothing the row fails on
-// its own message.
+// the tree the view draws and not off the whole page. The page says it once more, and nowhere
+// else: in In short's row of what the reader will be shown, which stands beside each view in the
+// pane from 1024 px and above the view's first row below it (dispatch://INFRA-6968's design part
+// 3.2, root R8, c.1 #2 to #6). The body is counted before the page's tree is read, so at a base
+// whose slot draws nothing the row fails on its own message.
 // SLOW(>=2s): a new issue's view loaded and waited out to a 1.5 s quiet window before it is read.
 test("the Verification filter says an issue holds no checks, in its own column", async ({
   browser,
@@ -542,9 +544,13 @@ test("the Verification filter says an issue holds no checks, in its own column",
       "the view's tree does not say the issue holds no checks"
     ).toHaveCount(1);
     await expect(
-      page.getByText(EMPTY_STATE_LINES.verification, { exact: true }),
-      "the line is drawn outside the Verification view's tree as well"
+      page.locator("[data-brief-row]").getByText(EMPTY_STATE_LINES.verification, { exact: true }),
+      "In short does not say the issue holds no checks"
     ).toHaveCount(1);
+    await expect(
+      page.getByText(EMPTY_STATE_LINES.verification, { exact: true }),
+      "the line is drawn outside the Verification view's tree and In short as well"
+    ).toHaveCount(2);
     await expect(verificationCardBoxes(page), "an issue with no statement draws one").toHaveCount(
       0
     );
@@ -729,16 +735,14 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await recordPass(seeded, "1 passed, a second time");
-    const [{ slug: specSlug }, { slug: verificationSlug }, coverage, results] = await Promise.all([
+    const [{ slug: specSlug }, { slug: verificationSlug }, results] = await Promise.all([
       getArtifact(seeded.specArtifactId),
       getArtifact(seeded.verificationArtifactId),
-      getIssueCoverage(seeded.key),
       getIssueResults(seeded.key),
     ]);
     const nodeOf = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
     const checkOf = (index: number) =>
       blockNodeId(verificationSlug, seeded.checks.all[index - 1] ?? "");
-    const statements = coverage.requirements ?? [];
     const command =
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");

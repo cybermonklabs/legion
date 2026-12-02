@@ -71,9 +71,12 @@ import { assertPageFits } from "./unclipped";
 /** The phone every row reads: 390 px wide, and as tall as the iPhone 13's viewport. */
 const PHONE_K = { height: 664, width: 390 } as const;
 
-/** A phone's width on a screen 360 px tall, which the chart's one-line rows and In short above
- *  them run past at either end, so a row the page is scrolled away from stands off the screen. */
-const PHONE_SHORT = { height: 360, width: 390 } as const;
+/** A phone's width on a screen 300 px tall, which the chart's one-line rows and In short above
+ *  them run past at either end, so a row the page is scrolled away from stands off the screen.
+ *  With a mouse a row is 32 px (dispatch://INFRA-6968's design part 5.5): the five rows and the
+ *  120 px under the chart are 280 px, which a screen 360 px tall held whole under the 51 px view
+ *  row, the first row with them. */
+const PHONE_SHORT = { height: 300, width: 390 } as const;
 
 /** The page's colour tokens as the browser computes them. */
 const COLOURS = {
@@ -901,10 +904,10 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     // publishes for that band (`useRowOnScreen`, `bringOnScreen`, `--issue-identity-height`).
     // Each key is pressed with the page put at its far end from the row the key goes to, so that
     // row is off the screen until its placing puts it on. The chart draws one line a step
-    // (design part 5.5), so the page is read on a screen 360 px tall, which the plan's rows and
-    // In short above them run past at either end. A smaller window moves no row the focus is on
-    // (a row places itself as it takes the focus or grows), so the focused card is put back on
-    // that screen by a move key before the first reading.
+    // (design part 5.5), so the page is read on a screen 300 px tall (`PHONE_SHORT`), which the
+    // plan's rows and In short above them run past at either end. A smaller window moves no row
+    // the focus is on (a row places itself as it takes the focus or grows), so the focused card is
+    // put back on that screen by a move key before the first reading.
     await page.setViewportSize(PHONE_SHORT);
     await reach("ArrowUp", step(T.first));
     await reach("ArrowDown", step(T.loose));

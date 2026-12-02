@@ -1443,7 +1443,13 @@ test("the Spec view draws statements alone, each parent once, and no check once"
     await expectLoadSettled(reloaded);
 
     // Each statement a check serves carries the number of its checks, as the coverage read
-    // counts them, at the right end of its first line; a statement no check serves carries none.
+    // counts them, at the right end of its first line, then those its child issues hold and those
+    // that failed, each only where it holds one ("18 checks (17 in child issues) · 1 failed",
+    // dispatch://INFRA-6968's design part 5.2); a statement no check serves carries none. The
+    // issue's own check i serves statement i (`seedWholeIssue`), and its one failed check is
+    // `seeded.checks.failed`.
+    const failedServes = requirementBlockId(seeded.checks.all.indexOf(seeded.checks.failed) + 1);
+    const ownServe = new Set(seeded.checks.all.map((_, at) => requirementBlockId(at + 1)));
     await expect
       .poll(
         () =>
@@ -1461,17 +1467,21 @@ test("the Spec view draws statements alone, each parent once, and no check once"
             ),
         {
           message:
-            "the statements do not each carry the number of the checks that serve them, or none",
+            "the statements do not each carry the number of the checks that serve them and of those that failed, or none",
         }
       )
       .toEqual(
         Object.fromEntries(
-          coverage.map((one) => [
-            blockNodeId(specSlug, one.block_id),
-            one.checks === 0
-              ? ""
-              : `${one.checks} ${one.checks === 1 ? VERIFICATION_WORDS.check_one : VERIFICATION_WORDS.check_many}`,
-          ])
+          coverage.map((one) => {
+            const children = one.checks - (ownServe.has(one.block_id) ? 1 : 0);
+            const words =
+              one.checks === 0
+                ? ""
+                : `${one.checks} ${one.checks === 1 ? VERIFICATION_WORDS.check_one : VERIFICATION_WORDS.check_many}` +
+                  (children > 0 ? ` (${children} ${SPEC_WORDS.in_child_issues})` : "") +
+                  (one.block_id === failedServes ? ` · 1 ${SPEC_WORDS.failed}` : "");
+            return [blockNodeId(specSlug, one.block_id), words];
+          })
         )
       );
     const misplaced = await body.locator("[data-spec-statement]").evaluateAll((rows) =>

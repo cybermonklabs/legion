@@ -6,11 +6,18 @@ import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./c
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
-/** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
- *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
- *  is drawn in it too (`ControlRow`). */
-export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+/** The box of a panel a trigger opens, its width apart: a card over the page, at most 20rem tall
+ *  and never past the window's edges, that scrolls what it cannot hold. */
+const PANEL_BOX =
+  "flex max-h-[min(20rem,calc(100dvh-16px))] max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+
+/** The frame of a panel a trigger opens: the box, 16rem wide. The row's `+N more` panel is drawn
+ *  in it too (`ControlRow`). */
+export const PANEL_FRAME = `${PANEL_BOX} w-64`;
+
+/** The frame of a panel that widens to its widest line (`widens`): at least 16rem, and as wide as
+ *  that line from there, up to the window less 16 px, where its lines wrap. */
+const WIDENING_FRAME = `${PANEL_BOX} w-max min-w-64`;
 
 export interface PanelTriggerProps {
   readonly align?: "left" | "right";
@@ -54,6 +61,10 @@ export interface PanelTriggerProps {
   readonly title?: string;
   /** For a trigger with a look of its own, such as the table header's funnel. */
   readonly triggerClassName?: string;
+  /** Whether the panel widens to its widest line rather than wrap it in 16rem
+   *  (`WIDENING_FRAME`): a menu whose lines are each one line of a list, the new issue page's
+   *  Filter menu. */
+  readonly widens?: boolean;
 }
 
 /**
@@ -90,6 +101,7 @@ export function PanelTrigger({
   stacked = false,
   title,
   triggerClassName,
+  widens = false,
 }: PanelTriggerProps): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   // The panel's content, without a box of its own (`contents`), so the panel lays it out as it
@@ -130,7 +142,7 @@ export function PanelTrigger({
         <AnchoredPanel
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          className={`${widens ? WIDENING_FRAME : PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}

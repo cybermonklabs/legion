@@ -2872,17 +2872,18 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
       ),
       "a crumb is cut by its box, which cuts inside a word"
     ).toBe(0);
-    // A crumb is a word in a line of text and not a control box (`IssueTree.tsx`): below 1280 px
-    // the floor of `styles.css` made each crumb a box at least 44 by 44 px and the line 44 px
-    // tall, around a line of words 16 px tall. Its padding keeps it no shorter than WCAG 2.2's
-    // 24 px target (2.5.8). The two crumbs and the "/" after them fit on one line at 390 px, and
-    // that line is as tall as one line of a crumb's words and its padding.
+    // A crumb is a control of the page (`IssueTree.tsx`; dispatch://INFRA-6968's design part 4):
+    // drawn at the page's control height, 28 px with a mouse and 36 px by touch, its 44 px a hit
+    // area by touch, and out of the floor of `styles.css`, which below 1280 px made each crumb a
+    // box at least 44 by 44 px. It is no shorter than WCAG 2.2's 24 px target (2.5.8). The two
+    // crumbs and the "/" after them fit on one line at 390 px, and that line is as tall as one
+    // crumb.
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
       const line = first?.parentElement?.getBoundingClientRect();
-      const style = first === undefined ? null : getComputedStyle(first);
       const crumbBox = first?.getBoundingClientRect();
       return {
+        crumbTall: crumbBox?.height ?? Number.NaN,
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
         line: line?.height ?? Number.NaN,
         oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
@@ -2893,18 +2894,12 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
-        oneLineTall:
-          style === null
-            ? Number.NaN
-            : Number.parseFloat(style.lineHeight) +
-              Number.parseFloat(style.paddingTop) +
-              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
+        `crumb ${index + 1} is the floor's 44 px box, not the page's control height`
       ).toBeLessThan(44);
       expect(
         height,
@@ -2917,8 +2912,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
-    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
+      `the crumb line is taller than one crumb, ${drawn.crumbTall} px`
+    ).toBeLessThanOrEqual(drawn.crumbTall + 1);
     // Nothing the zoom draws makes the page scroll sideways.
     await assertPageFits(page);
 
@@ -4629,12 +4624,21 @@ test("a read that drops the focused row with no act of the reader's leaves the f
       "a read that dropped the focused row, with no act of the reader's, took the focus off the page's body"
     ).toBe(true);
     // One instant's scroll is what the row means to read: the frames above let every move come.
-    const now = await page.evaluate(() => window.scrollY);
-    const moves = now === scrolled ? "" : `: ${await theScrolls(page)}`;
+    // The place is held where it was, or at the page's new end where the drop leaves too little
+    // of the document below it: the browser keeps a scroll inside the document, which is no move
+    // of the page's. With every level drawn (dispatch://INFRA-6968's design part 5.1) the dropped
+    // thread takes its replies with it, 114 px at 1440 px, more than the page holds below the place
+    // the focused row put it at, where on `main` the thread stood folded to one line.
+    const { end, now } = await page.evaluate(() => ({
+      end: document.documentElement.scrollHeight - window.innerHeight,
+      now: window.scrollY,
+    }));
+    const held = Math.min(scrolled, end);
+    const moves = now === held ? "" : `: ${await theScrolls(page)}`;
     expect(
       now,
       `a read that dropped the focused row, with no act of the reader's, scrolled the page${moves}`
-    ).toBe(scrolled);
+    ).toBe(held);
   });
 });
 

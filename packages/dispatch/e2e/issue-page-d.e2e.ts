@@ -1,7 +1,12 @@
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  PRESET_NAMES,
+  PRESET_ORDER,
+  type Preset,
+} from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
   createIssue,
@@ -28,7 +33,6 @@ import {
   presetChooser,
   presetCount,
   presetMenuItem,
-  presetRow,
   presetToggle,
   presetToggles,
   presetToolbar,
@@ -131,13 +135,16 @@ async function boxOf(
  *  view row) is read by the boxes of the elements inside it: by touch a control's 44 px hit area
  *  is a pseudo-element reaching 4 px past its 36 px box (dispatch://INFRA-6968's design part 4),
  *  which `scrollWidth` counts though nothing scrolls to it, so the Filter control's icon form at
- *  the row's right end would read as 4 px of content past the row. */
+ *  the row's right end would read as 4 px of content past the row. Those boxes are read from the
+ *  box's padding edge, inside its left border, where `scrollWidth` and `clientWidth` start: on
+ *  the phone Details is the window's width with a 1 px border at its left, so its content, 319 px
+ *  from that edge, read 320 px from its outer edge. */
 async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
   const { client, scroll } = await locator.evaluate((element) => {
     if (getComputedStyle(element).overflowX !== "visible") {
       return { client: element.clientWidth, scroll: element.scrollWidth };
     }
-    const left = element.getBoundingClientRect().left;
+    const left = element.getBoundingClientRect().left + element.clientLeft;
     const right = [...element.querySelectorAll("*")].reduce(
       (furthest, inside) => Math.max(furthest, inside.getBoundingClientRect().right),
       left
@@ -695,14 +702,15 @@ test("the controls are toggles with an address each, one line at every width, an
     // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
     // its name. By touch the row's controls are drawn 36 px tall (dispatch://INFRA-6968's design
     // part 4): below 1280 px with 8 px above and below them, the prototype's `#viewbar`, so the
-    // one line is 52 px; from 1280 px the toggles' 2 px rule under them and the controls beside
-    // them 2 px up, so 38 px.
+    // one line is 52 px; from 1280 px the toggles' 2 px rule under them, the controls beside
+    // them 2 px up, and 4 px above them, so that the header's band the row sticks under on a
+    // scrolled page cuts none of their 44 px hit areas (part 4), so 42 px.
     const touch = test.info().project.use.hasTouch === true;
     for (const width of PHONE_FIRST) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
       await assertPageFits(page);
-      const limit = width >= 1280 ? (touch ? 38 : 35) : touch ? 52 : 51;
+      const limit = width >= 1280 ? (touch ? 42 : 35) : touch ? 52 : 51;
       await expect
         .poll(async () => (await rowControls(page)).height, {
           message: `the view row is over ${limit} px tall at ${width} px`,
@@ -777,8 +785,9 @@ test("the controls are toggles with an address each, one line at every width, an
 // 72 of the parts). Tailwind builds `max-[760px]:` as `@media not all and (min-width:
 // 760px)`, which is under 760 px alone, so the row's classes are `max-[761px]:`; with
 // `max-[760px]:` the row has no sticky box at 760 px, and this row fails on "the view row has no
-// sticky box at 760 px", and with the one control's `max-[760px]:flex-1` it fails on "the one
-// control does not fill the row at 760 px".
+// sticky box at 760 px". The row holds Keys from 761 px (dispatch://INFRA-6968's design part 5),
+// by the same query (`IssuePresets.tsx`'s `phone`): a query that stops short of 760 px fails on
+// "the view row holds Keys at 760 px".
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
@@ -805,11 +814,11 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
     expect(band, "the view row has no sticky box at 760 px").not.toBeNull();
     expect(band?.top, "the view row's sticky box is not at the top of the screen").toBe("0px");
     expect(band?.height ?? 0, "the band that stays is 0 px tall at 760 px").toBeGreaterThan(0);
-    // The one control fills the row beside Outline at 760 px, as it does below.
-    expect(
-      await presetRow(page).evaluate((control) => getComputedStyle(control).flexGrow),
-      "the one control does not fill the row at 760 px"
-    ).toBe("1");
+    // At 760 px the row holds the Outline control, the one control and Filter alone, as below,
+    // each as wide as its words, as design part 5 measures the row (Outline 96 px, the view
+    // control 146 px, Filter at the right end); Keys stands from 761 px.
+    const keys = filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys });
+    await expect(keys, "the view row holds Keys at 760 px").toHaveCount(0);
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
@@ -819,6 +828,8 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
       .toBeGreaterThan(0);
     const row = await boxOf(filterRow(page), "the view row");
     expect(Math.round(row.y), "the row left the top at 760 px").toBe(0);
+    await page.setViewportSize(viewportAt(761));
+    await expect(keys, "the view row holds no Keys at 761 px").toHaveCount(1);
   });
 });
 

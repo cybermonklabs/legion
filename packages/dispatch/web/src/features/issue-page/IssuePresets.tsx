@@ -423,7 +423,13 @@ export function IssuePresets({
   return (
     // Over the heading line that hangs under it (`heading-line.tsx`): the toggles end at the
     // row's lower edge, and by touch their 44 px hit areas reach 4 px under it (design part 4).
-    <div className="relative z-[1] flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+    // By touch the row keeps 4 px above them too: on a scrolled page it sticks right under the
+    // header's band, which stands over it and would cut the top of each control's hit area.
+    <div
+      className="relative z-[1] flex min-w-0 items-end gap-x-2 any-pointer-coarse:pt-1"
+      ref={wrapper}
+      {...filterRow}
+    >
       {/* 2 px up, as the small controls are, so its box stands level with a tab's. */}
       {outline === undefined ? null : (
         <div className="mb-0.5" {...{ [ROW_YIELDS_ATTRIBUTE]: "outline" }}>
@@ -627,9 +633,10 @@ const NONE_OF_THESE = "\u0000";
  * named "Filter" - is placed, dismissed and named by the rules every panel of Dispatch follows:
  * its press opens it with the caret in the words box, its first control; under the box stand
  * "All", with the view's total, and the view's states (`states`, which the view hands over by
- * `view-row-tools.tsx`), each group of them under its heading, each state a line of the list
- * (part 4) with its shape, its word and its count. A press or an arrow key turns one on
- * (`onStateChange`, which writes `?state=`). A view that hands no states has the words box alone.
+ * `view-row-tools.tsx`), each group of them under its heading, each state one line of the list
+ * (part 4) with its shape, its word and its count, the menu as wide as its widest line
+ * (`widens`). A press or an arrow key turns one on (`onStateChange`, which writes `?state=`). A
+ * view that hands no states has the words box alone.
  * The menu stays open as a state is chosen, so the reader can type words too; Escape, Tab past
  * its ends and a press outside it close it, the first two with the focus on the control.
  */
@@ -730,8 +737,9 @@ function FilterControl({
           </>
         }
         triggerClassName={`inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold whitespace-nowrap ${
-          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1.5 px-3"
+          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
         } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        widens
       />
     </span>
   );
@@ -807,6 +815,11 @@ export function nextGiven({
  * has, and a part that gave way then comes back where the row has room for it. Each part's widths
  * are kept for what it holds (`keys`), so a part that changes its words is measured again. A row
  * laid out at no width - a document that lays out nothing - gives nothing way.
+ *
+ * A reading that changes how many parts give way reads the row again once that draw is laid out,
+ * observer or not: a part may give way and draw nothing different - the one control of a view
+ * with no signal, Conversation's - and then no size changes for the observer to report, where
+ * the next part must still give way, or the row runs past the screen at 320 px.
  */
 function useGivingWay(
   row: RefObject<HTMLElement | null>,
@@ -814,6 +827,8 @@ function useGivingWay(
 ): number {
   const [given, setGiven] = useState(0);
   const widths = useRef(new Map<Yielding, PartWidths & { readonly key: string }>());
+  // The count the last reading asked for, until the draw that holds it has been read.
+  const asked = useRef<number | undefined>(undefined);
   const fit = useRef(() => {});
   fit.current = () => {
     const element = row.current;
@@ -836,7 +851,9 @@ function useGivingWay(
       return measured;
     });
     const next = nextGiven({ given, needed, parts, room });
-    if (next !== given) setGiven(next);
+    if (next === given) return;
+    asked.current = next;
+    setGiven(next);
   };
   // One observer for the row's life, watching the row - the row of seven's or the one control's,
   // whichever is drawn - each control in it and each part that gives way: after every draw the
@@ -856,6 +873,10 @@ function useGivingWay(
     for (const gone of watched.current) if (!now.has(gone)) sizes.current.unobserve(gone);
     for (const drawn of now) if (!watched.current.has(drawn)) sizes.current.observe(drawn);
     watched.current = now;
+    // The draw the last reading asked for is laid out now: read it.
+    if (asked.current !== given) return;
+    asked.current = undefined;
+    fit.current();
   });
   useEffect(() => {
     const fonts = "fonts" in document ? document.fonts : undefined;

@@ -459,10 +459,13 @@ html:has([data-issue-page]) {
      `[data-issue-page]`, so each carries the page's mark of its own, `[data-issue-layer]`
      (`components/issue-layer.ts`'s `ISSUE_LAYER_ATTRIBUTE`). A link's `[href]` keeps the rule
      above the floor's `a:not(.prose a):not(.dispatch-inline-link)` and its
-     `input:not(...):not(...)`. The rule takes no `html:has()` scope, because under one each
-     change of the page recalculated the style of every control of the page (decision 176). */
+     `input:not(...):not(...)`. A label is among them: a line of the Filter menu is a label around
+     its radio (`components/DisplayMenu.tsx`), which the floor's `label:has(input[type="radio"])`
+     below made 44 px with a mouse, where the page's line is 32 px. The rule takes no `html:has()`
+     scope, because under one each change of the page recalculated the style of every control of
+     the page (decision 176). */
   :is([data-issue-page], [data-issue-layer])
-  :is(button, a[href], input, select, textarea).dispatch-page-control {
+  :is(button, a[href], input, select, textarea, label).dispatch-page-control {
     min-width: revert-layer;
     min-height: revert-layer;
   }
