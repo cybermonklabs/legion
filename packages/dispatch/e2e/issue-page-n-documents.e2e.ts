@@ -2363,11 +2363,16 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await expectReasonsAtThePress(page, atCard, [cardReply, cardEdit]);
 
       // The Comments tab's box opens over words the reader selects, from the selection bar's
-      // Comment, in Details. Details may be open already, from the place before or from the
-      // Comment itself; where it is not, it is opened with the header's control, since the
-      // Shift+M that `openDetails` presses would be typed into a box that holds the focus.
+      // Comment, in Details. Details can stand open from the place before, and at 390 px it
+      // covers the document, so it is closed first; and the words are scrolled on screen before
+      // they are selected, since the bar stands beside the selection (`e2e/editor.ts`'s
+      // `barAction`), as a reader selects words they can see. The Comment may open Details
+      // itself; where it does not, the header's control opens it, since the Shift+M that
+      // `openDetails` presses would be typed into a box that holds the focus.
       const atComments = `the Comments tab's box over the spec at ${width} px`;
       await openPageState(page, seeded.key, { kind: "document" });
+      await closeDetails(page);
+      await openedEditor(page).getByText(requirementText(4)).first().scrollIntoViewIfNeeded();
       await selectEditorText(page, requirementText(4));
       await barAction(page, "Comment");
       const detailsControl = identityBlock(page).getByRole("button", {
