@@ -41,9 +41,11 @@ import (
 // (figuresThrough); the walk then folds each end day a new UTC day adds. A release, a lost cursor
 // of the figures or of the refresher refold every built figure aside, in a rebuild (rebuild.go),
 // and stage only the figures that move: so a release whose folds agree with the build before it
-// writes nothing, and one whose folds differ lands what they move in its flip, which logs an
-// eval_days change of each eval whose figures it moved, so the views read them. The stored figures
-// stay in use through a deploy, a roll of two builds and a rollback alike.
+// writes nothing, and one whose folds differ marks, in its flip's first transaction, every cut
+// whose figures it staged and logs an eval_days change of each eval whose figures it moved, so the
+// views read them, and the refold of those marks writes the staged figures in batches after it
+// (rebuild_apply.go). The stored figures stay in use through a deploy, a roll of two builds and a
+// rollback alike.
 //
 // While two builds whose folds differ roll, a figure a page's write folds is the fold of the
 // build whose process made the write, as each day row is, until the release's rebuild flips: it
@@ -1085,25 +1087,50 @@ func firstPaintOf(through time.Time) figureEnds {
 // cutMark is a stale cut's mark as a batch of its refold reads it (eval_figure_cuts_stale): its
 // generation, the end day its project's figures were folded through when the generation's first
 // paint was folded (ready_through, nil before its first-paint batch), the newest end day its
-// refold has not folded (next_day, nil before the refold's first batch), and the evals it names
-// (nil for every eval).
+// refold has not folded (next_day, nil before the refold's first batch), the evals it names (nil
+// for every eval), and the staged figures its refold applies in place of a fold of the rows
+// (staged, nil where it folds them: stagedOf).
 type cutMark struct {
 	generation  int64
 	ready, next *time.Time
 	evals       []string
+	staged      *stagedCut
+}
+
+// stagedCut is the staged figures of a cut a rebuild's flip left its mark's refold to apply
+// (flipRebuild, applyStagedFigures): the rebuild that staged them and the first end day they hold
+// (staged_rebuild, staged_first).
+type stagedCut struct {
+	rebuild int64
+	first   time.Time
+}
+
+// stagedOf is the staged figures a mark of generation applies, read as staged_rebuild and
+// staged_first: those a flip named on the mark it made of a cut no mark held, nil where it named
+// none, and nil on a mark made again since (a generation above 1), whose refold folds the rows
+// again as every other does, the staged figures unused.
+func stagedOf(generation int64, rebuild *int64, first *time.Time) *stagedCut {
+	if rebuild == nil || first == nil || generation != 1 {
+		return nil
+	}
+	return &stagedCut{rebuild: *rebuild, first: measures.Midnight(*first)}
 }
 
 // readCutMark reads, in tx, the mark of cut, and false where no mark holds it.
 func readCutMark(ctx context.Context, tx pgx.Tx, cut staleCut) (cutMark, bool, error) {
 	var mark cutMark
-	err := tx.QueryRow(ctx, `select generation, ready_through, next_day, evals from eval_figure_cuts_stale where project_key = $1 and repo = $2`,
-		cut.project, cut.repo).Scan(&mark.generation, &mark.ready, &mark.next, &mark.evals)
+	var rebuild *int64
+	var first *time.Time
+	err := tx.QueryRow(ctx, `
+		select generation, ready_through, next_day, evals, staged_rebuild, staged_first from eval_figure_cuts_stale where project_key = $1 and repo = $2
+	`, cut.project, cut.repo).Scan(&mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cutMark{}, false, nil
 	}
 	if err != nil {
 		return cutMark{}, false, fmt.Errorf("read the mark of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
+	mark.staged = stagedOf(mark.generation, rebuild, first)
 	return mark, true, nil
 }
 
@@ -1138,13 +1165,15 @@ func paintReached(through time.Time) figureEnds {
 // (builtCut.refolded). Where m owes the first paint its generation began with (ready nil), every
 // day does: a read folds the eval's day rows until the first-paint batch folds it from the rows
 // that stand then, and the refold then folds every end day from the scope's last back to the
-// cut's first (refoldStaleCuts). Otherwise a day does that no stored row the generation has
-// folded again holds: one before its first paint's reach (paintReach) and, where its refold has
-// begun, before the first day a range of an end day after next holds (figureSpan-1 days before
-// next), whose ranges the refold folds once it comes down to them. A later mark of the cut owes
-// all that and more (markStaleCuts).
+// cut's first (refoldStaleCuts). So does every day of a mark whose refold applies a flip's staged
+// figures (staged), but those whose rows a statement moved since the rebuild began building, which
+// the apply leaves to the figures' read of the change log (leaveToRefolds, stagedRangeApplies).
+// Otherwise a day does that no stored row the generation has folded again holds: one before its
+// first paint's reach (paintReach) and, where its refold has begun, before the first day a range
+// of an end day after next holds (figureSpan-1 days before next), whose ranges the refold folds
+// once it comes down to them. A later mark of the cut owes all that and more (markStaleCuts).
 func (m cutMark) refoldsFirst(day time.Time) bool {
-	if m.ready == nil {
+	if m.ready == nil || m.staged != nil {
 		return true
 	}
 	first := paintReach(firstPaintOf(measures.Midnight(*m.ready)))
@@ -1159,27 +1188,46 @@ func (m cutMark) refoldsFirst(day time.Time) bool {
 // leaveToRefolds takes out of moved, project's days that moved by eval and cut (movedFigureDays),
 // each day the refold of the stale mark of its cut folds again before any read of the cut reads a
 // stored row of the eval that holds it, where the mark names the eval (cutMark.refoldsFirst), and
-// each eval and cut it leaves no day of. One read of project's marks, in q.
+// each eval and cut it leaves no day of. A day of an eval of a mark whose refold applies a flip's
+// staged figures (cutMark.staged) is left only where no statement moved the eval's rows of it
+// since its rebuild began building (eval_rebuild_moved, of the project's own key or an owner key
+// it reads): the apply leaves the staged figures of such a day (stagedRangeApplies), so this read
+// folds it from the rows that stand. One read of project's marks, in q, and, where one applies
+// staged figures, one of the days moved since its rebuild began.
 func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, moved map[figureGroupKey]map[time.Time]bool) error {
-	rows, err := q.Query(ctx, `select repo, generation, ready_through, next_day, evals from eval_figure_cuts_stale where project_key = $1`, project)
+	rows, err := q.Query(ctx, `
+		select repo, generation, ready_through, next_day, evals, staged_rebuild, staged_first from eval_figure_cuts_stale where project_key = $1
+	`, project)
 	if err != nil {
 		return fmt.Errorf("read the stale cuts of %s: %w", project, err)
 	}
 	marks := map[string]cutMark{}
+	var rebuilds []int64
 	var repo string
 	var mark cutMark
-	if _, err := pgx.ForEachRow(rows, []any{&repo, &mark.generation, &mark.ready, &mark.next, &mark.evals}, func() error {
+	var rebuild *int64
+	var first *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first}, func() error {
+		if mark.staged = stagedOf(mark.generation, rebuild, first); mark.staged != nil {
+			rebuilds = append(rebuilds, mark.staged.rebuild)
+		}
 		marks[repo], mark = mark, cutMark{}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("read the stale cuts of %s: %w", project, err)
+	}
+	since, err := movedSinceRebuilds(ctx, q, project, rebuilds)
+	if err != nil {
+		return err
 	}
 	for group, days := range moved {
 		mark, held := marks[group.repo]
 		if !held || mark.evals != nil && !slices.Contains(mark.evals, group.eval) {
 			continue
 		}
-		maps.DeleteFunc(days, func(day time.Time, _ bool) bool { return mark.refoldsFirst(day) })
+		maps.DeleteFunc(days, func(day time.Time, _ bool) bool {
+			return mark.refoldsFirst(day) && (mark.staged == nil || !since[evalDay{eval: group.eval, day: day}])
+		})
 		if len(days) == 0 {
 			delete(moved, group)
 		}
@@ -1187,11 +1235,46 @@ func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, mov
 	return nil
 }
 
+// evalDay is one day of one eval of a project, by the eval's id as the project reads it.
+type evalDay struct {
+	eval string
+	day  time.Time
+}
+
+// movedSinceRebuilds reads, in q, each eval and day of project a statement moved the day rows of
+// since one of rebuilds began building (eval_rebuild_moved), of the project's own key or an owner
+// key it reads, each by the eval's id as the project reads it: none where rebuilds is empty.
+func movedSinceRebuilds(ctx context.Context, q delivery.Querier, project string, rebuilds []int64) (map[evalDay]bool, error) {
+	since := map[evalDay]bool{}
+	if len(rebuilds) == 0 {
+		return since, nil
+	}
+	rows, err := q.Query(ctx, `
+		select distinct $1 || substr(m.eval_id, length(m.project_key) + 1), m.day from eval_rebuild_moved m
+		where m.rebuild_id = any($2) and m.project_key in (select o.owner from eval_project_owners o where o.project_key = $1)
+	`, project, rebuilds)
+	if err != nil {
+		return nil, fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
+	}
+	var one evalDay
+	if _, err := pgx.ForEachRow(rows, []any{&one.eval, &one.day}, func() error {
+		one.day = measures.Midnight(one.day)
+		since[one] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the days of %s moved since its rebuild began: %w", project, err)
+	}
+	return since, nil
+}
+
 // FirstPaint is what one first-paint batch of a stale cut folded (FoldFirstPaint): the zero value
 // where the cut's mark owed none.
 type FirstPaint struct {
 	// Folded is whether the mark owed the cut's first paint and the batch folded it.
 	Folded bool
+	// Applied is whether the batch applied a flip's staged figures of the first paint
+	// (applyStagedPaint), folded already, rather than folding the rows.
+	Applied bool
 	// Through is the last end day the project's figures were folded through, whose first paint
 	// (firstPaintOf) the batch folded and recorded with the mark (ready_through), where the mark's
 	// generation was still the one the batch read.
@@ -1200,8 +1283,17 @@ type FirstPaint struct {
 	// where it names none.
 	Evals int
 	// Transaction is how long the batch's transaction took, and LocksHeld how long it held the locks
-	// of the logged evals it folded, from their take to its commit, 0 where it took none.
+	// of the logged evals it folded, from their take to its commit, 0 where it took none; of an
+	// applied batch, how long it held the project's figures lock.
 	Transaction, LocksHeld time.Duration
+	// staged is what an applied batch wrote.
+	staged stagedWrites
+	// skipped is whether an applied batch left a staged figure for a day moved since the rebuild
+	// began (stagedSkipped) and so recorded no first paint; fellBack whether the batch folded the
+	// first paint from the rows after such a batch, reading the day rows in reads statements of rows
+	// rows (figureTimes).
+	skipped, fellBack bool
+	reads, rows       int
 }
 
 // FoldFirstPaint folds, in a transaction of its own on pool, as build, the first paint of project's
@@ -1225,9 +1317,29 @@ func FoldFirstPaint(ctx context.Context, pool *store.Pool, build, project, repo 
 // (cutMark.owesFirstPaint); otherwise it folds the first paint paintOf selects of the scope's last
 // end day, doing with the logged evals the mark names what logged says (foldFirstPaint), which
 // records the paint with the mark only where the mark's generation is still the one it read,
-// commits where it folded, and logs the fold (logFirstPaint). It answers what it folded.
+// commits where it folded, and logs the fold (logFirstPaint). A batch that applies a flip's staged
+// figures and leaves one for a day moved since the rebuild began (FirstPaint.skipped) commits what
+// it applied, records no first paint, and is followed at once by a batch that folds the first paint
+// from the rows (fellBack), as the refold's first-paint batch does: the skipped figure may be of a
+// cut whose rows no write moved, which no read of the change log folds again. It answers what it
+// folded.
 func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds, logged loggedEvals) (FirstPaint, error) {
+	paint, err := foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, false)
+	if err != nil || !paint.skipped {
+		return paint, err
+	}
+	return foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, true)
+}
+
+// foldOwedFirstPaintIn is one transaction of foldOwedFirstPaint, folding the first paint from the
+// rows where fromRows is set, whatever the mark's staged figures, and counting the statements that
+// read them (figureTimes).
+func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds, logged loggedEvals, fromRows bool) (FirstPaint, error) {
 	began := time.Now()
+	var times figureTimes
+	if fromRows {
+		ctx = withFigureTimes(ctx, &times)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return FirstPaint{}, fmt.Errorf("begin the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
@@ -1241,8 +1353,11 @@ func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut
 	if err != nil || !ok || !mark.owesFirstPaint(scope) {
 		return FirstPaint{}, err
 	}
+	if fromRows {
+		mark.staged = nil
+	}
 	paint, locked, err := foldFirstPaint(ctx, tx, scope, cut, mark, paintOf, logged)
-	if err != nil || !paint.Folded {
+	if err != nil || !paint.Folded && !paint.skipped {
 		return FirstPaint{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1250,6 +1365,7 @@ func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut
 	}
 	paint.Transaction = time.Since(began)
 	paint.LocksHeld = heldUntil(locked, time.Now())
+	paint.fellBack, paint.reads, paint.rows = fromRows, times.reads, times.rows
 	logFirstPaint(cut, paint)
 	return paint, nil
 }
@@ -1273,9 +1389,14 @@ const (
 // project where it names none, takes the locks of the logged evals among them, none where every one
 // is computed (lockLogged), and folds under them the first paint paintOf selects of scope.through
 // (foldPaintOf). Where logged is skipLoggedEvals and one of them is logged, it takes no lock and
-// folds nothing. It answers what it folded, and when it took the locks, the zero time where it took
-// none.
+// folds nothing. A mark whose refold applies a flip's staged figures (cutMark.staged) has those of
+// the first paint applied instead, under the project's figures lock alone, whatever logged says
+// (applyStagedPaint): the apply reads no day row. It answers what it folded, and when it took the
+// locks, the zero time where it took none.
 func foldFirstPaint(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark, paintOf func(time.Time) figureEnds, logged loggedEvals) (FirstPaint, time.Time, error) {
+	if mark.staged != nil {
+		return applyStagedPaint(ctx, tx, scope, cut, mark, paintOf(scope.through))
+	}
 	entries, err := readEntries(ctx, tx, scope.project, mark.evals)
 	if err != nil {
 		return FirstPaint{}, time.Time{}, err
@@ -1324,11 +1445,20 @@ func recordFirstPaint(ctx context.Context, tx pgx.Tx, cut staleCut, through time
 }
 
 // logFirstPaint logs the first-paint batch of cut that folded paint, as refoldStaleBatch logs a
-// batch of the refold.
+// batch of the refold; an applied one as an applied batch of the refold (logStagedBatch). A fold
+// after an applied batch left a staged figure for a moved day says so (fell_back), with the
+// statements that read the day rows it folded and the rows they read.
 func logFirstPaint(cut staleCut, paint FirstPaint) {
-	slog.Info("dispatch: the stored figures folded the first paint of a stale cut", "project", cut.project, "repo", cut.repo,
-		"through", paint.Through.Format(time.DateOnly), "evals", paint.Evals, "transaction_ms", paint.Transaction.Milliseconds(),
-		"locks_held_ms", paint.LocksHeld.Milliseconds())
+	if paint.Applied {
+		logStagedBatch(cut, true, paint.Through, paint.Through, false, paint.skipped, paint.staged, paint.Transaction, paint.LocksHeld)
+		return
+	}
+	args := []any{"project", cut.project, "repo", cut.repo, "through", paint.Through.Format(time.DateOnly), "evals", paint.Evals,
+		"transaction_ms", paint.Transaction.Milliseconds(), "locks_held_ms", paint.LocksHeld.Milliseconds()}
+	if paint.fellBack {
+		args = append(args, "fell_back", true, "statements", paint.reads, "rows", paint.rows)
+	}
+	slog.Info("dispatch: the stored figures folded the first paint of a stale cut", args...)
 }
 
 // owedFirstPaints reads in q each stale cut whose mark owes its first paint (cutMark.owesFirstPaint)
@@ -1512,18 +1642,22 @@ func (r *refresh) refoldStaleCuts(ctx context.Context) (bool, error) {
 		}
 	}
 	for _, cut := range cuts {
-		days := 1
+		days, foldDays := 1, 1
 		for done := false; !done; {
 			if folded && r.yields(ctx) {
 				return true, nil
 			}
-			batch, err := r.refoldStaleBatch(ctx, cut, days)
+			batch, err := r.refoldStaleBatch(ctx, cut, days, foldDays)
 			if err != nil {
 				return false, err
 			}
 			folded, done = true, batch.done
 			r.walkBuilt++
-			if !batch.painted {
+			switch {
+			case batch.painted:
+			case batch.fellBack:
+				foldDays = refoldBatchDays(foldDays, batch.took, r.refoldBudget, r.batch)
+			default:
 				days = refoldBatchDays(days, batch.took, r.refoldBudget, r.batch)
 			}
 		}
@@ -1576,11 +1710,13 @@ func (r *refresh) foldMarkedFirstPaints(ctx context.Context, marked map[staleCut
 
 // staleBatch is what one batch of a stale cut's refold did (refoldStaleBatch): whether the cut is
 // done, its mark cleared or held by no mark any more; whether the batch folded the cut's first
-// paint, which its mark owed again, in place of end days of the refold; and how long its
-// transaction took.
+// paint, which its mark owed again, in place of end days of the refold; whether an apply of a
+// flip's staged figures left one for a moved day (skipped), and whether it then folded from the
+// rows (fellBack); and how long its transaction took, the fold's alone where it fell back.
 type staleBatch struct {
-	done, painted bool
-	took          time.Duration
+	done, painted     bool
+	skipped, fellBack bool
+	took              time.Duration
 }
 
 // refoldStaleBatch is one batch of days end days of the stale cut's refold, in one transaction: it
@@ -1596,22 +1732,52 @@ type staleBatch struct {
 // move, or the boot's rename pass of another process, that marked the cut again since leaves it
 // stale, its first paint and its refold to begin again (markStaleCuts), and a batch whose delete so
 // takes no mark answers the cut not done, so the refold goes on with the mark that stands. A cut no
-// mark holds any more, or of a project none of whose figures are folded, is done. It answers what
-// the batch did and how long its transaction took, which sizes the next batch where it folded end
-// days of the refold (refoldBatchDays), and logs both beside how long it held the locks of the
-// logged evals it folds, from their take (lockLogged) to its commit, 0 where it took none: the wait
-// a readings write of one of them may have had.
-func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days int) (staleBatch, error) {
+// mark holds any more, or of a project none of whose figures are folded, is done. A mark whose
+// refold applies a flip's staged figures (cutMark.staged) has the staged figures of those end days
+// applied, under the project's figures lock alone, in place of a fold of its rows
+// (applyStagedEnds). An apply that leaves a staged figure for a day moved since the rebuild began
+// (stagedSkipped), which may be of a cut whose rows no write moved and which no read of the change
+// log folds again, commits what it applied, moves the mark on by nothing, and is followed at once
+// by a batch that folds from the rows, as a refold batch does, under the locks of the logged evals
+// the mark names: the first paint where it owes one, or else foldDays end days from the newest the
+// apply had to apply. Its caller sizes foldDays by the time of such folds alone (refoldBatchDays),
+// beginning at one end day, as it sizes a refold's batches, since an apply's time per end day says
+// nothing of a fold's. It answers what the batch did and how long its transaction took, the fold's
+// where it fell back, which sizes the next batch where it folded or applied end days
+// (refoldBatchDays), and logs both beside how long it held the locks of the logged evals it folds,
+// from their take (lockLogged) to its commit, 0 where it took none: the wait a readings write of
+// one of them may have had; of an applied batch, how long it held the figures lock
+// (logStagedBatch).
+func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days, foldDays int) (staleBatch, error) {
+	batch, err := r.refoldStaleOnce(ctx, cut, days, false)
+	if err != nil || !batch.skipped {
+		return batch, err
+	}
+	return r.refoldStaleOnce(ctx, cut, foldDays, true)
+}
+
+// refoldStaleOnce is one transaction of refoldStaleBatch, folding from the rows where fromRows is
+// set, whatever the mark's staged figures, and counting the statements that read them
+// (figureTimes).
+func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, fromRows bool) (staleBatch, error) {
 	began := time.Now()
-	batch := staleBatch{done: true}
+	var times figureTimes
+	if fromRows {
+		ctx = withFigureTimes(ctx, &times)
+	}
+	batch := staleBatch{done: true, fellBack: fromRows}
 	var mark cutMark
 	var paint FirstPaint
-	var next, locked time.Time
+	var last, next, locked time.Time
+	var applied *stagedBatch
 	if err := r.store.inTx(ctx, "a stale cut's refold", func(tx pgx.Tx) error {
 		var held bool
 		var err error
 		if mark, held, err = readCutMark(ctx, tx, cut); err != nil || !held {
 			return err
+		}
+		if fromRows {
+			mark.staged = nil
 		}
 		scope, ok, err := readFigureScope(ctx, tx, r.build, cut.project)
 		if err != nil {
@@ -1620,9 +1786,25 @@ func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days int) 
 		if ok && mark.owesFirstPaint(scope) {
 			batch.done, batch.painted = false, true
 			paint, locked, err = foldFirstPaint(ctx, tx, scope, cut, mark, firstPaintOf, lockLoggedEvals)
+			batch.skipped = paint.skipped
 			return err
 		}
-		if ok {
+		last = scope.through
+		if mark.next != nil && mark.next.Before(last) {
+			last = measures.Midnight(*mark.next)
+		}
+		switch {
+		case ok && mark.staged != nil:
+			applied = &stagedBatch{}
+			if next, batch.done, *applied, err = applyStagedEnds(ctx, tx, scope, cut, mark, days); err != nil {
+				return err
+			}
+			locked = applied.locked
+			if batch.skipped = applied.skipped; batch.skipped {
+				batch.done = false
+				return nil
+			}
+		case ok:
 			if next, batch.done, locked, err = refoldCut(ctx, tx, scope, cut.repo, mark.evals, mark.next, days); err != nil {
 				return err
 			}
@@ -1647,11 +1829,21 @@ func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days int) 
 	held := heldUntil(locked, time.Now())
 	if batch.painted {
 		paint.Transaction, paint.LocksHeld = batch.took, held
+		paint.fellBack, paint.reads, paint.rows = fromRows, times.reads, times.rows
 		logFirstPaint(cut, paint)
 		return batch, nil
 	}
-	slog.Info("dispatch: the eval day-row refresher folded a batch of a stale cut of the stored figures", "project", cut.project, "repo", cut.repo,
-		"from", mark.next, "next", next.Format(time.DateOnly), "done", batch.done, "transaction_ms", batch.took.Milliseconds(), "locks_held_ms", held.Milliseconds())
+	if applied != nil {
+		logStagedBatch(cut, false, applied.first, applied.last, batch.done, applied.skipped, applied.writes, batch.took, held)
+		return batch, nil
+	}
+	args := []any{"project", cut.project, "repo", cut.repo, "from", mark.next, "next", next.Format(time.DateOnly), "done", batch.done,
+		"transaction_ms", batch.took.Milliseconds(), "locks_held_ms", held.Milliseconds()}
+	if fromRows {
+		args = append(args, "fell_back", true, "first_end", next.AddDate(0, 0, 1).Format(time.DateOnly), "last_end", last.Format(time.DateOnly),
+			"statements", times.reads, "rows", times.rows)
+	}
+	slog.Info("dispatch: the eval day-row refresher folded a batch of a stale cut of the stored figures", args...)
 	return batch, nil
 }
 

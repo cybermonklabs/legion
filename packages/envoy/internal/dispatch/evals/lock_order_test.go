@@ -1,7 +1,6 @@
 package evals
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -868,12 +867,12 @@ func TestTwoWritersLockingEvalsWhoseKeysCollideNeverDeadlock(t *testing.T) {
 }
 
 // The writers of a project's stored figures take its figures lock before their first stored row of
-// it (lockProjectFigures), and so do a rebuild's flip and every statement that queues an end day of
-// the project's figures for the rebuild that is building, so one open transaction at a time holds
-// the project's stored rows and queued end days (defaults.go's lock order, step 5). The two tests
-// below run, while a rebuild is building, two writers of one project's stored figures at once, the
-// first paused at the step after which it holds what the second, in an order that breaks the lock
-// order, would hold while it waits for the first.
+// it (lockProjectFigures), and so do the batches of a rebuild's staged figures and every statement
+// that queues an end day of the project's figures for the rebuild that is building, so one open
+// transaction at a time holds the project's stored rows and queued end days (defaults.go's lock
+// order, step 5). The two tests below run, while a rebuild is building, two writers of one
+// project's stored figures at once, the first paused at the step after which it holds what the
+// second, in an order that breaks the lock order, would hold while it waits for the first.
 
 // beginFiguresRebuild begins, with plain SQL, a rebuild that is building, of r's build, whose
 // figures walk of project has folded every end day through through, as the walk stands once it
@@ -999,27 +998,34 @@ func TestAReadingsWritePastItsInlineBoundAndTheFoldOfAFirstPaintNeverDeadlockDur
 	expectPaintTruth(t, "after the fold and the readings write", through, map[staleCut][]string{own: {latency}, web: {backfill}}, r.storedFigures(t), r.truthFigures(t))
 }
 
-// TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock: over EVAL's logged
-// review-latency (seedLoggedQuantile), settled, with a stored day row and a stored 7-day range of
-// it under a deploy repository it holds no row of (gone), and a rebuild building whose figures walk
-// of EVAL is done and which has staged the deletion of that range and a new fold of the stored
-// 7-day range of its rows ending a day after it (upserted): a readings write of review-latency on
-// the day the gone rows hold, whose fold rewrites the upserted range and deletes the gone one, and
-// the rebuild's flip (flipRebuild), at once. The readings write is paused at its first queued end
-// day, once its range upserts are written and before its deletes; the flip then waits for EVAL's
-// figures lock behind it (requireQueuedOnTheFiguresLock). Both land: the flip leaves the range the
-// readings write moved as it stands, the gone rows are gone, and the stored figures are the fold
-// of the rows that stand (expectTruth). Red where the readings write and the flip take no figures
-// lock: the flip locks the gone range and waits for the upserted one, which the readings write
-// holds, and the readings write, let on, waits for the gone range to delete it, a deadlock.
-func TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock(t *testing.T) {
+// TestAReadingsWriteThatDeletesAGoneRangeAndABatchOfAFlipsStagedFiguresNeverDeadlock: over EVAL's
+// logged review-latency (seedLoggedQuantile), settled, with a stored day row and a stored 7-day
+// range of it under a deploy repository it holds no row of (gone), and a rebuild building whose
+// figures walk of EVAL is done and which has staged a new fold of that range and the deletion of
+// the stored 7-day range of its rows ending a day after it (staged gone): a readings write of
+// review-latency on the day the gone rows hold, whose fold rewrites the staged-gone range and
+// deletes the gone one, and the rebuild's flip followed by the batches of its staged figures
+// (flipRebuild, refoldStaleCuts), at once. The readings write is paused at its first queued end
+// day, once its range upserts are written and before its deletes; the flip's first transaction,
+// which writes no stored figure, commits, and its first-paint batch, whose end days hold both
+// ranges, then waits for EVAL's figures lock behind the readings write
+// (requireQueuedOnTheFiguresLock). Both land: the batches leave the range the readings write moved
+// as it stands and write no gone range again, the gone rows are gone, and the stored figures are
+// the fold of the rows that stand (expectTruth). Red where a batch takes no figures lock: it
+// updates the gone range and waits for the other one to delete it, which the readings write holds,
+// and the readings write, let on, waits for the gone range to delete it, a deadlock.
+func TestAReadingsWriteThatDeletesAGoneRangeAndABatchOfAFlipsStagedFiguresNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	r.seedLoggedQuantile(t)
 	r.settle(t)
 	const deployRepo = "gone/deploy"
-	latency, through, day := EvalID(r.project, "review-latency"), r.figuresFolded(t)[r.project], refresherToday.AddDate(0, 0, -2)
-	gone, upserted := day.AddDate(0, 0, 1), day.AddDate(0, 0, 2)
+	latency, through, day := EvalID(r.project, "review-latency"), r.figuresFolded(t)[r.project], refresherToday.AddDate(0, 0, -1)
+	gone, stagedGone := day.AddDate(0, 0, 1), day.AddDate(0, 0, 2)
+	if paint := firstPaintOf(through); !paint.holds(gone) || !paint.holds(stagedGone) {
+		t.Fatalf("the first paint of %s holds no range ending %s or %s, and the check needs its batch to hold both",
+			through.Format(time.DateOnly), gone.Format(time.DateOnly), stagedGone.Format(time.DateOnly))
+	}
 	r.exec(t, "store a day row of a deploy repository review-latency holds no row of", `
 		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
 		values ($1, '', $2, $3, $4, 0, '\x00', 0, 'earlier-build')`, r.project, day, latency, deployRepo)
@@ -1027,18 +1033,18 @@ func TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock(t *tes
 		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
 		values ($1, '', 7, $2, $3, $4, 0, '\x00', now(), 'earlier-build')`, r.project, gone, latency, deployRepo)
 	rb := r.beginFiguresRebuild(t, r.project, through)
-	r.exec(t, "stage the deletion of the gone range and a new fold of the upserted one", `
+	r.exec(t, "stage a new fold of the gone range and the deletion of the other one", `
 		insert into eval_rebuild_range_figures (rebuild_id, op, project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures,
 			oldest_updated_at, held, was_fold_key, was_figures, was_oldest_updated_at)
-		select $1, case when f.deploy_repo = '' then 'u' else 'd' end, f.project_key, f.repo, f.days, f.end_day, f.eval_id, f.deploy_repo,
-			case when f.deploy_repo = '' then f.fold_key end, case when f.deploy_repo = '' then '\x01'::bytea end,
-			case when f.deploy_repo = '' then f.oldest_updated_at end, true, f.fold_key, f.figures, f.oldest_updated_at
+		select $1, case when f.deploy_repo = '' then 'd' else 'u' end, f.project_key, f.repo, f.days, f.end_day, f.eval_id, f.deploy_repo,
+			case when f.deploy_repo <> '' then f.fold_key end, case when f.deploy_repo <> '' then '\x01'::bytea end,
+			case when f.deploy_repo <> '' then f.oldest_updated_at end, true, f.fold_key, f.figures, f.oldest_updated_at
 		from eval_range_figures f
 		where f.project_key = $2 and f.repo = '' and f.days = 7 and f.eval_id = $3
 			and (f.end_day = $4 and f.deploy_repo = $5 or f.end_day = $6 and f.deploy_repo = '')`,
-		rb.id, r.project, latency, gone, deployRepo, upserted)
+		rb.id, r.project, latency, gone, deployRepo, stagedGone)
 	if staged := r.count(t, `select count(*) from eval_rebuild_range_figures where rebuild_id = $1`, rb.id); staged != 2 {
-		t.Fatalf("the rebuild staged %d ranges, and the check needs the gone one and the upserted one", staged)
+		t.Fatalf("the rebuild staged %d ranges, and the check needs the gone one and the other one", staged)
 	}
 	pass := r.registry.newRefresh(r.build, r.now, r.batch)
 	pass.release = &releaseWatch{}
@@ -1055,17 +1061,27 @@ func TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock(t *tes
 			if err == nil && !flipped {
 				err = errors.New("the flip flipped nothing")
 			}
+			if err != nil {
+				return err
+			}
+			_, err = pass.refoldStaleCuts(ctx)
 			return err
 		},
-		func() { requireQueuedOnTheFiguresLock(t, holder, r.project, "the flip") })
+		func() { requireQueuedOnTheFiguresLock(t, holder, r.project, "the flip's first-paint batch") })
 	requireNoDeadlock(t, "the readings write", writeErr)
-	requireNoDeadlock(t, "the flip", flipErr)
+	requireNoDeadlock(t, "the flip and its batches", flipErr)
 	if t.Failed() {
 		return
 	}
 	stored := r.storedFigures(t)
-	if figure, held := stored[rangeLine(r.project, "", "", 7, upserted, latency)]; !held || bytes.Equal(figure.figures, []byte{1}) {
-		t.Errorf("the flip wrote the staged figures over the upserted range the readings write moved (held %t)", held)
+	if _, held := stored[rangeLine(r.project, "", "", 7, stagedGone, latency)]; !held {
+		t.Errorf("a batch of the flip deleted the range the readings write moved, whose deletion the rebuild had staged")
+	}
+	if figure, held := stored[rangeLine(r.project, "", deployRepo, 7, gone, latency)]; held {
+		t.Errorf("a batch of the flip wrote the gone range the readings write deleted, figures %x", figure.figures)
+	}
+	if marks := r.staleMarks(t); len(marks) != 0 {
+		t.Errorf("the batches of the flip left the marks %v", marks)
 	}
 	expectTruth(t, "after the readings write and the flip", stored, r.truthFigures(t))
 }
@@ -1247,7 +1263,7 @@ type secondMarkRead struct {
 }
 
 func (s *secondMarkRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "select generation, ready_through, next_day, evals from eval_figure_cuts_stale") && s.reads.Add(1) == 2 {
+	if strings.Contains(data.SQL, "from eval_figure_cuts_stale where project_key = $1 and repo = $2") && s.reads.Add(1) == 2 {
 		repo, _ := data.Args[1].(string)
 		s.held(conn.PgConn().PID(), repo)
 	}

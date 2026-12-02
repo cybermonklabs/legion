@@ -706,6 +706,55 @@ func TestAWriteOfAFigureTableDuringABuildingRebuildQueuesTheEndDaysItTouched(t *
 	t.Logf("each of the six writes queued the end days it touched for rebuild %d's figures walk while it built, and none once it had flipped", building)
 }
 
+// TestAProjectsDeleteDuringABuildingRebuildLeavesNoMovedDayOfIt: while a rebuild builds,
+// eval_rebuild_moved records each day a statement moves of eval_days under the row's own key
+// (eval_rebuild_record_moved), a project's key or an owner key that names no project, so it
+// references no project. With a rebuild building, one insert of a day row of evalProject and of
+// one of an owner key records both days. The delete of evalProject then succeeds: its trigger
+// eval_days_project_deleted deletes the project's day rows, whose day the rebuild records again,
+// and eval_rebuild_moved_project_deleted, which fires after it, deletes the project's rows of
+// eval_rebuild_moved; the owner key's row stands, as its day row does. Red without
+// eval_rebuild_moved_project_deleted: the delete leaves the project's moved day.
+func TestAProjectsDeleteDuringABuildingRebuildLeavesNoMovedDayOfIt(t *testing.T) {
+	ctx := context.Background()
+	store := migratedEvalStore(t)
+	const owner, ownerEval = ":acme/widgets", ":acme/widgets/merge-to-production"
+	var rebuild int64
+	if err := store.Pool.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by) values ('release', 'build-b') returning id`).Scan(&rebuild); err != nil {
+		t.Fatalf("begin a rebuild: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by)
+		values ($1, $2, 'minutes', '', '2026-11-03', true, 1, 10, 'build-a'), ($3, $4, 'minutes', '', '2026-11-04', true, 1, 20, 'build-a')
+	`, evalProject, evalID, owner, ownerEval); err != nil {
+		t.Fatalf("write the day rows during the rebuild: %v", err)
+	}
+	moved := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select rebuild_id::text || ' ' || project_key || ' ' || eval_id || ' ' || day::text from eval_rebuild_moved
+			order by rebuild_id, project_key collate "C", eval_id collate "C", day`)
+		if err != nil {
+			t.Fatalf("read the moved days: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the moved days: %v", err)
+		}
+		return lines
+	}
+	ownerDay, projectDay := fmt.Sprintf("%d %s %s 2026-11-04", rebuild, owner, ownerEval), fmt.Sprintf("%d %s %s 2026-11-03", rebuild, evalProject, evalID)
+	if got, want := moved(), []string{ownerDay, projectDay}; !slices.Equal(got, want) {
+		t.Fatalf("the write during the rebuild recorded the moved days %v; want %v", got, want)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from projects where key = $1`, evalProject); err != nil {
+		t.Fatalf("delete %s during the rebuild: %v", evalProject, err)
+	}
+	if got, want := moved(), []string{ownerDay}; !slices.Equal(got, want) {
+		t.Errorf("after %s's delete eval_rebuild_moved holds %v; want the owner key's day alone, %v", evalProject, got, want)
+	}
+}
+
 // TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days, eval_range_figures and
 // eval_day_figures are created with fillfactor 80 (migrations 20261117100006 and 20261120072042).
 // A write of day rows or of stored figures updates each row it sends whose values moved (the

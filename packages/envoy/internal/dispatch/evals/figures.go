@@ -116,12 +116,13 @@ import (
 // (refresh.figureChanges), whose read of the change log also marks stale each cut that holds a
 // stored figure of an eval a new version gave another fold key (markMovedKeys), which a register
 // write of a logged eval marks in its own transaction as well (markMovedKey), and a rebuild folds
-// every figure of its projects aside and flips the ones that moved (rebuild.go). Every build
-// that holds this code writes them, as every build writes the day rows, and each row records the
-// build that folded it (built_by): a read serves a stored row whichever build folded it, as it
-// serves a day row whichever build built it, and a release whose folds differ rewrites, in its
-// rebuild's flip, the rows an older build folded whose figures its folds move, and no other
-// (figures_refresher.go says what a read sees meanwhile).
+// every figure of its projects aside and writes the ones that moved after its flip, in batches
+// (rebuild.go, rebuild_apply.go). Every build that holds this code writes them, as every build
+// writes the day rows, and each row records the build that folded it (built_by): a read serves a
+// stored row whichever build folded it, as it serves a day row whichever build built it, and a
+// release whose folds differ rewrites, in the batches after its rebuild's flip, the rows an older
+// build folded whose figures its folds move, and no other (figures_refresher.go says what a read
+// sees meanwhile).
 
 // FigureLengths is every range length the figures are stored for, ascending: each preset of the
 // Evals tab (7, 14, 28 and 84 days) and each one day longer. A read from midnight to midnight
@@ -1639,18 +1640,18 @@ func writeFigures(ctx context.Context, tx pgx.Tx, scope figureScope, w figureWri
 
 // lockProjectFigures takes, in tx, project's figures lock, which it holds to its end: the advisory
 // lock every writer of the project's stored figures takes before its first stored row of them, once
-// the rows it writes are folded (writeFigures, figurePlan.write), the flip of a rebuild takes for
-// every project it writes figures of before its first (flipStatements), and the triggers
-// of the rebuild's queue take before an end day of the project's figures is queued for the rebuild
-// that is building (migration 20261120072042, eval_rebuild_queue_figures_lock). So one open
-// transaction at a time writes a project's stored rows and queues their end days, and every other
-// one waits for it before it takes a row or an end day of them. Without it, two writers of one
-// project's figures could wait for each other: a readings write and the flip both write a logged
-// eval's stored rows, each statement in the byte order of their keys but its upserts and deletes in
-// statements of their own, and the flip its stored rows before its new ones; and the queued end
-// days name no eval, so any two writers of the project queue the same ones, in no order and over
-// several statements. It takes it through eval_figures_lock, as the flip and the queue's trigger
-// do, whose two keys eval_figures_lock_key spells in one place (migration 20261120072042): the
+// the rows it writes are folded (writeFigures, figurePlan.write), each batch of a rebuild's staged
+// figures takes before its first (applyStagedFigures), and the triggers of the rebuild's queue take
+// before an end day of the project's figures is queued for the rebuild that is building (migration
+// 20261120072042, eval_rebuild_queue_figures_lock). So one open transaction at a time writes a
+// project's stored rows and queues their end days, and every other one waits for it before it
+// takes a row or an end day of them. Without it, two writers of one project's figures could wait
+// for each other: a readings write and a batch of the staged figures both write a logged eval's
+// stored rows, each statement in the byte order of their keys but its upserts and deletes in
+// statements of their own, the batch its updates of stored rows before its deletes of others; and
+// the queued end days name no eval, so any two writers of the project queue the same ones, in no
+// order and over several statements. It takes it through eval_figures_lock, as the queue's trigger
+// does, whose two keys eval_figures_lock_key spells in one place (migration 20261120072042): the
 // two-key form, which no single-key lock (lockEvals) shares, its first key the figures locks' own
 // namespace ("FIGS"), which no other family of the module's two-key locks takes, and its second the
 // project's hashtext.
