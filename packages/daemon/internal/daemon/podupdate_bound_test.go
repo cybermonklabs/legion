@@ -914,7 +914,7 @@ func (r *podUpdateRig) wantAsked(deploy time.Time, want map[claim.Role]int) {
 	asked := map[claim.Role]int{}
 	for _, ask := range r.asks() {
 		asked[ask.Role]++
-		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), deploy.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), deploy.Add(podUpdateGrace), supervise.UpdatePush{}); ask.Text != text {
 			r.t.Errorf("the ask to the %s says:\n%s\nwant the end at the deploy plus the grace:\n%s", ask.Role, ask.Text, text)
 		}
 	}

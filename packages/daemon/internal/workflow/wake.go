@@ -1147,13 +1147,3 @@ func WorkStanding(issue record.Issue, role claim.Role) record.Issue {
 	}
 	return issue
 }
-
-// OpenPhaseRole is #6589's answer, the one role that works p, which the slices above this
-// one still call; OpenRoles is this release's, and D1 takes this one out with the last
-// caller of it.
-func OpenPhaseRole(p phase.Phase) claim.Role {
-	if role := phase.RoleFor(p); role != claim.RoleArchitect {
-		return role
-	}
-	return ""
-}

@@ -3216,10 +3216,7 @@ type Store interface {
 	// names ("" for none), and answers its start and true, in the transaction that writes the
 	// run's end (workflow's endRun); false where that run has its end already, so one run gets one
 	// end.
-	// Until D1 the end commit is variadic, so a caller that has not been changed yet — one in a
-	// slice above this one — still compiles, and the run's end writes no commit, as it writes
-	// none before this release.
-	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit ...string) (StepStart, bool, error)
+	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit string) (StepStart, bool, error)
 	// OpenUncountedStep marks open, at the daemon's boot, the row of a run at place that no start
 	// of this release counted — at the count 0 for a place with no row, the next count for one
 	// that reads RunUncounted — keeping the write run builds from that count as a start keeps its
@@ -4267,18 +4264,12 @@ func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase !
 // definition of that question: the daemon answers supervise's Deps.PhaseHolds with it (daemon's
 // workflowRuntime.phaseHolds, which says why each half is compared), and a test that wires the
 // answer itself calls it too, so the rule it exercises is the one production runs.
-func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, fixes ...int) bool {
+func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, fix int) bool {
 	if issue == nil {
 		return true
 	}
 	if generation != 0 && generation != issue.Generation {
 		return false
-	}
-	// Until D1 the fix is variadic, so a caller that has not been changed yet still compiles;
-	// with none given the answer is the phase's, as it is before this release.
-	fix := 0
-	if len(fixes) > 0 {
-		fix = fixes[0]
 	}
 	if fix > 0 {
 		return issue.RunningFix == fix

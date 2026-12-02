@@ -753,29 +753,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-// Until D1 tellChecks takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, rest ...any) error {
-	var pr *record.PullRequest
-	_ = pr
-	var told settledView
-	_ = told
-	var woken claim.Role
-	_ = woken
-	var before record.PullRequest
-	_ = before
-	_ = rest
-	if len(rest) == 3 {
-		before, _ = rest[0].(record.PullRequest)
-		pr, _ = rest[1].(*record.PullRequest)
-		woken, _ = rest[2].(claim.Role)
-	}
-	if len(rest) == 3 {
-		pr, _ = rest[0].(*record.PullRequest)
-		told, _ = rest[1].(settledView)
-		woken, _ = rest[2].(claim.Role)
-	}
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRequest, pr *record.PullRequest, woken claim.Role) error {
 	told, now := settledViewOf(before), settledViewOf(*pr)
 	// A settlement whose only change is skipped runs tells no task of either kind, so it reads
 	// nothing of the issue.
@@ -960,13 +938,7 @@ const (
 // reviews (daemon's reviewToApply), which applies only a review this would take - and both ask
 // this one judgement, so neither judges by a narrower rule than the other, and neither asks a
 // second one to learn how long a refusal stands: the answer carries that (RoundRefusal.Lasts).
-// Until D1 the branch beside the fix is variadic, so a caller that has not been changed yet —
-// the daemon's review read, three slices above — still compiles and names no branch.
-func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession string, besideFixes ...string) RoundRefusal {
-	besideFix := ""
-	if len(besideFixes) > 0 {
-		besideFix = besideFixes[0]
-	}
+func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession, besideFix string) RoundRefusal {
 	if !e.DecidesRound(review, reviewerSession) {
 		switch {
 		case !e.byReviewApp(review.Author):
@@ -1003,17 +975,7 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //   - Every other review - a person's, delivered by its webhook - decides as it did before, save
 //     that its approval ends the round only once the reviewer has completed it
 //     (personApprovalRound).
-//
-// Until D1 refusesRound takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest, rest ...any) RoundRefusal {
-	var besideFix string
-	_ = besideFix
-	_ = rest
-	if len(rest) == 1 {
-		besideFix, _ = rest[0].(string)
-	}
+func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest, besideFix string) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
 		if review.ReadFromList {
 			return RoundRefusal{Reason: "a person's review read from the list", Lasts: RefusedAtEveryHead}
@@ -1613,16 +1575,7 @@ func personApprovalRound(issue record.Issue, row record.PhaseRow, pr *record.Pul
 // code the person approved, and that only the reviewer's own APPROVE of of, the head whose review
 // ends the round, or a REQUEST_CHANGES ends it. Where of is not pr's head, it is the commit the
 // review step started at beside a fix, and the reason says so.
-// Until D1 personApprovalUnreadReason takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest, rest ...any) string {
-	var of string
-	_ = of
-	_ = rest
-	if len(rest) == 1 {
-		of, _ = rest[0].(string)
-	}
+func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest, of string) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
 		completedAt = "no head"
