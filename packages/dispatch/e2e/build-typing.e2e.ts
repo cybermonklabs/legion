@@ -24,7 +24,8 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor } from "./editor";
-import { resetDatabase } from "./seed";
+import { sql } from "./psql";
+import { resetDatabase, sqlLiteral } from "./seed";
 import { asUser } from "./users";
 
 /** Every fact these rows poll for lands in milliseconds once the write is on its way. */
@@ -193,6 +194,72 @@ const LEDGER_BUILD_TIMEOUT_MS = 45_000;
  *  the first while the rest of the document is still to come. */
 const DURING_THE_BUILD = 1;
 const WITH_NO_BUILD = 2;
+
+/** How long the second row waits, once its page is closed, for the server to finish with the
+ *  document (`theServerIsDoneWith`). On a 2-CPU pod the server has finished by the time the page
+ *  closes. In CI the index of the seeded version alone ran 28 s past the row's end, and after it
+ *  come the settlement of the typed keys and the index of the version it writes, a pass every
+ *  30 s, so the bound is about twice those three. */
+const SERVER_DONE_TIMEOUT_MS = 240_000;
+
+/** What the server still owes the document `artifactId` names and what it still has running,
+ *  read as `settlements|latest|indexed|forms|transactions`: the settlements of the document owed
+ *  (`doc_settlements_pending`), its latest version, the version whose blocks the block index
+ *  holds (`document_block_versions.version`), the rows the reference-forms queue holds for it
+ *  (`refs_forms_owed`), and the server's transactions open on the database. */
+async function owedTo(artifactId: string): Promise<string> {
+  const id = sqlLiteral(artifactId);
+  return (
+    await sql(`
+      select (select count(*) from doc_settlements_pending where artifact_id = ${id})
+        || '|' || coalesce((select max(number) from artifact_versions
+                            where artifact_id = ${id} and markdown is not null)::text, '-')
+        || '|' || coalesce((select version from document_block_versions
+                            where artifact_id = ${id})::text, '-')
+        || '|' || (select count(*) from refs_forms_owed where kind = 'artifact' and id = ${id}::uuid)
+        || '|' || (select count(*) from pg_stat_activity
+                   where datname = current_database() and pid <> pg_backend_pid()
+                     and backend_type = 'client backend' and xact_start is not null)
+    `)
+  ).trim();
+}
+
+/** Waits, once the second row's page is closed, until the server has finished with the row's
+ *  document, so the row leaves its stack quiet for the next row: no settlement of it owed, its
+ *  latest version's blocks indexed, and no transaction of the server's open.
+ *
+ *  A version of `LEDGER_BLOCKS` blocks holds more than a write indexes in its own request
+ *  (2,000), so the server indexes it in the background, a pass every 30 s
+ *  (`docs/reference_excerpts.go`; the reconciliations of `docs/block_index.go` and
+ *  `docs/refs_forms.go`), under the document owner's lock, which a settlement of the document
+ *  waits for. In CI's shard (4) at b8c75e17, on a runner whose four vCPUs the shard's other rows
+ *  kept busy, that index of the seeded version ended 28 s past this row's end; the typed keys'
+ *  settlement waited for it, and the next row's reset (`resetDatabase`, e2e/seed.ts), which
+ *  waits for the settlements in flight through a quiesce the server bounds at 10 s
+ *  (`testHookTimeout`, api/test_hooks_fanout.go), failed twice. */
+async function theServerIsDoneWith(artifactId: string): Promise<void> {
+  const started = Date.now();
+  let read = "";
+  await expect
+    .poll(
+      async () => {
+        read = await owedTo(artifactId);
+        return read;
+      },
+      {
+        intervals: [500, 1_000],
+        message: "the server is not done with the row's document",
+        timeout: SERVER_DONE_TIMEOUT_MS,
+      }
+    )
+    // No settlement owed, the latest version's blocks indexed, no reference-forms row, and no
+    // transaction of the server's open.
+    .toMatch(/^0\|(\d+)\|\1\|0\|0$/u);
+  test.info().annotations.push({
+    description: `${((Date.now() - started) / 1000).toFixed(1)} s, at ${read}`,
+    type: "the server's wait on the document once the page closed",
+  });
+}
 
 /** The keys the second row presses, one at a time, from the caret at the start of a paragraph:
  *  characters typed, and End, Home and the arrow keys moving the caret between them. */
@@ -374,7 +441,8 @@ function theCaretIn(page: Page, id: string): Promise<Caret> {
 // The throttle is Chromium's (`Emulation.setCPUThrottlingRate`), and no other engine the suite
 // runs has one.
 // SLOW(>=2s): a 12,000-block document loaded with the renderer slowed 4x and typed into key by
-// key through its build, then again once the build has ended.
+// key through its build, then again once the build has ended, then the server's background work
+// on it waited out.
 test("keys pressed through the build of a long document leave its text and caret where they leave them with no build running", async ({
   browser,
   browserName,
@@ -383,7 +451,8 @@ test("keys pressed through the build of a long document leave its text and caret
     browserName !== "chromium",
     "the CPU throttle that keeps the build running is Chromium's"
   );
-  test.setTimeout(180_000);
+  // 33 to 38 s of keys and builds on a 2-CPU pod, and 28 s in CI, then the server's wait.
+  test.setTimeout(60_000 + SERVER_DONE_TIMEOUT_MS);
   await createProject({ key: "LEDGER", name: "Ledger" });
   const issue = await createIssue({
     project: "LEDGER",
@@ -449,4 +518,5 @@ test("keys pressed through the build of a long document leave its text and caret
   } finally {
     await alice.close();
   }
+  await theServerIsDoneWith(issue.primary_artifact_id);
 });
