@@ -27,6 +27,7 @@ import {
   ADDRESS_FALLBACK_WORDS,
   ANSWER_SOURCES,
   CONTROL_LABELS,
+  DASHBOARD_WORDS,
   DECLARED_WORDS,
   EMPTY_STATE_LINES,
   FILE_WORDS,
@@ -113,6 +114,7 @@ import {
   drawnRows,
   expectIssuePageDrawn,
   expectOpeningLanded,
+  focusRow,
   focusThePage,
   nodeRow,
   nodeRows,
@@ -139,6 +141,7 @@ import { drawnContentsEntries } from "./issue-page-j";
 import {
   daemonOf,
   focusedNodeFacts,
+  handoffLineOf,
   historyItem,
   historyPanel,
   rowFacts,
@@ -151,6 +154,7 @@ import {
   assertNoSidewaysScroll,
   chromeTexts,
   dashboardView,
+  dashboardWaiting,
   documentLink,
   documentRow,
   documentsList,
@@ -198,7 +202,13 @@ import {
   WORD_STATES,
 } from "./issue-page-n-documents";
 import { withIssuePage } from "./issue-page-option";
-import { IPHONE_13, MEASURED_TITLE, viewportAt } from "./issue-page-p";
+import {
+  approvalChip,
+  expectHeaderDrawn,
+  IPHONE_13,
+  MEASURED_TITLE,
+  viewportAt,
+} from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import {
   expectThreadsDrawn,
@@ -215,6 +225,15 @@ import { seedLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { settledState, settledValue } from "./settled";
+import {
+  readWideBlocks,
+  STORED_TEXT_LEADS,
+  STORED_TEXT_PLACES,
+  type StoredTextPlace,
+  type StoredTextSeed,
+  seedStoredTexts,
+  wideBlockFailures,
+} from "./stored-text-places";
 import {
   type Browser,
   type BrowserContext,
@@ -2840,6 +2859,201 @@ test("a wide table in a reply that Threads draws scrolls inside itself, and the 
       }
     }
   );
+});
+
+/** The bound of the seed of the row below: R7's seed (`seedWholeIssue`) and a stored text with a
+ *  wide table and a wide code block in each place a text can hold them (`seedStoredTexts`). */
+const STORED_TEXT_SEED_MS = 120_000;
+
+/** The bound of one place of the row below: a load of its view at 390 px, its panel or dialog
+ *  opened, its text waited for, and one reading. */
+const STORED_TEXT_READ_MS = 30_000;
+
+/** Unfolds every branch of the outline, and opens every deeper one, until it draws `target`, as
+ *  INV-13's row (`e2e/issue-page-n.e2e.ts`) finds the row it focuses at 390 px. */
+async function unfoldUntilDrawn(page: Page, target: Locator, message: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await unfoldEveryBranch(page);
+        await openEveryDeeperBranch(page);
+        return target.count();
+      },
+      { message }
+    )
+    .toBeGreaterThan(0);
+}
+
+/**
+ * Opens the view, the panel or the dialog that draws `place` on `seeded` (`StoredTextView`), as a
+ * reader reaches it, and as INV-13's row and the two rows above reach theirs: the outline with
+ * every branch unfolded until it draws the place; Dashboard with its next five items shown until
+ * it draws the place's item; Details with, for its focused row's facts, the
+ * reworded ask focused before and its earlier wording opened after, Referenced by opened in
+ * References, or the handoff brought into the history's view; the spec's Pinned tab chosen in
+ * Details; the spec's thread pressed in Details, which opens the phone's Thread dialog; and the
+ * header's approval chip pressed, which opens its Reviews dialog.
+ */
+async function openStoredText(
+  page: Page,
+  seeded: StoredTextSeed,
+  place: StoredTextPlace
+): Promise<void> {
+  switch (place.view) {
+    case "conversation":
+      await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+      await unfoldUntilDrawn(page, place.locate(page), `${place.what}: the outline never draws it`);
+      return;
+    case "dashboard": {
+      await openPageState(page, seeded.key, { kind: "view", preset: "dashboard" });
+      // Dashboard draws what waits on the reader five items at a time, newest first
+      // (`dashboard/WaitingList.tsx:225-231,256`), and the seed writes some places' items before
+      // others, so the reader shows the next five until the place's item is among those drawn or
+      // none is left. Each press is waited out, so the next reading sees what it drew.
+      const nextFive = dashboardWaiting(page).getByRole("button", {
+        name: new RegExp(`^${DASHBOARD_WORDS.next_five}\\b`, "u"),
+      });
+      while ((await place.locate(page).count()) === 0 && (await nextFive.isVisible())) {
+        await nextFive.click();
+        await nextFrames(page);
+      }
+      return;
+    }
+    case "decisions":
+    case "plan":
+    case "spec":
+    case "verification":
+      await openPageState(page, seeded.key, { kind: "view", preset: place.view });
+      return;
+    case "threads":
+      await gotoIssue(page, `/issues/${seeded.key}/threads/${seeded.threadId}`);
+      await expect(
+        openedRecord(page),
+        "Threads opens no record for the reader's comment"
+      ).toBeVisible();
+      return;
+    case "details":
+      await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+      if (place.id === "focused_ask_facts") {
+        await unfoldUntilDrawn(
+          page,
+          nodeRow(page, seeded.editedAskId),
+          `${place.what}: the reworded ask is never drawn in the outline`
+        );
+        await focusRow(page, seeded.editedAskId);
+        await expect
+          .poll(() => focusedNodeId(page), {
+            message: `${place.what}: the reworded ask did not take the focus`,
+          })
+          .toBe(seeded.editedAskId);
+      }
+      await openDetails(page);
+      if (place.id === "focused_ask_facts") {
+        await expect(
+          focusedNodeFacts(page),
+          `${place.what}: Details' facts are not the reworded ask's`
+        ).toHaveAttribute("data-focused-node", seeded.editedAskId);
+        await focusedNodeFacts(page).locator("details > summary").click();
+      } else if (place.id === "referenced_by") {
+        await marginSection(page, "references")
+          .getByRole("button", { name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u") })
+          .click();
+      } else if (place.id === "history_handoff") {
+        const line = handoffLineOf(page, seeded.handoffId);
+        await expect(line, `${place.what}: the handoff is not drawn in the history`).toBeVisible();
+        await line.scrollIntoViewIfNeeded();
+      }
+      return;
+    case "document":
+    case "document-details":
+    case "thread-dialog":
+      await openPageState(page, seeded.key, { kind: "document" });
+      if (place.view === "document") return;
+      await openDetails(page);
+      if (place.id === "document_pinned_tab") {
+        await marginShell(page).getByRole("tab", { exact: true, name: "Pinned" }).click();
+      } else if (place.view === "thread-dialog") {
+        await marginShell(page)
+          .locator('[data-testid^="margin-comment-"]')
+          .filter({ hasText: STORED_TEXT_LEADS.documentThread })
+          .locator('button[aria-expanded="false"]')
+          .first()
+          .click();
+      }
+      return;
+    case "reviews":
+      await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+      await expectHeaderDrawn(page);
+      await approvalChip(page, seeded.specArtifactId).click();
+      return;
+  }
+}
+
+// Part N's R9 (spec v136): at 390 px every place of the new page that draws a stored text - a
+// node's words, a comment's, a reply's, a question's, an answer's, a decision's, a handoff's or a
+// reason's - keeps a wide table and a wide code block inside the page's width, so no view
+// scrolls sideways. The two rows above read one such place each, Dashboard's thread and Threads'
+// record; this row walks every place `STORED_TEXT_PLACES` lists (`e2e/stored-text-places.ts`),
+// the ones inside a node's words, whose blocks `styles.css` holds to the words, among them as the
+// control group. Each place holds a text whose first line is followed by a code block of one
+// 300-character line and a table of sixteen columns (`seedStoredTexts`); a place whose renderer
+// draws its text inline or as a one-line preview can draw neither, and is noted with its reason
+// and not read. Each other place is opened as a reader opens it, from a new load at 390 by 844 px
+// on both projects, and its text is read in one evaluation (`readWideBlocks`): how wide the page
+// is against its window, and for each table and code block its box, how wide it is inside, its
+// `display`, `overflow-x` and `max-width`, the box around it that scrolls sideways and the box
+// around it that cuts it. Every place is read, and the row fails once, on every line
+// `wideBlockFailures` writes and every place whose text was not drawn or holds neither block.
+// SLOW(>=2s): R7's seed with a stored text holding both blocks in each place a text can hold
+// them, then for each such place a load of its view at 390 px, its panel or dialog opened, and
+// one reading.
+test("every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone", async ({
+  browser,
+}) => {
+  const read = STORED_TEXT_PLACES.filter((place) => place.unseedableReason === undefined);
+  test.setTimeout(STORED_TEXT_SEED_MS + read.length * STORED_TEXT_READ_MS);
+  for (const place of STORED_TEXT_PLACES) {
+    if (place.unseedableReason === undefined) continue;
+    test.info().annotations.push({
+      description: `${place.what} (${place.source}): ${place.unseedableReason}`,
+      type: "unseedable",
+    });
+  }
+  await phase(browser, seedStoredTexts, async (page, seeded) => {
+    await page.setViewportSize(PHONE);
+    // Every place is read, so one run names each place whose block widens a view, not only the
+    // first: a place that fails is kept as its lines, and the row fails on the list.
+    const failures: string[] = [];
+    for (const place of read) {
+      await test.step(`${place.what} (${place.id})`, async () => {
+        const text = place.locate(page).first();
+        try {
+          await openStoredText(page, seeded, place);
+          await expect(text).toBeVisible();
+        } catch (error) {
+          const why = error instanceof Error ? error.message.split("\n")[0] : String(error);
+          failures.push(`${place.what}: its text was not drawn (${why})`);
+          return;
+        }
+        // A body paints its blocks with its words, so a short wait tells a text drawn with no
+        // block from one that is still being painted.
+        try {
+          await expect.poll(() => text.locator("table, pre").count()).toBeGreaterThan(0);
+        } catch {
+          failures.push(`${place.what}: its text holds no table and no pre`);
+          return;
+        }
+        await nextFrames(page);
+        const reading = await readWideBlocks(text);
+        console.log(`stored text ${place.id}: ${JSON.stringify(reading)}`);
+        failures.push(...wideBlockFailures(place.what, reading, PHONE.width));
+      });
+    }
+    expect(
+      failures,
+      `${failures.length} lines: a stored text widens a view of the new page at ${PHONE.width} px`
+    ).toEqual([]);
+  });
 });
 
 /** How many characters of an id an address writes short: the fewest the server resolves. */
