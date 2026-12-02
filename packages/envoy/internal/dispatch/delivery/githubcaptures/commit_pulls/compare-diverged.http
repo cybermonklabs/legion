@@ -1,0 +1,29 @@
+HTTP/2.0 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Wed, 02 Dec 2026 08:29:44 GMT
+Etag: W/"770d617f9aacbf3327057c6c4825910f9f374467b47d80079ed99d474d813f01"
+Last-Modified: Wed, 02 Dec 2026 06:39:54 GMT
+Link: <https://api.github.com/repositories/1146927990/compare/5bf11def71b2c01ad35b33a5194898251869bf70...044d78a547e372dda26165a115bbe68ae2475eca?per_page=1&page=1>; rel="first", <https://api.github.com/repositories/1146927990/compare/5bf11def71b2c01ad35b33a5194898251869bf70...044d78a547e372dda26165a115bbe68ae2475eca?per_page=1&page=1>; rel="prev"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: contents=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: C839:29CFE3:49EEE4:72EE4E:6B0FD6F7
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 13565
+X-Ratelimit-Reset: 1796202942
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 1435
+X-Xss-Protection: 0
+
+{"status":"diverged","ahead_by":1,"behind_by":5305,"total_commits":1}

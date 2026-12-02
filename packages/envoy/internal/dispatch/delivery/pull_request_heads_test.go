@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -456,6 +457,121 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	if err != nil || other {
 		t.Fatalf("HeadAttributedTo(HEAD-1) = %v, %v; want false", other, err)
 	}
+
+	readsEveryPageGitHubAnswers(t, ctx, pool)
+}
+
+// readsEveryPageGitHubAnswers holds the read to every page GitHub answers for a commit, from
+// answers captured from GitHub (githubcaptures, commit_pulls/capture.sh): one page of one merged
+// pull request is complete on one page; a first page of 100 and a second of one store all 101
+// and are complete on two pages; GitHub's 422 for a commit the repository lacks stores nothing
+// and is not complete; ten full pages, with an eleventh GitHub would answer, are read and not
+// complete, and the eleventh is never asked for; and a 502 on the second page fails the read.
+func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	const repo = "cybermonklabs/legion"
+	const merged = "655c3613a8b6a39dd1d8d6277e9902979b6af3e1"
+	mergedAnswer := githubcaptures.Capture(t, "merged.http")
+	template := mergedAnswer.Objects(t)[0]
+	// pullRequest is a copy of the captured #6358 with its number and head set.
+	pullRequest := func(number int, head string) map[string]any {
+		copied := maps.Clone(template)
+		headOf := maps.Clone(template["head"].(map[string]any))
+		headOf["sha"] = head
+		copied["number"], copied["head"] = number, headOf
+		copied["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		return copied
+	}
+	fullPage := func(page int) []any {
+		pulls := make([]any, 100)
+		for i := range pulls {
+			number := 10000 + page*100 + i
+			pulls[i] = pullRequest(number, fmt.Sprintf("%040x", number))
+		}
+		return pulls
+	}
+	var asked atomic.Int64
+	answers := map[string]func(page int) githubcaptures.Answer{
+		merged: func(int) githubcaptures.Answer { return mergedAnswer },
+		"1111111111111111111111111111111111111111": func(page int) githubcaptures.Answer {
+			if page == 1 {
+				return mergedAnswer.WithBody(t, fullPage(page))
+			}
+			return mergedAnswer.WithBody(t, []any{pullRequest(6358, "1111111111111111111111111111111111111111")})
+		},
+		"0000000000000000000000000000000000000001": func(int) githubcaptures.Answer {
+			return githubcaptures.Capture(t, "unknown-422.http")
+		},
+		"2222222222222222222222222222222222222222": func(page int) githubcaptures.Answer {
+			return mergedAnswer.WithBody(t, fullPage(page))
+		},
+		"3333333333333333333333333333333333333333": func(page int) githubcaptures.Answer {
+			if page == 1 {
+				return mergedAnswer.WithBody(t, fullPage(page))
+			}
+			return githubcaptures.Answer{Status: http.StatusBadGateway, Header: http.Header{}, Body: []byte(`{"message":"Server Error"}`)}
+		},
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/cybermonklabs/legion/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		answer, known := answers[r.PathValue("sha")]
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if !known || err != nil || r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("the read asked for %s, which no capture answers; want per_page=100 and a page", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		answer(page).Serve(w)
+	})
+	// No copy's title, body or branch names an issue this database holds, so each attribution
+	// reads its commit messages, the fifth source.
+	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	tokenFor := func() (string, error) { return client.RepositoryToken(ctx, "cybermonklabs", "legion") }
+
+	one, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, merged, time.Now())
+	if err != nil || len(one.Heads) != 1 || !one.Complete || one.Pages != 1 || one.AtHead {
+		t.Fatalf("the read of %s = %d heads, complete %t on %d pages, at head %t, %v; want #6358 alone, complete on one page, not at its head",
+			merged, len(one.Heads), one.Complete, one.Pages, one.AtHead, err)
+	}
+
+	two, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, "1111111111111111111111111111111111111111", time.Now())
+	if err != nil || len(two.Heads) != 101 || !two.Complete || two.Pages != 2 || !two.AtHead {
+		t.Fatalf("the read of a commit of 101 pull requests = %d heads, complete %t on %d pages, at head %t, %v; want 101, complete on two pages, at #6358's head",
+			len(two.Heads), two.Complete, two.Pages, two.AtHead, err)
+	}
+	written, err := StoreCommitPulls(ctx, pool, nil, two)
+	if err != nil || written != 101 {
+		t.Fatalf("stored %d of the 101 pull requests named on two pages, %v; want all 101", written, err)
+	}
+	for _, number := range []int{10100, 10199, 6358} {
+		if row := readHead(t, ctx, pool, repo, number); row.Number != number {
+			t.Errorf("%s#%d = %+v after the read of two pages, want its row stored", repo, number, row)
+		}
+	}
+
+	unknown, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, "0000000000000000000000000000000000000001", time.Now())
+	if err != nil || len(unknown.Heads) != 0 || unknown.Complete || unknown.Pages != 1 {
+		t.Fatalf("the read of a commit GitHub answers 422 for = %d heads, complete %t on %d pages, %v; want none, not complete, one page, no error",
+			len(unknown.Heads), unknown.Complete, unknown.Pages, err)
+	}
+
+	before := asked.Load()
+	bounded, err := fetchCommitPullPayloads(ctx, client, tokenFor, "cybermonklabs", "legion", "2222222222222222222222222222222222222222")
+	if err != nil || len(bounded.payloads) != 100*commitPullPages || bounded.complete || bounded.pages != commitPullPages {
+		t.Fatalf("the read of a commit past the page bound = %d pull requests, complete %t on %d pages, %v; want %d, not complete, %d pages",
+			len(bounded.payloads), bounded.complete, bounded.pages, err, 100*commitPullPages, commitPullPages)
+	}
+	if pages := asked.Load() - before; pages != commitPullPages {
+		t.Fatalf("the read past the page bound asked GitHub for %d pages; want %d, and no page past the bound", pages, commitPullPages)
+	}
+
+	if failed, err := fetchCommitPullPayloads(ctx, client, tokenFor, "cybermonklabs", "legion", "3333333333333333333333333333333333333333"); err == nil || failed.complete || len(failed.payloads) != 0 {
+		t.Fatalf("the read whose second page GitHub answers 502 = %d pull requests, complete %t, %v; want an error and nothing", len(failed.payloads), failed.complete, err)
+	}
 }
 
 // HeadStoredAt compares the repository without case, and the two spellings meet here: a row the
@@ -773,17 +889,19 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		t.Fatalf("mint a token: %v", err)
 	}
 
-	pulls, err := fetchCommitPullPayloads(ctx, client, token, "acme", "widgets", "6666666666666666666666666666666666666666")
+	tokenFor := func() (string, error) { return token, nil }
+	answer, err := fetchCommitPullPayloads(ctx, client, tokenFor, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
-	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
-		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
+	pulls := answer.payloads
+	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" || !answer.complete || answer.pages != 1 {
+		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main, complete on one page", answer)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, client, token, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
-		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
+	if none, err := fetchCommitPullPayloads(ctx, client, tokenFor, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none.payloads) != 0 || none.complete {
+		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none, no error, and not complete", none, err)
 	}
-	if _, err := fetchCommitPullPayloads(ctx, client, token, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+	if _, err := fetchCommitPullPayloads(ctx, client, tokenFor, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
 	}
 

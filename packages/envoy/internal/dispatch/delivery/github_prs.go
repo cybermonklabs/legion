@@ -183,35 +183,78 @@ func fetchPullRequestPayload(ctx context.Context, client *githubapp.Client, toke
 	return payload, nil
 }
 
+// commitPullPages bounds how many pages of a commit's pull requests fetchCommitPullPayloads asks
+// GitHub for, 100 a page: a commit that a thousand pull requests hold is one no read here needs
+// whole, and a read that stops at the bound answers incomplete rather than wrong.
+const commitPullPages = 10
+
+// commitPullPageLimit bounds the body of one page of a commit's pull requests, in place of
+// githubapp's generic 1 MiB. Each pull request in that list is the whole pull request object,
+// its body included: #6358's, captured on 2026-12-02 (testdata/commit_pulls/merged.http), is
+// 24,678 bytes, so a full page of 100 such is about 2.4 MiB. Eight MiB is about three times that
+// page. A page is read whole and decoded as pullRequestPayload.
+const commitPullPageLimit = 8 << 20
+
+// commitPullAnswer is what fetchCommitPullPayloads read of one commit's pull requests: the
+// pull requests of every page it read, in GitHub's order, how many pages it read, and whether
+// that is GitHub's whole answer (complete): every page answered 200, the last one read held fewer
+// than 100 pull requests, so the answer ended within commitPullPages, and GitHub did not answer
+// 422 for a commit the repository does not hold.
+type commitPullAnswer struct {
+	payloads []pullRequestPayload
+	pages    int
+	complete bool
+}
+
 // fetchCommitPullPayloads is every pull request GitHub associates with one commit
-// (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`) under token, through readGitHubPage's
-// bounded retry, decoded as the same pullRequestPayload the single-pull-request read answers, so
-// both of the head row's GitHub readers build it from one type. Dispatch reads this when a
-// result names a commit that is the head of no pull request it has an event for, so a pull
-// request opened while Dispatch was not listening is known at once.
+// (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), page by page (`per_page=100&page=N`) until a
+// page of fewer than 100, at most commitPullPages, each page under the token token answers for it
+// (readGitHubPage's rule) and through readGitHubPageWithin's bounded retry with
+// commitPullPageLimit, decoded as the same pullRequestPayload the single-pull-request read
+// answers, so both of the head row's GitHub readers build it from one type. Dispatch reads this
+// when a result names a commit that is the head of no pull request it has an event for, so a pull
+// request opened while Dispatch was not listening is known at once, and the check-result
+// retention reads it to learn whether a commit heads any open or merged pull request.
 //
 // A commit the repository does not have answers an empty list, as GitHub's own 422 for it
-// does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
+// does, with no error and not complete: the 422 says what the repository lacks, not that no pull
+// request holds the commit. A read that reaches commitPullPages full pages answers them, not
+// complete. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
 // githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere.
-func fetchCommitPullPayloads(ctx context.Context, client *githubapp.Client, token, owner, repo, sha string) ([]pullRequestPayload, error) {
-	pullsPath := fmt.Sprintf("/repos/%s/%s/commits/%s/pulls", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
-	body, status, header, err := readGitHubPage(ctx, client, token, pullsPath)
-	if err != nil {
-		return nil, fmt.Errorf("fetch the pull requests of %s/%s@%s: %w", owner, repo, sha, err)
-	}
+// commit it placed elsewhere, and a failed page is the read's error, with nothing of the pages
+// before it: a read that failed proves nothing and writes nothing.
+func fetchCommitPullPayloads(ctx context.Context, client *githubapp.Client, token func() (string, error), owner, repo, sha string) (commitPullAnswer, error) {
 	repoFull := owner + "/" + repo
-	if err := githubapp.CheckRepositoryResponse(status, header, body, repoFull, pullsPath, http.StatusUnprocessableEntity); err != nil {
-		return nil, fmt.Errorf("fetch the pull requests of %s@%s: %w", repoFull, sha, err)
+	var answer commitPullAnswer
+	for page := 1; page <= commitPullPages; page++ {
+		current, err := token()
+		if err != nil {
+			return commitPullAnswer{}, fmt.Errorf("mint installation token for the pull requests of %s@%s page %d: %w", repoFull, sha, page, err)
+		}
+		pullsPath := fmt.Sprintf("/repos/%s/%s/commits/%s/pulls?per_page=100&page=%d",
+			url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha), page)
+		body, status, header, err := readGitHubPageWithin(ctx, client, current, pullsPath, commitPullPageLimit)
+		if err != nil {
+			return commitPullAnswer{}, fmt.Errorf("fetch the pull requests of %s@%s page %d: %w", repoFull, sha, page, err)
+		}
+		if err := githubapp.CheckRepositoryResponse(status, header, body, repoFull, pullsPath, http.StatusUnprocessableEntity); err != nil {
+			return commitPullAnswer{}, fmt.Errorf("fetch the pull requests of %s@%s page %d: %w", repoFull, sha, page, err)
+		}
+		answer.pages = page
+		if status == http.StatusUnprocessableEntity {
+			return answer, nil
+		}
+		var payloads []pullRequestPayload
+		if err := json.Unmarshal(body, &payloads); err != nil {
+			return commitPullAnswer{}, fmt.Errorf("decode the pull requests of %s@%s page %d: %w", repoFull, sha, page, err)
+		}
+		answer.payloads = append(answer.payloads, payloads...)
+		if len(payloads) < 100 {
+			answer.complete = true
+			return answer, nil
+		}
 	}
-	if status == http.StatusUnprocessableEntity {
-		return nil, nil
-	}
-	var payloads []pullRequestPayload
-	if err := json.Unmarshal(body, &payloads); err != nil {
-		return nil, fmt.Errorf("decode the pull requests of %s@%s: %w", repoFull, sha, err)
-	}
-	return payloads, nil
+	return answer, nil
 }
 
 // fetchAttributionFacts reads what the issue attribution needs of a pull request already stored

@@ -2018,6 +2018,17 @@ func (a *Attributor) ReadThroughCommitPulls(
 type CommitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool
+	// Complete is whether Heads is every pull request GitHub names for the commit: every page
+	// answered 200, the last one held fewer than 100, within commitPullPages, GitHub did not
+	// answer 422, and each pull request was attributed. A complete read of one page (Pages 1) is
+	// the one answer that proves no other pull request holds the commit, which the check-result
+	// retention deletes on (api/results_retention.go). A read of more pages stores what it names
+	// and proves no absence: GitHub numbers the pages, so a pull request that closes between two
+	// page reads moves each one after it up a page, and one of them can fall between the pages
+	// read.
+	Complete bool
+	// Pages is how many pages of 100 the read asked GitHub for.
+	Pages int
 	// storedUnder is the name of the repository the read was asked under, which may be one the
 	// repository was renamed away from: the store drops the row a pull request is kept under by
 	// that name where it is not the canonical one the heads are keyed by
@@ -2058,12 +2069,12 @@ func (a *Attributor) ReadCommitPulls(
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, client, token, owner, repo, sha)
+	answer, err := fetchCommitPullPayloads(ctx, client, func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }, owner, repo, sha)
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	pulls := CommitPulls{storedUnder: repoFull}
-	for _, payload := range payloads {
+	pulls := CommitPulls{storedUnder: repoFull, Pages: answer.pages}
+	for _, payload := range answer.payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
@@ -2077,6 +2088,7 @@ func (a *Attributor) ReadCommitPulls(
 		}
 		pulls.Heads = append(pulls.Heads, headRow(canonical, payload, attributed, checkedAt))
 	}
+	pulls.Complete = answer.complete
 	return pulls, nil
 }
 

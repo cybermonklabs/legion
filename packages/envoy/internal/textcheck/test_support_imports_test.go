@@ -36,11 +36,13 @@ func TestOnlyTestFilesImportSpecgraphtest(t *testing.T) {
 
 // internal/dispatch/delivery/deliverytest and internal/dispatch/legion/legiontest are test
 // support too: the seeders of the delivery and Legion histories the tests of several packages
-// read. Only test files may import them, for the reason specgraphtest's test gives.
+// read. So is internal/dispatch/delivery/githubcaptures, the answers captured from GitHub that
+// the stand-in GitHub of the tests of delivery and of the API serves. Only test files may import them, for the reason specgraphtest's test gives.
 func TestOnlyTestFilesImportTheDeliveryAndLegionSeeders(t *testing.T) {
 	t.Parallel()
 	for _, support := range []string{
 		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
+		"github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures",
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
 	} {
 		importers, read := nonTestImporters(t, "../..", support)
