@@ -202,9 +202,9 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
 /**
  * The box under an approval's question, held to the tallest it has drawn, so nothing above a
  * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
- * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
- * then the document, and each is shorter than another on some document: a reader at the foot of
- * a long question was pulled up at every step.
+ * `web/src/AGENTS.md`). Under the replies on the request's ask, the box draws its loading
+ * skeleton, then the document's own loading line, then the document, and each is shorter than
+ * another on some document: a reader at the foot of a long question was pulled up at every step.
  *
  * The box holds one block, what it draws. The observer watches that block, whose height is what
  * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
@@ -476,14 +476,14 @@ function ApprovalBody({
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
     // on none of the document's reads. So do the replies under it, which the row carries. On a
-    // phone the request's state comes with the document, under the replies. Below them stands
-    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
-    // for that while the reader is on the request.
+    // phone the request's state comes with the document, under the replies. Below the question
+    // stands one box, `FloorHeld`, the replies and the document in it: what it draws changes as
+    // the reads land, and it never grows shorter for that while the reader is on the request.
     return (
       <>
         {question}
-        <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
+          <ApprovalExchange ask={ask} key={ask.id} />
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (

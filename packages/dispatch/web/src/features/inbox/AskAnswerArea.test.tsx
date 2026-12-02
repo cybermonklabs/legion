@@ -46,6 +46,7 @@ let getReferences: Mock<typeof api.getReferences>;
 let listAgents: Mock<typeof api.listAgents>;
 let getIssueCollaborators: Mock<typeof api.getIssueCollaborators>;
 let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
+let listUsers: Mock<typeof api.listUsers>;
 
 beforeEach(() => {
   whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -59,7 +60,8 @@ beforeEach(() => {
   });
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  // The shared picker reads the issue's people, stopped roles and architecture components.
+  // The shared picker reads the issue's people, stopped roles and architecture components, and
+  // the people Dispatch knows.
   getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: "CORE-1",
@@ -67,6 +69,7 @@ beforeEach(() => {
     people: [],
   });
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -76,6 +79,7 @@ afterEach(() => {
   listAgents.mockRestore();
   getIssueCollaborators.mockRestore();
   getIssueSubscribers.mockRestore();
+  listUsers.mockRestore();
 });
 
 function ask(overrides: Partial<Ask> = {}): Ask {
