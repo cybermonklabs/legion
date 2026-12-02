@@ -857,13 +857,18 @@ func (s *server) keptDecision(ctx context.Context, who model.Actor, document mod
 }
 
 // getDocumentRead is GET /api/v1/me/documents/{id}/read: the caller's last read version of the
-// document, null when they have read none. It is per-person state, as GET /api/v1/me/state is.
+// document, null when they have read none. It is per-person state, as GET /api/v1/me/state is. A
+// deleted document is refused by the read (loadArtifactForRequest), and a file or an image whose
+// newest version a delete took after it, 410 ARTIFACT_DELETED (fileDeletedError).
 func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
 	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	if err == nil {
+		err = fileDeletedError(document)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -891,7 +896,8 @@ type documentReadInput struct {
 // document through that version. It is the caller's own view state, written as PUT
 // /api/v1/me/issues/{key}/state is, and announces nothing. The version is 0 or more and fits
 // user_document_reads.version, an integer column (fitsIntegerColumn); anything else is refused
-// 400 INVALID_STATE before the write.
+// 400 INVALID_STATE before the write. A deleted document or file is refused 410
+// ARTIFACT_DELETED as getDocumentRead refuses it, after the body's refusal.
 func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -907,6 +913,9 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	if err == nil {
+		err = fileDeletedError(document)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

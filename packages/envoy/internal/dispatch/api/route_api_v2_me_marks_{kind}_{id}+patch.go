@@ -13,7 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"not hold. A credential that proved a session, a token the secrets broker issued, writes the agent mark of " +
 			"that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 " +
 			"ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND, MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an " +
-			"agent mark's session is not held to exist.",
+			"agent mark's session is not held to exist. A document mark of a deleted document is 410 ARTIFACT_DELETED; " +
+			"so is one of a file or an image a delete took, naming who deleted it and when.",
 		Handler:  s.patchMarkV2,
 		Resource: "marks", Kind: kindItem, Key: "{kind}/{id}",
 		Body: requestBody{Kind: bodyKindUnion, Arms: markArms},

@@ -29,26 +29,13 @@ import (
 //
 // The last two columns are the artifact's deleted mark, deleted_at and deleted_by, so every read
 // of an artifact row carries it, and a write that reads the row first sees whether its artifact
-// is deleted. A document's mark is its own row's (migration 20261130142332_artifacts_deleted),
-// which its delete and its restore write. A file's or an image's is its newest version's (the row
-// of artifact_versions with the highest number, read through the unique index on (artifact_id,
-// number); migration 20261201174845_artifact_versions_deleted): a file is deleted when its newest
-// version is, since the delete of one version never takes the latest live one, so the newest
-// version deleted and no version live are the same state, and an upload under its name, from any
-// build, makes it live again with a live newest version. No write sets artifacts.deleted_at on a
-// row that is no document, which the upload of the release before refuses under, so a file's own
-// row never carries a mark this list would read. The case reads the versions only for a row that
-// is no document.
+// is deleted: a document's mark is its own row's, and a file's or an image's its newest
+// version's, as model.ArtifactMarkOf, the one spelling of that read, says.
 func ArtifactColumnsOf(alias string) string {
-	mark := func(column string) string {
-		return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
-			` else (select newest.` + column + ` from artifact_versions newest where newest.artifact_id = ` + alias +
-			`.id order by newest.number desc limit 1) end`
-	}
 	return alias + `.id::text, ` + alias + `.issue_key, ` + alias + `.project_key, ` + alias + `.session_id, ` +
 		alias + `.ref_key, ` + alias + `.slug, ` + alias + `.name, ` + alias + `.kind, ` + alias + `.is_primary, ` +
 		`coalesce(` + alias + `.role, ''), ` + alias + `.created_by, ` + alias + `.created_at, ` +
-		mark("deleted_at") + `, ` + mark("deleted_by")
+		model.ArtifactMarkOf(alias, "deleted_at") + `, ` + model.ArtifactMarkOf(alias, "deleted_by")
 }
 
 // ArtifactColumns is ArtifactColumnsOf over a statement that names the artifacts table by its own

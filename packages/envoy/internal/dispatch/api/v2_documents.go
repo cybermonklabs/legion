@@ -75,6 +75,17 @@ const artifactRowText = "Each artifact is one row: its own fields " +
 	"many versions it holds, and a document's approval; " +
 	"its versions are GET /api/v2/artifacts/{id}/versions."
 
+// fileDeletedText is what the description of a route that answers a live file with success says
+// of a file or an image whose delete took every version (fileDeletedError), which the route
+// answers after every refusal a live file gets there.
+const fileDeletedText = "A file or an image a delete took is 410 ARTIFACT_DELETED, naming who deleted it and when; " +
+	"its delete cannot be undone, and an upload under its name makes its next version, live."
+
+// fileVersionDeletedText is what the description of a route keyed by a version says of one
+// version of a file or an image that a delete took (fileVersionDeletedError).
+const fileVersionDeletedText = "A version of a file or an image a delete took is 410 ARTIFACT_DELETED, naming who " +
+	"deleted it and when and the version's number."
+
 // artifactIncludeText is what a description of a read of documents says include= adds.
 const artifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
 	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
@@ -413,11 +424,12 @@ func (list *artifactList) bySlugOrName(slug string) {
 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
 }
 
-// live leaves out every document its delete marked, which an owner's list does unless it is
-// asked include_deleted=true. At a cut the mark is the one each document held then (the
-// artifacts shadow).
+// live leaves out every deleted artifact (model.ArtifactLiveOf), a document its delete marked and
+// a file or an image whose newest version a delete took, which an owner's list does unless it is
+// asked include_deleted=true. At a cut a document's mark is the one it held then (the artifacts
+// shadow).
 func (list *artifactList) live() {
-	list.where("deleted_at is null")
+	list.where(model.ArtifactLiveOf("artifacts"))
 }
 
 // answerArtifactList answers one page of the artifacts list holds, oldest first, as artifact rows
@@ -560,8 +572,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
-// /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document), with
-// what include= adds in place of the /text and /blocks reads.
+// /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document, and
+// then fileDeletedError, a deleted file), with what include= adds in place of the /text and
+// /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -569,6 +582,9 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -688,12 +704,14 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // createArtifactAskV2 answers POST /api/v2/artifacts/{id}/asks: the ask POST
 // /api/v1/artifacts/{id}/asks opens (openAsk), answered as the ask row, read on the write's
-// transaction (writtenAskV2), with the write's advice beside it.
+// transaction (writtenAskV2), with the write's advice beside it. A new ask is keyed by its
+// document or file, so a deleted file is refused after the refusals of an issue's artifact and a
+// conversation's, as a deleted document is before them (refusesAnyDeleted).
 func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
+	owner, ok := s.documentOwnerForHandler(w, r, refusesAnyDeleted)
 	if !ok {
 		return
 	}
@@ -802,16 +820,17 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
-// /api/v1/artifacts/{id}/comments writes (writeComment).
+// /api/v1/artifacts/{id}/comments writes (writeArtifactComment).
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
+	s.writeArtifactComment(w, r, artifact, owner, v2Body[commentInput](r))
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST
@@ -926,12 +945,17 @@ type artifactReviewsV2Query struct {
 }
 
 // listArtifactReviewsV2 answers GET /api/v2/artifacts/{id}/reviews: one page of the reviews GET
-// /api/v1/artifacts/{id}/reviews lists (loadReviews), newest first.
+// /api/v1/artifacts/{id}/reviews lists (loadReviews), newest first. A deleted document's reviews
+// are listed as a live one's, and a file or an image whose newest version a delete took is 410
+// ARTIFACT_DELETED (fileDeletedError), as at /api/v1.
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -981,12 +1005,13 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf).
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), a deleted document or file refused
+// as that route refuses it (refusesAnyDeleted).
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
+	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesAnyDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1009,13 +1034,18 @@ type artifactVersionsV2Query struct {
 // /api/v1/artifacts/{id} carried whole in its versions[] member (loadArtifactDetails,
 // artifactVersionsStatement), ordered by number. A file's or a picture's versions carry their
 // tokens, as a read of a version row states them (model.StateFileTokens), so a replacement of
-// the file names the token this list answers.
+// the file names the token this list answers; a version a delete took carries its mark and no
+// token. A deleted document is refused by the read (loadLiveArtifactRowByID), and a file or an
+// image whose newest version a delete took after it, 410 ARTIFACT_DELETED (fileDeletedError).
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	artifact, err := loadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

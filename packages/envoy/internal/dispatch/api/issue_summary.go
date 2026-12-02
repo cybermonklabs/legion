@@ -19,8 +19,8 @@ import (
 
 // issueSummary is GET /api/v1/issues/{key}/summary: the issue's key, project, title and status,
 // and its documents and files in the order the full read lists its artifacts, a deleted document
-// left out as the full read leaves it out, so an issue link and its documents' links share one
-// read.
+// and a deleted file left out as the full read leaves them out (model.ArtifactLiveOf), so an
+// issue link and its documents' links share one read.
 type issueSummary struct {
 	Key       string                 `json:"key"`
 	Project   string                 `json:"project"`
@@ -71,7 +71,7 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = $1 and a.deleted_at is null order by a.created_at, a.id
+		from artifacts a where a.issue_key = $1 and `+model.ArtifactLiveOf("a")+` order by a.created_at, a.id
 	`, summary.Key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -87,8 +87,9 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 
 // getProjectDocumentSummary answers GET /api/v1/projects/{key}/artifacts/{slug}/summary: the
 // project document the full read resolves the reference to, read as the full read refuses it - a
-// document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), by its slug or its
-// filename alike.
+// document its delete marked, and a file or an image whose newest version a delete took, is 410
+// ARTIFACT_DELETED (artifactDeletedError, fileDeletedError), by its slug or its filename alike.
+// The mark is read as every read of an artifact row reads it (model.ArtifactMarkOf).
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -101,7 +102,7 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		var deletedBy []byte
 		err := q.QueryRow(ctx, `
 			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`,
-			       a.deleted_at, a.deleted_by
+			       `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`
 			from artifacts a where `+predicate, value).Scan(
 			&summary.ID, &summary.Project, &summary.Slug, &summary.Name, &summary.Kind, &summary.LatestVersion,
 			&deletedAt, &deletedBy,
@@ -117,6 +118,9 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 			return documentSummary{}, err
 		}
 		if refusal := artifactDeletedError(deleted); refusal != nil {
+			return documentSummary{}, refusal
+		}
+		if refusal := fileDeletedError(deleted); refusal != nil {
 			return documentSummary{}, refusal
 		}
 		return summary, nil

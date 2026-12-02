@@ -102,11 +102,15 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	s.writeSubscribers(w, r, issueSubscriberBase(r.PathValue("key")))
 }
 
+// listArtifactSubscribers answers GET /api/v1/artifacts/{id}/subscribers: the sessions subscribed
+// to a project document's or file's topics. A deleted document is refused before the refusal of an
+// issue's artifact, and a deleted file after it and a conversation's (refusesAnyDeleted), 410
+// ARTIFACT_DELETED either way.
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
+	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesAnyDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -191,12 +195,16 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
 }
 
+// unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id} and
+// its /api/v2 row: the removal of a session's subscription to a project document's or file's
+// topics (unsubscribeSession), a deleted document or file refused as listArtifactSubscribers
+// refuses it.
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
+	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesAnyDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

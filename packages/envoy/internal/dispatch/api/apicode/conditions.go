@@ -116,6 +116,11 @@ var (
 	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
 	// writes under the name or the slug a deleted document holds.
 	DocumentDeleted = Condition{"document deleted"}
+	// FileDeleted is a request that reads or writes a file or an image of an issue or a project
+	// whose delete took every version, or one version of one that a delete took, on a route that
+	// answers a live file, or a live version, with success: every refusal a live file gets on the
+	// route comes first.
+	FileDeleted = Condition{"file deleted"}
 	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
 	// plays a role.
 	DocumentNotDeletable = Condition{"document not deletable"}

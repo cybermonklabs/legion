@@ -2607,6 +2607,35 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// ArtifactMarkOf is the SQL an artifact's deleted mark is read with, column deleted_at or
+// deleted_by, over the artifacts row a statement names alias. A document's mark is its own row's
+// (migration 20261130142332_artifacts_deleted), which its delete and its restore write. A file's
+// or an image's is its newest version's, the row of artifact_versions with the highest number,
+// read through the unique index on (artifact_id, number) (migration
+// 20261201174845_artifact_versions_deleted): a file is deleted while its newest version is, since
+// the delete of one version never takes the latest live one, so the newest version deleted and no
+// version live are the same state, and an upload under its name, from any build, makes it live
+// again with a live newest version. No write sets artifacts.deleted_at on a row that is no
+// document, which the upload of the release before refuses under, so a file's own row never
+// carries a mark. The case reads the versions only for a row that is no document.
+//
+// It is the one spelling of that read: the artifact column list selects both columns through it
+// (docs.ArtifactColumnsOf), and each statement that filters on the mark (ArtifactLiveOf) or reads
+// it outside that list reads it here too, so no reader of a file's mark reads its own row's.
+func ArtifactMarkOf(alias, column string) string {
+	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
+		` else (select newest.` + column + ` from artifact_versions newest where newest.artifact_id = ` + alias +
+		`.id order by newest.number desc limit 1) end`
+}
+
+// ArtifactLiveOf is the SQL condition that holds for a live artifact, over the artifacts row a
+// statement names alias: one whose deleted mark (ArtifactMarkOf) is unset, a document its delete
+// did not mark or a file or an image whose newest version is live. Each list of an owner's
+// artifacts leaves a deleted one out by it, unless the list is asked include_deleted=true.
+func ArtifactLiveOf(alias string) string {
+	return ArtifactMarkOf(alias, "deleted_at") + ` is null`
+}
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`

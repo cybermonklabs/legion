@@ -1203,11 +1203,19 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers GET /api/v1/artifacts/{id} and the reads of one artifact by its slug, of an
+// issue, a project or an agent's conversation: the artifact with its versions and its approval. A
+// document its delete marked is refused by the read (loadArtifactForRequest), and a file or an
+// image whose newest version a delete took after it, 410 ARTIFACT_DELETED (fileDeletedError),
+// since its row is read as a live file's is.
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1596,10 +1604,27 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
 // that document (storeArtifact), and that version is served as the file it was.
+//
+// A version of a file or an image that a delete took holds no bytes, and is refused 410
+// ARTIFACT_DELETED once the number is known to name one of the file's versions, as every other
+// number is answered as for a live file: in the file's words where the delete took the whole file
+// (fileDeletedError), and in the version's, with its number, where it took that version alone
+// (fileVersionDeletedError), the file's newest version staying live.
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
 		latest = max(latest, version.Number)
+		if version.Number != number || artifact.Kind == "doc" {
+			continue
+		}
+		refusal := fileDeletedError(artifact)
+		if refusal == nil {
+			refusal = fileVersionDeletedError(artifact, version)
+		}
+		if refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
 	}
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
@@ -2162,25 +2187,27 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 }
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
-// reader of the issue shows them, a document its delete marked left out; collectArtifacts reads
-// its rows. The issue read queues it in a batch with its other reads (getIssue), so the statement
-// and the scan live apart from the sequential loader that every other route calls. At a cut the
-// mark is the one the document held then (the artifacts shadow), so a document deleted after the
-// cut is listed as it stood.
+// reader of the issue shows them, a deleted artifact left out (model.ArtifactLiveOf): a document
+// its delete marked, and a file or an image whose newest version a delete took; collectArtifacts
+// reads its rows. The issue read queues it in a batch with its other reads (getIssue), so the
+// statement and the scan live apart from the sequential loader that every other route calls. At a
+// cut the mark is the one the document held then (the artifacts shadow), so a document deleted
+// after the cut is listed as it stood.
 var issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and deleted_at is null order by created_at, id
+		from artifacts where issue_key = $1 and ` + model.ArtifactLiveOf("artifacts") + ` order by created_at, id
 	`
 
-// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted document
+// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted artifact
 // listed too, each carrying its mark: the list GET /api/v1/issues/{key}/artifacts?include_deleted=true
-// answers, through which a reader finds a deleted document to restore.
+// answers, through which a reader finds a deleted document to restore and who deleted a file and
+// when, its versions holding no bytes.
 var issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts where issue_key = $1 order by created_at, id
 	`
 
-// loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
+// loadArtifacts is the issue's artifacts as its list answers them, every deleted artifact among
 // them where includeDeleted holds.
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
 	statement := issueArtifactsStatement

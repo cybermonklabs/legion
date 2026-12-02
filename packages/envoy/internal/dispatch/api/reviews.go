@@ -355,12 +355,17 @@ func reviewFromAnswer(selected []string, text *string) (string, *string, error) 
 	}
 }
 
-// GET /api/v1/artifacts/{id}/reviews
+// listArtifactReviews answers GET /api/v1/artifacts/{id}/reviews: the artifact's reviews. A
+// deleted document's are listed as a live one's (loadArtifact), and a file or an image whose
+// newest version a delete took is 410 ARTIFACT_DELETED (fileDeletedError).
 func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

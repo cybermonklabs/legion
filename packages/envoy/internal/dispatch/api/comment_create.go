@@ -56,6 +56,13 @@ type commentInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
+// repliesToNothing reports whether the comment input asks for replies to no comment and to no ask:
+// a comment keyed by its owner alone, which a deleted file refuses (writeArtifactComment), where a
+// reply is keyed by the comment or the ask it answers, which a deleted project file takes.
+func (input commentInput) repliesToNothing() bool {
+	return input.ReplyTo == nil && input.AskID == nil
+}
+
 // storedSuggestion is a suggestion as the create writes it into the row's suggestion column: the
 // suggestion itself, and the kind its mark recorded when the comment was made (docs.SuggestionKind:
 // "insert", "replace" or "delete"; the mark a quote anchor writes is a replace). An insert's mark
@@ -809,15 +816,16 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 // beginCommentWrite opens the comment's transaction, takes its owner's lock, and verifies that the
 // route the listener resolved is still the one the issue row carries, read under that lock. A
 // route that moved in between leaves the resolution unusable, so the write is resolved once more
-// rather than suppressing the wrong session's fan-out.
-func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
+// rather than suppressing the wrong session's fan-out. deleted is how the lock reads a project
+// artifact its delete took (lockOwnerForWrite).
+func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite, deleted deletedDocument) (commentWrite, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return commentWrite{}, err
 	}
 	// The transaction is the caller's on success only, so every refusal unwinds here: a later
 	// check that forgot its own rollback would hold a pooled connection for the process's life.
-	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
+	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write, deleted)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return commentWrite{}, err
@@ -830,9 +838,10 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 // longer carries the route the resolution was taken for. A closed issue still takes a comment -
 // issue-level, a reply, a reply on an ask, one anchored to a document's quote - but not a
 // suggestion: that is a proposed document edit, and accepting it, its only outcome, is refused
-// on a closed issue, which is what write says (refuseClosed).
-func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
+// on a closed issue, which is what write says (refuseClosed). A deleted project document is
+// refused under the lock, and a deleted project file too where deleted is refusesAnyDeleted.
+func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite, deleted deletedDocument) (*string, error) {
+	status, err := s.lockOwnerForWrite(ctx, tx, owner, write, deleted)
 	if err != nil {
 		return nil, err
 	}
@@ -865,10 +874,12 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
-// answers it 201 with the write's advice: the work of POST
-// /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
-// /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
-// createArtifactCommentV2).
+// answers it 201 with the write's advice: the work of POST /api/v1/issues/{key}/comments
+// (createCommentFor), POST /api/v2/issues/{key}/comments (createIssueCommentV2), and POST
+// /api/v1/artifacts/{id}/comments and /api/v2/artifacts/{id}/comments (writeArtifactComment). A
+// comment that replies to nothing on a project file is keyed by the file, so the owner's lock
+// refuses it where a delete took the file, as writeArtifactComment did before the lock; a reply is
+// taken (repliesToNothing).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
@@ -920,6 +931,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if isSuggestion {
 		write = refusedWhenClosed
 	}
+	// A comment that replies to nothing on a project file is keyed by the file, which the lock
+	// refuses where a delete took it; a reply is keyed by what it answers.
+	deleted := refusesDeleted
+	if input.repliesToNothing() {
+		deleted = refusesAnyDeleted
+	}
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -931,7 +948,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
+			return s.beginCommentWrite(ctx, owner, resolved, write, deleted)
 		},
 		errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),

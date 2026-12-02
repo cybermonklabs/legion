@@ -37,11 +37,12 @@ var (
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
 // not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
 // exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
-// a document its delete marked (requireArtifactV2).
+// a document its delete marked and of a file or an image whose newest version a delete took
+// (requireMarkTarget).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
-		messageMissingRefusal, askMissingRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, fileDeletedRefusal,
+		threadMissingRefusal, messageMissingRefusal, askMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
 }
@@ -448,7 +449,9 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 // requireMarkTarget answers whether a mark's target exists, and where it does not writes its
 // kind's 404 (dispatch://INFRA-4071/spec R7), or 400 INVALID_KIND for a kind that is none of the
 // kinds. An agent mark's target is a session, which keeps the answer /api/v1 gives it (R7): it is
-// not held to exist.
+// not held to exist. A document mark's target is refused 410 ARTIFACT_DELETED where it is a
+// document its delete marked (loadLiveArtifactRowByID) or a file or an image whose newest version
+// a delete took (fileDeletedError), as GET and PUT /api/v1/me/documents/{id}/read refuse it.
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
@@ -456,7 +459,15 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.requireArtifactV2(w, r, id)
+		artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id)
+		if err == nil {
+			err = fileDeletedError(artifact)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		return true
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":

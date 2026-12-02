@@ -51,26 +51,32 @@ func ownerForArtifact(artifact model.Artifact) owner {
 	return documentOwner(artifact.ID)
 }
 
-// deletedDocument is how a route that names a project document by its {id} answers a document its
-// delete marked (documentOwnerFromRequest): a read of what hangs on the document - its asks,
-// comments and events - answers it as it answers a live one, and a write on the document, or a
-// read of its subscribers, refuses it 410 ARTIFACT_DELETED (artifactDeletedError), before the
-// refusal of an issue's document, so an issue's deleted document is refused for its delete
-// first.
-type deletedDocument bool
+// deletedDocument is how a route that names a project document or file by its {id} answers an
+// artifact its delete took (documentOwnerFromRequest), and how a write's owner lock reads one
+// (ownerStatus). A read of what hangs on the artifact - its asks, comments and events - answers it
+// as it answers a live one (readsDeleted). A write on a document refuses a deleted document 410
+// ARTIFACT_DELETED (artifactDeletedError), before the refusal of an issue's document, so an
+// issue's deleted document is refused for its delete first (refusesDeleted); such a write takes a
+// deleted file, whose mark is its newest version's, as a reply to a comment or an ask that already
+// hangs on it and an upload under its name do. A write keyed by the artifact alone - a new ask, a
+// comment that replies to nothing - and a read of its subscribers refuse a deleted file as well,
+// 410 ARTIFACT_DELETED (fileDeletedError), after the refusals a live file gets there, an issue's
+// file's and a conversation's (refusesAnyDeleted).
+type deletedDocument int
 
 const (
-	readsDeleted   deletedDocument = false
-	refusesDeleted deletedDocument = true
+	readsDeleted deletedDocument = iota
+	refusesDeleted
+	refusesAnyDeleted
 )
 
 // documentOwnerFromRequest is the project document the path's {id} names and the owner its asks,
-// comments, events and subscribers hang from, a deleted document answered as deleted says: an
-// issue's document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an
-// agent's conversation 400 ARTIFACT_AGENT_OWNED.
+// comments, events and subscribers hang from, a deleted document or file answered as deleted says:
+// an issue's document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of
+// an agent's conversation 400 ARTIFACT_AGENT_OWNED.
 func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request, deleted deletedDocument) (model.Artifact, owner, error) {
 	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
-	if err == nil && deleted == refusesDeleted {
+	if err == nil && deleted != readsDeleted {
 		err = artifactDeletedError(artifact)
 	}
 	if err != nil {
@@ -91,6 +97,11 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
 			*artifact.SessionID,
 		)
+	}
+	if deleted == refusesAnyDeleted {
+		if refusal := fileDeletedError(artifact); refusal != nil {
+			return model.Artifact{}, owner{}, refusal
+		}
 	}
 	return artifact, documentOwner(artifact.ID), nil
 }
@@ -141,20 +152,22 @@ func (s *server) requireOpenOwner(ctx context.Context, tx pgx.Tx, owner owner) e
 // it waited (store.LockOwner), and the write it guards would land on a closed issue or a deleted
 // document. The two go in one round trip (store.LockOwnerAndRead).
 func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner owner) (*string, error) {
-	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed)
+	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed, refusesDeleted)
 }
 
 // lockOwnerForWrite locks the owner, refuses a deleted project document 410 ARTIFACT_DELETED,
-// and refuses a closed issue when write says so. Every writer of an issue's or project
-// document's own rows - asks, comments, versions, reviews - calls this (through
-// requireOpenOwnerStatus or lockCommentOwner) so a delete that committed before the lock is
-// refused under it; a change to an existing comment that writes no document text (resolve,
+// and a deleted project file too where deleted is refusesAnyDeleted, and refuses a closed issue
+// when write says so. Every writer of an issue's or project document's own rows - asks, comments,
+// versions, reviews - calls this (through requireOpenOwnerStatus or lockCommentOwner) so a delete
+// that committed before the lock is refused under it; the creates of an ask and of a comment that
+// replies to nothing on a project artifact, keyed by the artifact alone, pass refusesAnyDeleted
+// (openAsk, writeComment). A change to an existing comment that writes no document text (resolve,
 // reopen, edit, delete, delivery) calls ownerStatus with readsDeleted itself (lockOwnerOfComment)
 // and refuses the document only when an action writes it (accept, reject).
 func (s *server) lockOwnerForWrite(
-	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite,
+	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite, deleted deletedDocument,
 ) (*string, error) {
-	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), refusesDeleted)
+	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), deleted)
 	if err != nil {
 		return nil, err
 	}
@@ -192,12 +205,14 @@ func pooledOwnerRead(q queryer) ownerRead {
 
 // ownerStatus is the refusal table an owner gets, spelled once for both the check that decides
 // and the one that only spares work: an owner naming neither an issue nor a document, a document
-// that does not exist, or, when deleted is refusesDeleted, a project document its delete marked
-// (410 ARTIFACT_DELETED, artifactDeletedError). It answers an issue owner's status and whether
-// that issue is open - a project document is always open - and leaves refusing a closed issue to
-// each write that does. The check that decides reads under the owner's lock (lockedOwnerRead),
-// the one made before any transaction opens reads through the pool (pooledOwnerRead); the two
-// differ in read alone, so both refuse exactly the same.
+// that does not exist, or, when deleted is refusesDeleted or refusesAnyDeleted, a project document
+// its delete marked (410 ARTIFACT_DELETED, artifactDeletedError), and, when it is
+// refusesAnyDeleted, a project file or image whose newest version a delete took (fileDeletedError).
+// It answers an issue owner's status and whether that issue is open - a project document is always
+// open - and leaves refusing a closed issue to each write that does. The check that decides reads
+// under the owner's lock (lockedOwnerRead), the one made before any transaction opens reads
+// through the pool (pooledOwnerRead); the two differ in read alone, so both refuse exactly the
+// same.
 func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted deletedDocument) (*string, bool, error) {
 	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
 		return nil, false, ownerInvalid()
@@ -209,27 +224,38 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 		}
 		return &status, open, nil
 	}
+	statement := unlinkedArtifactRead
+	if deleted == refusesAnyDeleted {
+		statement = unlinkedArtifactMarkRead
+	}
 	var slug, name, kind string
 	var deletedAt *time.Time
 	var deletedBy []byte
-	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
+	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), statement,
 		[]any{*owner.ArtifactID}, &slug, &name, &kind, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
 	}
-	if deleted == refusesDeleted {
+	if deleted != readsDeleted {
 		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
 		if err != nil {
 			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
 		}
-		// The mark is the row's own, a deleted document's alone: a project file's is its newest
-		// version's (docs.ArtifactColumnsOf), which this read does not take, and its row never
-		// carries one. So a project document its delete marked is refused here as it always was,
-		// and a deleted project file is not: an upload under its name makes its next version
-		// (storeArtifact), and a write keyed by an ask or a comment that already hangs on it
-		// (an answer, a decline, a reword, a resolution, a reply) is taken, since its delete
-		// changes no record that links to it.
-		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, Kind: kind, DeletedAt: at, DeletedBy: by}); refusal != nil {
+		artifact := model.Artifact{Slug: slug, Name: name, Kind: kind, DeletedAt: at, DeletedBy: by}
+		// Under refusesDeleted the mark is the row's own, a deleted document's alone: a project
+		// file's is its newest version's (docs.ArtifactColumnsOf), which unlinkedArtifactRead does
+		// not take, and its row never carries one. So a project document its delete marked is
+		// refused here as it always was, and a deleted project file is not: an upload under its
+		// name makes its next version (storeArtifact), and a write keyed by an ask or a comment
+		// that already hangs on it (an answer, a decline, a reword, a resolution, a reply) is
+		// taken, since its delete changes no record that links to it. Under refusesAnyDeleted the
+		// mark is the file's too (unlinkedArtifactMarkRead), for a write keyed by the file alone.
+		if refusal := artifactDeletedError(artifact); refusal != nil {
 			return nil, false, refusal
+		}
+		if deleted == refusesAnyDeleted {
+			if refusal := fileDeletedError(artifact); refusal != nil {
+				return nil, false, refusal
+			}
 		}
 	}
 	return nil, true, nil
@@ -238,6 +264,12 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 // unlinkedArtifactRead reads the row, the kind and the row's own deleted mark of an artifact no
 // issue owns: a project document's mark, which a project file's row never carries.
 const unlinkedArtifactRead = `select slug, name, kind, deleted_at, deleted_by from artifacts where id = $1 and issue_key is null`
+
+// unlinkedArtifactMarkRead is unlinkedArtifactRead with the artifact's deleted mark as every read
+// of an artifact row reads it (model.ArtifactMarkOf): a project document's own, and a project
+// file's or image's newest version's, which a write keyed by the file alone refuses.
+var unlinkedArtifactMarkRead = `select slug, name, kind, ` + model.ArtifactMarkOf("artifacts", "deleted_at") + `, ` +
+	model.ArtifactMarkOf("artifacts", "deleted_by") + ` from artifacts where id = $1 and issue_key is null`
 
 // refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does
 // not exist is ARTIFACT_NOT_FOUND, any other failure err itself.

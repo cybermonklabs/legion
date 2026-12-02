@@ -246,7 +246,9 @@ func (s *server) openAsk(
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
+	// A new ask is keyed by its owner alone, so the lock refuses a project file a delete took, as
+	// it refuses a deleted project document (refusesAnyDeleted).
+	status, err := s.lockOwnerForWrite(r.Context(), tx, owner, refusedWhenClosed, refusesAnyDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -262,7 +264,7 @@ func (s *server) openAsk(
 	}
 	rowID := ask.ID
 	// The person this question reaches, read here in the read phase, under the owner's lock
-	// requireOpenOwnerStatus took, through the rule every read of that person shares, so a
+	// lockOwnerForWrite took, through the rule every read of that person shares, so a
 	// /api/v1 caller is told whose Inbox it just landed in rather than having to read the ask
 	// again; a /api/v2 route reads its whole answer on this transaction (readBack) and needs none
 	// of it. A new ask is handed to nobody, so the rule is read over its owner alone
