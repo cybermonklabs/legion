@@ -30,7 +30,7 @@ import {
 } from "./parent-status";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { type BrowserContext, expect, type Page, test } from "./test";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 // R24 (INFRA-4731, k40): a status write that Dispatch's rule would refuse asks first, on the issue
 // page, on the board and on the issues table. The e2e server keeps DISPATCH_PARENT_STATUS_RULE off
@@ -1543,22 +1543,29 @@ test("parent-status-choice: a drop whose two neighbour cards both left the colum
   }
 });
 
-/** Ends `page`'s session and signs the same person in again from another tab, as a lapse does:
+/** Ends `page`'s session and signs `login` in from another tab - the same person, unless a row
+ *  names another - as a lapse does:
  *  `lapse` lets a write the page has out answer 401 while `whoami` answers 401 too, so the page
  *  asks who is signed in, finds no one and empties its cache for the sign-in page (`AuthGate`,
  *  app.tsx), keeping the person's writes; then a second tab of the same browser loads, signed in,
  *  which tells this one to ask again, and the page's shell comes back for the same person. */
-async function lapseThenSignIn(page: Page, context: BrowserContext, lapse: () => void) {
+async function lapseThenSignIn(
+  page: Page,
+  context: BrowserContext,
+  lapse: () => void,
+  login = "alice"
+) {
   await page.route("**/auth/whoami", (route) =>
     route.fulfill({ json: { error: "sign in again" }, status: 401 })
   );
   lapse();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
   await page.unroute("**/auth/whoami");
+  if (login !== "alice") await signIn(context, login);
   const other = await context.newPage();
   await other.goto("/");
-  await expect(other.getByText("Signed in as alice")).toBeVisible();
-  await expect(page.getByText("Signed in as alice")).toBeVisible();
+  await expect(other.getByText(`Signed in as ${login}`)).toBeVisible();
+  await expect(page.getByText(`Signed in as ${login}`)).toBeVisible();
   await other.close();
 }
 
@@ -1703,6 +1710,196 @@ test("parent-status-choice: a late place whose list cannot be read at its landin
       "unlisted",
       "the late place ended with nothing said once the read of its list failed at its landing"
     );
+  } finally {
+    await context.close();
+  }
+});
+
+// A card is held in the slot a write still out drew it in only while a board move of it is not
+// done: a write that moves no card - a priority pick - leaves it to be drawn in Dispatch's order
+// (`heldByMoves`, board-moves.ts). Here the only card in Backlog is a lone card, and the
+// parent's children rank before it. The reader drops the parent's card onto the lone card, which
+// puts it at the head of Backlog, chooses Move them with it and presses Escape while that change
+// is held at the route; then sets the lone card's priority, whose save is held at the route too;
+// then the change lands, and the children come into Backlog. The rank assertion fails where the
+// priority pick holds the lone card at the head of the drawn column: the plan then writes the
+// card just above the lone card, which Dispatch holds below the children, with nothing said.
+// SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, a whole-card
+// drag, the question's dry runs, a held priority pick and the held change's landing.
+test("parent-status-choice: a head drop whose card below has a priority pick out when the chosen change lands is placed at the head", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Pick", "todo");
+  await patchIssue(tree.waiting.key, { status: "todo" });
+  const parent = tree.parent.key;
+  const lone = await createIssue({ force: true, project: "CORE", title: "Pick lone card" });
+  await patchIssue(lone.key, { status: "backlog" });
+  const [working, last] = await Promise.all([getIssue(tree.working.key), getIssue(lone.key)]);
+  expect(
+    working.rank < last.rank,
+    "the seed does not rank the moved child before the lone card"
+  ).toBe(true);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    const loneCard = backlog.getByRole("article", { name: `${lone.key} ${lone.title}` });
+    await expect(backlog.getByRole("article")).toHaveCount(1);
+    // A drop in the top of a card goes above it: over Backlog's one card, at the column's head.
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      page.locator(`[data-board-card="${parent}"]`),
+      loneCard,
+      { yOffset: 4 }
+    );
+    const pick = await holdIssuePatches(page, lone.key);
+    await loneCard.getByLabel(`Priority of ${lone.key}`).selectOption("2");
+    await expect.poll(() => pick.holding()).toBe(1);
+    change.land();
+    await expect
+      .poll(
+        async () => {
+          const [card, child, after] = await Promise.all([
+            getIssue(parent),
+            getIssue(tree.working.key),
+            getIssue(lone.key),
+          ]);
+          return card.status === "backlog" && card.rank < child.rank && card.rank < after.rank;
+        },
+        {
+          message:
+            "the head drop was written below the moved children while a priority pick of the card below was out",
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+    pick.release();
+  } finally {
+    await context.close();
+  }
+});
+
+// A late place whose card has left the board's list by its turn - here its label was taken off a
+// labelled board - plans no place, and it ends as not kept, which the shell's Pending changes
+// says (`PlanOutcome`'s `notKept`, card-moves.ts; `placeUnplanned`, board-moves.ts). Here the
+// reader opens the board filtered by the parent's label, drops the parent's card into Backlog,
+// chooses Move them with it and presses Escape while that change is held at the route; another
+// writer takes the label off through the API, and the board drops the card; the reader leaves the
+// board for the Inbox, since the board says a refusal itself while it is drawn (`inline`); then
+// the change lands. The assertion fails where the place ends with nothing written and nothing
+// said.
+// SLOW(>=2s): a seeded tree of four issues, a load of the labelled board, a whole-card drag, the
+// question's dry runs, a write through the API, a page change and the held change's landing.
+test("parent-status-choice: a late place whose card lost the board's label while its chosen change was out is said in the shell's Pending changes as not kept", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Unlabelled", "todo");
+  const parent = tree.parent.key;
+  await patchIssue(parent, { labels: ["frontend"] });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await page.goto("/projects/CORE?label=frontend");
+    await page.getByRole("button", { exact: true, name: "Board" }).click();
+    const board = page.getByRole("region", { name: "Project board" });
+    const card = board.locator(`[data-board-card="${parent}"]`);
+    await expect(board.getByRole("article")).toHaveCount(1);
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      card,
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+    await patchIssue(parent, { labels: [] });
+    await expect(card).toHaveCount(0);
+    await leaveBoardForInbox(page);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await placeUnplannedSaid(
+      page,
+      parent,
+      "gone",
+      "the late place whose card had left the labelled board ended with nothing said"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// A turn of the board's scope runs only while the person who pressed its move is the one signed
+// in (`check`, board-moves.ts): a place whose turn comes after that person's session lapsed and
+// someone else signed in in the same tab writes nothing under the other person's login. Here alice
+// drops a parent's card into the P0 lane's Backlog, chooses Move them with it and closes the
+// question while that change is held; moves a lone card within its lane, whose PATCH is held,
+// which holds the board's scope; the change lands, so the late place waits behind that PATCH; the
+// PATCH answers 401 while whoami does too, so alice's session lapses; bob signs in from another
+// tab, which drops alice's writes, and the late place's turn comes; then bob moves the lone card,
+// whose PATCH goes in the board's scope after that turn, and it lands. The lapse took the board's
+// list, so a late place that ran its turn under bob would end as not kept in bob's Pending
+// changes, or, with a list read again by then, write the card's place under bob's login. The
+// assertions fail where either shows: a line of alice's move in bob's Pending changes, or a PATCH
+// of the card's place.
+// SLOW(>=2s): a seeded tree of four issues, a lone card and a P0 anchor, a load of the board with
+// lanes, three whole-card drags, the question's dry runs, the held change's landing, a lapse of
+// the session and another person's sign-in from a second tab.
+test("parent-status-choice: a late place whose turn comes after another person signed in writes nothing under their login", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    let lone = "";
+    const { change, patches, tree } = await laneDropLeftOut(page, "Login", async () => {
+      lone = (await seedLoneCard()).key;
+    });
+    const parent = tree.parent.key;
+    const noPriority = page.getByRole("region", { name: "No priority lane" });
+    const loneMove = await answerUnauthorizedOnce(page, `**/api/v1/issues/${lone}`, "PATCH");
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${lone}"]`),
+      noPriority.getByRole("region", { name: "In progress", exact: true })
+    );
+    await expect.poll(() => loneMove.sent()).toBe(1);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    const before = await getIssue(parent);
+
+    await lapseThenSignIn(page, context, loneMove.answer, "bob");
+    // Bob's own move of the lone card goes in the board's scope behind the late place's turn, so
+    // once it has landed that turn has come and gone.
+    await expect(page.locator(`[data-board-card="${lone}"]`)).toBeVisible();
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${lone}"]`),
+      noPriority.getByRole("region", { name: "Testing", exact: true })
+    );
+    await expect
+      .poll(async () => (await getIssue(lone)).status, { timeout: 30_000 })
+      .toBe("testing");
+    const after = await getIssue(parent);
+    await expect(
+      pendingWrites(page)
+        .getByRole("listitem")
+        .filter({ hasText: `${parent} moved on the board` }),
+      "alice's late place was said in bob's Pending changes after her session lapsed"
+    ).toHaveCount(0);
+    expect(
+      placeBodies(patches),
+      "the late place's PATCH went out under bob's login after alice's session lapsed"
+    ).toEqual([]);
+    expect({ priority: after.priority, rank: after.rank }).toEqual({
+      priority: before.priority,
+      rank: before.rank,
+    });
   } finally {
     await context.close();
   }
