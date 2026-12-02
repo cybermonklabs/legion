@@ -641,7 +641,7 @@ var cyberPolicyRefusal = regexp.MustCompile(`(?i)\bcyber_policy\b|trusted access
 // reply reads one reply call. Oh My Pi checks none of the form but the object's own type
 // (replySchema), so it hands the engine every reply call whose arguments it can read as a JSON
 // object. The first in form is the answer, and the answer is over once every other call of its
-// turn has its result (holdReply): the call is left pending, so Oh My Pi cannot start another model
+// turn has ended (holdReply): the call is left pending, so Oh My Pi cannot start another model
 // call, and the abort that ends the answer (stop) withdraws it, with every later reply of its turn,
 // so no later reply is ever read or run. Answering it first would complete the turn, and Oh My Pi
 // starts the next model call as soon as a turn's calls are answered, before an abort sent right
@@ -678,14 +678,15 @@ func (r *run) reply(call omprpc.HostToolCall) (ending, bool) {
 // model call it starts by itself, a second request may reach the provider, and stop counts what Oh
 // My Pi reports of it before its answer to the abort. Any other result Oh My Pi writes itself for a
 // reply call it never handed over says only that the call was not run, and is no refusal: the one
-// it marks as its own (omprpc.Details.Synthetic) for each complete call of a model call that
-// failed, was aborted or was cut at the output bound, and the one of a call an abort reached before
-// it started. Read as a refusal, such a result would leave refused set, so a run that then ended
-// with no reply would end Malformed rather than NoReply. No run at the pin 18.18.6-sami.20261201-121057
-// reaches that skip: a failed last allowed call ends the answer at its message_end first (handle),
-// and before it Oh My Pi either runs a complete call of a model call it tries again (that message
-// ends with stop reason toolUse) or ends the run failed, which result reads before any refusal.
-// So TestAnswerProviderFailureAfterAReplyCallOnTheLastCall covers the skip only together with the
+// it marks as its own (`__synthetic` in its details, which carry no refusal, omprpc.Details) for
+// each complete call of a model call that failed, was aborted or was cut at the output bound, and
+// the one of a call an abort reached before it started. Read as a refusal, such a result would
+// leave refused set, so a run that then ended with no reply would end Malformed rather than
+// NoReply. No run at the pin 18.18.6-sami.20261201-121057 reaches that skip: a failed last allowed
+// call ends the answer at its message_end first (handle), and before it Oh My Pi either runs a
+// complete call of a model call it tries again (that message ends with stop reason toolUse) or ends
+// the run failed, which result reads before any refusal. So
+// TestAnswerProviderFailureAfterAReplyCallOnTheLastCall covers the skip only together with the
 // last-call error stop, while that stop alone covers an error Oh My Pi tries again.
 func (r *run) refusedReply(message omprpc.Message) (ending, bool) {
 	if message.ToolName != replyTool || !message.IsError || !message.Details.ArgumentsRefused {

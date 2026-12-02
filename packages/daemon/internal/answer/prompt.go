@@ -78,23 +78,26 @@ func continuationText(req Request, lacking []lackingCall) string {
 	return b.String()
 }
 
-// recordedCallsText is one line for each of lacking's calls, its seq, tool and arguments (no seq
-// for a call the session shows that no record pairs with), then the result the daemon recorded for
-// it, fenced (fenced), or, where it recorded none, that its outcome is unknown. A call recorded
-// with no exit did not run only where its tool refused it before it started
+// recordedCallsText is one line for each of lacking's calls. A call with a record is numbered by its
+// record's seq, with its tool and arguments, then the result the daemon recorded for it, fenced
+// (fenced), or, where it recorded none, that its outcome is unknown. A call recorded with no exit
+// did not run only where its tool refused it before it started
 // (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one the daemon stopped
-// during, whose result says what is known of it.
+// during, whose result says what is known of it. A call with no record, one the session shows that
+// no record has the id of, is given with no number, and did not run: every tool records a call
+// before it runs it, and runs no call whose start it could not record (ghtool's and dispatchtool's
+// StartAnswerToolCall).
 func recordedCallsText(lacking []lackingCall) string {
 	var b strings.Builder
 	for _, call := range lacking {
-		if call.seq == 0 {
-			fmt.Fprintf(&b, "\n- A call of `%s` with the arguments %s: ", call.tool, call.args)
-		} else {
-			fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
-		}
 		record := call.record
+		if record == nil {
+			fmt.Fprintf(&b, "\n- A call of `%s` with the arguments %s: it did not run. Legion records each call before it runs it, and holds no record of this one.\n", call.tool, call.args)
+			continue
+		}
+		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", record.Seq, call.tool, call.args)
 		switch {
-		case record == nil || record.Result == nil:
+		case record.Result == nil:
 			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
 				"If it writes, find out whether it took effect before you make it again.\n")
 		case record.RefusedBeforeRun():

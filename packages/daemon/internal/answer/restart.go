@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ghtool"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -24,22 +22,20 @@ type earlier struct {
 }
 
 // lackingCall is a gh or dispatch call of an earlier run: its id in the session, which its result
-// names, empty for a call the session does not show at all; the seq the engine gave it, which its
-// record holds, 0 for a call the session shows that no record pairs with; its tool; its arguments
-// as the model gave them (argsOf), or, for a call the session does not show, its record's
-// arguments without the tool's own additions (asGiven) as their JSON array, the form argsOf gives;
-// and the daemon's record of it (Request.Earlier), nil where no record pairs with it.
+// names, empty for a call the session does not show at all; its tool; its arguments as the model
+// gave them (argsOf), or, for a call the session does not show, its record's arguments as its tool
+// ran them, as their JSON array, the form argsOf gives; and the daemon's record of it
+// (Request.Earlier), the record of its id, whose seq the restart prompt numbers it by, nil for a
+// call the session shows that no record has the id of, which did not run (recordedCallsText).
 type lackingCall struct {
 	id     string
-	seq    int
 	tool   string
 	args   string
 	record *store.AnswerToolCall
 }
 
 // recordedTool says whether tool is one whose calls the restart prompt gives with their records:
-// gh's and dispatch's, which can write, and whose tools record each call before they run it
-// (ghtool's and dispatchtool's StartAnswerToolCall).
+// gh's and dispatch's, which can write.
 func recordedTool(tool string) bool {
 	return tool == store.ToolGH || tool == store.ToolDispatch
 }
@@ -54,39 +50,38 @@ func recordedTool(tool string) bool {
 // Pi's own reminder to go on, the agent's own work) leaves it open. Within it the reader takes the
 // first reply in form, which ends it: the reply the engine took, left pending and then withdrawn
 // (run.reply), or one the model made as the daemon stopped. It also takes each gh and dispatch call
-// the part shows, and which of them hold a result: Oh My Pi's own result for a call it never handed
-// over (omprpc.Message.NotHandedOver) marks that call as one no record is of, and the result Oh My
-// Pi wrote when it withdrew a call (omprpc.Message.Withdrawn) is no result of the call.
+// the part shows, and which of them hold a result. The result Oh My Pi wrote when it withdrew a
+// call (omprpc.Message.Withdrawn) is no result of the call; any other result is, one Oh My Pi wrote
+// itself for a call it never handed over included, such as its refusal of the call's arguments: no
+// record has that call's id.
 //
 // The engine numbered the calls Oh My Pi handed over, one seq each, every run from the highest seq
-// the daemon had recorded before it (run.answer), and the tools recorded each call under its seq
-// before they ran it. So the session's place of a call says nothing of its seq: a run cut after Oh
-// My Pi handed a call over and before its session held that call's message (Oh My Pi commits each
+// the daemon had recorded before it (run.answer), and the tools recorded each call under its seq,
+// with the id of the tool call its host_tool_call names (store.AnswerToolCall.CallID), before they
+// ran it. That id is the one the session writes for the call, in its tool-call block and in its
+// result, while the session's place of a call says nothing of its seq: a run cut after Oh My Pi
+// handed a call over and before its session held that call's message (Oh My Pi commits each
 // message_end on a queue its loop does not wait for, #queueMessageEndPersistence in
 // agent-session.ts at the pin) leaves a record the session does not show, the next run numbering
-// its calls after it, and a call Oh My Pi refused or answered itself, whose result the session
-// does not hold, took no seq. The reader therefore pairs each call the part shows with the daemon's
-// record of it (pairs), not with a seq it counts (result).
+// its calls after it, and a call Oh My Pi refused or answered itself took no seq. Nor do a call's
+// arguments name its record: the session keeps the arguments the model gave, which Oh My Pi may
+// repair before it hands the call over, and the tools add a Legion footer or the answer's mark to
+// a body they run. The reader therefore pairs each call the part shows with the record of its call
+// id, which the tools record from the host_tool_call.
 type earlierReader struct {
-	req     Request
-	mark    string
-	offered map[string]bool
+	req  Request
+	mark string
 	// over is set once the question's part of the session has ended.
 	over bool
-	// calls are the gh and dispatch calls the question's part shows, in order; answered the call
-	// ids it holds a result of, and notHanded the ids of the calls Oh My Pi never handed over.
-	calls     []lackingCall
-	answered  map[string]bool
-	notHanded map[string]bool
-	found     earlier
+	// calls are the gh and dispatch calls the question's part shows, in order, and answered the
+	// call ids it holds a result of.
+	calls    []lackingCall
+	answered map[string]bool
+	found    earlier
 }
 
 func newEarlierReader(req Request) *earlierReader {
-	offered := map[string]bool{}
-	for _, t := range req.offeredTools() {
-		offered[t.name] = true
-	}
-	return &earlierReader{req: req, mark: questionMark(req.Question.ID), offered: offered, answered: map[string]bool{}, notHanded: map[string]bool{}}
+	return &earlierReader{req: req, mark: questionMark(req.Question.ID), answered: map[string]bool{}}
 }
 
 // take reads one message of the session.
@@ -117,16 +112,12 @@ func (er *earlierReader) take(message omprpc.Message) error {
 					er.found.reply, er.over = &f, true
 					return nil
 				}
-			case er.offered[block.Name] && recordedTool(block.Name):
+			case recordedTool(block.Name):
 				er.calls = append(er.calls, lackingCall{id: block.ID, tool: block.Name, args: argsOf(block.Arguments)})
 			}
 		}
 	case omprpc.RoleToolResult:
-		switch {
-		case !er.found.asked:
-		case message.NotHandedOver():
-			er.notHanded[message.ToolCallID] = true
-		case !message.Withdrawn():
+		if er.found.asked && !message.Withdrawn() {
 			er.answered[message.ToolCallID] = true
 		}
 	}
@@ -135,81 +126,52 @@ func (er *earlierReader) take(message omprpc.Message) error {
 
 // result is what the reader found once every message is read: unless the part holds a reply in
 // form, which ends the read with that reply and lists nothing, since the run then makes no call
-// (run.converse), the gh and dispatch calls that lack their results, in seq order. Each call the
-// part shows Oh My Pi handing over is paired with the first record not yet paired, in seq order, of
-// its tool and of its arguments as the tool ran them (pairs); one the part shows with no result of
-// its own is listed with the record it paired with, or with none and seq 0, after the recorded
-// ones; and each gh and dispatch record that no call the part shows paired with is listed from its
-// record, with no id and its record's arguments as the model gave them (asGiven), as their JSON
-// array.
+// (run.converse), the gh and dispatch calls that lack their results. Each call the part shows is
+// paired with the record whose call id is the call's id, and with no other, each record with one
+// call at most. A call the part shows with no result of its own is listed with the record it
+// paired with, or with none; and each gh and dispatch record that no call the part shows paired
+// with is listed from its record, with no id and its record's arguments as its tool ran them, as
+// their JSON array, with `<`, `>` and `&` as they are, as Oh My Pi writes a call's arguments
+// (argsArray). The calls listed with a record come first, in the order of their records' seqs,
+// then those with none, in the session's order.
 func (er *earlierReader) result() earlier {
+	if er.found.reply != nil {
+		return er.found
+	}
 	paired := make([]bool, len(er.req.Earlier))
-	var lacking []lackingCall
+	var recorded, unrecorded []lackingCall
 	for _, call := range er.calls {
-		if er.notHanded[call.id] {
-			continue
-		}
-		for i, record := range er.req.Earlier {
-			if !paired[i] && record.Tool == call.tool && pairs(call.args, record.Args) {
-				paired[i] = true
-				call.seq, call.record = record.Seq, &er.req.Earlier[i]
+		for i := range er.req.Earlier {
+			if !paired[i] && er.req.Earlier[i].CallID == call.id {
+				paired[i], call.record = true, &er.req.Earlier[i]
 				break
 			}
 		}
-		if !er.answered[call.id] {
-			lacking = append(lacking, call)
+		switch {
+		case er.answered[call.id]:
+		case call.record != nil:
+			recorded = append(recorded, call)
+		default:
+			unrecorded = append(unrecorded, call)
 		}
-	}
-	if er.found.reply != nil {
-		return er.found
 	}
 	for i, record := range er.req.Earlier {
 		if paired[i] || !recordedTool(record.Tool) {
 			continue
 		}
-		args, _ := json.Marshal(asGiven(record.Args))
-		lacking = append(lacking, lackingCall{seq: record.Seq, tool: record.Tool, args: string(args), record: &er.req.Earlier[i]})
+		recorded = append(recorded, lackingCall{tool: record.Tool, args: argsArray(record.Args), record: &er.req.Earlier[i]})
 	}
-	slices.SortStableFunc(lacking, func(a, b lackingCall) int {
-		if (a.seq == 0) != (b.seq == 0) {
-			return cmp.Compare(b.seq, a.seq)
-		}
-		return cmp.Compare(a.seq, b.seq)
-	})
-	er.found.lacking = lacking
+	slices.SortStableFunc(recorded, func(a, b lackingCall) int { return cmp.Compare(a.record.Seq, b.record.Seq) })
+	er.found.lacking = append(recorded, unrecorded...)
 	return er.found
 }
 
-// pairs says whether args, a call's arguments as the model gave them (argsOf), are ran, a record's
-// arguments, as its tool ran them: equal once the tool's own additions are taken out of ran
-// (asGiven).
-func pairs(args string, ran []string) bool {
-	var given []string
-	if json.Unmarshal([]byte(args), &given) != nil {
-		return false
-	}
-	return slices.Equal(given, asGiven(ran))
-}
-
-// asGiven is a record's arguments without what the tools add to a write: a Legion footer gh's tool
-// appends to a body after a blank line, or puts in a body of its own (`--body <footer>`, or `-f
-// body=<footer>` for gh api, ghtool's withFooter), and the answer's mark dispatch's tool appends to
-// a body after a blank line (dispatchtool's withMark). Every other argument is as the model gave it.
-func asGiven(ran []string) []string {
-	given := make([]string, 0, len(ran))
-	for _, arg := range ran {
-		if strings.HasPrefix(arg, ghtool.FooterMarker) || strings.HasPrefix(arg, "body="+ghtool.FooterMarker) {
-			if n := len(given); n > 0 && (given[n-1] == "--body" || given[n-1] == "-f" || given[n-1] == "--field") {
-				given = given[:n-1]
-			}
-			continue
-		}
-		for _, marker := range []string{"\n\n" + ghtool.FooterMarker, "\n\n" + intake.AnswerMarker} {
-			if at := strings.Index(arg, marker); at >= 0 {
-				arg = arg[:at]
-			}
-		}
-		given = append(given, arg)
-	}
-	return given
+// argsArray is args as a JSON array of strings, with no character escaped for HTML: a body's Legion
+// footer or mark reads `<!-- legion:`, as the tools added it, not `\u003c!-- legion:`.
+func argsArray(args []string) string {
+	var b strings.Builder
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(args)
+	return strings.TrimSuffix(b.String(), "\n")
 }

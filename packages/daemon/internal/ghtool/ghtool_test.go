@@ -1278,7 +1278,7 @@ func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
 			t.Errorf("gh %q first ran %q in %s with %q; want %q with the routed owner's directory, the scrubbed environment and the answer's working directory",
 				argv, read.Argv, read.Cwd, read.Env, headRead)
 		}
-		at := slices.IndexFunc(ran[1].Argv, func(arg string) bool { return strings.Contains(arg, FooterMarker) })
+		at := slices.IndexFunc(ran[1].Argv, func(arg string) bool { return strings.Contains(arg, footerMarker) })
 		if at < 0 {
 			t.Errorf("gh %q ran the review with %q, which carries no footer", argv, ran[1].Argv)
 			continue

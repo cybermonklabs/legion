@@ -287,12 +287,12 @@ func footer(agent Agent, question string, seq int, head string) string {
 	if err != nil {
 		panic(err) // four strings always encode
 	}
-	return FooterMarker + " " + string(encoded) + " -->"
+	return footerMarker + " " + string(encoded) + " -->"
 }
 
-// FooterMarker opens a Legion footer (intake's legionFooterMarker), which the tool appends to a
+// footerMarker opens a Legion footer (intake's legionFooterMarker), which the tool appends to a
 // write's body (withFooter).
-const FooterMarker = "<!-- legion:"
+const footerMarker = "<!-- legion:"
 
 // flagSpec is one option of a command the tool reads argv against: its shorthand (0 for none)
 // and whether it takes a value.
