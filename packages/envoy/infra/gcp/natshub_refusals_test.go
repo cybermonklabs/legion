@@ -246,7 +246,7 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			name:  "a user naming neither a machine id nor permissions",
 			input: "users",
 			edit:  func(a *gcp.NatsHubArgs) { a.Users[1].Permissions = nil },
-			err:   []string{`users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions`},
+			err:   []string{`users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon with daemonProject, for a Legion daemon's, or permissions`},
 		},
 		{
 			name:  "a user with an empty machine id",
@@ -420,7 +420,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}} {
 		t.Run("refused beside "+row.kind, func(t *testing.T) {
 			args := exampleArgs()
-			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true})
+			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true, DaemonProject: pulumi.StringRef("ACME")})
 			args.Users[row.user].GitHubWebhook = true
 			input := fmt.Sprintf("users[%d].githubWebhook", row.user)
 			requireMachineIDRefusal(t, args, input, input+" is set beside "+row.kind+
@@ -488,12 +488,12 @@ func TestNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 // refusals quote and the user data holds; the zone, machine type and disk type, which reach the
 // group and the template; the images, which reach the user data; the tailnet DNS name and the
 // listener's allowed hosts, which the addresses its environment carries are built from; and a
-// user's machine id, which the hub turns into that user's rules. The seed is found as
-// bus.HoldsSeed finds it: any type, either case, whole, inside a longer value, split by '.', '-',
-// '_' or whitespace, or percent-encoded. A user's name and rule entries are core's to refuse
-// (TestNatsHubPassesOnCoresSeedRefusalOfUsers); a seed as a user's nkey is core's to refuse,
-// unquoted (the resolver table's "a user whose public key is a seed"); and tailnetAuthKey, a
-// secret Input, is checked once it resolves
+// user's machine id and a daemon user's daemonProject, which the hub turns into that user's rules.
+// The seed is found as bus.HoldsSeed finds it: any type, either case, whole, inside a longer
+// value, split by '.', '-', '_' or whitespace, or percent-encoded. A user's name and rule entries
+// are core's to refuse (TestNatsHubPassesOnCoresSeedRefusalOfUsers); a seed as a user's nkey is
+// core's to refuse, unquoted (the resolver table's "a user whose public key is a seed"); and
+// tailnetAuthKey, a secret Input, is checked once it resolves
 // (TestConstructRefusesASeedAsTheTailnetAuthKey).
 func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	seed, _ := testnats.User(t)
@@ -526,6 +526,10 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		}},
 		{"a seed inside a listener machine id", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[3].ListenerMachineID = pulumi.StringRef(inside)
+		}},
+		// A daemon user's daemonProject names its consumers in its rules, as a machine id does.
+		{"a seed inside a daemon's project", "users[1].daemonProject", "users[1].daemonProject", func(a *gcp.NatsHubArgs) {
+			a.Users[1] = gcp.NATSUserArgs{Name: "example-daemon", NKey: keyB, Daemon: true, DaemonProject: pulumi.StringRef(inside)}
 		}},
 		// The callout's fields are named by the hub's own path, never core's callout.issuer.
 		{"a seed as the callout's issuer", "authCallout.issuer", "authCallout.issuer", func(a *gcp.NatsHubArgs) {
@@ -574,6 +578,9 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a Dispatch machine id split by a space", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[2].DispatchMachineID = pulumi.StringRef(splitSeed(seed, " "))
 		}},
+		{"a daemon's project split by a hyphen", "users[1].daemonProject", "users[1].daemonProject", func(a *gcp.NatsHubArgs) {
+			a.Users[1] = gcp.NATSUserArgs{Name: "example-daemon", NKey: keyB, Daemon: true, DaemonProject: pulumi.StringRef(splitSeed(lower, "-"))}
+		}},
 	})
 }
 
@@ -618,7 +625,7 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		}, "users[1]: machineId and permissions are both set; name one", "users"},
 		{"a seed as the name of a user naming neither", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Name, a.Users[1].Permissions = lower, nil
-		}, "users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions", "users"},
+		}, "users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon with daemonProject, for a Legion daemon's, or permissions", "users"},
 		{"a seed as the name of a user with an empty machine id", func(a *gcp.NatsHubArgs) {
 			a.Users[0].Name, a.Users[0].MachineID = seed, pulumi.StringRef("")
 		}, "users[0].machineId is empty", "users[0].machineId"},

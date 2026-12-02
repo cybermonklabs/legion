@@ -657,7 +657,7 @@ path, and the key is missing altogether on a listener older than the field.
 ## The NATS grant a Legion daemon needs
 
 The Legion daemon opens five durable consumers on `ENVOY_NOTIFICATIONS` for its project.
-The held NATS grant and the daemon use the same consumer table (`natsgrant.DaemonConsumers`).
+The hub's daemon grant, the auth service's held answer and the daemon use the same consumer table (`natsgrant.DaemonConsumers`).
 In this table `P` is the project key.
 
 | Consumer | Single filter | Dispatch probe |
@@ -673,51 +673,63 @@ The decoder acknowledges events from repositories outside its set without applyi
 Private events use the same handlers as public events.
 The daemon sends role and controller notices over the listener's HTTP API, not over NATS.
 
-For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
+A user of `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` with `daemon: true` and `daemonProject: <P>` gets the hub's daemon grant for project `<P>` (`natsgrant.DaemonOfProject`).
+For a `daemon/-/-` service entry, the auth service gives the held answer for each project `<P>` in the account's broker exchange entry (`natsgrant.WithinProjects`).
+In this table `<name>` is a consumer of project `<P>`'s table, `<filter>` is that consumer's one filter, and `<probe>` is one of the table's Dispatch probes, with its consumer's filter.
 
-| Direction | Subject |
-| --- | --- |
-| Publish | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<name>` |
-| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` |
-| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` |
-| Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` |
-| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` |
-| Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` |
-| Subscribe | `_INBOX.<account-token>.>` |
-| Subscribe | `notifications.envoy.exceptions.notifications.role.>` |
-| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` |
+| Direction | Subject | Hub's grant (`daemonProject: <P>`) | Held answer (`daemon/-/-`) |
+| --- | --- | --- | --- |
+| Publish | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<name>` | Yes | Yes |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` | Yes | Yes |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` | Yes | Yes |
+| Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` | Yes | Yes |
+| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` | Yes | Yes |
+| Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` | Yes | Yes |
+| Subscribe | `notifications.envoy.exceptions.notifications.role.>` | Yes | Yes |
+| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` | No | Yes |
+| Subscribe | `_INBOX.>` | Yes | No |
+| Subscribe | `_INBOX.<account-token>.>` | No | Yes |
 
-The grant names each consumer and probe in full.
-It permits no stream call, stored-message get, key-value call or direct notification publish.
-NATS does not check the delivery subject of a push consumer.
-So a daemon with this grant can still create one of its own consumers as a push consumer that delivers to any subject it names.
+The hub's grant is the held answer's consumer, probe and delete subjects for its one project, built from the same table, with the public exception lane and `_INBOX.>`, which a daemon that connects with its seed subscribes.
+Each grant names each consumer and probe in full.
+Neither permits a stream call, a stored-message get, a key-value call or a direct notification publish.
+So a holder of either grant can inspect, create, fetch from, acknowledge or delete no consumer outside its projects' tables and their earlier names, a push consumer under another name included.
+
+nats-server refuses a create whose body names a filter other than the one in its subject, so each consumer keeps its filter or a narrower one under it.
+nats-server does not check the body's delivery mode, so a holder of either grant can still create one of its own consumers as a push consumer while the stream holds no consumer of that name, and that consumer delivers to any subject the body names.
 Such a consumer still carries only what its filter matches: public events, and the private events of the daemon's own projects, never another project's private events.
 The server delivers them even to subjects the daemon may not publish to itself, such as role lanes, other clients' inboxes and `agentstream.*.control`.
+The hub's grant's `_INBOX.>` also receives the replies of every other client.
+Treat a daemon's seed as a credential for those replies and for every subject a push consumer can deliver to.
+Do not use static client users on a hub that carries private projects.
+
 The daemon reads lag from consumer info.
 The short-lived probes read the last stored sequence for each Dispatch filter and confirm its idleness.
 See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for the lag and hold diagnostics.
 
-The `daemon/-/*` answer retains the seed's consumer and stream permissions.
-Its consumer creates take any filter, so it can push the whole stream to any subject.
-Treat that answer as a credential for the whole stream and for every subject a push consumer can deliver to.
-It allows private role exceptions for every project.
-Both token answers restrict replies to the inbox prefix derived from the service account.
+The hub refuses `daemon: true` with no `daemonProject`, naming `users[<i>].daemonProject` and the form to write, `daemonProject: <KEY>` beside `daemon: true`, `<KEY>` the daemon's `project` in `legion.yaml`, so the component's preview fails.
+It also refuses a `daemonProject` that is not a project key, and a `daemonProject` beside any other kind of user.
+The broker refuses a `daemon/-/*` entry of `BROKER_NATS_SERVICES` and does not start: its error names the form to write, `daemon/-/-=<account>`, and the setting whose entry must list the account's projects, `BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account or `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one.
+
+Each project's daemon takes a hub user, a seed and a `daemonProject` of its own, equal to that daemon's `project` in `legion.yaml`.
+The grant refuses every create of another project's consumers, so a daemon whose project is not its user's `daemonProject` fails its start.
+A user that several projects' daemons share has no `daemon` form; a deployment that keeps one writes `permissions`.
+
+The hub's grant serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one.
+An earlier daemon creates its Dispatch and GitHub consumers on a subject that names no filter and reads the stream's info and stored messages, and the grant allows none of those.
+So move a hub user to `daemonProject` only once its daemon runs a release that carries cybermonklabs/legion#6234.
+
+The held answer restricts replies to the inbox prefix derived from the service account.
 Upgrade the daemon before switching it to a service token.
 An earlier daemon gets no JetStream replies through the new auth service because it uses different inboxes.
-
-`envoy-infra:gcp:NatsHub` and `envoy-infra:gcp:ClusteredNatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
-This leaves its wider permissions unchanged, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
-Treat the daemon seed as a credential for the whole stream, for other clients' replies, and for every subject a push consumer can deliver to.
-Do not use static client users on a hub that carries private projects.
 
 After opening its consumers, the daemon requests deletion of the consumers that earlier releases opened for its project and that it no longer opens.
 The only such consumer is `legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's `server.started` announcement.
 The daemon sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request for each name without listing consumers or asking for their info.
 A reply of “consumer not found” counts as success.
-The `daemon/-/-` grant allows that delete for each of its projects and no other consumer delete.
-The `daemon/-/*` answer and the rendered `daemon: true` grant permit no consumer delete.
-To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
-The hub rejects a user that sets both fields.
+Both grants allow that delete, the hub's grant for its project and the held answer for each of its projects, and neither allows any other consumer delete.
+So a daemon under either grant deletes its earlier consumer at its start.
+The set that an earlier envoy-infra release rendered for `daemon: true` with no project, a form this release refuses, naming `daemonProject: <KEY>` to write beside `daemon: true`, allows no consumer delete, and neither does a hand-written copy of that set.
 If the grant does not allow the delete, the server logs a `Publish Violation` for the subject and does not reply.
 The `auth-error` log filter of `aws:NatsService` counts that refusal in its `AuthErrors` metric.
 The daemon logs `NATS refused the daemon a permission` at error, with the subject.

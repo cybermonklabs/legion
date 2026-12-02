@@ -314,8 +314,9 @@ func requireRefused(t *testing.T, err error, label, reason string) {
 // age running from the AskedAt the Dispatch client stamped it with, while the person's member kind
 // the client kept is still younger, and the daemon is then refused as for a project with no answer
 // (project_access_unknown), until Dispatch answers again.
-// A daemon entry written with "*" is answered natsgrant.DaemonAnswer of its account, and an edge
-// listener's entry is refused at connect.
+// An edge listener's entry is refused at connect. A daemon entry written with "*" is refused at
+// parse (config.ParseNATSServices), and one built in code by scopeGrant
+// (TestADaemonEntryNamesItsProject), so no row lists one.
 //
 // The negative controls, each run by hand: answer the held entry with natsgrant.Daemon() whole
 // (the admitted row fails on the grant); admit an account no exchange entry lists (its row fails,
@@ -336,7 +337,6 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		notFoundAccount          = "system:serviceaccount:legion-gone:legion-daemon"
 		unseenAccount            = "system:serviceaccount:legion-hidden:legion-daemon"
 		unholdableAccount        = "system:serviceaccount:legion-lower:legion-daemon"
-		wholeAccount             = "system:serviceaccount:legion-whole:legion-daemon"
 		edgeListenerAccount      = "system:serviceaccount:legion-edge:edge-listener"
 		limitedPerson            = "lin@example.com"
 		kindlessPerson           = "kim@example.com"
@@ -347,7 +347,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		kindUnansweredAccount, kindUnknownAccount, projectUnansweredAccount, notFoundAccount, unseenAccount, unholdableAccount} {
 		text = append(text, "daemon/-/-="+account)
 	}
-	text = append(text, "daemon/-/*="+wholeAccount, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
+	text = append(text, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	services, err := config.ParseNATSServices(strings.Join(text, " "))
 	require.NoError(t, err)
 	tokens := map[string]platformToken{}
@@ -365,7 +365,6 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		notFoundAccount:          {person: entryPerson, projects: []string{"PRIV", "GONE"}},
 		unseenAccount:            {person: entryPerson, projects: []string{"PRIV", "HIDDEN"}},
 		unholdableAccount:        {person: entryPerson, projects: []string{"priv"}},
-		wholeAccount:             {person: entryPerson, projects: []string{"PRIV"}},
 		edgeListenerAccount:      {person: entryPerson, projects: []string{"PRIV"}},
 	})
 	dispatch := &dispatchAnswers{
@@ -472,13 +471,6 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 			requireRefused(t, err, labelHeldToProjects, "held to exchange projects, which this broker cannot read: service daemon/"+heldAccount)
 		})
 	}
-	t.Run("a daemon written with * gets its kind's answer whole", func(t *testing.T) {
-		decision, err := decide(t, wholeAccount)
-		require.NoError(t, err)
-		require.Equal(t, Decision{Name: "daemon/" + wholeAccount, Grant: natsgrant.DaemonAnswer(wholeAccount), Expires: now.Add(time.Hour)}, decision)
-		require.Contains(t, decision.Grant.Subscribe, natsgrant.InboxPrefix(wholeAccount)+".>")
-		require.NotContains(t, decision.Grant.Subscribe, nats.InboxPrefix+">")
-	})
 	t.Run("a stub of Dispatch counts no ask while the decisions run", func(t *testing.T) {
 		projectsBefore, kindsBefore := dispatch.asks()
 		require.NotEmpty(t, projectsBefore, "the refresh asked Dispatch about no project")
@@ -489,6 +481,45 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		projectsAfter, kindsAfter := dispatch.asks()
 		require.Equal(t, projectsBefore, projectsAfter, "a decision asked Dispatch about a project")
 		require.Equal(t, kindsBefore, kindsAfter, "a decision asked Dispatch a member kind")
+	})
+}
+
+// A daemon entry is written daemon/-/-, held to the projects its account's exchange entry lists,
+// and config.ParseNATSServices refuses daemon/-/*: the entry read from "daemon/-/-=<account>",
+// whose exchange entry lists ACME for a person Dispatch shows ACME to as a full member, is answered
+// with the daemon's grant held to ACME for its account (natsgrant.WithinProjects). A daemon entry
+// with AllProjects, which no setting reads and a caller can still build in code, is refused under
+// its own label, naming daemon/-/-, with no grant: the daemon's grant whole reaches every
+// project's consumers.
+//
+// The negative control, run by hand: take scopeGrant's refusal of a daemon with AllProjects out,
+// and the second row fails, admitted with natsgrant.Daemon() whole.
+func TestADaemonEntryNamesItsProject(t *testing.T) {
+	now := time.Now()
+	const account = "system:serviceaccount:legion-acme:legion-daemon"
+	services, err := config.ParseNATSServices("daemon/-/-=" + account)
+	require.NoError(t, err)
+	tokens := map[string]platformToken{"daemon-token": {account: account, issued: now, expiry: now.Add(time.Hour)}}
+	dispatch := &dispatchAnswers{projects: map[string]bool{"ACME": true}, private: map[string]bool{"ACME": true}}
+	deps := heldDeps(t, tokens, map[string][]string{account: {"ACME"}}, dispatch, services)
+
+	t.Run("daemon/-/- is held to its exchange projects", func(t *testing.T) {
+		decision, err := Decide(t.Context(), deps, services, serviceRequest("daemon-token"))
+		require.NoError(t, err)
+		want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
+		require.NoError(t, err)
+		require.Equal(t, Decision{Name: "daemon/" + account, Grant: want, Expires: now.Add(time.Hour)}, decision)
+	})
+	t.Run("a daemon entry with every project is refused", func(t *testing.T) {
+		whole := config.NATSService{Kind: config.NATSDaemon, Account: account, AllProjects: true}
+		reason := "daemon of every project refused: a daemon is held to its exchange projects, written daemon/-/-: service daemon/" + account
+		decision, err := Decide(t.Context(), deps, []config.NATSService{whole}, serviceRequest("daemon-token"))
+		require.Error(t, err, "admitted: %+v", decision)
+		require.Equal(t, Decision{}, decision)
+		requireRefused(t, err, labelDaemonAllProjects, reason)
+		grant, err := scopeGrant(deps, whole, serviceGrant(whole))
+		requireRefused(t, err, labelDaemonAllProjects, reason)
+		require.Equal(t, natsgrant.Permissions{}, grant)
 	})
 }
 

@@ -15,9 +15,13 @@ import (
 // store an answer over a key of a bucket. natsgrant's own TestNoGrantNamesTheRetiredHoldBucket walks
 // every grant function by its declarations; this one walks what a hub renders.
 func TestNoGrantNamesTheRetiredHoldBucket(t *testing.T) {
+	daemon, err := DaemonPermissions("ACME")
+	if err != nil {
+		t.Fatalf("DaemonPermissions(ACME): %v", err)
+	}
 	static := map[string]Permissions{
-		"SessionPermissions()": SessionPermissions(),
-		"DaemonPermissions()":  DaemonPermissions(),
+		"SessionPermissions()":    SessionPermissions(),
+		"DaemonPermissions(ACME)": daemon,
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		static["ListenerPermissions("+id+")"] = ListenerPermissions(id)

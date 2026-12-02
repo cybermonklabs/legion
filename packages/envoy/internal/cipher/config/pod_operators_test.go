@@ -201,14 +201,14 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				e["BROKER_NATS_SEED_FILE"] = natsUser
 				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
-				e["BROKER_NATS_SERVICES"] = "daemon/-/*=" + adaAccount
+				e["BROKER_NATS_SERVICES"] = "daemon/-/-=" + adaAccount
 				return e
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "the NATS auth service runs, and BROKER_NATS_SERVICES names " + adaAccount,
-					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "daemon/-/*="+adaAccount && cfg.ServiceLogins[adaAccount] == adaLoginService
+					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "daemon/-/-="+adaAccount && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
-			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/*="+adaAccount) + " names it"},
+			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/-="+adaAccount) + " names it"},
 		},
 		{
 			name: "a BROKER_API_ACCOUNTS entry names it",
@@ -352,7 +352,7 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	e["BROKER_NATS_SEED_FILE"] = natsUser
 	e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 	e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
-	e["BROKER_NATS_SERVICES"] = "daemon/-/*=system:serviceaccount:legion-system:legion-daemon"
+	e["BROKER_NATS_SERVICES"] = "daemon/-/-=system:serviceaccount:legion-system:legion-daemon"
 	e["BROKER_API_ACCOUNTS"] = "dispatch=system:serviceaccount:example-ns:example-dispatch listener=google:" + exampleListenerAccount
 	e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "example-broker"
 	e["BROKER_SESSION_ACCOUNT_PAIRS"] = "system:serviceaccount:legion:legion-worker=system:serviceaccount:legion:example-worker"

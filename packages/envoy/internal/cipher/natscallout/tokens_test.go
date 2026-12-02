@@ -91,7 +91,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // A listed service whose kind of token has no audience could never connect, so the broker's start
 // refuses it, naming the entry and the audience it needs.
 func TestRequireAudiences(t *testing.T) {
-	services, err := config.ParseNATSServices("daemon/-/*=" + daemonAccount + " measure/-/*=google:" + measureAccount)
+	services, err := config.ParseNATSServices("daemon/-/-=" + daemonAccount + " measure/-/*=google:" + measureAccount)
 	require.NoError(t, err)
 	require.NoError(t, RequireAudiences(services, "envoy-nats", "envoy-nats-google"))
 	err = RequireAudiences(services, "", "envoy-nats-google")

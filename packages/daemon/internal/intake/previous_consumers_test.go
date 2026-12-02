@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -32,20 +33,24 @@ import (
 //   - For each of three projects the names the code lists as earlier generations share none with
 //     the consumer table; and on a stream holding both, a start deletes every earlier name,
 //     by one delete each, and keeps every current one.
-//   - Under the unscoped daemon answer, whose publish allow list holds no consumer delete, the
-//     start still opens all five consumers, and
-//     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
-//     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
-//     line names the consumer, the delete's subject, the bound and the error, and the earlier
-//     consumer stays on the stream.
-//   - Under that grant, a start whose context is cancelled while the refused delete waits returns
-//     at once and logs no warn line: the daemon stops, and the delete was cut by that, not by its
-//     own bound.
-//   - Under that grant, a start whose context's deadline falls while the refused delete waits
-//     opens all five consumers, ends at that deadline within the delete's own bound, and logs the
-//     warn line: the delete was not answered in time, and the daemon starts.
+//   - Under the hub's grant of ACME (natsgrant.DaemonOfProject), which the hub's static user holds
+//     and the daemon connects as by its seed, a start deletes legion-go-ACME-dispatch-server and
+//     logs that at info, with no warn line, and neither the daemon's log nor the hub's names a
+//     refusal.
+//   - Under an older hub's grant, natsgrant.Daemon() held by the static user the daemon connects as
+//     by its seed, whose publish allow list holds no consumer delete, the start still opens all five
+//     consumers, and ends after the delete's own bound and within that bound and
+//     deleteBoundMargin: the server refuses the delete and never answers it, the delete waits out
+//     its bound, the daemon's warn line names the consumer, the delete's subject, the bound and the
+//     error, and the earlier consumer stays on the stream.
+//   - Under that older grant, a start whose context is cancelled while the refused delete waits
+//     returns at once and logs no warn line: the daemon stops, and the delete was cut by that, not
+//     by its own bound.
+//   - Under that older grant, a start whose context's deadline falls while the refused delete
+//     waits opens all five consumers, ends at that deadline within the delete's own bound, and logs
+//     the warn line: the delete was not answered in time, and the daemon starts.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
+	// Not parallel: its fourth and sixth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()
@@ -133,13 +138,41 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		}
 	})
 
+	t.Run("under the hub's grant a start deletes its earlier consumer", func(t *testing.T) {
+		ctx := context.Background()
+		logs := &lockedBuffer{}
+		spec := consumerSpec(logs)
+		spec.Project = "ACME"
+		grant, err := natsgrant.DaemonOfProject(spec.Project)
+		if err != nil {
+			t.Fatalf("the hub's grant of %s: %v", spec.Project, err)
+		}
+		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
+		hub, stream, js := daemonGrantStream(t, spec, grant, earlier)
+		pool := migratedPool(t)
+
+		if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+			t.Fatalf("the start under the hub's grant: %v\n%s", err, logs)
+		}
+		requireConsumers(t, stream, tableNames(spec.Project))
+		for _, name := range earlier {
+			requireLogLine(t, logs, "level=INFO", "an earlier release's durable consumer is deleted", "consumer="+name)
+		}
+		if line := logLine(logs.String(), "level=WARN", "an earlier release's durable consumer"); line != "" {
+			t.Fatalf("the start under the hub's grant logged a delete that failed: %s", line)
+		}
+		if refusals := daemonGrantRefusals(logs, nil, hub.ServerLog()); refusals != "" {
+			t.Fatalf("the hub refused the daemon a permission under the hub's grant:\n%s", refusals)
+		}
+	})
+
 	t.Run("under a grant that holds no consumer delete the start goes on and logs the refused delete", func(t *testing.T) {
 		ctx := context.Background()
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
-		hub, stream, js := daemonGrantStream(t, spec, earlier)
+		hub, stream, js := daemonGrantStream(t, spec, natsgrant.Daemon(), earlier)
 		pool := migratedPool(t)
 
 		// The boot attempt's bound (internal/daemon's bootTimeout), which OpenConsumers runs in.
@@ -179,7 +212,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
-		_, _, js := daemonGrantStream(t, spec, earlier)
+		_, _, js := daemonGrantStream(t, spec, natsgrant.Daemon(), earlier)
 		pool := migratedPool(t)
 
 		boot, cancel := context.WithCancel(context.Background())
@@ -224,7 +257,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := natsgrant.DaemonEarlierConsumers(spec.Project)
-		hub, stream, js := daemonGrantStream(t, spec, earlier)
+		hub, stream, js := daemonGrantStream(t, spec, natsgrant.Daemon(), earlier)
 		pool := migratedPool(t)
 
 		// The deadline falls once the consumer opens, a few hundred milliseconds at most, are done,
@@ -257,13 +290,17 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 // which runs outside it.
 const deleteBoundMargin = 3 * time.Second
 
-// daemonGrantStream starts a hub whose real NATS auth service admits clients with the unscoped
-// daemon answer (natsgrant.DaemonAnswer). It creates the stream and the earlier consumers as its
-// admin, then connects a daemon whose refusals go to spec.Logger (natsauth.LogEvents).
+// daemonGrantStream starts a hub whose daemon is a static user held to grant
+// (testnatscallout.WithStaticUser), as a hub renders a seed's user: natsgrant.Daemon() for an older
+// hub's grant, which holds no consumer delete, or the hub's grant of one project
+// (natsgrant.DaemonOfProject). The hub's auth service lists no service, so it decides no client of
+// this test. It creates the stream and the earlier consumers as its admin, then connects the daemon
+// by its seed, with nats.go's own inbox, its refusals going to spec.Logger (natsauth.LogEvents).
 // It returns the hub, the admin's stream and the daemon's JetStream.
-func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*testnatscallout.Hub, jetstream.Stream, jetstream.JetStream) {
+func daemonGrantStream(t *testing.T, spec ConsumerSpec, grant natsgrant.Permissions, earlier []string) (*testnatscallout.Hub, jetstream.Stream, jetstream.JetStream) {
 	t.Helper()
-	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
+	seed, key := testnkeys.User(t)
+	hub := testnatscallout.Start(t, "", readDaemonGrantToken, testnatscallout.WithStaticUser(key, grant))
 	admin, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
@@ -273,10 +310,9 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
 	createConsumers(t, stream, earlier...)
-	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
-		nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger))
+	conn, err := natsauth.Connect([]string{hub.URL()}, seed, t.Name(), nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger))
 	if err != nil {
-		t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
+		t.Fatalf("connect the daemon by its seed: %v", err)
 	}
 	t.Cleanup(conn.Close)
 	js, err := jetstream.New(conn)

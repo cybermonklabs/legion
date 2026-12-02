@@ -129,7 +129,7 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 			settings := serviceSettings(t, url, keys)
 			settings.Account = row.setting
 			settings.Services = holdServices
-			startServiceWith(t, settings, Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}, Decide)
+			startServiceWith(t, settings, withExampleDaemon(Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}), Decide)
 			for name, connect := range clients {
 				t.Run(name, func(t *testing.T) {
 					nc, err := connect(t, url, a)

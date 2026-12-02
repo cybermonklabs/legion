@@ -60,7 +60,6 @@ const reachPerson = "ada@example.com"
 // reachOtherDaemonAccount is listed nowhere: it names the reply prefix of a daemon of another
 // project, which no daemon of the test may reach.
 const (
-	reachAllProjectsAccount = "system:serviceaccount:legion-all:legion-daemon"
 	reachOtherDaemonAccount = "system:serviceaccount:legion-other:legion-daemon"
 	reachDispatchAccount    = "system:serviceaccount:example-reach:envoy-dispatch"
 	reachListenerAccount    = "system:serviceaccount:example-reach:envoy-listener"
@@ -119,13 +118,12 @@ const reachAPI = "$JS.API."
 //     the info, a pull and an acknowledgement of OTHER's Dispatch consumer, the stream's info, its
 //     stored-message get and its direct get, a publish under private.OTHER., _INBOX.>, another
 //     account's reply prefix, and OTHER's private exception lane.
-//   - The daemon of every project (daemon/-/*), the measurement job, the JetStream reader, the
-//     operator (the released phase, which the auth service answers with no hold view) and the
-//     hold probe each get their answer.
-//   - None of the session, the held daemon, the daemon of every project, the measurement job, the
-//     JetStream reader and the operator can read a key of envoy_private_projects, watch it, write
-//     it, read its stream's info with a subject filter, or receive the listener's watch of it,
-//     while Dispatch writes PRIV's key and the listener's watch receives it (requireNoBucketReach).
+//   - The measurement job, the JetStream reader, the operator (the released phase, which the auth
+//     service answers with no hold view) and the hold probe each get their answer.
+//   - None of the session, the held daemon, the measurement job, the JetStream reader and the
+//     operator can read a key of envoy_private_projects, watch it, write it, read its stream's info
+//     with a subject filter, or receive the listener's watch of it, while Dispatch writes PRIV's key
+//     and the listener's watch receives it (requireNoBucketReach).
 //   - An edge listener's entry gets no connection.
 //   - Dispatch's event and key are stored as it sent them. The listener and the webhook listener
 //     each read Dispatch's event through a consumer, watch PRIV's key, subscribe PRIV's private
@@ -140,7 +138,6 @@ func TestEachConnectionReceivesOnlyItsTokensProjects(t *testing.T) {
 	t.Run("the static legion-daemon keeps its seed connection and intake", h.staticDaemonRow)
 	t.Run("a session receives its own delivery channel and is refused every JetStream call and private subject", h.sessionRow)
 	t.Run("a daemon held to PRIV opens its table and is refused every other consumer, stream read and reply", h.heldDaemonRow)
-	t.Run("a daemon of every project gets its answer", h.allProjectsDaemonRow)
 	t.Run("the measurement job gets its answer", h.streamReaderRow(reachMeasureAccount, natsgrant.MeasureInbox, "the measurement job"))
 	t.Run("the JetStream reader gets its answer", h.streamReaderRow(reachJSReadAccount, natsgrant.JSReadInbox, "the JetStream reader"))
 	t.Run("the operator gets its answer of the released phase", h.streamReaderRow(reachOperatorAccount, natsgrant.OperatorInbox, "the operator"))
@@ -192,7 +189,7 @@ func startReachHub(t *testing.T) *reachHub {
 	h := &reachHub{session: newReachSession(t, "ses_reach"), tokens: map[string]string{}}
 	expiry := time.Now().Add(time.Hour)
 	for _, account := range []string{
-		heldAccount, reachAllProjectsAccount, reachDispatchAccount, reachListenerAccount, reachWebhookAccount,
+		heldAccount, reachDispatchAccount, reachListenerAccount, reachWebhookAccount,
 		reachMeasureAccount, reachJSReadAccount, reachOperatorAccount, reachProbeAccount, reachEdgeAccount,
 	} {
 		h.tokens[account] = unsignedPlatformToken(account, expiry)
@@ -296,14 +293,13 @@ func startReachServer(t *testing.T, keys testnats.CalloutKeys, users ...testnats
 }
 
 // reachServices are the services the auth service admits, in BROKER_NATS_SERVICES' form: one entry
-// of each kind, the daemon in both scopes.
+// of each kind, the daemon held to its exchange projects (daemon/-/-).
 func reachServices() string {
 	entry := func(kind config.NATSServiceKind, machineID, scope, account string) string {
 		return string(kind) + "/" + machineID + "/" + scope + "=" + account
 	}
 	return strings.Join([]string{
 		entry(config.NATSDaemon, "-", "-", heldAccount),
-		entry(config.NATSDaemon, "-", "*", reachAllProjectsAccount),
 		entry(config.NATSDispatch, reachDispatchMachine, "*", reachDispatchAccount),
 		entry(config.NATSListener, reachListenerMachine, "*", reachListenerAccount),
 		entry(config.NATSWebhookListener, reachWebhookMachine, "*", reachWebhookAccount),
@@ -666,47 +662,6 @@ func (h *reachHub) heldDaemonRow(t *testing.T) {
 	}
 
 	h.requireNoBucketReach(t, daemon, replies)
-}
-
-// allProjectsDaemonRow: the daemon of every project gets natsgrant.DaemonAnswer: the stream's info,
-// a consumer of OTHER's table and OTHER's private exception lane, its replies under its account's
-// prefix, and neither every client's replies nor the held daemon's.
-func (h *reachHub) allProjectsDaemonRow(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	daemon := connectReachDaemon(t, h.url, "the daemon of every project", h.tokens[reachAllProjectsAccount])
-	js := newReachJetStream(t, daemon)
-	if _, err := js.Stream(ctx, bus.Stream); err != nil {
-		t.Fatalf("the daemon of every project could not read %s's info: %v; the server reported %v", bus.Stream, err, daemon.reported())
-	}
-	others := daemonTable(t, reachOther)
-	c := others[slices.IndexFunc(others, func(c natsgrant.DaemonConsumer) bool { return c.Private })]
-	t.Cleanup(func() { h.deleteConsumer(t, c.Name) })
-	h.requirePulled(t, ctx, daemon, js, c)
-
-	exceptions := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix
-	lane := daemon.subscribe(t, contracts.PrivateSubject(reachOther, exceptions+">"))
-	since := daemon.mark()
-	refused := []string{natsgo.InboxPrefix + ">", natsgrant.InboxPrefix(heldAccount) + ".>"}
-	refusedSubs := make([]*natsgo.Subscription, len(refused))
-	for i, subject := range refused {
-		refusedSubs[i] = daemon.subscribe(t, subject)
-	}
-	publishCore(t, h.admin.conn, natsgo.InboxPrefix+"listener.reply", "a listener's reply")
-	publishCore(t, h.admin.conn, natsgrant.InboxPrefix(heldAccount)+".reply", "the held daemon's reply")
-	publishCore(t, h.admin.conn, contracts.PrivateSubject(reachOther, exceptions+reachOther+".controller"), "OTHER's private role exception")
-	daemon.requireReceived(t, lane, "OTHER's private role exception", "the daemon of every project on OTHER's private role exceptions")
-	deadline := time.Now().Add(reachQuietWait)
-	for i, subject := range refused {
-		daemon.requireNothing(t, deadline, refusedSubs[i], "the daemon of every project on %s", subject)
-		daemon.requireRefused(t, since, "subscription", subject)
-	}
-
-	inbox := daemon.conn.NewInbox()
-	if prefix := natsgrant.InboxPrefix(reachAllProjectsAccount) + "."; !strings.HasPrefix(inbox, prefix) {
-		t.Fatalf("the inbox %s of the daemon of every project is not under its prefix %s", inbox, prefix)
-	}
-	h.requireNoBucketReach(t, daemon, daemon.subscribe(t, inbox))
 }
 
 // streamReaderRow is the row of a reader of the account's JetStream state that connects as account

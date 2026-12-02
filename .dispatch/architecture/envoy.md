@@ -25,7 +25,7 @@ No hub renders these answers for static users.
 | Session | Its own delivery channel, with no JetStream API or private subjects |
 | Dispatch | Private publications and role subscriptions, plus bucket creation, updates, reads, watches, writes and deletes |
 | Listener and webhook listener | Private publications, consumer reads, private role subscriptions in both queue groups, and read and watch access to the bucket |
-| Daemon with `*` scope | The seed's consumer and stream permissions, its own reply prefix and private role exceptions for every project, but no consumer delete |
+| Daemon with `*` scope | None: `config.ParseNATSServices` refuses the entry and the broker does not start, naming the form to write, `daemon/-/-` with the account's exchange entry |
 | Daemon with `-` scope | The consumer table, the delete of `legion-go-<P>-dispatch-server` and private role exceptions for each exchange project, its own reply prefix, and no stream calls |
 | Measurement job, JetStream reader and operator | Their usual grants with JetStream API calls on `KV_envoy_private_projects` denied in every operator phase |
 | Hold probe | Only its probe subject |
@@ -45,29 +45,31 @@ An older answer counts as no answer, so through an outage a held connection is r
 An answer's age runs from the moment the Dispatch client gives with it: a project answer's `AskedAt`, and the member kind's `projectaccess.Client.MemberKindAsOf`, which is when the client asked, or, for a full kind it serves from its kept answer while Dispatch cannot be asked, that kept answer's `as_of`.
 An answer that gives no time is aged from the start of its refresh less the Dispatch client's 30-second cache (`projectaccess.CacheTTL`).
 A refusal of the broker's token blocks admission until a fresh project answer confirms access.
-After token verification and service lookup, it refuses the held daemon at the first of these checks:
+After token verification and service lookup, it refuses a daemon entry at the first of these checks:
 
-1. The exchange or Dispatch readers are not configured (`held_to_projects`).
+1. The entry reaches every project (`daemon_all_projects`), naming `daemon/-/-`: `config.ParseNATSServices` refuses `daemon/-/*`, so only an entry built in code reaches this check.
 
-2. The account has no exchange entry (`no_exchange_entry`).
+2. The exchange or Dispatch readers are not configured (`held_to_projects`).
 
-3. The entry lists no projects (`no_exchange_projects`).
+3. The account has no exchange entry (`no_exchange_entry`).
 
-4. The entry names no person (`no_exchange_person`).
+4. The entry lists no projects (`no_exchange_projects`).
 
-5. Dispatch refused the broker's own token (`project_access_refused`).
+5. The entry names no person (`no_exchange_person`).
 
-6. Dispatch has not supplied a known member kind, or its last answer is one hour old or more (`member_kind_unknown`).
+6. Dispatch refused the broker's own token (`project_access_refused`).
 
-7. The person is a limited member (`limited_member`), because the public filters can deliver other public projects' events.
+7. Dispatch has not supplied a known member kind, or its last answer is one hour old or more (`member_kind_unknown`).
 
-8. Dispatch has not answered about a project, or its last answer about it is one hour old or more (`project_access_unknown`).
+8. The person is a limited member (`limited_member`), because the public filters can deliver other public projects' events.
 
-9. A project does not exist (`project_not_found`).
+9. Dispatch has not answered about a project, or its last answer about it is one hour old or more (`project_access_unknown`).
 
-10. The person cannot see a project (`project_not_visible`).
+10. A project does not exist (`project_not_found`).
 
-11. `natsgrant.WithinProjects` cannot narrow the grant (`grant_not_holdable`).
+11. The person cannot see a project (`project_not_visible`).
+
+12. `natsgrant.WithinProjects` cannot narrow the grant (`grant_not_holdable`).
 
 For each allowed project, the grant names each consumer and the one filter its create can use.
 Only the table's durables get info, pull and acknowledgement permissions.
@@ -81,7 +83,7 @@ This prefix excludes the listener's bucket watch replies.
 The hold does not prevent a client with a grant for every project from changing a held consumer between opens.
 A push consumer can deliver messages that the grant can read to a subject the client chooses.
 Use NATS 2.15.3 or later for private projects to prevent older servers from processing replies as JetStream API requests.
-Remove static clients before using private projects, since rendered grants such as `Daemon` and `Host` still subscribe to `_INBOX.>`.
+Remove static clients before using private projects, since rendered grants such as `DaemonOfProject` and `Host` still subscribe to `_INBOX.>`.
 The permissions do not prevent a server-generated reply from reaching a key of `envoy_private_projects`.
 The listener therefore accepts a bucket value only if it is an exact record for that key.
 

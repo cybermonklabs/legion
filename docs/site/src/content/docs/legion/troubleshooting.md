@@ -2541,14 +2541,19 @@ notice comes once per handoff commit, from whichever read finds it first.
   `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
   `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
   lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
-  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
-  deletes the consumer. A daemon that connects with a service token through the NATS auth service
-  gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
-  delete: on such a daemon both lines are expected at every start, and no grant an operator sets
-  can remove them until that grant holds the delete for each project. Search its log for refusals
-  of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
-  is a delete that failed with another error, which the line's `error` names.
+  was only slow, and may still delete it. The daemon starts either way. Both current grants hold
+  that delete for their projects: the auth service's answer to a `daemon/-/-` entry, and the hub's
+  grant of a user with `daemonProject: <KEY>` beside `daemon: true`
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A grant that lacks it is
+  older: the set an earlier envoy-infra release rendered for `daemon: true` with no `daemonProject`,
+  a form this release refuses, naming `daemonProject: <KEY>` to write beside `daemon: true`; a
+  hand-written copy of that set; or an earlier broker's answer to a service token's entry
+  `daemon/-/*`, which this broker refuses at start, naming `daemon/-/-` with its exchange entry.
+  Move the daemon to a current grant, or add the delete to a hand-written set, and the next start
+  deletes the consumer; until then both lines are expected at every start, so search its log for
+  refusals of other subjects.
+  `intake: an earlier release's durable consumer could not be deleted, …` is a delete that failed
+  with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
   handling events JetStream stored more than five minutes before; it says so at most once a minute

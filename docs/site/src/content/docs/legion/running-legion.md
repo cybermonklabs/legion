@@ -936,16 +936,18 @@ What each part is for:
   store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+  On a hub that envoy-infra renders, the daemon's seed is that of a `daemon: true` user with `daemonProject: <KEY>`, `<KEY>` this daemon's `project`.
+  Each project's daemon takes a hub user, a seed and a `daemonProject` of its own.
 
 - **`nats_daemon_service_token_file`** (optional) names the daemon's projected ServiceAccount token.
   The daemon presents the token as user `service` to the [Secrets Broker](/legion/broker/)'s NATS auth service.
   Mount a token for `BROKER_NATS_K8S_AUDIENCE` with a lifetime of at most 3600 seconds.
-  To limit the grant to the daemon's exchange projects, list its account as `daemon/-/-` in `BROKER_NATS_SERVICES`.
+  List its account as `daemon/-/-=<account>` in `BROKER_NATS_SERVICES`, with an entry of `BROKER_EXCHANGE_ACCOUNTS` that lists the projects its grant is held to.
   Set the broker's `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL.
   Set `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the file containing the broker's projected ServiceAccount token for Dispatch's audience.
   With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
-  The `daemon/-/*` entry does not limit the projects.
-  Both entries receive replies only under the account's inbox prefix.
+  The broker refuses a `daemon/-/*` entry at start, naming `daemon/-/-=<account>` with its exchange entry as the form to write.
+  The daemon receives replies only under the account's inbox prefix.
   Upgrade the daemon before switching it to a service token.
   An earlier daemon cannot receive JetStream replies through this auth service.
   The daemon reads the file again at each connect.

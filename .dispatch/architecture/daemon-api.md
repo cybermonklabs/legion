@@ -21,10 +21,11 @@ It also refuses an empty file or a token that names no account.
 
 `workflowRuntime.connect` uses `natsauth.ConnectService` to present user `service` and the file's current token at each CONNECT.
 It sets `natsgrant.InboxPrefix` from the token's account.
-The broker lists the account under `daemon/-/*` for an unscoped grant or `daemon/-/-` for its exchange projects.
-Both grants allow replies only under the account's prefix.
+The broker lists the account under `daemon/-/-`, which holds its grant to the projects of the account's exchange entry, and refuses `daemon/-/*` at start, naming `daemon/-/-` as the form to write.
+That grant allows replies only under the account's prefix.
 An earlier daemon using the default inboxes gets no replies through this auth service.
 Upgrade the daemon before switching it to a service token.
+A daemon that connects with its seed instead is a hub user with `daemonProject: <KEY>` beside `daemon: true`, `<KEY>` its own `project`, one user per project; that grant holds the same consumers and the earlier consumer's delete.
 
 The boot probe retries a refused token connection but stops at a refused seed.
 The daemon retries a refused token reconnect and logs those refusals at most once a minute.
