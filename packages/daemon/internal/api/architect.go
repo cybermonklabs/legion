@@ -1535,7 +1535,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 // no fix: the implementer's claim serves (supervise.Claim.ServingEntry) the entry of the fix that
 // runs beside its issue's step (record.RunningFixOf), the entry the fix raised and its task carries.
 // Every other role, an implementer whose claim serves another entry and a claim the daemon
-// supervises no machine for move no fix, and the workflow judges each as before. A failed read is
+// supervises no machine for move no fix, and the workflow judges each as a move of no fix. A failed read is
 // answered 500 RECORD_UNAVAILABLE; a daemon that holds no record leaves the fix unread, and
 // applyFact answers the move as it answers every fact there.
 func (s *server) workerFix(w http.ResponseWriter, r *http.Request, grant credential.Grant) (int, bool) {
