@@ -5265,7 +5265,7 @@ While it runs it renews its key's 60 s lease every 20 s, until its ten minutes a
 only a run whose process died is taken over, once its lease lapses.
 A write Dispatch takes longer to finish than its client waits still lands once, within one bound the run keeps:
 its document work, what the write does through the document service, and its waits for owners' locks and its project's document lock before that work still end 45 seconds after its request arrived (`docs.WriteRequestBound`), and a retry's 45 seconds after the retry arrived, since the run keeps its request's start.
-That bound is the caller's, so the work a run hands on as the server's own takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees, an architecture sync and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
+That bound is the caller's, so the work a run hands on as the server's own takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees, the finish of a delivery settle that a bound of the server's cut (`finishCutSettle`), an architecture sync and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.
 The first still running is `KEY_IN_FLIGHT`;
@@ -5464,7 +5464,7 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
   A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
   Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
-  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
+  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run, the store of display trees and the finish of a delivery settle that a bound of the server's cut, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
 
 - `db_calls`
 

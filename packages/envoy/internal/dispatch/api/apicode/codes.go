@@ -173,7 +173,6 @@ var (
 	AuthorSessionOrProjectRequired     = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
 	BlockedByInput                     = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
 	BodyStalled                        = both("BODY_STALLED", http.StatusServiceUnavailable)
-	BodyTooSlow                        = both("BODY_TOO_SLOW", http.StatusServiceUnavailable)
 	BroadcastEmpty                     = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                     = both("BROADCAST_INPUT", http.StatusBadRequest)
 	BroadcastNotFound                  = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
@@ -453,6 +452,9 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
+	// BodyTooSlow is a write whose body was still arriving at its caller's write-request bound
+	// (deadlinedBody): the page ends its write on this code (pageRetriesUnderKey).
+	BodyTooSlow = both(contracts.DispatchBodyTooSlow, http.StatusServiceUnavailable)
 	// ReadOnlyToken is a read-only token's call of a route outside the read class
 	// (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)

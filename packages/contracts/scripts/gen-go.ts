@@ -17,6 +17,7 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_BODY_TOO_SLOW,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -976,6 +977,12 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// DispatchBodyTooSlow is the code of the 503 for a write whose body was still arriving at its
+// caller's write-request bound: the server cut the read, and nothing of the request ran.
+// Generated from DISPATCH_BODY_TOO_SLOW in packages/contracts, whose pageRetriesUnderKey ends the
+// page's write on this code, so the server's refusal and the page's stop cannot drift apart.
+const DispatchBodyTooSlow = ${JSON.stringify(DISPATCH_BODY_TOO_SLOW)}
 
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should

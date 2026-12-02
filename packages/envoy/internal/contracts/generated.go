@@ -752,6 +752,12 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
 
+// DispatchBodyTooSlow is the code of the 503 for a write whose body was still arriving at its
+// caller's write-request bound: the server cut the read, and nothing of the request ran.
+// Generated from DISPATCH_BODY_TOO_SLOW in packages/contracts, whose pageRetriesUnderKey ends the
+// page's write on this code, so the server's refusal and the page's stop cannot drift apart.
+const DispatchBodyTooSlow = "BODY_TOO_SLOW"
+
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
