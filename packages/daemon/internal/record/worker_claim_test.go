@@ -1,9 +1,14 @@
 package record
 
 import (
+	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // The claim of a role's worker is the claim its row names while that row runs a step of the
@@ -37,6 +42,87 @@ func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 				t.Fatalf("WorkerClaim(tester) = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Rows that hold several of one role are read by every reader with no walk as one row, the row
+// with the highest entry, whichever step it runs and whatever order the rows come in: a row no
+// entry was raised on is below one that was, and of two rows on one entry the later step is above,
+// by task and then place (rowAbove). The claim of the role's worker is that row's (WorkerClaim).
+// The phases table keys a row by issue and role, so the rows here are written as a reader is
+// handed them.
+func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
+	t.Parallel()
+	const first, second claim.Token = "legion-legion-infra-12-implementer", "legion-legion-infra-12-reviewer"
+	for _, tc := range []struct {
+		name  string
+		rows  []PhaseRow
+		place int
+	}{
+		{name: "the later step's entry is the highest", place: 3, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 1},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
+		{name: "the earlier step's entry is the highest", place: 1, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 4},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
+		{name: "a row no entry was raised on loses", place: 3, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
+		{name: "two rows on one entry, the earlier step read first", place: 3, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
+		{name: "two rows on one entry, the later step read first", place: 3, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3}}},
+		{name: "two rows on one entry, the later task above the later place", place: 1, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "s", StepPlace: 3, Claim: second, Entry: 3},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PhaseRowOf(tc.rows, claim.RoleImplementer); got.StepPlace != tc.place {
+				t.Fatalf("PhaseRowOf(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
+			}
+			want := map[int]claim.Token{1: first, 3: second}[tc.place]
+			if got, err := WorkerClaim("legion", "INFRA-12", claim.RoleImplementer, tc.rows); err != nil || got != want {
+				t.Fatalf("WorkerClaim(implementer) = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+}
+
+// phaseRowsStore is a Store whose Phases answers rows for every issue and which records no pull
+// request, so a reader of an issue's phases rows can be handed several rows of one role, which the
+// phases table, keyed by issue and role, does not hold. Every other method is the embedded
+// store's, nil here: a reader that calls one fails the test.
+type phaseRowsStore struct {
+	Store
+	rows []PhaseRow
+}
+
+func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
+	return s.rows, nil
+}
+
+func (phaseRowsStore) PullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
+	return nil, nil
+}
+
+// The idle view reads each claim's role off its row now (PhaseRowOf), the row with the highest
+// entry: its entry, and whether it records a completion, whatever another row of the role holds.
+// Here the tester's row on entry 3 records none, between two rows on lower entries that do.
+func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
+	t.Parallel()
+	store := phaseRowsStore{rows: []PhaseRow{
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 1, Entry: 1, HandoffRecord: "test-1"},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 3, Entry: 3},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 2, HandoffRecord: "test-2"},
+	}}
+	claims := []pods.IdleClaim{{Role: claim.RoleTester}}
+	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", phase.Testing, claims); err != nil {
+		t.Fatalf("FillIdleClaims: %v", err)
+	}
+	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
+		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
 	}
 }
 

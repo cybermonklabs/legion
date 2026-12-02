@@ -31,6 +31,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { dueDateControlName } from "./DueDateControl";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
@@ -56,6 +57,7 @@ const base: Issue = {
   created_at: "2026-09-24T05:00:00Z",
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -824,3 +826,55 @@ test.each([
     }
   }
 );
+
+// Details holds the issue's due date beside its repository, its box holding the day the issue is
+// due. Dispatch refuses the due date of a closed issue as it refuses its repository
+// (`ISSUE_CLOSED`), so a closed issue's box and clear control are disabled.
+test("Details holds Due date directly after Repository, and a closed issue's is disabled", async () => {
+  for (const isClosed of [false, true]) {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const dated: IssueDetails = {
+      ...issue,
+      due_date: "2026-12-03",
+      ...(isClosed ? { closed_at: "2026-11-30T00:00:00Z", status: "done" as const } : {}),
+    };
+    const view = renderHeader(
+      client,
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={isClosed}
+        issue={dated}
+        priorityWrite={idlePriorityWrite}
+        state={unpinnedState}
+      />
+    );
+    try {
+      const rows = [
+        ...view.q.getByTestId("issue-details").querySelectorAll("dl > [data-testid]"),
+      ].map((row) => row.getAttribute("data-testid"));
+      expect(rows).toContain("issue-details-repository");
+      expect(rows.indexOf("issue-details-due-date")).toBe(
+        rows.indexOf("issue-details-repository") + 1
+      );
+      const row = view.q.getByTestId("issue-details-due-date");
+      expect(row.querySelector("dt")?.textContent).toBe("Due date");
+      const box = within(row).getByLabelText(dueDateControlName(issue.key));
+      expect(box).toHaveValue("2026-12-03");
+      const clear = within(row).getByRole("button", {
+        hidden: true,
+        name: `Clear the due date of ${issue.key}`,
+      });
+      if (isClosed) {
+        expect(box, "a closed issue's due date box takes a day").toBeDisabled();
+        expect(clear, "a closed issue's due date can be cleared").toBeDisabled();
+      } else {
+        expect(box).toBeEnabled();
+        expect(clear).toBeEnabled();
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});

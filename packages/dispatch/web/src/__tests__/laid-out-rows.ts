@@ -33,20 +33,22 @@ export function layRowsOut(rowSelector: string, first: number): () => void {
   return () => rect.mockRestore();
 }
 
-/** Lays rows out as `layRowsOut` does, and moves them by each vertical `window.scrollBy`.
- *  `scrolls` gives each call's arguments as a plain array; `restore` restores the scroll method,
- *  then the row boxes. */
+/** Lays rows out as `layRowsOut` does, and moves them by each vertical `window.scrollBy`, which
+ *  the page asks for as (0, dy) through readers-place.ts's `moveTheBox`. `scrolls` gives each
+ *  call's arguments as a plain array; `restore` restores the scroll method, then the row boxes. */
 export function layRowsOutWithScroll(
   rowSelector: string,
   initialFirst: number
 ): { restore: () => void; scrolls: () => unknown[][] } {
   let first = initialFirst;
   let laidOut = layRowsOut(rowSelector, first);
-  const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-    first += (options?.top ?? 0) / ROW_PX;
-    laidOut();
-    laidOut = layRowsOut(rowSelector, first);
-  });
+  const scroll = spyOn(window, "scrollBy").mockImplementation(
+    (_x?: number | ScrollToOptions, y?: number) => {
+      first += (y ?? 0) / ROW_PX;
+      laidOut();
+      laidOut = layRowsOut(rowSelector, first);
+    }
+  );
   return {
     restore: () => {
       scroll.mockRestore();

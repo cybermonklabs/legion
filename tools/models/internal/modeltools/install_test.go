@@ -14,7 +14,7 @@ func TestEmptyToolsDirUsesDefault(t *testing.T) {
 	scratch := t.TempDir()
 	t.Setenv("TMPDIR", scratch)
 	t.Setenv("MODELS_TOOLS_DIR", "")
-	dir, err := toolsDir(scratch)
+	dir, err := ToolsDir(scratch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +44,9 @@ func TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf(t *testing.T) {
 			mask := syscall.Umask(0o002)
 			defer syscall.Umask(mask)
 
-			dir, err := toolsDir(root)
+			dir, err := ToolsDir(root)
 			if err != nil || dir != want {
-				t.Fatalf("toolsDir(%q) = %q, %v; want %q", want+suffix, dir, err, want)
+				t.Fatalf("ToolsDir(%q) = %q, %v; want %q", want+suffix, dir, err, want)
 			}
 			info, err := os.Stat(dir)
 			if err != nil {
@@ -71,17 +71,17 @@ func TestToolsDirPreservesParentAfterSymlink(t *testing.T) {
 	}
 	t.Setenv("MODELS_TOOLS_DIR", "link/../tools")
 	want := filepath.Join(root, "real", "tools")
-	dir, err := toolsDir(root)
+	dir, err := ToolsDir(root)
 	if err != nil || dir != want {
-		t.Fatalf("toolsDir = %q, %v; want %q", dir, err, want)
+		t.Fatalf("ToolsDir = %q, %v; want %q", dir, err, want)
 	}
 	if err := os.Chmod(want, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	_, err = toolsDir(root)
+	_, err = ToolsDir(root)
 	wantError := fmt.Sprintf("tools directory %q must be a directory you own and not writable by group or others", root+"/link/../tools")
 	if err == nil || err.Error() != wantError {
-		t.Fatalf("toolsDir error = %v; want %q", err, wantError)
+		t.Fatalf("ToolsDir error = %v; want %q", err, wantError)
 	}
 }
 
@@ -89,10 +89,10 @@ func TestRelativeToolsDirStartsAtRepositoryRoot(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(t.TempDir())
 	t.Setenv("MODELS_TOOLS_DIR", "elsewhere/my-tools")
-	dir, err := toolsDir(root)
+	dir, err := ToolsDir(root)
 	want := filepath.Join(root, "elsewhere", "my-tools")
 	if err != nil || dir != want {
-		t.Fatalf("toolsDir = %q, %v; want %q", dir, err, want)
+		t.Fatalf("ToolsDir = %q, %v; want %q", dir, err, want)
 	}
 }
 
