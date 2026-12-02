@@ -81,11 +81,25 @@ jobs:
           ../../.github/scripts/bun_test_run.py web bun run "${web[@]}"
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
-      # cannot be determined; the listing shows the build shipped it.
+      # cannot be determined; the listing shows the build shipped it. The two flags are for the
+      # chunk check below alone: `--manifest` writes `dist/.vite/manifest.json`, and
+      # `--sourcemap hidden` writes each chunk's `.js.map` and adds no `sourceMappingURL` comment
+      # to the chunk. `build:web` itself and every other build stay without them.
       - name: Build dispatch dashboard
         run: |
-          bun run build:web
+          bun run build:web -- --manifest --sourcemap hidden
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      - name: Check Dispatch chunk rules
+        run: bun web/scripts/today-chunks.ts dist
+        working-directory: packages/dispatch
+      # This step deletes what the two flags added, so the class and size checks below read the
+      # files of a build without them: a source map can pass the 8 MiB the size check holds each
+      # file of `dist/assets` to.
+      - name: Remove the manifest and source maps of the chunk check
+        run: |
+          find web/dist -type f -name '*.map' -delete
+          rm -rf web/dist/.vite
         working-directory: packages/dispatch
       - name: Check dispatch dashboard CSS classes
         run: bun run check:classes
@@ -129,19 +143,17 @@ jobs:
       # (every job of dispatch-browser.yaml that runs the suite needs contracts built for the
       # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
       # file's shard job explains).
-      # `build:dispatch` bundles only the contracts entries Dispatch imports, five of them: the
-      # package itself, ./dispatch-snippet, ./dispatch-tools and ./http-status
-      # (`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`,
-      # `packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`,
-      # `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"` and
-      # `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias the same four), and
-      # ./legion-api. The SPA's sources import ./legion-api as types only
+      # `build:dispatch` bundles only the contracts entries Dispatch imports - the package itself
+      # and each subpath packages/dispatch names
+      # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
+      # ./legion-api, and one for ./dispatch-api beside them). The SPA's sources import
+      # ./legion-api as types only
       # (`packages/dispatch/web/src/features/dashboard/phase-track.ts#LegionPhase` and
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
       # SPA build removes the import and vite needs no alias for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
-      # this fifth entry; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
+      # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
       # the script to every contracts subpath the dashboard and the proof editor import. The
       # dashboard's tsc program compiles ./legion-api through those imports, so the build
       # compiles no module outside the set the dashboard's tsc programs compile, which is what

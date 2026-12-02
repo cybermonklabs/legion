@@ -168,13 +168,23 @@ An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
 login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
-lease lapses. A `pod` enrollment's launcher is the one machine login that made it: another login,
-even another login of the same service, such as the Legion daemon's after a restart or after its
-login reached its expiry and it logged in again, is refused
-`NOT_ENROLLING_CREDENTIAL`, and that pod's enrollment ends with its lease or with that machine
-login. From the moment the lease lapses, its next renewal is refused
-`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`. The broker's sweep, which runs
-every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first run after the lapse.
+lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
+credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
+ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
+after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
+From the release that drops that one-credential index, each pod's login holds a credential of its
+own, and another token login of the same ServiceAccount and service ends the enrollment only while
+`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
+lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
+`NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
+approved, which carries no subject, and, from that release, another login of the same account and
+service once its service no longer launches the pod's account — and a person's login is refused
+`OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment ends with its lease or with
+the machine login that made it. From the moment the lease lapses, its next renewal is refused
+`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
+The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
+run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
 An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
 the enrollment held and cancels every request it still had pending, so those leave the approver's
@@ -796,7 +806,11 @@ example `legion-daemon=system:serviceaccount:legion:legion-worker`. A service's 
 pods that a launcher logged in as that service enrolled, and whose projected token proved one of
 that service's accounts: the Legion daemon's worker pods, for `legion-daemon`. A launcher logs in
 as a service with its own token, for an account `BROKER_SERVICE_LOGINS` names; the pod's own token
-proving the pods' account is what makes a pod the service's.
+proving the pods' account is what makes a pod the service's. A launcher of a service that
+`BROKER_SERVICE_ENROLLERS` lists with another service, as `legion-daemon=legion-worker` lists
+`legion-worker` for `legion-daemon`, enrols that other service's pods too, and those pods are that
+service's own sessions and not the launcher's service's
+([Operate](/legion/broker/operate/#what-to-run)).
 
 `BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
 per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and
@@ -1074,7 +1088,7 @@ A deployment can let a Kubernetes pod work for one person on the terms of that p
 of its own, which `BROKER_SERVICE_LOGINS` names and no `BROKER_SERVICES` or `BROKER_VM_SERVICES`
 entry names. The pod enrolls itself with `agent-secrets enroll --pod --service <its login service>`.
 The login it makes with its own projected token carries the person as its operator, and so does
-its enrollment (`machine.Service.TokenLogin`, `enroll.PersonPodLogin`). A token of the account
+its enrollment (`machine.Service.TokenLogin`, `enroll.Service.PersonPodLogin`). A token of the account
 that is bound to no pod, such as one `kubectl create token` mints, logs in for no person and
 enrolls nothing.
 
@@ -2579,6 +2593,19 @@ a machine login made under its own credential, a person's revoke from their mach
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
 record, event or audit row ever holds a secret value.
 [Operating the broker](/legion/broker/operate/#the-audit-record) shows how to read them.
+
+The database holds the table to appends (migration `0054_audit_append_only`): it refuses every
+`UPDATE`, `DELETE` and `TRUNCATE` of `audit` with SQLSTATE `23514`, one that matches no row
+included, from every role that neither owns the table nor is a superuser. The owner is the broker's
+own login, since it runs the migrations, and its statements are refused the same way while the
+trigger stands, but the owner can disable or drop the trigger, and so can a superuser; no code of
+the broker does so. A release writes its `grant.used` row in the same transaction that, holding
+the grant's row, finds the grant still live and still that session's, and the session still live.
+A revoke, an end of the session, a lapsed lease, an adoption or the grant's own expiry that lands
+while the release reads or mints its values releases nothing and writes no `grant.used` row: the
+session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
+given back, as for any release that fails. An end of the session that comes during that last
+check waits for it.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not

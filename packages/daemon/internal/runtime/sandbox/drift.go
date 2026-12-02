@@ -109,10 +109,12 @@ type podShapeRecord struct {
 	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
 }
 
-// sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass
-// (microVMRuntimeClass), the ComputeClass whose nodes run it, the StorageClass its disk is on
-// (diskSpec), whether it keeps its volume (keptVolume), and the metadata endpoint its launcher
-// serves, nil for none — each runtime.kubernetes.sandbox.microvm's own (MicroVM). The StorageClass
+// sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass it
+// runs under and the guest memory it asks Kata for (MicroVM.RuntimeClass, MicroVM.DefaultMemory),
+// the ComputeClass whose
+// nodes run it, the StorageClass its disk is on (diskSpec), whether it keeps its volume
+// (keptVolume), and the metadata endpoint its launcher serves, nil for none — each
+// runtime.kubernetes.sandbox.microvm's own (MicroVM). The StorageClass
 // is a microVM issue pod's alone: the controller's disk stays on runtime.kubernetes.storage_class
 // in either sandbox (diskSpec), so the controller's shape records none, and the key is left out of
 // its encoding (omitempty), which changes no issue pod's, whose class is never empty (New refuses
@@ -121,19 +123,23 @@ type podShapeRecord struct {
 // setting existed and the setting's arrival drifts no gVisor pod, and the gVisor pods' storage
 // class stays out of every shape as it always was. KeepVolume is written only when it is true, so
 // a shape with keep_volume off, and the controller's, which ignores the setting (keptVolume),
-// encodes byte for byte as it did before that setting existed. A change of the microVM block's
-// storage class, keep_volume or metadata endpoint drifts each microVM issue pod and no other, and a
-// change of an issue's sandbox drifts that issue's pod, from null to a microVM or back: drift of
-// the sandbox kind, which drains, so each such pod keeps working until a release of it and its
-// next pod takes the new block. A change of the block's metadata endpoint or compute class, or of
-// the project's type, has the controller's next launch that installs nothing replace its pod, and
-// a change of the block's storage class or keep_volume alone does not (relaunch, roundCovers).
+// encodes byte for byte as it did before that setting existed. The guest memory is written always,
+// so a microVM pod built before the setting, which carries no Kata annotation, reads as drifted,
+// and its next pod asks for the memory. A change of the microVM block's runtime class, guest
+// memory, storage class, keep_volume or metadata endpoint drifts each microVM issue pod and no
+// other, and a change of an issue's sandbox drifts that issue's pod, from null to a microVM or
+// back: drift of the sandbox kind, which drains, so each such pod keeps working until a release
+// of it and its next pod takes the new block. A change of the block's runtime class, guest memory,
+// metadata endpoint or compute class, or of the project's type, has the controller's next launch
+// that installs nothing replace its pod, and a change of the block's storage class or keep_volume
+// alone does not (relaunch, roundCovers).
 type sandboxShape struct {
-	RuntimeClass string                `json:"runtime_class"`
-	ComputeClass string                `json:"compute_class"`
-	StorageClass string                `json:"storage_class,omitempty"`
-	KeepVolume   bool                  `json:"keep_volume,omitempty"`
-	Metadata     *sandboxMetadataShape `json:"metadata,omitempty"`
+	RuntimeClass  string                `json:"runtime_class"`
+	DefaultMemory int                   `json:"default_memory"`
+	ComputeClass  string                `json:"compute_class"`
+	StorageClass  string                `json:"storage_class,omitempty"`
+	KeepVolume    bool                  `json:"keep_volume,omitempty"`
+	Metadata      *sandboxMetadataShape `json:"metadata,omitempty"`
 }
 
 // sandboxMetadataShape is the metadata endpoint a microVM pod's launcher serves, as its shape
@@ -146,10 +152,11 @@ type sandboxMetadataShape struct {
 // podShape is the configuration a pod of kind is built from now, as its template's annotation
 // records it: the image every container runs, the kind's own reservation (podKind.resources), the
 // operator's volumes and mounts, the size of the pod's disk, and, for a pod that runs in a
-// microVM, where that microVM runs and whether the pod keeps its volume (microVM, launch.microVM;
-// nil for a gVisor pod, which records no sandbox), its disk's class an issue pod's alone
-// (microVMDiskClass). An encoding failure is unreachable — every field is an API object, a string
-// or a bool — and is logged and recorded as no shape, compared by image alone.
+// microVM, where that microVM runs, its RuntimeClass and guest memory, and whether the pod keeps
+// its volume (microVM, launch.microVM; nil for a gVisor pod, which records no sandbox), its disk's
+// class an issue pod's alone (microVMDiskClass). An encoding failure is unreachable — every field
+// is an API object, a string, a number or a bool — and is logged and recorded as no shape, compared
+// by image alone.
 //
 // Every field is settled when the runtime is built and never written again, so the runtime calls
 // this once per kind and sandbox, as it is built, and keeps what it answers (podShapes,
@@ -159,8 +166,8 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 	var where *sandboxShape
 	if microVM != nil {
 		where = &sandboxShape{
-			RuntimeClass: microVMRuntimeClass, ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM),
-			KeepVolume: keptVolume(kind, microVM),
+			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
+			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM),
 		}
 		if endpoint := microVM.Metadata; endpoint != nil {
 			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
@@ -440,7 +447,8 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if err := r.checkLocator(*k.Locator); err != nil {
 		return nil, err
 	}
-	role, _ := k.Locator.Claim.Role()
+	slot, _ := k.Locator.Claim.Slot()
+	role := claim.Role(slot)
 	if !roundCovers(podKindFor(role)) {
 		return nil, nil
 	}
@@ -540,25 +548,43 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 type Contracts struct{ Daemon, Floor, FirstFloor int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
-// whether the pod was made below the floor. A pod that records no contract counts as made at the
-// first floor, so the move onto the release that began the record replaces no pod, and a later
-// floor above the first replaces such a pod. A pod recorded above this daemon's own contract,
-// after a pin moved back, is above the floor and gets no reason: a newer daemon's pod is no pod
-// this one has declared it cannot serve. A record this daemon cannot read as a number is read as
-// below the floor, since nothing shows the pod's maker is one this daemon can serve.
+// whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
+// runtime's contracts.
 func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason, bool) {
-	floor := r.contracts.Floor
 	raw, recorded := annotations[contractAnnotation]
-	if !recorded {
-		if r.contracts.FirstFloor >= floor {
+	return r.contracts.Below(PodContract{Recorded: raw, Present: recorded})
+}
+
+// PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
+// the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
+// Present whether the template holds one at all.
+type PodContract struct {
+	Pod      string
+	Recorded string
+	Present  bool
+}
+
+// Below is the floor's reason for pod, whose template records its maker's contract, and whether
+// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
+// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
+// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the move onto the release that began the record replaces no pod, and a later floor above the
+// first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
+// back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
+// declared it cannot serve. A record this daemon cannot read as a number is read as below the
+// floor, since nothing shows the pod's maker is one this daemon can serve.
+func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
+	floor := c.Floor
+	if !pod.Present {
+		if c.FirstFloor >= floor {
 			return runtime.DriftReason{}, false
 		}
 		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
-			r.contracts.FirstFloor, floor)}, true
+			c.FirstFloor, floor)}, true
 	}
-	made, err := strconv.Atoi(raw)
+	made, err := strconv.Atoi(pod.Recorded)
 	if err != nil {
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %q (cannot be read), below the floor %d", raw, floor)}, true
+		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)}, true
 	}
 	if made >= floor {
 		return runtime.DriftReason{}, false
@@ -791,7 +817,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := due(ctx); err != nil {
 		return err
 	}
-	if _, err := r.suspendOver(ctx, s, v.pod, displacing(v.pod.UID, roundReplacement)); err != nil {
+	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s); err != nil {

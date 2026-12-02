@@ -324,9 +324,7 @@ Other changes select models whose model, code, fault, input or axioms script pat
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
 So does each symlink inside the model's directory and inside each directory its code, inputs, fault patches or generator files name: the selection walks those directories as the scratch copy reads them, through linked directories inside the repository, leaving out `.git`, `.jj`, `__pycache__` and `.lake`, and stopping at a directory link that forms a cycle.
 It walks them only for `--changed-since`.
-For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
-If that prefix has a directory other than `.`, any change under that directory selects the model.
-Otherwise, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
+For a family's `path` or generator argument with `{shard}`, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
 The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
@@ -396,12 +394,12 @@ A failed transpile gives `NORESULT` for each check of that entry, naming the mod
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 
-The `internal/modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
+The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
 It fails if Quint or its pinned evaluator is missing.
 Run it from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -v ./internal/modelreplay/fixturelock
+go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ```
 
 ### Build Jobs
@@ -450,9 +448,9 @@ Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
 With a wide disjunction, Quint can spend most of a five-minute fast check parsing and checking types.
 
-For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
+For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 Declare the repository files the test reads with `//ci:reads` comments after the package clause.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

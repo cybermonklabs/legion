@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus and an Escape that ends an IME composition, neither of which user-event has a form for
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -43,20 +44,22 @@ import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
@@ -2060,17 +2063,18 @@ test("the default shapes keep their recorded class strings", async () => {
     "ClaimChip unresponsive": "min-w-0 [overflow-wrap:anywhere]",
 
     // features/issue/RepoControl.tsx as today's issue header's Details draws it (INFRA-5200): the
-    // line and the box's wrapper as wide as their row, the line wrapping so a refusal moves whole
-    // under the box (c-review F3), the box holding the issue's own repository and the box of an
-    // inherited one, the clear control, the box's description and the refusal of a value that is
-    // not owner/name.
+    // line as wide as its row, wrapping so a refusal moves whole under the box (c-review F3), the
+    // box's wrapper as wide as its row up to 28 rem with the box filling it, so the clear control
+    // laid over the wrapper's right end stays on the box, the box holding the issue's own
+    // repository and the box of an inherited one, the clear control, the box's description and
+    // the refusal of a value that is not owner/name.
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "RepoControl wrapper": "relative inline-flex w-full min-w-0 items-center",
+    "RepoControl wrapper": "relative inline-flex w-full min-w-0 max-w-md items-center",
     "RepoControl box, its own":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl box, inherited":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl clear":
       "absolute inset-y-0 right-0 inline-flex w-8 items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl description": "sr-only",
@@ -2259,7 +2263,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
+    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx).
     "AskCard asker's name":
       "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":
@@ -3848,8 +3852,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
 // box with a list and which takes some of a narrow row's room from the name, shrinks within its
 // place, and keeps no right padding for the clear control: the control is not laid over the box
 // but drawn after it in the box's place, which wraps, so it goes onto the line under the box.
-// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem, and
-// the line as wide as its row.
+// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem: the
+// box fills its wrapper, and the wrapper, which holds the box and the clear control laid over its
+// right end, takes the row's width up to 28 rem, so the control stays on the box. The line is as
+// wide as its row.
 test("inside NoTooltips the repository box fills its row's value and keeps no room a name needs", async () => {
   const user = userEvent.setup();
   const noArrow = "[&::-webkit-calendar-picker-indicator]:hidden";
@@ -3874,8 +3880,13 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
       const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
       if (surface === "outside") {
         await settleReads();
+        const place = box().parentElement;
+        if (place === null) throw new Error("the box has no place");
         expect(classOf(box())).toContain("w-full");
-        expect(classOf(box())).toContain("max-w-md");
+        expect(classOf(place)).toEqual(expect.arrayContaining(["w-full", "max-w-md"]));
+        expect(
+          place.contains(scope.getByRole("button", { name: "Clear the repository of CORE-1" }))
+        ).toBe(true);
         expect(classOf(box())).not.toContain(noArrow);
         expect(classOf(line)).toContain("w-full");
         continue;
@@ -5818,7 +5829,8 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors, and the repository box opened from a row of Details. */
+ *  parent editors. The repository box opened from a row of Details takes the same keys in
+ *  `RepoControl.test.tsx`, marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -5837,26 +5849,6 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       surface: "inside",
     })
   ),
-  {
-    draft: "acme/web",
-    fieldOf: (view) =>
-      within(view.container).queryByRole("combobox", { name: "Repository of CORE-1" }),
-    node: <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-    open: async (view, user, draft) => {
-      const scope = within(view.container);
-      const none = scope.getByRole("button", {
-        name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
-      });
-      // The sheet's first focus lands on the row's text before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(none));
-      await settleReads();
-      await user.keyboard("{Enter}");
-      const box = scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-      await user.keyboard(draft);
-      return box;
-    },
-    surface: "inside",
-  },
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the control
@@ -5888,8 +5880,7 @@ test("an Escape that ends an IME composition leaves each open control and its dr
       expect(field.value).toBe(control.draft);
       expect(document.activeElement).toBe(field);
 
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
+      pressInputMethodKey(field, "Escape", COMPOSING);
       await settleReads();
       expect(control.fieldOf(view)).toBe(field);
       expect(field.value).toBe(control.draft);

@@ -2,7 +2,8 @@ import { messageFor } from "@legion/envoy-client/errors";
 import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { assistantRefusal } from "@legion/pi-shared/phase-stall";
-import type { AgentEndEvent, InputEvent } from "@legion/pi-shared/pi-types";
+import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
+import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
@@ -106,6 +107,15 @@ export interface TurnOutcomeReporter {
    * and nothing of the turn waits on the report either way.
    */
   readonly report: (sessionID: string, event: AgentEndEvent) => Promise<void>;
+  /**
+   * The reply of the run whose end `report` read last, as that report read it, and set before its
+   * first await, so it can be read as soon as `report` has returned its promise: undefined for an
+   * end that `createRunEnds` tells as `"no-reply"`, the end of a run that appended no reply of its
+   * own, which carries an earlier run's. A republished end the report skips leaves the reply of
+   * the end it repeats. The phase reminder's settle at an end that no `session_stop` pass
+   * reported reads it (`endClosedTurn` in `extensions/legion.ts`).
+   */
+  readonly runReply: () => AgentEndMessage | undefined;
 }
 
 export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOutcomeReporter {
@@ -122,6 +132,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
    * republish of that end then sends none. A refused end the host goes on from reports nothing, so
    * its republish reports the run. */
   let lastRunReported = false;
+  /** The reply of the run whose end came last, as `runReply` gives it. */
+  let lastReply: AgentEndMessage | undefined;
   /** Whether the host classes `message`, the last of a refused turn, as OpenAI's cyber-policy
    * refusal. A host that cannot answer — its module unread, a pin without the classifier — classes
    * it as none: the turn is still reported, with no code, and the pane says why. */
@@ -169,10 +181,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
         return;
       }
-      const last =
-        end === "no-reply"
-          ? undefined
-          : event.messages?.findLast((message) => message.role === "assistant");
+      const last = end === "no-reply" ? undefined : lastAssistantMessage(event);
+      lastReply = last;
       const refusal = assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled
       // a retry or the next model of its fallback chain, and the end of that attempt is the turn's
@@ -251,5 +261,6 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         });
       }
     },
+    runReply: () => lastReply,
   };
 }
