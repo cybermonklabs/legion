@@ -359,6 +359,39 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 	}
 }
 
+// A session follows a topic no stream subject captures yet, its process is released, and the
+// reaper stops its row past the grace: the stopped row keeps the topic, which a consumer can filter
+// on (store.keptTopics, bus.CanFilterOn). Once the newer build's start adds the subject that
+// captures the topic, a message stored on it wakes the session once, on that topic
+// (store.Registry.MatchStopped, reportFollowedWakes).
+//
+// Before the stopped row kept such a topic, the reaper kept only a topic a subject this build
+// compiles into the stream captures (bus.StreamCaptures): the row had nothing left to keep, the
+// reaper deleted it, and the message stored on the topic once a subject captured it woke no one.
+func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_roll_stopped_follower"
+	url := testnats.URL(t)
+	rig, js := rollWindowRig(t, url, url)
+
+	releaseFollowedSession(t, rig, sessionID, rollTopic)
+	reapFollowedSession(t, rig, sessionID)
+	// Not fatal: the wake below is asked for too, so a run whose reaper deleted the row also shows
+	// that no wake came.
+	row, held := rig.harness.registry.Cached(sessionID)
+	if !held || !row.Stopped || row.MachineID != "" || !slices.Equal(row.Topics, []string{rollTopic}) {
+		t.Errorf("past the grace the reaper left %s with row %+v (held %t), want a stopped row naming no listener and keeping %s, which no stream subject captures yet",
+			sessionID, row, held, rollTopic)
+	}
+
+	addStreamSubject(t, js, rollNewerSubject)
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, rig.harness.config))
+	conn := rig.harness.client.Conn
+	reports := subscribeWakes(t, conn)
+	handFollowedMessage(t, rig.harness.client, handler, rig.store(t, rollTopic))
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), rollTopic, sessionID)
+}
+
 // A followed topic whose second form only a newer build's subject captures is in the session's
 // consumer filter in both forms from its registration on, and a message stored on that second form
 // once the newer build has added the subject is delivered. The filter is the join of two steps: the
