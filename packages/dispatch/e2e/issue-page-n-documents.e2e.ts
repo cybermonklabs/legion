@@ -5085,3 +5085,50 @@ test("every way a document opens but a chip's makes Documents the active control
     }
   });
 });
+
+// Part N's R2 and R25: Details at 1440 px holds an opened document's comments as today's margin
+// does, each card beside its anchor, and a press on a card scrolls the document to the card's
+// anchor. Today's page then holds the focus in the card's Reply box on screen, and so must the
+// new page, since a reader types into the box the press focuses.
+test("a press on an opened document's thread card in Details leaves the focus in its Reply box on screen", async ({
+  browser,
+}) => {
+  await phase(browser, seedRequestBaseline, async (page, seeded) => {
+    const entries = Array.from(
+      { length: 400 },
+      (_, index) => `Entry ${index + 1} of the far notes.`
+    );
+    const { artifact } = await createIssueArtifact(seeded.key, {
+      content: `# Far notes\n\n${entries.join("\n\n")}\n`,
+      name: "far-notes.md",
+    });
+    const anchored = await createComment(seeded.key, {
+      anchor: { artifact: artifact.slug, quote: "Entry 390 of the far notes." },
+      body: "The entry far down the notes.",
+    });
+    await gotoIssue(page, `/issues/${seeded.key}/artifacts/${artifact.slug}`);
+    await openDetails(page);
+    const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
+    await expect(card, "Details draws no card of the comment").toHaveCount(1);
+    await card.scrollIntoViewIfNeeded();
+    const at = await card.boundingBox();
+    if (at === null) throw new Error("the comment's card draws no box");
+    // A press on the card itself, away from its controls, as a reader presses it.
+    await page.mouse.click(at.x + 12, at.y + 8);
+    const reply = card.getByRole("textbox", { exact: true, name: "Reply" });
+    await expect(reply, "the press does not focus the card's Reply box").toBeFocused();
+    const height = page.viewportSize()?.height ?? DESKTOP.height;
+    await expect
+      .poll(
+        async () => {
+          const box = await reply.boundingBox();
+          if (box === null) return "drawn nowhere";
+          return box.y >= 0 && box.y + box.height <= height
+            ? "on screen"
+            : `at y ${Math.round(box.y)} in a screen ${height} px tall`;
+        },
+        { message: "the focused Reply box of the pressed card is off the screen" }
+      )
+      .toBe("on screen");
+  });
+});
