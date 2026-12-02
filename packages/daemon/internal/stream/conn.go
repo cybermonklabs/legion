@@ -310,8 +310,9 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.getState(ctx, "")
 }
 
-// GetStateForTurn also publishes the answer in wire order, so the supervisor can
-// decide after applying the frames that came before it. An empty ask is a plain read.
+// GetStateForTurn publishes the answer in wire order, after the frames that came before it.
+// A non-empty ask uses the caller's deadline, which may include a handoff. An empty ask is a
+// plain read with the usual RPC timeout.
 func (c *Conn) GetStateForTurn(ctx context.Context, ask string) (runtime.ConnState, error) {
 	return c.getState(ctx, ask)
 }
@@ -323,13 +324,15 @@ func (c *Conn) getState(ctx context.Context, ask string) (runtime.ConnState, err
 		return runtime.ConnState{}, err
 	}
 	var id string
+	bound := c.rpcTimeout
 	if ask == "" {
 		id = rand.Text()
 	} else {
 		id = turnStatePrefix + ask
 		ask = id
+		bound = 0
 	}
-	response, err := c.call(ctx, shimwire.GetState{ID: id}, id, "")
+	response, err := c.callWithin(ctx, shimwire.GetState{ID: id}, id, "", bound)
 	if err != nil {
 		return runtime.ConnState{}, err
 	}

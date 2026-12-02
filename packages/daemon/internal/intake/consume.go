@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const notificationStream = "ENVOY_NOTIFICATIONS"
+// NotificationStream is the stream the daemon consumes and whose replication its task bucket matches.
+const NotificationStream = "ENVOY_NOTIFICATIONS"
+
+const notificationStream = NotificationStream
 
 const (
 	defaultAckWait  = 30 * time.Second

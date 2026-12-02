@@ -5114,8 +5114,8 @@ one it may not publish to included. Its `_INBOX.>` subscription receives every r
 on the server gets, key-value reads and watch updates included, such as the listener's
 `envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` receives this set; its seed belongs to the daemon, not to a host or session. The
-set holds no consumer delete, so it cannot hold the delete a Legion daemon sends at each start
-for the consumer its earlier releases made,
+set holds no delete of a notification stream consumer, so it cannot hold the delete a Legion
+daemon sends at each start for the consumer its earlier releases made,
 `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
 The server refuses that publish at every start of a daemon on this set: it logs
 `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"`,
@@ -5125,11 +5125,20 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
-The daemon is the one writer of the task bucket `legion_tasks` (`packages/envoy/legiontasks`),
+The daemon is also the one writer of the task bucket `legion_tasks` (`packages/envoy/legiontasks`),
 whose key for each Legion claim, the claim's token, holds the number of the claim's current task,
-the delivered copy of the daemon's record that the listeners relay to each claim's session. This
-set holds no subject of the bucket: a hub grants the bucket's reads to its listener alone, and the
-daemon code that writes the bucket brings the daemon's grant.
+the delivered copy of the daemon's record that the listeners relay to each claim's session. For it
+the set publishes JetStream's account info `$JS.API.INFO`, which nats.go asks before it creates a
+bucket; the info, create and update of the bucket's stream `KV_legion_tasks` (a daemon creates
+the bucket when it is missing, reads its epoch from the stream's creation time, and, when another
+daemon created it first, nats.go updates the stream with the configuration it already holds); its
+direct and stored-message gets; every write and delete of a value, `$KV.legion_tasks.>`; the purge
+of its stream, `$JS.API.STREAM.PURGE.KV_legion_tasks`, which drops a key's old delete markers one
+subject at a time; and its watch's consumer create and delete and their flow-control replies. The
+watch delivers on a reply inbox, which the `_INBOX.>` subscription already admits, so the bucket
+adds no subscribe. One bucket serves every project and the grant reaches every project's keys and
+the stream's whole purge; a daemon writes, deletes and purges only its own project's, the keys
+that start `legion-<project>-`.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of

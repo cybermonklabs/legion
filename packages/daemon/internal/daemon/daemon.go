@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -46,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -106,8 +109,8 @@ const (
 	// bounds, as Run says, and a boot with the workflow it ends after its record is stamped within
 	// stampTimeout (stampBoot).
 	stopBudget = 10 * time.Second
-	// natsCloseTimeout bounds the close of the workflow's Envoy NATS connection on the stop path
-	// (closeWorkflowNATS). nats.Conn.Close flushes the outbound buffer while it holds the
+	// natsCloseTimeout bounds the close of the daemon's Envoy NATS connection on the stop path
+	// (closeNATSWithin). nats.Conn.Close flushes the outbound buffer while it holds the
 	// connection's own lock (nats.go v1.55.0, nats.go:6242-6312: nc.bw.flush() when the socket is
 	// up and no reconnect is in progress), that write goes through timeoutWriter, whose deadline
 	// is Opts.FlusherTimeout (nats.go:2341-2346, :7026-7029), and the default is a minute
@@ -186,6 +189,11 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// taskTakeContract is zero in production until K4 sets the first contract that takes tasks.
+	// Tests of the bucket and take path supply a non-zero contract.
+	taskTakeContract int
+	// Zero uses the regular watch interval and delete-marker lifetime.
+	taskBucketCheck, taskBucketMarkerLife time.Duration
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -791,6 +799,41 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return fmt.Errorf("listen on %s: %w", address, err)
 	}
 
+	// A take machine needs the bucket before it can queue a task. When take is off, keep
+	// the workflow's existing, later NATS connection and do not open the bucket at all.
+	var natsConn *nats.Conn
+	if plan.taskTakeContract != 0 && len(cfg.NatsURLs) > 0 {
+		plan.nats.log(log)
+		err := bootprobe.Run(store.WithTransactionTracking(ctx), "connect Envoy NATS", readinessRetry, log,
+			readinessAttempt(func(attempt context.Context) error {
+				var err error
+				natsConn, plan.bucket, err = connectNATS(attempt, cfg, plan, workflow, log)
+				return err
+			}, bootTimeout, plan.nats.credential.WaitsOut))
+		if err != nil {
+			listener.Close()
+			workflow.stop()
+			st.Close()
+			if ctx.Err() != nil {
+				log.Info("legion daemon stopped before Envoy's NATS was reachable", "project", cfg.Project)
+				return nil
+			}
+			return err
+		}
+		// With a workflow, its stop owns the connection. Otherwise close it on every exit,
+		// including a failed supervision open.
+		if workflow == nil {
+			defer func() {
+				if natsConn != nil {
+					closeNATSWithin(natsConn.Close, log)
+				}
+			}()
+		}
+		var cancelAfterNATS context.CancelFunc
+		boot, cancelAfterNATS = bootBudget(ctx)
+		defer cancelAfterNATS()
+	}
+
 	var apps appauth.Source
 	var pauses *projectPause
 	if workflow != nil {
@@ -864,7 +907,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets,
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
-		plan.nats.log(log)
+		if natsConn == nil {
+			plan.nats.log(log)
+		}
 		// The open of the uncounted runs, the repair of the open production checks, the three
 		// probes and the cutover repair after them run one after another on this goroutine, so they
 		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
@@ -889,7 +934,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
-		if err == nil {
+		if err == nil && natsConn == nil {
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
@@ -1037,12 +1082,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// (internal/appauth/tokencommand.go, Manager.Close), while the daemon's stop contract is that
 	// it returns at most stopBudget+natsCloseTimeout+stampTimeout+storeCloseTimeout+lockReleaseTimeout
 	// (26 s) after its stop begins, inside a pod's 30 s grace. The close itself is bounded as well
-	// (closeWorkflowNATS), because nats.Conn.Close flushes the connection's outbound buffer under
+	// (closeNATSWithin), because nats.Conn.Close flushes the connection's outbound buffer under
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
 	// idempotent.
-	closeWorkflowNATS(workflow, log)
+	if natsConn != nil && workflow == nil {
+		closeNATSWithin(natsConn.Close, log)
+		natsConn = nil
+	} else {
+		closeNATSWithin(workflow.closeNATS, log)
+	}
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)
@@ -1138,16 +1188,13 @@ func (s *supervision) awaitStop(lived, failed <-chan error, bootID int64) error 
 	}
 }
 
-// closeWorkflowNATS closes the workflow's Envoy NATS connection and nothing else
-// (workflowRuntime.closeNATS), waiting for it up to natsCloseTimeout: nats.Conn.Close flushes the
-// outbound buffer under the connection's own lock, with a write deadline of a minute by default,
-// which the stop has no room for (natsCloseTimeout). It is safe on a nil workflow, as
-// workflowRuntime.closeNATS is.
-func closeWorkflowNATS(workflow *workflowRuntime, log *slog.Logger) {
+// closeNATSWithin waits up to natsCloseTimeout for a NATS connection to close. Close flushes
+// outbound data with a write deadline of a minute by default, which the stop has no room for.
+func closeNATSWithin(closeConnection func(), log *slog.Logger) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		workflow.closeNATS()
+		closeConnection()
 	}()
 	timer := time.NewTimer(natsCloseTimeout)
 	defer timer.Stop()
@@ -1156,6 +1203,29 @@ func closeWorkflowNATS(workflow *workflowRuntime, log *slog.Logger) {
 	case <-timer.C:
 		log.Warn("legion daemon stopped waiting for its NATS connection to close", "after", natsCloseTimeout.String())
 	}
+}
+
+// connectNATS opens the bucket on the same connection the workflow will use for its consumers.
+// Close a failed attempt so the next probe starts with a clean connection.
+func connectNATS(ctx context.Context, cfg config.Config, p plan, workflow *workflowRuntime, log *slog.Logger) (*nats.Conn, *taskBucket, error) {
+	conn, err := dialNATS(cfg, p.nats, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	bucket, err := openTaskBucket(ctx, conn, p.project, p.nats, log)
+	if err != nil {
+		conn.Close()
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			return nil, nil, err
+		}
+		return nil, nil, natsauth.WithLastError(err, conn)
+	}
+	if workflow != nil {
+		if err := workflow.connectOn(ctx, cfg, conn); err != nil {
+			return nil, nil, err // connectOn closed the failed connection.
+		}
+	}
+	return conn, bucket, nil
 }
 
 // closeStore closes the store, waiting for it up to storeCloseTimeout: the pool's close waits for
@@ -1393,6 +1463,9 @@ func whoamiValue(value *string) string {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
+	taskTakeContract                      int
+	bucket                                *taskBucket
+	taskBucketCheck, taskBucketMarkerLife time.Duration
 	// identity is the role's App bot identity for the owner whose installation holds the
 	// repository it works, from the workflow's token source (workflowRuntime.identity, which maps
 	// the record's repository to the one GitHub serves); nil without one.
@@ -1833,8 +1906,11 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
-		fleetAlerts: o.fleetAlerts,
-		totalsClock: totalsClock,
+		fleetAlerts:          o.fleetAlerts,
+		totalsClock:          totalsClock,
+		taskTakeContract:     o.taskTakeContract,
+		taskBucketCheck:      cmp.Or(o.taskBucketCheck, taskBucketCheckEvery),
+		taskBucketMarkerLife: cmp.Or(o.taskBucketMarkerLife, taskBucketMarkerLife),
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
@@ -2632,9 +2708,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock),
 		PluginContract:     api.DaemonAPIVersion(),
-		TaskTakeContract:   0, // K4 sets the first plugin contract that takes tasks.
+		TaskTakeContract:   p.taskTakeContract,
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+	}
+	if p.bucket != nil {
+		sup.deps.TaskValues = p.bucket
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -3784,6 +3863,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		watchController(store.ForConcurrentWorker(serving), st, cfg, p, s.log)
 		return nil
 	})
+	// Start the bucket watch only after the stored claims have been restored, so its first
+	// full read reaches every machine.
+	if p.bucket != nil {
+		group.Go(func() error {
+			p.bucket.watch(serving, s.supervisor, p.taskBucketCheck, p.taskBucketMarkerLife)
+			return nil
+		})
+	}
 	return group.Wait()
 }
 

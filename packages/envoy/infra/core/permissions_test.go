@@ -496,7 +496,9 @@ func TestASetIsAUsersRules(t *testing.T) {
 }
 
 // The expected daemon grant is written out literally rather than built from Envoy's subject names,
-// so a change to the grant or to the names it is built from fails here until reviewed.
+// so a change to the grant or to the names it is built from fails here until reviewed: the
+// notification stream's calls, then JetStream's account info and the task bucket's, which the
+// daemon creates, reads, writes and watches.
 func TestDaemonPermissions(t *testing.T) {
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: []string{
@@ -506,6 +508,17 @@ func TestDaemonPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
+			"$JS.API.INFO",
+			"$JS.API.STREAM.INFO.KV_legion_tasks",
+			"$JS.API.STREAM.CREATE.KV_legion_tasks",
+			"$JS.API.STREAM.UPDATE.KV_legion_tasks",
+			"$JS.API.DIRECT.GET.KV_legion_tasks.>",
+			"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+			"$KV.legion_tasks.>",
+			"$JS.API.STREAM.PURGE.KV_legion_tasks",
+			"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
+			"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
+			"$JS.FC.KV_legion_tasks.>",
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
@@ -619,12 +632,6 @@ func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
 		requireNoTaskBucketGrant(t, edgePermissions(t, "example-host-a", projects...))
 	}
-}
-
-// The daemon is the task bucket's one writer, and its user holds nothing of the bucket: the daemon
-// code that writes the bucket brings the daemon's grant.
-func TestDaemonPermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	requireNoTaskBucketGrant(t, core.DaemonPermissions())
 }
 
 // The task bucket is the daemon's, not one of the buckets the listener keeps and raises, so the
