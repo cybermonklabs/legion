@@ -397,51 +397,62 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 	}
 }
 
-// A body's hit, a comment's or a message's, is read in the body's mode (DisplayBody,
-// texttrees.ModeOfKind), by SearchSnippet as by DisplaySnippetJSON. In the first row the source
-// holds a fenced code block and no HTML, which the two modes read alike, so a body hit gets the
-// snippet a document hit gets, and the same check passes it: the source and its headline are "a
-// fenced code block" of TestASearchSnippetReadsAsTheSourceItQuotes. In the second the match stands
-// inside an HTML comment that nothing closes, where the text-search parser reads no tag
-// (headlineTagReader), so ts_headline marks a word inside it; the headline is a window of the
-// source's words with the match marked. The comment opens a block of HTML that runs to the body's
-// end, of which a body shows nothing (bodyRawHTML), so the snippet's tree in DisplayBody reads the
-// words before it, with no html node, no sentinel and nothing marked.
-func TestASearchSnippetOfABodyIsReadInTheBodysMode(t *testing.T) {
+// SearchSnippet reads a hit in the mode its text is shown in, as DisplaySnippetJSON does: a
+// document's in DisplayLatest, and a body's, a comment's or a message's, in DisplayBody
+// (texttrees.ModeOfKind). Each row holds the snippet of a document's hit and of a body's. In the
+// first the headline starts in a quote's paragraph and ends in an indented code block after an
+// HTML comment, which the headline holds as the space ts_headline writes for it. The document read
+// of the source draws the block's lines as code, so a document's snippet is the cut, which draws
+// them as code too. The body read of the source drops the comment (drawDisplayHTML) and draws
+// those lines as a paragraph, while the body read of the cut draws them as code, so a body's
+// snippet is the run of the source's top-level blocks that holds the cut, with the quote's `>` in
+// it, which draws no code. In the second the match stands inside an HTML comment that nothing
+// closes, where the text-search parser reads no tag (headlineTagReader), so ts_headline marks a
+// word inside it; the headline is a window of the source's words with the match marked, and both
+// modes answer it whole. The comment opens a block of HTML that runs to the body's end, of which a
+// body shows nothing (bodyRawHTML), so the snippet's tree in DisplayBody reads the words before it,
+// with no html node, no sentinel and nothing marked. The check beside each row is what a body's
+// snippet must read as.
+func TestASearchSnippetReadsAHitInTheModeItsTextIsShownIn(t *testing.T) {
 	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
 	const twenty = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
 		"sixteen seventeen eighteen nineteen twenty"
-	inComment := "Notes below.\n\n<!-- legion: " + snippetStart + "zqai" + snippetStop + twenty
+	inComment := "Notes below.\n\n<!-- legion: " + marked + twenty
 	for _, test := range []struct {
-		name, source, headline, want string
-		check                        func(*testing.T, string)
+		name, source, headline string
+		// document and body are the snippet of a document's hit and of a body's.
+		document, body string
+		check          func(*testing.T, string)
 	}{
 		{
-			name: "a fenced code block",
-			source: "Run these on the build host when the deploy finishes.\n\n```sh\nstep one alpha bravo charlie\n" +
-				"step two delta echo foxtrot\nstep three golf hotel india\nrun gyroscope calibrate now\n" +
-				"step four juliet kilo lima\nstep five mike november oscar\n```\n\nThen report back.",
-			headline: "step two delta echo foxtrot\nstep three golf hotel india\nrun " + snippetStart + "gyroscope" +
-				snippetStop + " calibrate now\nstep four juliet kilo lima\nstep five mike november oscar",
-			want: "```sh\nstep two delta echo foxtrot\nstep three golf hotel india\nrun " + snippetStart + "gyroscope" +
-				snippetStop + " calibrate now\nstep four juliet kilo lima\nstep five mike november oscar",
-			check: inCodeBlock("gyroscope"),
+			name:     "an indented code block after an HTML comment a body drops",
+			source:   "Before" + words.String() + "\n\n> a\n<!-- comment -->\n    code1\n    last zqai" + words.String() + "\n\nAfter.",
+			headline: "a\n \n    code1\n    last " + marked + words.String(),
+			document: "a\n<!-- comment -->\n    code1\n    last " + marked + words.String(),
+			body:     "> a\n<!-- comment -->\n    code1\n    last " + marked + words.String(),
+			check:    readsAsABody("a"+"code1 last zqai"+words.String(), []string{"zqai"}),
 		},
 		{
 			name:     "a match inside an HTML comment nothing closes",
 			source:   "Notes below.\n\n<!-- legion: zqai" + twenty + " twentyone twentytwo",
 			headline: inComment,
-			want:     inComment,
+			document: inComment,
+			body:     inComment,
 			check:    readsAsABody("Notes below.", nil),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayBody)
-			if got != test.want {
-				t.Fatalf("SearchSnippet(%q, %q) of a body = %q, want %q", test.headline, test.source, got, test.want)
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.document {
+				t.Errorf("SearchSnippet(%q, %q) of a document = %q, want %q", test.headline, test.source, got, test.document)
 			}
-			if document := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != document {
-				t.Errorf("SearchSnippet(%q, %q) of a body = %q, where a document's is %q", test.headline, test.source, got, document)
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayBody)
+			if got != test.body {
+				t.Fatalf("SearchSnippet(%q, %q) of a body = %q, want %q", test.headline, test.source, got, test.body)
 			}
 			test.check(t, got)
 		})
@@ -814,10 +825,9 @@ func TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens(t *testing.T
 
 // The check of an answer against its source (displayPlaces.drawsOutside) fails a code text the
 // answer joins across bytes its read leaves out of it where the source draws code between them.
-// Each answer below is built as SearchSnippet built it before it read where the source opens a
-// fenced block: the first line of an indented block, which holds a fence, and its line ending put
-// in front of the line of the match. The answer draws the two lines as one code text, and the
-// source draws `middle` between them. Built without that line, the answer passes.
+// Each answer below is the indented block's first line, which holds a fence, put with its line
+// ending in front of the line of the match. The answer draws the two lines as one code text, and
+// the source draws `middle` between them. Without that first line, the answer passes.
 func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
@@ -835,25 +845,18 @@ func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testin
 		t.Run(test.name, func(t *testing.T) {
 			at := strings.Index(test.source, plain)
 			end := at + len(plain)
-			from, to := strings.LastIndexAny(test.source[:at], "\r\n")+1, snippetLineEnd(test.source, end)
-			// setBack is SearchSnippet's: it maps the source's [from, at), the headline and the
-			// source's [end, to), from offset on, into the source, after pieces.
-			setBack := func(pieces []sourcePiece, offset, from, to int) []sourcePiece {
-				pieces = appendPiece(pieces, offset, offset+at-from, from)
-				pieces = appendUnmarkedPieces(pieces, offset+at-from, headline, at, snippetStart, snippetStop)
-				offset += at - from + len(headline)
-				return appendPiece(pieces, offset, offset+to-end, end)
-			}
+			from, to := snippetLineStart(test.source, at), snippetLineEnd(test.source, end)
+			setBack := headlineSetBack{headline: headline, start: snippetStart, stop: snippetStop, at: at, end: end}
 			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest).
-				in(setBack(nil, 0, 0, len(test.source)))
+				in(setBack.pieces(nil, 0, 0, len(test.source)))
 			cut := test.source[from:at] + headline + test.source[end:to]
 			joined := test.opener + cut
-			pieces := setBack(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
+			pieces := setBack.pieces(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
 			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest), pieces, nil) {
 				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
 					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
 			}
-			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest), setBack(nil, 0, from, to), nil) {
+			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest), setBack.pieces(nil, 0, from, to), nil) {
 				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
 					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}

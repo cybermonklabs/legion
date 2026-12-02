@@ -195,15 +195,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	if countWords(source) <= SearchSnippetWords {
 		return source[:at] + headline + source[end:]
 	}
-	// setBack maps text, which is source[from:at], headline and source[end:to] in that order from
-	// its byte offset on, into source, after pieces: the headline is source[at:end] with the
-	// sentinels in it.
-	setBack := func(pieces []sourcePiece, offset, from, to int) []sourcePiece {
-		pieces = appendPiece(pieces, offset, offset+at-from, from)
-		pieces = appendUnmarkedPieces(pieces, offset+at-from, headline, at, start, stop)
-		offset += at - from + len(headline)
-		return appendPiece(pieces, offset, offset+to-end, end)
-	}
+	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
 	code := text.CodeRanges(source)
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source. readWhole reads them once: in the code-block branch where
@@ -214,7 +206,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	readWhole := func() {
 		if whole == "" {
 			whole = source[:at] + headline + source[end:]
-			held = read(whole).in(setBack(nil, 0, 0, len(source)))
+			held = read(whole).in(setBack.pieces(nil, 0, 0, len(source)))
 		}
 	}
 	// answer is the snippet the hit answers, unless it draws code where source draws none; pieces
@@ -242,14 +234,14 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 				pieces = appendPiece(pieces, 0, len(fence), block.Start)
 			}
 		}
-		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack(pieces, len(fence), from, to)
+		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack.pieces(pieces, len(fence), from, to)
 	} else {
 		from, to = widenSnippet(source, at, end, code)
 		snippet := source[from:at] + headline + source[end:to]
 		if from == 0 && to == len(source) {
 			return snippet
 		}
-		answer, pieces = snippet, setBack(nil, 0, from, to)
+		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
 		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
 			answer, taken = balanced, sourceRanges(takenFrom(kept, len(snippet)), pieces)
 			pieces = composedPieces(kept, pieces)
@@ -268,11 +260,27 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run := source[from:at] + headline + source[end:to]
-		if !held.drawsOutside(read(run), setBack(nil, 0, from, to), nil) {
+		if !held.drawsOutside(read(run), setBack.pieces(nil, 0, from, to), nil) {
 			return run
 		}
 	}
 	return whole
+}
+
+// headlineSetBack is a headline set back into its source in place of source[at:end]: the headline
+// is source[at:end] with the sentinels start and stop in it.
+type headlineSetBack struct {
+	headline, start, stop string
+	at, end               int
+}
+
+// pieces maps text, which is source[from:at], the headline and source[end:to] in that order from
+// its byte offset on, into source, after pieces.
+func (setBack headlineSetBack) pieces(pieces []sourcePiece, offset, from, to int) []sourcePiece {
+	pieces = appendPiece(pieces, offset, offset+setBack.at-from, from)
+	pieces = appendUnmarkedPieces(pieces, offset+setBack.at-from, setBack.headline, setBack.at, setBack.start, setBack.stop)
+	offset += setBack.at - from + len(setBack.headline)
+	return appendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
 }
 
 // widenSnippet widens [from, to) within source until nothing moves: to the edges of the
