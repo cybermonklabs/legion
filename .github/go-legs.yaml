@@ -528,6 +528,7 @@ packages/envoy:
       - internal/dispatch/delivery/citebody     # 1 s
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
+      - internal/dispatch/store/cmd/coldmigration
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest

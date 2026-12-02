@@ -2,15 +2,24 @@
 # envoy-go unit legs and its plain companion are built from or held to too. No step is a plain
 # go test line any more, and each gate pins its whole line: envoy-go-race's runs in the legs of
 # envoy-go-race-legs, each over the packages .github/go-legs.yaml lists for it (ENVOY_RACE_SCRIPT,
-# whose packages hold_envoy_legs holds to the lane's), the forced-order steps in the last leg;
-# envoy-go-race-api's runs its package through database-skips.sh (RACE_API_SCRIPT), which counts
-# that run's skips, and envoy-go-race-docs' runs the package under .github/scripts/race_memory.py
+# whose packages hold_envoy_legs holds to the lane's), the forced-order steps in the last leg, and
+# the cold migration's timing in leg 5 (COLD_MIGRATION_SCRIPT); envoy-go-race-api's runs its
+# package through database-skips.sh (RACE_API_SCRIPT), which counts that run's skips, and
+# envoy-go-race-docs' runs the package under .github/scripts/race_memory.py
 # (dispatch://INFRA-1085), so its gate pins that whole line while the lane table still names
 # the package, which is what keeps it out of the unit legs. The job envoy-go-race itself only
 # restates its legs' result, so each citation names envoy-go-race-legs (ENVOY_RACE_FILE).
 # The forced-order steps of the last leg.
 ENVOY_FORCED_ORDER_RUNS, ENVOY_FORCED_ORDER_READS = forced_order_steps(
     ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_PKGS, ENVOY, workflow=ENVOY_RACE_FILE)
+# The step of leg 5 that times one cold migration of Dispatch's migration set on an empty
+# database (dispatch://INFRA-7446, R4): a script that builds the command with `go build -race` and
+# runs the binary, so pinned whole, and the Run stands for the command it compiles.
+COLD_MIGRATION_STEP = "Time a cold migration of Dispatch's whole set on an empty database (bound 20 s)"
+COLD_MIGRATION_SCRIPT = "\n".join([
+    'go build -race -o "$RUNNER_TEMP/coldmigration" ./internal/dispatch/store/cmd/coldmigration',
+    '"$RUNNER_TEMP/coldmigration" --database-url "$DISPATCH_TEST_DATABASE_URL" --bound 20s',
+])
 GATE = gate("envoy_go_race", "envoy-go-race",
      runs=[ceiling_run(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)]
      + [forced_order_run(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY, ENVOY_FORCED_ORDER_TEST_PKGS,
@@ -24,6 +33,11 @@ GATE = gate("envoy_go_race", "envoy-go-race",
          pinned_step(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY, ENVOY_RACE_SCRIPT, [
              (ENVOY, [f"./{p}/" for p in ENVOY_RACE_LEG_PACKAGES],
               f"go test -race over each race leg's packages of {GO_LEGS}", {"race": True}),
+         ], workflow=ENVOY_RACE_FILE),
+         pinned_step(ENVOY_RACE_LEGS_JOB, COLD_MIGRATION_STEP, ENVOY, COLD_MIGRATION_SCRIPT, [
+             (ENVOY, ["./internal/dispatch/store/cmd/coldmigration"],
+              "go build -race of ./internal/dispatch/store/cmd/coldmigration, whose binary the step then "
+              "runs to time one cold migration of Dispatch's set", {"mode": "build", "race": True}),
          ], workflow=ENVOY_RACE_FILE),
      ],
      reads=ceiling_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + service_settings_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)

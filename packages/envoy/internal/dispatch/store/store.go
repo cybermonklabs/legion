@@ -255,6 +255,18 @@ func MigrationText(version int) (string, error) {
 	return string(text), nil
 }
 
+// MigrationCount is how many forward migrations the embedded set holds, read as Migrate reads them
+// (pgmigrate.LoadBuilt): the count a cold migration of an empty database applies. The command that
+// times that migration (cmd/coldmigration) prints it beside the time from here rather than from a
+// second copy of the set.
+func MigrationCount() (int, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("migrations refused: %w", err)
+	}
+	return len(migrations), nil
+}
+
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "schema_migrations"
 
