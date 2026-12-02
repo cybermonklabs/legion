@@ -1012,6 +1012,15 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	if got["ANSWER_NOT_KEPT"] != "*" {
 		t.Errorf("components.x-refusal-codes gives ANSWER_NOT_KEPT %v, want *: its status is the call's", got["ANSWER_NOT_KEPT"])
 	}
+	for name := range credentialCreationRows {
+		method, pattern, _ := strings.Cut(name, " ")
+		if !strings.HasPrefix(pattern, "/api/v2/") {
+			continue
+		}
+		if status := document.Paths[pattern][strings.ToLower(method)].RefusalCodes[apicode.BrowserSignInRequired.Name()]; status != float64(http.StatusForbidden) {
+			t.Errorf("%s lists BROWSER_SIGN_IN_REQUIRED at %v, want 403", name, status)
+		}
+	}
 
 	operations := 0
 	for pattern, item := range document.Paths {
