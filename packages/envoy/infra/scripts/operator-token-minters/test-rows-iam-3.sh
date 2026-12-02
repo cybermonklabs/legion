@@ -2,8 +2,8 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # operator-token-minters/test-rows-iam-3.sh: the rows of operator-token-minters.test.sh on Google
 # IAM: legacy ABAC and token Secrets made through IAM, Google's service agents, a fleet member's
-# Workload Identity member, and Deployment Manager. Sourced by the test after its world and helpers;
-# its header says what the fakes model. The rows:
+# Workload Identity member, Deployment Manager, and a role's description that is not JSON. Sourced
+# by the test after its world and helpers; its header says what the fakes model. The rows:
 #
 #   (bq) container.clusters.update, by which a holder turns on legacy ABAC, held on the project by
 #        an agent's Google service account exits 1;
@@ -21,7 +21,9 @@
 #        an agent's Google service account holding roles/deploymentmanager.editor on the project
 #        exits 1 naming it and the route, and a copy of the check without the step exits 0 in that
 #        world (the step's control); a role list without deploymentmanager.deployments.update reads
-#        UNKNOWN in the permission names, and a refused analysis UNKNOWN in the step.
+#        UNKNOWN in the permission names, and a refused analysis UNKNOWN in the step;
+#   (dh) gcloud's description of roles/iam.serviceAccountUser answered as text that is not JSON
+#        reads UNKNOWN in the permission names naming jq's parse error, exit 2.
 
 # --- (bq) container.clusters.update, through IAM: a holder can turn on legacy ABAC, which authorizes
 # requests beside RBAC. ---
@@ -156,4 +158,18 @@ dm_row() {
 if row dm; then
   each dm_row holder control misspelt unread
   passed "(dm) an agent's Google service account that may make or change a Deployment Manager deployment exits 1 naming it and the route, which a copy without the step misses; a misspelt name and a refused analysis read UNKNOWN"
+fi
+
+# --- (dh) A role's description that is not JSON: the permission names cannot be read from it, so
+# the step reads UNKNOWN rather than pass. roles/iam.serviceAccountUser is the role granting_role
+# gives for iam.serviceAccounts.actAs; the other roles answer as the table says. ---
+if row dh; then
+  base_world
+  printf '%s\n' 'not JSON' >"$world/describe/role-roles%2Fiam.serviceAccountUser"
+  run
+  want_status 2 "a role's description that is not JSON"
+  want_line_with "UNKNOWN permission names: gcloud iam roles describe roles/iam.serviceAccountUser answered no JSON role: jq: parse error: " \
+    "Invalid numeric literal at line 1, column 4" "a role's description that is not JSON"
+  ! has_prefix "PASS permission names: " || fail "a role's description that is not JSON: the permission names passed"
+  passed "(dh) a role's description that is not JSON reads UNKNOWN in the permission names naming jq's parse error, exit 2"
 fi
