@@ -43,9 +43,9 @@ const (
 // release before migrated: every embedded migration except this one, the task copies' and the
 // later agent-message migration.
 //
-// The negative controls are the migration absent, where each of the three is refused after Migrate
-// as before and the test fails at the first, and the way back without its restore of the defects'
-// kind check, where the store after it holds that check with request in it.
+// The negative controls are the migration absent, where each of the three is refused after
+// migrateThrough as before and the test fails at the first, and the way back without its restore
+// of the defects' kind check, where the store after it holds that check with request in it.
 func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
