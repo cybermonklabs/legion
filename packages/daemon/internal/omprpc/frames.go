@@ -168,11 +168,12 @@ type Usage struct {
 }
 
 // Entry is the part of a session entry (SessionEntry, session/session-manager.ts at the pin) the
-// engine reads: its type and when it was written (an RFC 3339 time), and for a model_usage entry
-// (ModelUsageEntry, EntryModelUsage), which Oh My Pi writes for a model call no assistant message
-// reports, such as the `auto` thinking classifier's (PurposeAutoThinking), what the call was for
-// and the provider, model and tokens of that call.
+// engine reads: its id, its type and when it was written (an RFC 3339 time), and for a model_usage
+// entry (ModelUsageEntry, EntryModelUsage), which Oh My Pi writes for a model call no assistant
+// message reports, such as the `auto` thinking classifier's (PurposeAutoThinking), what the call
+// was for and the provider, model and tokens of that call.
 type Entry struct {
+	ID        string `json:"id"`
 	Type      string `json:"type"`
 	Timestamp string `json:"timestamp"`
 	Purpose   string `json:"purpose"`

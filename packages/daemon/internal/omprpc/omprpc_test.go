@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ import (
 )
 
 // peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
-// value names: "frames", "exits" or "stubborn".
+// value names: "frames", "exits", "held", "chunks" or "stubborn".
 const peerVariable = "LEGION_OMPRPC_TEST_PEER"
 
 // descriptorsVariable makes the test binary start a client with descriptors left for one pipe
@@ -124,6 +125,19 @@ func peer(mode string) {
 	case "held":
 		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
 		os.Exit(1)
+	case "chunks":
+		// Frame "a" in two lines, cut after its first by frame "b" in one, then a notice.
+		chunk := func(id string, index, count int, frame, part string) string {
+			return fmt.Sprintf(`{"type":"rpc_chunk","chunkId":%q,"index":%d,"count":%d,"byteLength":%d,"data":%q}`,
+				id, index, count, len(frame), base64.StdEncoding.EncodeToString([]byte(part)))
+		}
+		first := `{"type":"notice","level":"info","message":"first"}`
+		second := `{"type":"notice","level":"info","message":"second"}`
+		write(chunk("a", 0, 2, first, first[:20]))
+		write(chunk("b", 0, 1, second, second))
+		write(`{"type":"notice","level":"info","message":"after"}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
 	}
 	write(`not json at all`)
 	write(`{"type":"mystery_frame","value":1}`)
@@ -240,6 +254,32 @@ func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the log does not name %q:\n%s", want, logs.String())
 		}
+	}
+}
+
+// TestClientDropsAChunkedFrameANewFrameCuts reads frame "a" in rpc_chunk lines, cut after its first
+// line by frame "b", whole in one line, then a notice: frame "a" is dropped with a log line naming
+// it, as Oh My Pi's own reader refuses such a sequence, and frame "b" and the notice are delivered.
+func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
+	logs := &lockedBuffer{}
+	c := startPeer(t, "chunks", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	var got []string
+	for len(got) < 2 {
+		select {
+		case frame := <-c.Events():
+			var notice Notice
+			if frame.Decode(&notice) == nil {
+				got = append(got, notice.Message)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("events = %q; want the second frame and the notice after it", got)
+		}
+	}
+	if got[0] != "second" || got[1] != "after" {
+		t.Errorf("events = %q; want [second after], the cut frame never delivered", got)
+	}
+	if want := `opens a frame while frame \"a\", 1 of its 2 lines read, is not whole`; !strings.Contains(logs.String(), want) {
+		t.Errorf("the log does not name the cut frame (%s):\n%s", want, logs.String())
 	}
 }
 

@@ -66,9 +66,9 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 // TestAnswerWhoseSessionIsReplacedMeanwhileIsALease replaces the session's file while the answer's
 // model call is open, as another process writing the session would: the file no longer reads as
 // the session's journal. The answer's Oh My Pi finds that at its next write, the model call's
-// message_end, and under OMP_SESSION_EXCLUSIVE=1 seals the session and stops, though only after
-// it has looked for the holder, while the reply that call made can still reach the engine. The
-// answer ends with the lease fault and posts nothing: the sealed session holds no reply.
+// message_end, and under OMP_SESSION_EXCLUSIVE=1 seals the session at once and exits a short while
+// later, while the reply that call made can still reach the engine. The answer ends with the lease
+// fault and posts nothing: the sealed session holds no reply.
 func TestAnswerWhoseSessionIsReplacedMeanwhileIsALease(t *testing.T) {
 	r := newRig(t, anthropicMessages)
 	files := testbin.SessionFiles(t, r.sessions)

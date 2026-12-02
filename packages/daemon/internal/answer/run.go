@@ -72,12 +72,14 @@ type run struct {
 	resulted     map[string]bool
 	pendingReply *form
 
-	// started is when the answer started; judged is whether the session's `auto` thinking level
-	// settled during the answer, its classifier maybe calling a model (judge); judgeUsage and
+	// started is when the answer started, and leaf the session's leaf entry before its prompt, ""
+	// where it was not read (omprpc.Client.Leaf); judged is whether the session's `auto` thinking
+	// level settled during the answer, its classifier maybe calling a model (judge); judgeUsage and
 	// judgeUSD are what those calls used and cost at answers.prices, and judgeFault, where set, the
 	// fault of a classifier call the answer cannot price or could not read, which ends a reply with
 	// it in place of the reply.
 	started    time.Time
+	leaf       string
 	judged     bool
 	judgeUsage Usage
 	judgeUSD   float64
@@ -150,10 +152,10 @@ func (r *run) answer(parent context.Context) Reply {
 	end := r.converse(ctx, parent)
 	r.stop()
 	// Under OMP_SESSION_EXCLUSIVE=1 a process whose session another process took or replaced seals
-	// the session at once and exits only after it has looked for the holder (up to 2 s) and released
-	// its claims (#stopExclusive, session/session-manager.ts at the pin), so the time bound or a
-	// reply the sealed session never holds can end the answer first. Whatever ended the answer but
-	// the daemon, a process that stopped so is the lease fault: nothing is posted (R12).
+	// the session at once and exits a short while later, once it has released its claims
+	// (#stopExclusive, session/session-manager.ts at the pin), so the time bound or a reply the
+	// sealed session never holds can end the answer first. Whatever ended the answer but the
+	// daemon, a process that stopped so is the lease fault: nothing is posted.
 	if end.fault != Ended && end.fault != Lease && r.client != nil && r.client.SessionHeld() {
 		end = faulted(Lease, "Oh My Pi stopped during the answer, since another process writes session %s: %s", r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
@@ -234,8 +236,13 @@ func (r *run) converse(ctx, parent context.Context) ending {
 		prompt = promptText(r.req, r.e.answers.Bounds, before.lacking)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
+	defer cancel()
+	// The session's leaf before the prompt, from which the judge reads only what the answer writes
+	// (judge); where it cannot be read, the judge reads every entry, the answer's by their time.
+	if r.leaf, err = r.client.Leaf(callCtx); err != nil {
+		r.log.Warn("answers: the session's leaf could not be read; a judge read reads every entry", "session", r.req.Agent.Session, "err", err)
+	}
 	r.promptID, err = r.client.Prompt(callCtx, prompt)
-	cancel()
 	if err != nil {
 		return r.broke(ctx, parent, "prompt", err)
 	}
@@ -536,11 +543,12 @@ func usageOf(usage omprpc.Usage) Usage {
 // role's model for it (settings) before the prompt's first model call, reports those calls in no
 // message, and records their tokens in the agent's session as model_usage entries of purpose
 // auto-thinking before it writes that event (ModelControls.applyAutoThinkingLevel at the pin), so
-// judge reads the session's entries (get_entries; no event and no smaller read gives them) and
-// counts those of the answer (countJudge). Entries it could not read leave the answer's cost
-// unknown (OmpFailed): the answer then ends with that fault in place of a reply in form (answer).
-// The judge's calls are no model calls of the answer's: Calls and the model_calls bound count the
-// assistant messages alone.
+// judge reads the session's entries written since its leaf before the prompt (get_entries since
+// leaf: what the answer wrote, not the agent's whole session), or every entry where that leaf was
+// not read, and counts those of the answer (countJudge). Entries it could not read leave the
+// answer's cost unknown (OmpFailed): the answer then ends with that fault in place of a reply in
+// form (answer). The judge's calls are no model calls of the answer's: Calls and the model_calls
+// bound count the assistant messages alone.
 func (r *run) judge(ctx context.Context, frame omprpc.Frame) {
 	var event omprpc.ThinkingLevelChanged
 	if r.judged || frame.Decode(&event) != nil || event.Configured != omprpc.AutoThinking {
@@ -549,7 +557,7 @@ func (r *run) judge(ctx context.Context, frame omprpc.Frame) {
 	r.judged = true
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	defer cancel()
-	entries, err := r.client.Entries(callCtx)
+	entries, err := r.client.Entries(callCtx, r.leaf)
 	if err != nil {
 		r.judgeFault = faulted(OmpFailed, "the session's record of the `auto` thinking classifier's model calls could not be read: %v", err)
 		return
@@ -819,7 +827,7 @@ func (r *run) stop() {
 // among them: Oh My Pi writes the message_end of the model call the abort cut short, with the
 // tokens it used so far, before that answer (agent-loop.ts at the pin), so an answer that ended at
 // its time bound, by the daemon's End, or at a model call Oh My Pi started past the bound counts
-// that call's tokens and cost too (R11). The call itself was counted at its message_start, or is
+// that call's tokens and cost too. The call itself was counted at its message_start, or is
 // one Oh My Pi started as the answer ended, which the answer did not make and does not count. Each
 // other frame is read and set aside: the answer is over. ctx bounds the read, and a process whose
 // output ends first ends it.

@@ -307,20 +307,27 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     its prompt to pick the prompt's level (classifyDifficulty in auto-thinking/classifier.ts and
 //     ModelControls.applyAutoThinkingLevel at the pin), which reads the prompt: the models
 //     answers.prices prices, cheapest first (judgeModels), of which Oh My Pi takes the first it
-//     holds a route and a key for, with no fallback past it (retry.fallbackChains.judge empty;
-//     resolveRoleChain in config/model-resolver.ts at the pin). The role's own defaults would send
-//     the prompt to typesafe/jev-1.14.0, a small model such as claude-haiku-5-5, or the session's
-//     model, whichever Oh My Pi first holds a key for (role-defaults "judge" and "smol" in the
-//     catalog's compat/rules/runtime/behavior.kdl at the pin), so to a model answers.prices need
-//     not price and a provider the answer need not use. Where Oh My Pi holds none of the list, or
-//     the judge's calls fail, the prompt runs at a concrete level (applyAutoThinkingLevel's
+//     holds a route and a key for, and no other model of the role's chain (retry.fallbackChains.judge
+//     empty; resolveRoleChain in config/model-resolver.ts at the pin). Where that one is not the
+//     session's own model, the judge adds the session's model as the last candidate, tried after
+//     the first fails, since neither is TypeSafe's native judge (withSessionFallback in
+//     judgment/index.ts at the pin);
+//     run.checkModel refuses a session whose model answers.prices does not price before the
+//     prompt, so that candidate is priced too, and run.countJudge prices its calls as any other.
+//     The role's own defaults would send the prompt to typesafe/jev-1.14.0, a small model such as
+//     claude-haiku-5-5, or the session's model, whichever Oh My Pi first holds a key for
+//     (role-defaults "judge" and "smol" in the catalog's compat/rules/runtime/behavior.kdl at the
+//     pin), so to a model answers.prices need not price and a provider the answer need not use.
+//     The classifier has a bound of its own, 4 s (#AUTO_THINKING_TIMEOUT_MS in
+//     session/model-controls.ts at the pin): where it holds no candidate, or its candidates' calls
+//     fail or run past that bound, the prompt runs at a concrete level (applyAutoThinkingLevel's
 //     fallback). The run counts each judge call's tokens and cost (run.judge);
 //   - retry.modelFallback and contextPromotion.enabled false, so no provider error moves the
 //     answer to another model of a retry.fallbackChains entry and no context overflow to a larger
 //     one (cfgRetryModelFallback in session/settings.ts and cfgContextPromotionEnabled in
-//     session/context-settings.ts at the pin): the session's own model answers, at its own price
-//     (R8). Oh My Pi's defaults move nothing either (no chain, no promotion); the overlay holds
-//     that against a project's settings.
+//     session/context-settings.ts at the pin): the session's own model answers, at its own price.
+//     Oh My Pi's defaults move nothing either (no chain, no promotion); the overlay holds that
+//     against a project's settings.
 func settings(prices map[string]config.AnswerPrice) string {
 	return settingsHeader + "mcp:\n  enableProjectConfig: false\n" +
 		"modelRoles:\n  judge: " + strconv.Quote(strings.Join(judgeModels(prices), ", ")) + "\n" +

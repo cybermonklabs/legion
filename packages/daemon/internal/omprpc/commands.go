@@ -2,6 +2,7 @@ package omprpc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,11 +62,15 @@ func (c *Client) SetAutoCompaction(ctx context.Context, enabled bool) error {
 	return err
 }
 
-// Entries answers get_entries: every entry of the session (Entry), in the order the session holds
-// them (selectRpcEntries, modes/rpc/rpc-compat.ts at the pin), which for a long session is a long
-// answer, read whole under protocol 2 (NegotiateProtocol).
-func (c *Client) Entries(ctx context.Context) ([]Entry, error) {
-	resp, err := c.Call(ctx, "get_entries", nil)
+// Entries answers get_entries: the entries of the session written after the entry since, or every
+// entry where since is "" (Entry), in the order the session holds them (selectRpcEntries,
+// modes/rpc/rpc-compat.ts at the pin). Oh My Pi answers an error for a since it does not hold.
+// Every entry of a long session is a long answer, read whole under protocol 2 (NegotiateProtocol)
+// up to the 64 MiB a reassembled frame may hold.
+func (c *Client) Entries(ctx context.Context, since string) ([]Entry, error) {
+	resp, err := c.Call(ctx, "get_entries", struct {
+		Since string `json:"since,omitempty"`
+	}{since})
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +81,42 @@ func (c *Client) Entries(ctx context.Context) ([]Entry, error) {
 		return nil, fmt.Errorf("omprpc: get_entries's answer does not decode: %w", err)
 	}
 	return data.Entries, nil
+}
+
+// Leaf answers the id of the session's leaf entry, the newest of its current branch, "" where the
+// session holds at most one message. No command of the pin answers the leaf alone: get_entries and
+// get_tree answer it beside every entry, and get_messages_page's answer holds it only inside the
+// cursor of its next page, base64url JSON of {version: 1, sessionId, leafId, messageCount, offset}
+// (encodeCursor in modes/rpc/rpc-messages.ts at the pin), which a page of one message carries
+// wherever another message follows. So Leaf reads that page and that cursor.
+func (c *Client) Leaf(ctx context.Context) (string, error) {
+	resp, err := c.Call(ctx, "get_messages_page", struct {
+		Limit int `json:"limit"`
+	}{1})
+	if err != nil {
+		return "", err
+	}
+	var page struct {
+		NextCursor string `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(resp.Data, &page); err != nil {
+		return "", fmt.Errorf("omprpc: get_messages_page's answer does not decode: %w", err)
+	}
+	if page.NextCursor == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(page.NextCursor)
+	var cursor struct {
+		Version int     `json:"version"`
+		LeafID  *string `json:"leafId"`
+	}
+	if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Version != 1 {
+		return "", fmt.Errorf("omprpc: get_messages_page's cursor is not the pin's version 1 of it: %q", page.NextCursor)
+	}
+	if cursor.LeafID == nil {
+		return "", nil
+	}
+	return *cursor.LeafID, nil
 }
 
 // Prompt sends message as one prompt and answers the prompt's id once Oh My Pi accepted it, which

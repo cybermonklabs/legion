@@ -347,8 +347,10 @@ func TestAnAutoSessionCountsItsClassifiersCall(t *testing.T) {
 }
 
 // TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel prices a cheaper model on a
-// provider whose endpoint refuses every connection, so the judge is that model and its call fails:
-// the prompt runs at a concrete level, the answer replies, and it counts no call of the judge.
+// provider whose endpoint refuses every connection, so the judge's first candidate is that model
+// and its calls fail: the stand-in, which serves the session's model, the judge's last candidate,
+// gets no call of the judge within the classifier's bound, the prompt runs at a concrete level,
+// the answer replies, and it counts no call of the judge.
 func TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel(t *testing.T) {
 	r := newRig(t, anthropicMessages, withReasoning(), func(r *rig) {
 		endpoint := r.answers.Providers["anthropic"]
@@ -434,6 +436,35 @@ func TestTheJudgesCallsCountSinceTheAnswerStarted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheLeafIsTheSessionsNewestEntry reads the agent's session through the pinned Oh My Pi, as the
+// judge read does: the leaf read from the cursor of a one-message page (omprpc.Client.Leaf) is the
+// id of the newest of the session's entries, and the entries written since that leaf are none, so
+// a judge read since it reads only what the answer writes.
+func TestTheLeafIsTheSessionsNewestEntry(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	r.resume(func(ctx context.Context, client *omprpc.Client) error {
+		leaf, err := client.Leaf(ctx)
+		if err != nil {
+			return err
+		}
+		all, err := client.Entries(ctx, "")
+		if err != nil {
+			return err
+		}
+		if len(all) == 0 || leaf != all[len(all)-1].ID {
+			t.Errorf("leaf = %q; want the id of the newest of the session's %d entries", leaf, len(all))
+		}
+		since, err := client.Entries(ctx, leaf)
+		if err != nil {
+			return err
+		}
+		if len(since) != 0 {
+			t.Errorf("entries since the leaf = %+v; want none", since)
+		}
+		return nil
+	})
 }
 
 // TestAnswerUnmeteredReplyIsDropped answers on a stand-in that reports no tokens for any call: the

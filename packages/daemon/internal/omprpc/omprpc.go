@@ -45,12 +45,14 @@ const abortWait = 2 * time.Second
 // frame of the pin's, and is dropped whole.
 const maxLine = 4 << 20
 
-// maxReassembled is the most a frame reassembled from rpc_chunk lines may hold, and chunkPayload
-// the most one rpc_chunk line's data may hold, decoded (MAX_RPC_REASSEMBLED_BYTES and
-// RPC_CHUNK_PAYLOAD_BYTES, rpc-frame.ts at the pin).
+// maxReassembled is the most a frame reassembled from rpc_chunk lines may hold, chunkPayload the
+// most one rpc_chunk line's data may hold, decoded, and maxChunkID the longest chunk id a line may
+// carry (MAX_RPC_REASSEMBLED_BYTES, RPC_CHUNK_PAYLOAD_BYTES, and isRpcChunkFrame's
+// `chunkId.length > 128`, rpc-frame.ts at the pin).
 const (
 	maxReassembled = 64 << 20
 	chunkPayload   = 256 << 10
+	maxChunkID     = 128
 )
 
 // stderrKept is how much of the end of Oh My Pi's stderr the client keeps (Stderr).
@@ -552,8 +554,9 @@ func (c *Client) dispatch(line []byte) {
 // its part of the frame's bytes in base64. Lines come in order, from index 0, with nothing between
 // them (encodeChunkedRpcFrames, rpc-frame.ts at the pin); once the last has come, the bytes are the
 // frame, which is dispatched as a line of its own. A line that breaks that order or the bounds
-// (maxReassembled, chunkPayload) drops the frame being reassembled, logged, as Oh My Pi's own
-// reader refuses such a sequence.
+// (maxReassembled, chunkPayload, maxChunkID) drops the frame being reassembled, logged, as Oh My
+// Pi's own reader refuses such a sequence; an index-0 line while a frame is being reassembled drops
+// that frame, logged, and opens its own.
 func (c *Client) reassemble(line []byte) {
 	var chunk struct {
 		ChunkID    string `json:"chunkId"`
@@ -570,7 +573,7 @@ func (c *Client) reassemble(line []byte) {
 		drop(err.Error())
 		return
 	}
-	if chunk.ChunkID == "" || len(chunk.ChunkID) > 128 || chunk.Count < 1 || chunk.Index < 0 || chunk.Index >= chunk.Count ||
+	if chunk.ChunkID == "" || len(chunk.ChunkID) > maxChunkID || chunk.Count < 1 || chunk.Index < 0 || chunk.Index >= chunk.Count ||
 		chunk.ByteLength < 1 || chunk.ByteLength > maxReassembled || chunk.Count > (maxReassembled+chunkPayload-1)/chunkPayload {
 		drop("its metadata is out of bounds")
 		return
@@ -582,6 +585,9 @@ func (c *Client) reassemble(line []byte) {
 	}
 	switch {
 	case chunk.Index == 0:
+		if c.chunks != nil {
+			drop(fmt.Sprintf("it opens a frame while frame %q, %d of its %d lines read, is not whole", c.chunks.id, c.chunks.read, c.chunks.count))
+		}
 		c.chunks = &chunkedFrame{id: chunk.ChunkID, count: chunk.Count, byteLength: chunk.ByteLength, data: make([]byte, 0, chunk.ByteLength)}
 	case c.chunks == nil || c.chunks.id != chunk.ChunkID || c.chunks.count != chunk.Count || c.chunks.byteLength != chunk.ByteLength || c.chunks.read != chunk.Index:
 		drop("it is not the next line of the frame being reassembled")
