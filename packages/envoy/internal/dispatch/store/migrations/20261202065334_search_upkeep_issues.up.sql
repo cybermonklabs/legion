@@ -50,6 +50,39 @@ begin
   return null;
 end $$;
 
+-- The source text, not an older queued or embedded text, decides the issue's class.
+-- A null argument reads all issues; a key that no longer exists returns no row.
+create function public.search_upkeep_issue_classes(p_keys text[])
+returns table (key text, has_text boolean, matched boolean, model text, dead boolean, waited_since timestamptz)
+language sql stable as $$
+  select i.key, src.body ~ '[^[:space:]]',
+         m.matched, case when m.matched then coalesce(e.model, '') else '' end,
+         coalesce(q.dead, false), greatest(i.created_at, coalesce(q.pending_since, e.pending_since))
+  from (
+    select i.key, i.title, i.created_at from public.issues i where p_keys is null
+    union all
+    select i.key, i.title, i.created_at
+    from (select distinct k.key from pg_catalog.unnest(p_keys) as k(key)) keys
+    cross join lateral (
+      select i.key, i.title, i.created_at from public.issues i where i.key = keys.key
+      offset 0
+    ) i
+  ) i
+  cross join lateral (
+    select public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key)) as body
+    offset 0
+  ) src
+  cross join lateral (
+    select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(src.body, 'UTF8')), 'hex') as hash
+    offset 0
+  ) h
+  left join public.embeddings e on e.kind = 'issue' and e.id = i.key
+  left join public.embedding_queue q on q.kind = 'issue' and q.id = i.key and q.content_hash = h.hash
+  cross join lateral (
+    select coalesce(e.embedding is not null and e.embedded_hash = h.hash, false) as matched
+  ) m
+$$;
+
 -- TRUNCATE has no transition rows. Replace the affected groups' base in its transaction
 -- and remove their numeric marks, which now describe a base that no longer exists. Keep issue
 -- marks for the worker's text replay and leave the keyword worker's marks alone.
@@ -73,22 +106,9 @@ begin
   if tg_table_name in ('issues', 'artifacts', 'artifact_versions', 'embeddings') then
     delete from public.search_upkeep_issues;
     -- All tables in a cascading TRUNCATE are already empty when the AFTER triggers fire.
-    -- A not-yet-queued issue takes its text from the surviving issue and primary document.
-    if tg_table_name <> 'issues' then
-      insert into public.search_upkeep_issues (key, has_text, matched, model, dead, waited_since)
-      select i.key,
-             coalesce(q.text_snapshot, e.text_snapshot,
-                      public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key))) ~ '[^[:space:]]',
-             m.matched, case when m.matched then coalesce(e.model, '') else '' end,
-             coalesce(q.dead, false), greatest(i.created_at, coalesce(q.pending_since, e.pending_since))
-      from public.issues i
-      left join public.embeddings e on e.kind = 'issue' and e.id = i.key
-      left join public.embedding_queue q on q.kind = 'issue' and q.id = i.key
-      cross join lateral (
-        select coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
-      ) m
-      order by i.key;
-    end if;
+    insert into public.search_upkeep_issues (key, has_text, matched, model, dead, waited_since)
+    select key, has_text, matched, model, dead, waited_since
+    from public.search_upkeep_issue_classes(null) order by key;
     update public.search_upkeep_counts set items = 0 where kind = 'issue' and items <> 0;
     insert into public.search_upkeep_counts as c (kind, model, matched, dead, items)
     select 'issue', s.model, s.matched, s.dead, pg_catalog.count(*)

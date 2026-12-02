@@ -824,53 +824,34 @@ type blockState struct {
 	args  []any
 }
 
-// writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
-// transaction: each takes the id "<owner key>#<its id suffix>" through
-// embeddings_enqueue_window, which rewrites a row only where the hash of its text moved, and the
-// owner's rows of that kind the new set does not name are deleted. Rewriting an owner's windows
-// when none of them changed therefore leaves every row's vector, attempts and wait as they
-// stand, and an owner left with no block loses every window it had.
-//
-// The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
-//
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
-// rows through that index.
+// writeWindows updates one owner's windows after the caller has locked their owner.
+// The slot serializes changes to both tables, even for windows that do not yet have a row.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
-		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
-	}
-	return nil
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return queueWindows(b, kind, ownerKey, windows, state)
+	})
 }
 
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
+// queueWindows takes the slot before the vector and queue statements. Delete vectors for
+// dropped windows first, then delete their queued rows in a separate statement so each
+// mark trigger sees the other table as it stood at that step. The enqueue names only kept
+// windows, and fixes their old shape before writing their queue rows while the triggers stand.
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	b.Queue("lock the window slot", `select search_upkeep_touch_slots(array[hashtext($1::text || ':' || $2::text) & 65535])`, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
+		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
+	`, kind, ownerKey, args[3])
 	return nil
 }
 
-// windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
+// windowsStatement settles the block state, deletes dropped vectors and enqueues the new
+// windows in the same statement. The deletes and enqueues name disjoint ids.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -902,7 +883,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
 		)
-		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
+		select embedding_window_enqueue($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }

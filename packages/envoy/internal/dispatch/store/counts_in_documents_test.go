@@ -63,7 +63,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Says:   "the connections one server opens for the work it runs once across the servers"},
 		{File: site, Pattern: `That is\s+` + number + `\s+connections for one server at its ceiling`,
 			Number: ConnectionsPerProcess, Says: "the connections one server opens at its ceiling"},
-		{File: readme, Pattern: `callers of the keyword fill's hold, ` + number,
+		{File: readme, Pattern: `callers of the keyword fill's and search upkeep's holds, ` + number + ` in all`,
 			Number: LeasePoolSize,
 			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 		{File: readme, Pattern: `= ` + number + ` connections to Postgres`,
@@ -75,7 +75,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: LeasePoolSize, Says: "the lease pool's row of the pool table"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
-		{File: storeArch, Pattern: `per caller of the keyword fill's hold, ` + number,
+		{File: storeArch, Pattern: `per caller of the keyword fill's and search upkeep's holds, ` + number + ` in all`,
 			Number: LeasePoolSize,
 			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 

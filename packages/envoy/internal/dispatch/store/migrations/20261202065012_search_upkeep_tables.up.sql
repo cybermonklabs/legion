@@ -76,6 +76,7 @@ create table public.search_upkeep_enqueues (
   content_hash text not null,
   outcome text not null
 );
+create index search_upkeep_enqueues_written_at on public.search_upkeep_enqueues (written_at);
 
 -- The single fleet-gate and age-fill row. Seed it on the new table, with marking on until a
 -- process of the release before registers or a holder sees one already live.

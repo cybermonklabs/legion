@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -982,6 +983,11 @@ func main() {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
 		os.Exit(1)
 	}
+	upkeepLeases, err := upkeep.ReserveLeases(leaseCallers)
+	if err != nil {
+		slog.Error("dispatch: reserve the lease pool for search upkeep", "error", err)
+		os.Exit(1)
+	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
 	// process's real one: a caller short of a connection would wait for one for as long as the
 	// longest pass - minutes, for the compaction - with an intake's hold reported lost
@@ -1141,6 +1147,7 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	upkeepWake := listenerHub.Wake(upkeep.Channel)
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1653,6 +1660,11 @@ func main() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop start (above).
 	close(serving)
+	upkeepStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepStopped)
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Serving: serving, Wake: upkeepWake})
+	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -1663,6 +1675,7 @@ func main() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		<-upkeepStopped
 	}
 	httpDrain := httpDrainBeforeDocuments
 	if boot.HTTPDrain > 0 {

@@ -5,7 +5,8 @@ set local lock_timeout = '500ms';
 create function public.search_upkeep_off() returns trigger
 language plpgsql as $$
 begin
-  update public.search_upkeep_state set marking = false, activated_at = null where id;
+  update public.search_upkeep_state
+  set marking = false, activated_at = null, older_seen_at = pg_catalog.clock_timestamp() where id;
   return null;
 end $$;
 

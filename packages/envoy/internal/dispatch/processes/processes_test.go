@@ -170,8 +170,8 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want := func(what string, got Process) {
 		t.Helper()
 		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
-			!got.FileStore || got.PredatesFleetColumns() {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity and a file store", what, got)
+			!got.FileStore || got.PredatesFleetColumns() || got.SearchUpkeep != 1 {
+			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store and search upkeep 1", what, got)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))

@@ -1,0 +1,217 @@
+package upkeep
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type mark struct {
+	id     int64
+	source string
+	key    *string
+}
+
+type class struct {
+	kind, model   string
+	matched, dead bool
+}
+
+func (r *runner) batch(ctx context.Context) (bool, error) {
+	var first, last int64
+	var selected, issues, numeric int
+	var enqueued, satisfied, repairs int
+	err := r.write(ctx, func(tx pgx.Tx) error {
+		g, err := readGate(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !g.On {
+			return errGateChanged
+		}
+		rows, err := tx.Query(ctx, firstMarks, OwnSources, batchSize)
+		if err != nil {
+			return err
+		}
+		marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mark, error) {
+			var m mark
+			err := row.Scan(&m.id, &m.source, &m.key)
+			return m, err
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from search_upkeep_enqueues where written_at < now() - interval '7 days'`); err != nil {
+			return err
+		}
+		selected = len(marks)
+		if selected == 0 {
+			// A truncate can leave preserved text without an outstanding mark.
+			return deleteMarkTexts(ctx, tx)
+		}
+		first, last = marks[0].id, marks[selected-1].id
+
+		// A truncate can replace a group's base and remove its marks. Take its input
+		// tables' relation locks before applying, then only count marks still present.
+		// Take these before issue slots too: a cascading truncate takes the relations
+		// before it touches slots to preserve the markdown of outstanding issue marks.
+		if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
+			return err
+		}
+		var keys []string
+		var ids []int64
+		for _, m := range marks {
+			switch m.source {
+			case "issue_text", "issue_item":
+				if m.key == nil {
+					return fmt.Errorf("issue mark %d has no key", m.id)
+				}
+				keys = append(keys, *m.key)
+			case "count", "window":
+				ids = append(ids, m.id)
+			}
+		}
+		slices.Sort(keys)
+		keys = slices.Compact(keys)
+		issues = len(keys)
+		deltas := make(map[class]int64)
+		if len(keys) != 0 {
+			owners := make([]store.Owner, len(keys))
+			slots := make([]Slot, len(keys))
+			for i, key := range keys {
+				owners[i], slots[i] = store.IssueOwner(key), ItemSlot("issue", key)
+			}
+			if err := store.LockOwners(ctx, tx, owners...); err != nil {
+				return err
+			}
+			if err := LockSlots(ctx, tx, slots...); err != nil {
+				return err
+			}
+			for _, key := range keys {
+				applied, err := r.applyIssue(ctx, tx, key)
+				if err != nil {
+					return fmt.Errorf("apply search upkeep for %s: %w", key, err)
+				}
+				if n := len(applied.ids); n != 0 {
+					last = max(last, applied.ids[n-1])
+				}
+				ids = append(ids, applied.ids...)
+				enqueued += applied.queued
+				satisfied += applied.satisfied
+				repairs += applied.repairs
+			}
+			if err := applyIssueClasses(ctx, tx, keys, deltas); err != nil {
+				return err
+			}
+		}
+		numeric, err = sumNumericMarks(ctx, tx, ids, deltas)
+		if err != nil {
+			return err
+		}
+		if err := applyCounts(ctx, tx, deltas); err != nil {
+			return err
+		}
+		if err := deleteMarks(ctx, tx, ids); err != nil {
+			return err
+		}
+		// Hold the state row through commit. Registration of the release before can
+		// turn marking off while a batch reads its inputs, but cannot pass this check.
+		var active bool
+		if err := tx.QueryRow(ctx, `select marking and activated_at is not null
+			from search_upkeep_state where id for share`).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return errGateChanged
+		}
+		if r.beforeBatchCommit != nil {
+			return r.beforeBatchCommit(ctx)
+		}
+		return nil
+	})
+	if err == nil && selected != 0 {
+		r.Logger.Info("dispatch upkeep: applied", "first_id", first, "last_id", last,
+			"numeric_marks", numeric, "issues", issues, "queued", enqueued,
+			"satisfied", satisfied, "repairs", repairs, "committed_at", time.Now())
+	}
+	return selected != 0, err
+}
+
+func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[class]int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	rows, err := tx.Query(ctx, `select source, kind, key, items from search_upkeep_marks
+		where source = any($1) and source in ('count', 'window') and id = any($2)`, OwnSources, ids)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var source string
+		var c class
+		var key *string
+		var items int64
+		if err := rows.Scan(&source, &c.kind, &key, &items); err != nil {
+			return 0, err
+		}
+		if source == "window" {
+			if key == nil {
+				return 0, fmt.Errorf("window mark for %s has no class", c.kind)
+			}
+			if err := json.Unmarshal([]byte(*key), &[3]any{&c.model, &c.matched, &c.dead}); err != nil {
+				return 0, fmt.Errorf("read window mark class %q: %w", *key, err)
+			}
+		}
+		deltas[c] += items
+		n++
+	}
+	return n, rows.Err()
+}
+
+func applyCounts(ctx context.Context, tx pgx.Tx, deltas map[class]int64) error {
+	if len(deltas) == 0 {
+		return nil
+	}
+	kinds, models := make([]string, 0, len(deltas)), make([]string, 0, len(deltas))
+	matched, dead := make([]bool, 0, len(deltas)), make([]bool, 0, len(deltas))
+	items := make([]int64, 0, len(deltas))
+	for c, n := range deltas {
+		if n != 0 {
+			kinds, models = append(kinds, c.kind), append(models, c.model)
+			matched, dead = append(matched, c.matched), append(dead, c.dead)
+			items = append(items, n)
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `insert into search_upkeep_counts as c (kind, model, matched, dead, items)
+		select * from unnest($1::text[], $2::text[], $3::bool[], $4::bool[], $5::bigint[])
+		as d(kind, model, matched, dead, items) order by kind, model, matched, dead
+		on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`,
+		kinds, models, matched, dead, items)
+	return err
+}
+
+func deleteMarks(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	if len(ids) != 0 {
+		if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and id = any($2)`, OwnSources, ids); err != nil {
+			return err
+		}
+	}
+	return deleteMarkTexts(ctx, tx)
+}
+
+func deleteMarkTexts(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `delete from search_upkeep_mark_texts t
+		where not exists (select from search_upkeep_marks m where m.source = any($1) and m.id = t.mark_id)`, OwnSources)
+	return err
+}

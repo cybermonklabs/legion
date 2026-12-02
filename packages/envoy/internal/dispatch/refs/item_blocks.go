@@ -315,7 +315,8 @@ func itemBodySource(kind ItemKind, body string, origins text.Origins, located []
 //
 // The excerpts and the texts belong to the delete alone: an ordinary edit keeps the excerpt of a
 // block it removed, and the texts it recorded are what a pin to an earlier revision of an item
-// that stands reads. It reads nothing.
+// that stands reads. It reads nothing. The caller holds the post's owner lock; queueWindows
+// takes its slot before deleting the post's stored and queued windows.
 func TombstoneItem(b *store.WriteBatch, kind ItemKind, itemID string) error {
 	tables, err := kind.tables()
 	if err != nil {
