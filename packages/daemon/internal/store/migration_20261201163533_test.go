@@ -37,7 +37,7 @@ func refusedBy(err error, code, constraint string) bool {
 // The outbox refuses a task_branch row before the migration and queues it after. Every kind the
 // check admitted before, read off the schema by queueing each kind the lanes run, is still queued
 // after, since the migration writes the list whole: a list that leaves out one kind of the list it
-// stands above (20261129041016_drop_merge_holds) refuses that kind's rows from the migration on. A
+// stands above (20261201022639_project_controller_publish) refuses that kind's rows from the migration on. A
 // kind that is none is still refused. A name given twice in one generation is refused by the
 // table's own key.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
@@ -94,9 +94,10 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
-	// The rows queued to ask the schema go before the migration: gated_steps_publish is one row per
-	// project (20261106041346_gated_steps_publish), so a second row of it after the migration would
-	// be refused for that index, not for its kind.
+	// The rows queued to ask the schema go before the migration: gated_steps_publish
+	// (20261106041346_gated_steps_publish) and project_controller_publish
+	// (20261201022639_project_controller_publish) are each one row per project, so a second row of
+	// either after the migration would be refused for its unique index, not for its kind.
 	if err := exec("delete from outbox"); err != nil {
 		t.Fatalf("clear the rows queued before the migration: %v", err)
 	}
@@ -225,7 +226,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 				continue
 			}
 			if err := queue(string(kind)); err != nil {
-				t.Errorf("queue a %s row after the way back: %v, want every kind of 20261129041016's list admitted", kind, err)
+				t.Errorf("queue a %s row after the way back: %v, want every kind of 20261201022639's list admitted", kind, err)
 			}
 		}
 	}
