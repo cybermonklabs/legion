@@ -77,12 +77,14 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	}
 }
 
+// saveJSONFile writes v to path as indented JSON. The file is data, never a program, so the mode
+// carries no execute bit whatever the caller passes.
 func saveJSONFile(path string, v any, mode os.FileMode) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), mode)
+	return os.WriteFile(path, append(b, '\n'), mode&^0o111)
 }
 
 // metaMode is meta.json's mode: owner only, since it records the step's command line and the
