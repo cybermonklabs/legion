@@ -440,15 +440,15 @@ export function AskBody({
   // (dispatch://INFRA-6758). In a narrow body, where each part of that line takes a line of its
   // own before it gives up width (`firstLine`), the name and the time wrap apart, and only a name
   // wider than the whole line is cut, its whole text in the tooltip. Inside `NoTooltips`, where
-  // no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
-  const askerName = (name: ReactNode) =>
-    tooltips ? (
-      <TruncatedText className="min-w-8" title={askerTitle}>
-        {name}
-      </TruncatedText>
-    ) : (
-      <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-    );
+  // no tooltip gives back what an ellipsis cut, it is cut all the same and the whole name stays
+  // in the chip's own text, which is what a screen reader reads out: an agent's name is a title
+  // holding an issue key, and wrapped inside the chip it broke in the middle of a word and of
+  // the key (c-fixes row 25, INFRA-6757's acceptance).
+  const askerName = (name: ReactNode) => (
+    <TruncatedText className="min-w-8" title={tooltips ? askerTitle : undefined}>
+      {name}
+    </TruncatedText>
+  );
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where the card's notch would say
   // it: for an ask so urgent it carries one.
@@ -470,7 +470,15 @@ export function AskBody({
         waitingOnAgent={
           turnHolder === null || turnHolder === "you" ? undefined : (
             <span
-              className="min-w-0 [overflow-wrap:anywhere]"
+              // One line, cut with an ellipsis: an agent's name is a title that holds an issue
+              // key, and wrapped it broke inside a word and inside the key (c-fixes row 25). A
+              // box that clips holds its name's own link whole: under a finger that link takes
+              // the vertical padding of its hit box (`styles.css`), which stands past a chip of
+              // one line, and a link inside a sentence is exempt from that target (WCAG 2.5.8),
+              // so inside this chip it takes the line's own height (c-fixes row 21, which reads
+              // what each card cuts).
+              className="min-w-0 truncate leading-6"
+              data-one-line-name=""
               data-testid={`turn-${displayedAsk.id}`}
             >
               {`${ASK_LINE_WORDS.waiting_on} `}
@@ -756,10 +764,11 @@ export function AskBody({
   // avatar at the card's content edge, their name with its live state, then "· asked ‹age›", on
   // one line of the one control height above the question, the open question's and a settled
   // record's alike. No other dot stands on it: the card's kind bullet is the head's work now
-  // (`framed` below). The name is never cut: a long one wraps at its own spaces, and the "·"
-  // after it stands in one unbreakable run with the words on both sides of it, so no line of it
-  // starts or ends with one (Part 5, 22.3). An ask with no author says "asked" alone, with no
-  // avatar beside it.
+  // (`framed` below). The name stands on one line of its own and is cut with an ellipsis where
+  // it does not fit, so it breaks neither inside a word nor inside the issue key a role's title
+  // carries, and the "·" after it stands in one unbreakable run with the words on both sides of
+  // it, so no line of it starts or ends with one (Part 5, 22.3). An ask with no author says
+  // "asked" alone, with no avatar beside it.
   const sourceLine = (
     <div
       className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
@@ -771,13 +780,16 @@ export function AskBody({
       {/* The words of the byline stand in one run inside it, so the line a reader - and a row
           that measures it - takes as the first line is the byline itself, which starts at the
           card's content edge where the avatar does. The run wraps between its parts: the name
-          gives up width first and wraps at its own spaces, and the time, which may not shrink
-          below its words (`min-w-fit`), moves whole under them where the line holds neither,
-          rather than break inside itself as a value of the page otherwise does ("just now" over
-          two lines in the Dashboard's card at 390 px). */}
+          gives up width first, on one line cut with an ellipsis, and the time, which may not
+          shrink below its words (`min-w-fit`), moves whole under it where the line holds
+          neither, rather than break inside itself as a value of the page otherwise does ("just
+          now" over two lines in the Dashboard's card at 390 px). An agent's name is a session
+          title of about sixty characters holding an issue key, and wrapped at its spaces it read
+          as two names on a phone (c-fixes row 25, INFRA-6757's acceptance). The whole name stays
+          in the chip's text, which is what a screen reader reads out. */}
       <span className="inline-flex min-w-0 flex-wrap items-baseline">
         {displayedAsk.author.id === "" ? null : (
-          <span className="min-w-0 font-medium">
+          <span className="min-w-0 truncate leading-6 font-medium" data-one-line-name="">
             <AskAgent
               actor={displayedAsk.author}
               agentNames={agentNames}
@@ -852,7 +864,8 @@ export function AskBody({
   // toggle of its copy handles), else the agent alone. The asker's control keeps its name and
   // opens what the caller folds behind it; the component's live link sits beside it, outside the
   // control. `whitespace-pre` keeps the space before an attribution suffix, which a flex item
-  // would drop; inside `NoTooltips` `whitespace-pre-wrap` keeps it too, and lets the name wrap.
+  // would drop, and keeps the name on one line, which `askerName` cuts with an ellipsis where
+  // it does not fit (c-fixes row 25).
   const asker =
     sessionAuthor === undefined || askerControl === undefined ? (
       askerName(
@@ -865,7 +878,7 @@ export function AskBody({
     ) : agentNames === "live" ? (
       <AgentName
         actor={sessionAuthor}
-        className={`flex min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
+        className="flex min-w-0 items-center whitespace-pre"
         control={(name) => askerControl(askerName(name))}
         kind="control"
       />
@@ -1116,12 +1129,14 @@ export function AskBody({
         />
       )}
       {/* Whose turn it is, the one part of the ask's provenance a reader acts on, on its own line
-          under the question. An agent's name is what gives up width. The card draws it under its
-          thread instead (`framedTurn`). */}
+          under the question. An agent's name is what gives up width: one line, cut with an
+          ellipsis, inside `NoTooltips` as well as outside it, since a name wrapped inside its
+          chip broke inside a word and inside an issue key (c-fixes row 25). The card draws it
+          under its thread instead (`framedTurn`). */}
       {framed || turnHolder === null ? null : (
         <p className={`mt-1.5 flex min-w-0 text-xs${tooltips ? " whitespace-nowrap" : ""}`}>
           <span
-            className={`${turnHolder === "you" ? "shrink-0" : tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+            className={`${turnHolder === "you" ? "shrink-0" : "min-w-0 truncate"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
             data-testid={`turn-${displayedAsk.id}`}
             {...marks?.pageChrome}
           >

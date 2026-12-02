@@ -9,6 +9,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { focusedRowOptions } from "./row-options";
 import { type DrawnRow, pathTo } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 
@@ -607,6 +608,19 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const node = focusedRow()?.node;
         return tree.writer !== undefined && node !== undefined && takesAnswer(node);
       },
+    },
+    {
+      // The focused question's own options, picked by the number the row draws them in, as the
+      // Inbox's list picks the options of the ask it has in hand (`inbox/Inbox.tsx`'s `option`).
+      // The key presses the control the row draws, so a pick by key is the pick a press makes
+      // (`NodeRow.tsx`'s `NodeOptions`), and the answer the writer holds carries it into the
+      // card that Answer opens and that sends it (`AskRowCard.tsx`). The issue's priority leaves
+      // `1` to `3` to the question while the reader stands on one (`row-options.ts`).
+      id: "tree-option",
+      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      label: "Pick option 1–9 of the focused question",
+      run: (event) => focusedRowOptions()[Number(event.key) - 1]?.click(),
+      when: () => focusedRowOptions().length > 0,
     },
     {
       id: "tree-cycle",

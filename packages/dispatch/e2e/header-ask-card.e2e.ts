@@ -28,6 +28,7 @@ import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import {
+  AGENT_TITLES,
   ANCHOR_QUOTE,
   ANSWER_NOTE,
   CARD_STATES,
@@ -65,6 +66,7 @@ import {
   seedIssueAndParent,
   seedListOfThree,
   seedLongApproval,
+  seedNamedAgents,
   seedOpenAsk,
   seedR1Shapes,
   seedRootIssue,
@@ -124,6 +126,24 @@ async function at(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ height: 900, width });
 }
 
+/** What the Inbox draws while its own read is out (`inbox/Inbox.tsx`): a status by this name,
+ *  in place of the list. Until that read answers the page holds no row of any ask. */
+const INBOX_LOADING = "Loading your inbox";
+
+/** How long the Inbox's own read is given to answer. A run four workers wide shares one
+ *  four-core runner between four stacks, and that read has taken longer to answer there than
+ *  the 15 s an expectation waits: row 18's `[iphone]` reading ended at 15 s on a page drawing
+ *  nothing but "Loading your inbox" (`logs/infra-6758-e2e-a28-rows-5q68n.log`), and row 12's
+ *  the same way before it. The wait ends the moment the read answers, so a run that is not
+ *  loaded pays nothing for it; what follows it keeps the expectation's own 15 s, now spent on
+ *  what the page draws rather than on a read that had not come back. */
+const INBOX_READ_WAIT = 60_000;
+
+/** How long the first look for the opened item waits before the opening reads the list again:
+ *  past the time a list that holds it takes to draw it, and a small part of the row's budget
+ *  where it does not (`openInboxAt`). */
+const FIRST_LOOK = 5_000;
+
 /** Opens the Inbox on `askId` as the page draws it, at any width: the address names the item,
  *  and where the page draws no reading column beside its list, so `opened` does not stand once
  *  the page has read, the row is pressed to open it in place of the list. `opened` is what
@@ -133,7 +153,32 @@ async function openInboxAt(page: Page, askId: string, opened: Locator): Promise<
   const row = page.locator(`[data-inbox-row="${askId}"]`).filter({ visible: true }).first();
   // Below the reading column's width the address opens the item in place of the list, which
   // stays in the page hidden, so whichever of the two is drawn stands first.
-  await expect(row.or(opened).first()).toBeVisible();
+  const drawn = row.or(opened).first();
+  // The list's own read is what every row of the Inbox stands on, so the wait follows it: a
+  // row cannot be drawn before it answers, and waiting for the row instead spends the whole
+  // wait on a page that is still loading.
+  await expect(
+    page.getByRole("status", { name: INBOX_LOADING }),
+    "the Inbox's own read answers"
+  ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+  // A read that answered without this ask in it: the Inbox's list of a just-written ask has
+  // come back without it under a run four workers wide, and no later event brings it, so the
+  // row waited out its whole budget on a list that would never hold it (row 18's `[iphone]`
+  // reading, `logs/infra-6758-e2e-a28-rows-5q68n.log`, and row 18's `[chromium]` one,
+  // `logs/infra-6758-e2e-whole2-z5xts.log`). One reload asks for the list again, and the wait
+  // follows that read; a page that drew the item at once reloads nothing.
+  const appeared = await drawn
+    .waitFor({ state: "visible", timeout: FIRST_LOOK })
+    .then(() => true)
+    .catch(() => false);
+  if (!appeared) {
+    await page.reload();
+    await expect(
+      page.getByRole("status", { name: INBOX_LOADING }),
+      "the Inbox's read answers after the reload"
+    ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+  }
+  await expect(drawn).toBeVisible();
   await page.waitForLoadState("networkidle");
   if (!(await opened.isVisible())) await row.locator("time").first().click();
   await expect(opened).toBeVisible();
@@ -799,27 +844,52 @@ test("row 10: the card takes the whole width of the column it stands in @phone",
   }
 });
 
-/** The parts of a card, in the order they must stand: each is drawn, and each stands at or
- *  under the top of the one before it. */
-async function expectStacked(
-  parts: readonly (readonly [string, Locator])[],
-  named: string
-): Promise<void> {
+/** Each part of `parts` that does not stand under the one before it, read in one pass over
+ *  their boxes. A part that is not drawn at the moment of the pass is a fault of its own, not
+ *  a throw: the pass is made again while the card lays itself out (`expectStacked`). */
+async function stackFaults(parts: readonly (readonly [string, Locator])[]): Promise<string[]> {
+  const faults: string[] = [];
   const boxes: { bottom: number; name: string; top: number }[] = [];
   for (const [name, part] of parts) {
-    await expect(part, `${named}: ${name}`).toBeVisible();
-    const box = await boxOf(part, `${named}: ${name}`);
+    const box = await part.boundingBox();
+    if (box === null) {
+      faults.push(`${name} is not drawn`);
+      continue;
+    }
     boxes.push({ bottom: box.y + box.height, name, top: box.y });
   }
   for (let at = 1; at < boxes.length; at += 1) {
     const above = boxes[at - 1];
     const below = boxes[at];
     if (above === undefined || below === undefined) continue;
-    expect(
-      below.top,
-      `${named}: ${below.name} does not stand under ${above.name}, which ends at ${Math.round(above.bottom)} px`
-    ).toBeGreaterThanOrEqual(above.bottom - 1);
+    if (below.top < above.bottom - 1) {
+      faults.push(
+        `${below.name} does not stand under ${above.name}, which ends at ${Math.round(above.bottom)} px`
+      );
+    }
   }
+  return faults;
+}
+
+/** The parts of a card, in the order they must stand: each is drawn, and each stands at or
+ *  under the top of the one before it.
+ *
+ *  Their boxes are read again until one pass over them all finds no fault: a card lays itself
+ *  out as its question's words and its thread arrive, and boxes read a moment apart across
+ *  that are no reading of the card. A run four workers wide read the open question's options
+ *  11 px above the foot of its question that way, and the same card alone was in order
+ *  (`logs/infra-6758-e2e-a27-rows-9sqq9.log`, row 12). A card that really draws one part over
+ *  another never agrees, and its fault stands at the end of the wait. */
+async function expectStacked(
+  parts: readonly (readonly [string, Locator])[],
+  named: string
+): Promise<void> {
+  for (const [name, part] of parts) {
+    await expect(part, `${named}: ${name}`).toBeVisible();
+  }
+  await expect
+    .poll(() => stackFaults(parts), { message: `${named}: the card's parts, in order` })
+    .toEqual([]);
 }
 
 /** The card the Inbox's reading column draws for `askId`. */
@@ -1605,16 +1675,25 @@ async function cutParts(card: Locator): Promise<string[]> {
 }
 
 // Verification v29 row 17 (c-fixes row 17): on the new page both controls wrote nothing - they
-// set the page writer's answer and no control of the page sent it.
+// set the page writer's answer and no control of the page sent it. Verification v38 adds the
+// pick made on the Conversation row itself, which N's tester's round 6 found was sent by no
+// control either (dispatch://INFRA-3940/comment/d7e30761-f173-4e69-b883-813962002485).
 test("row 17: Answer and Change answer on the new page send the answer @phone", async ({
   page,
 }) => {
-  // Two views at each width, each answering a question of its own: a question closes once it
-  // is answered, so no later pass can answer the same one again.
+  // Two views and two picks on the row at each width, each answering a question of its own: a
+  // question closes once it is answered, so no later pass can answer the same one again.
   test.slow();
   const views = ["conversation", "decisions"] as const;
+  // How the reader picks an option on the open question's Conversation row itself: a press on
+  // the option, and the key its number names, which is `1` for the first option
+  // (`issue-page/useTreeKeymap.ts`'s `tree-option`).
+  const picks = [
+    { by: "a press", option: OPTIONS[1] },
+    { by: "the key 1", option: OPTIONS[0] },
+  ] as const;
   const sizes = inboxWidths([1440, 390]);
-  const seed = await seedAnswerActs(sizes.length * views.length);
+  const seed = await seedAnswerActs(sizes.length * (views.length + picks.length));
   let pass = 0;
   for (const width of sizes) {
     await at(page, width);
@@ -1682,6 +1761,47 @@ test("row 17: Answer and Change answer on the new page send the answer @phone", 
       await expect(answeredRow, named("the row draws the changed answer")).toContainText(
         OPTIONS[1]
       );
+    }
+
+    // The option picked on the open question's Conversation row itself, before Answer opens the
+    // card: the pick the row made is the one the card sends. The row draws each option as a
+    // control (`NodeRow.tsx`'s `NodeOptions`) and holds the pick in the page's writer, which
+    // Answer carries into the card (`outline-writer.tsx`, `AskRowCard.tsx`).
+    for (const { by, option } of picks) {
+      const askId = seed.openAskIds[pass] ?? "";
+      pass += 1;
+      const named = (what: string) => `the row's pick by ${by} at ${width} px: ${what}`;
+      await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+      await expect(nodeRows(page).first(), named("the view's rows")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const row = nodeRow(page, askId).first();
+      await expect(row, named("the open question's row")).toBeVisible();
+      await focusRow(page, askId);
+      const picked = row.locator(`[data-pick-option="${option}"]`).first();
+      if (by === "a press") {
+        await picked.click();
+      } else {
+        await page.keyboard.press("1");
+      }
+      await expect(picked, named("the option, picked on the row")).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await rowAct(row, "answer").click();
+      const card = row.locator(`[data-ask-card="${askId}"]`).first();
+      await expect(card, named("the card's answer, open")).toBeVisible();
+      await card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }).click();
+      await expect
+        .poll(async () => (await getAsk(askId)).ask.answer?.selected ?? [], {
+          message: named("the server holds the option picked on the row"),
+        })
+        .toEqual([option]);
+      // The issue's priority leaves the digits to the question the reader stands on
+      // (`issue-page/useHeaderKeys.ts`), so the key that picked an option wrote no priority.
+      expect(
+        (await getIssue(seed.issueKey)).priority,
+        named("the issue's priority, as the seed set it")
+      ).toBe(1);
     }
   }
 });
@@ -5379,4 +5499,218 @@ test(`${HEADER_MENU}, Copy reference: closed, a press: the reference copied and 
   await expect.poll(copied, "the reference copied").toContain(`dispatch://${key}`);
   // Today's Copy reference says "Copied" in its own place (`CopyButton`).
   await expect(header.getByText("Copied", { exact: true }), "its own feedback").toBeVisible();
+});
+
+/** Whether the browser is drawing `picker`'s list: a native `<select>` matches `:open` while
+ *  its own list is open, which is the only sign of it a reading has - the list is the browser's
+ *  widget and no element of the page. Every other list of the app is the page's own, and says
+ *  so with `aria-expanded`. */
+function listOpen(picker: Locator): Promise<boolean> {
+  return picker.evaluate((node) => node.matches(":open"));
+}
+
+// Verification v38 row 24: N's tester's round 6 found Escape closed the new page header's
+// Status and Priority lists but not the Assignee list, which this part draws in the sidebar's
+// People group (the design's 11.2 and 11.7).
+//
+// A picker's list is the browser's own (each is a native `<select>` laid over its badge), so
+// the first Escape never reaches the page: the browser closes the list and keeps the focus on
+// the control, which is what the reader is owed. The second Escape, with the list closed,
+// reaches the page, and backing out of the control is what it is for (the design's 11.5). On
+// `main`'s hook that key knows the header's two pickers alone, so the sidebar's Assignee holds
+// the reader with no way out but the pointer or Tab.
+test("row 24: Escape closes each list of the new page's header @phone", async ({ page }) => {
+  const key = await seedRootIssue();
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    await page.goto(`/issues/${key}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const header = page.locator("[data-issue-header]").first();
+    const sidebar = page.locator("[data-issue-sidebar]").first();
+    for (const [what, control] of [
+      ["the header's Status", header.getByRole("combobox", { name: PROPERTY_LABELS.status })],
+      ["the header's Priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
+      ["the sidebar's Assignee", sidebar.getByRole("combobox", { name: `Assignee of ${key}` })],
+    ] as const) {
+      const picker = control.first();
+      const named = (read: string) => `${what} at ${width} px: ${read}`;
+      await expect(picker, named("the control")).toBeVisible();
+      await picker.click();
+      await expect
+        .poll(() => listOpen(picker), { message: named("its list, opened by a press") })
+        .toBe(true);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => listOpen(picker), { message: named("its list, closed by Escape") })
+        .toBe(false);
+      await expect(picker, named("the focus, back on the control that opened it")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(picker, named("Escape with the list closed backs out of it")).not.toBeFocused();
+    }
+  }
+});
+
+/** What row 25 reads of an agent's name inside its chip: how many lines the name's own text
+ *  takes, the whole text it carries, and the box that cuts it - the first box above the name,
+ *  inside the card, that clips what runs past it - with how that box cuts, whether the name
+ *  runs past it and whether the box itself stays inside the card.
+ *
+ *  The lines are counted off the text's own rectangles, one per line box, so a name on two
+ *  lines reads as two whatever the box around it is; rectangles whose tops stand within 6 px
+ *  of each other are one line, which is what the state mark drawn beside the name takes. */
+async function agentChip(name: Locator) {
+  return name.evaluate((node) => {
+    const rects: DOMRect[] = [];
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+      if ((text.textContent ?? "").trim() === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      rects.push(...range.getClientRects());
+    }
+    const tops = rects.map((rect) => rect.top).sort((first, second) => first - second);
+    const lines = tops.filter(
+      (top, index) => index === 0 || top - (tops[index - 1] ?? 0) > 6
+    ).length;
+    let box: HTMLElement | null = node.parentElement;
+    while (
+      box !== null &&
+      !box.hasAttribute("data-ask-card") &&
+      getComputedStyle(box).overflowX === "visible"
+    ) {
+      box = box.parentElement;
+    }
+    const style = box === null ? null : getComputedStyle(box);
+    const card = node.closest("[data-ask-card]");
+    return {
+      cut: box === null ? false : box.scrollWidth > box.clientWidth + 1,
+      ellipsis: style?.textOverflow ?? "none",
+      inTheCard:
+        box === null || card === null
+          ? false
+          : box.getBoundingClientRect().right <= card.getBoundingClientRect().right + 1,
+      lines,
+      nowrap: style?.whiteSpace === "nowrap" || style?.whiteSpace === "pre",
+      text: node.textContent ?? "",
+    };
+  });
+}
+
+// Verification v38 row 25 (INFRA-6757's acceptance,
+// dispatch://INFRA-6757/comment/3e696175-fcd3-4e44-9bab-6c25fcd75499): "An agent's name wraps
+// inside its chip at 390 px, on `main` too. That rule is INFRA-6758's." A Legion role's title
+// holds an issue key, so a wrap inside it reads as another name.
+test("row 25: at 390 px an agent's name stands on one line in its chip @phone @phone-only", async ({
+  page,
+}) => {
+  // Five surfaces, seven cards, each let go quiet before it is read.
+  test.slow();
+  const seed = await seedNamedAgents();
+  await at(page, 390);
+  /** Reads every chip of `card` that names an agent: the byline's, who asked, and the turn's,
+   *  the agent the question waits on, which the card draws under its thread beside Asked of
+   *  (`ask-body/AskHandOn.tsx`). `turn` is the title that chip names, or undefined where the
+   *  question waits on the reader and the card draws no such chip. */
+  const readChips = async (
+    card: Locator,
+    askId: string,
+    where: string,
+    titles: { byline: string; turn?: string }
+  ): Promise<void> => {
+    await expect(card, `${where}: the card`).toBeVisible();
+    const chips: [string, string, Locator][] = [
+      ["the byline's chip", titles.byline, card.locator("[data-ask-byline] [data-agent-name]")],
+    ];
+    if (titles.turn !== undefined) {
+      chips.push([
+        "the turn's chip",
+        titles.turn,
+        card.locator(`[data-testid="turn-${askId}"] [data-agent-name]`),
+      ]);
+    }
+    for (const [what, title, chip] of chips) {
+      const named = (read: string) => `${where}, ${what}: ${read}`;
+      const drawn = chip.first();
+      await expect(drawn, named("the name")).toBeVisible();
+      const read = await agentChip(drawn);
+      expect(read.lines, named(`the name stands on ${read.lines} lines`)).toBe(1);
+      expect(read.nowrap, named("its box holds it on one line")).toBe(true);
+      expect(read.ellipsis, named("what does not fit is cut with an ellipsis")).toBe("ellipsis");
+      expect(read.inTheCard, named("the chip stays inside the card")).toBe(true);
+      expect(read.text, named("the whole name is the chip's own text")).toContain(title);
+    }
+  };
+  const both = { byline: AGENT_TITLES.askedBack, turn: AGENT_TITLES.askedBack };
+  const open = { byline: AGENT_TITLES.open };
+
+  // The Inbox's reading view, which at 390 px is the whole page.
+  for (const [askId, titles] of [
+    [seed.askedBackAskId, both],
+    [seed.openAskId, open],
+  ] as const) {
+    await openInboxItem(page, askId);
+    await readChips(inboxCard(page, askId), askId, "the Inbox's reading view", titles);
+  }
+
+  // The Inbox's drawer, opened over the issue page by `i`: it lists what waits on the reader.
+  await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await focusThePage(page);
+  await page.keyboard.press("i");
+  await readChips(
+    page.locator(`[data-testid="inbox-drawer"] [data-ask-card="${seed.openAskId}"]`).first(),
+    seed.openAskId,
+    "the Inbox's drawer",
+    open
+  );
+
+  // Threads, where the record draws the question as the card.
+  await page.goto(`/issues/${seed.issueKey}/threads/${seed.askedBackAskId}?issue_page=new`);
+  await expect(page.locator("[data-thread-record]").first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await readChips(
+    page
+      .locator(`[data-thread-record] [data-ask-card="${seed.askedBackAskId}"]`)
+      .filter({ visible: true })
+      .first(),
+    seed.askedBackAskId,
+    "Threads",
+    both
+  );
+
+  // The issue page's Conversation, where Answer opens the question's own card on its row.
+  await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+  await expect(nodeRows(page).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  for (const [askId, titles] of [
+    [seed.askedBackAskId, both],
+    [seed.openAskId, open],
+  ] as const) {
+    const row = nodeRow(page, askId).first();
+    await expect(row, `the Conversation: the question's row`).toBeVisible();
+    await focusRow(page, askId);
+    await rowAct(row, "answer").click();
+    await readChips(
+      row.locator(`[data-ask-card="${askId}"]`).first(),
+      askId,
+      "the issue page's Conversation",
+      titles
+    );
+  }
+
+  // Dashboard's list, which draws the ask card for what waits on the reader.
+  await page.goto(`/issues/${seed.issueKey}/dashboard?issue_page=new`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await readChips(
+    page
+      .locator(`[data-testid^="dashboard-item-"] [data-ask-card="${seed.openAskId}"]`)
+      .filter({ visible: true })
+      .first(),
+    seed.openAskId,
+    "Dashboard",
+    open
+  );
 });

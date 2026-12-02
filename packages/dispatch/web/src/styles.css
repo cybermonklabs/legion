@@ -513,6 +513,15 @@ html:has([data-issue-page]) {
     padding-block: 8px;
   }
 
+  /* A name its chip cuts to one line stands in that chip's own line box: the padding above
+     would reach past a box that clips, where it reads as a part of the card cut off, and the
+     line box the chip draws is the target the reader presses. A link inside a sentence is
+     exempt from 2.5.5 and 2.5.8 in any case, as above (c-fixes rows 21 and 25:
+     dispatch://INFRA-6758). */
+  [data-one-line-name] .dispatch-inline-link {
+    padding-block: 0;
+  }
+
   label:has(input[type="checkbox"]),
   label:has(input[type="radio"]) {
     min-height: 44px;

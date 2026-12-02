@@ -151,7 +151,8 @@ export interface AnswerActsSeed {
 /**
  * One issue with `pairs` open questions and `pairs` questions the reader has answered, each
  * with the two options of `seedOpenAsk` (c-fixes row 17). The row answers one open question
- * and changes one settled answer in each view at each width, and a question closes once it is
+ * and changes one settled answer in each view at each width, and answers one more open question
+ * for each way it picks an option on the Conversation row itself; a question closes once it is
  * answered, so each pass takes a pair of its own. Both kinds stand on one issue, so one page
  * draws every one of them in its Conversation and in its Decisions view.
  */
@@ -1953,4 +1954,78 @@ export async function seedAnsweredOptions(): Promise<
   ).toEqual(DESCRIBED_OPTIONS.map((option) => option.description));
   expect(read.answer?.selected, "the reader picked the second option").toEqual([picked]);
   return { askId: ask.id, issueKey: issue.key, picked, rowId: `reply:${ask.id}` };
+}
+
+/** Two Legion roles' session titles, each 60 characters long and holding an issue key, as a
+ *  role's title does: the names c-fixes row 25 reads in the chips that name an agent, where a
+ *  name that wrapped broke inside a word and inside the key (INFRA-6757's acceptance,
+ *  dispatch://INFRA-6757/comment/3e696175-fcd3-4e44-9bab-6c25fcd75499). */
+export const AGENT_TITLES = {
+  /** Who asked the question the reader asked back on, and who that question now waits on. */
+  askedBack: "Legion reviewer HAC-1196: the header and the ask card, reads",
+  /** Who asked the question that waits on the reader. */
+  open: "Legion planner HAC-1196: the header and the ask cards, drawn",
+} as const;
+
+export interface NamedAgentsSeed {
+  /** The question the reader asked back on, which waits on the agent that asked it: its card
+   *  names that agent twice - in its byline, as who asked, and under its thread, as who it
+   *  waits on. */
+  askedBackAskId: string;
+  issueKey: string;
+  /** The question that waits on the reader, asked by the other agent. */
+  openAskId: string;
+}
+
+/**
+ * One issue with two open questions, each asked by an agent whose session title is 60
+ * characters long and holds an issue key (`AGENT_TITLES`): one the reader has asked back on,
+ * which waits on the agent that asked it, and one that waits on the reader. Both stand on one
+ * issue, so one page draws both cards, and every chip of a card that names an agent names one
+ * of these two titles (c-fixes row 25).
+ */
+export async function seedNamedAgents(): Promise<NamedAgentsSeed> {
+  const sessions = {
+    askedBack: liveSession("hac-named-reviewer", AGENT_TITLES.askedBack),
+    open: liveSession("hac-named-planner", AGENT_TITLES.open),
+  };
+  for (const title of Object.values(AGENT_TITLES)) {
+    expect(title.length, `"${title}" is 60 characters long`).toBe(60);
+  }
+  await setLiveSessions([sessions.askedBack, sessions.open]);
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    title: "Read each agent's name in the cards of the ledger's questions",
+  });
+  await patchIssue(issue.key, { priority: 1, status: "backlog" });
+  const askedBy = async (session: FakeSession, question: string): Promise<string> => {
+    const ask = await createAsk(
+      issue.key,
+      { options: OPTIONS.map((label) => ({ label })), question, urgency: "high" },
+      { actor: { id: session.session_id, kind: "session" }, as: "agent" }
+    );
+    return ask.id;
+  };
+  const askedBackAskId = await askedBy(
+    sessions.askedBack,
+    "Does the cap hold through the quarter, or does the mirror move first?"
+  );
+  const openAskId = await askedBy(
+    sessions.open,
+    "Do we buy the flat commitment now, or hold until the vendor's offers settle?"
+  );
+  await expectWaitsOnReader(openAskId);
+  // The reader's question back hands the turn to the agent that asked, which is what puts that
+  // agent's name in the card's turn, under its thread (`inbox/ask-turn.ts`).
+  await createComment(issue.key, {
+    ask_id: askedBackAskId,
+    body: "Which of the vendor's offers is still open?",
+  });
+  expect(
+    (await getAsk(askedBackAskId)).ask.waiting_on,
+    "the ask-back hands the turn to the agent"
+  ).toBe("agent");
+  return { askedBackAskId, issueKey: issue.key, openAskId };
 }
