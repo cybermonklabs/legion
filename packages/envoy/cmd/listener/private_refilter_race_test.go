@@ -13,10 +13,9 @@ import (
 // the key, with no wait for any listener: the first of them can reach the hub before this
 // listener's view has applied the key, so before any write gives the session's consumer the
 // project's private filters. Every event of the project stored after the key's put must still
-// reach the session (the rewind rule, dispatch://INFRA-6179/comment/d3047ff5-7bf4-4c3c-982a-8e6fa81be10b),
-// named by its public subject, whatever the order of the registration's own filter write, the
-// event, the view's apply and the refilter. Each round is a project and a session of its own, so
-// one listener sees the race several times.
+// reach the session, named by its public subject, whatever the order of the registration's own
+// filter write, the event, the view's apply and the refilter. Each round is a project and a
+// session of its own, so one listener sees the race several times.
 func TestAPrivateEventStoredAsTheKeyArrivesReachesTheSessionThatSeesIt(t *testing.T) {
 	t.Parallel()
 	const member = "race-member@example.com"

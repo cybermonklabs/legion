@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -669,7 +670,7 @@ func (v *privateProjects) slackChannel(channel string) (project string, ok bool,
 	}
 	v.mu.Unlock()
 	if unknown {
-		return "", false, errors.New(privateProjectsUnconfirmedError)
+		return "", false, webhook.ErrChannelProjectUnconfirmed
 	}
 	if len(matches) == 0 {
 		return "", false, nil

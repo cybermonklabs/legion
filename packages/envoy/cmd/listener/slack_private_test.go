@@ -179,6 +179,31 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 			t.Fatalf("recovered Slack event %s stored on %v, want [%s]", key, subjects, wantStored)
 		}
 	})
+
+	t.Run("fail_closed_empty_bucket_503", func(t *testing.T) {
+		// An empty bucket holds no keys in v.held, so while the watch fails closed, answersLocked
+		// must still report unknown (via note("")) and Slack events must be answered 503
+		// private_projects_unconfirmed instead of being stored public.
+		empty := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+		empty.startView(t)
+		empty.awaitCurrent(t)
+		release := empty.failClosed(t)
+
+		before := empty.lastSeq(t)
+		recorder, _ := empty.slackEvent(t, slackPublicChannel, "event while empty-bucket view failed closed")
+		requireStatus(t, recorder, http.StatusServiceUnavailable, "Slack event on empty-bucket view while failed closed")
+		if code := answerCode(recorder); code != privateProjectsUnconfirmedCode {
+			t.Fatalf("Slack 503 code on empty-bucket view = %q, want %q", code, privateProjectsUnconfirmedCode)
+		}
+		if got := recorder.Header().Get("Retry-After"); got != "2" {
+			t.Fatalf("Slack 503 Retry-After on empty-bucket view = %q, want 2", got)
+		}
+		if stored := empty.storedSince(t, before); len(stored) != 0 {
+			t.Fatalf("stored %d messages on empty-bucket view while failed closed, want 0", len(stored))
+		}
+		release()
+		empty.awaitCurrent(t)
+	})
 }
 
 // TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError holds the Slack route's tie-breaker: a

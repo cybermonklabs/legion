@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -44,20 +46,26 @@ func actsBody(t *testing.T, fields map[string]any) string {
 // error that names no project. On each route the same caller acting as a session whose
 // registration lists only the public project PUB, and as a session that registered with no broker
 // token, is answered as on main (the route's own success), and so is a caller with the broker token
-// of its own session, the session of PRIV. A last row has a second listener register a session
-// listing PRIV while this listener's copy of the session bucket no longer follows it: a publish as
-// that session on the shared token, whose record only the bucket holds, is refused 403 too.
+// of its own session, the session of PRIV. A request from Dispatch's own principal
+// (ENVOY_DISPATCH_PRINCIPAL) that unsubscribes a session of PRIV passes, while another platform
+// identity token is refused 403. With the view failed closed, the shared-token caller acting as a
+// session that lists any project is answered 503 private_projects_unconfirmed (with Retry-After),
+// not 403, and is answered as on main again once the view is current. A last row has a second
+// listener register a session listing PRIV while this listener's copy of the session bucket no
+// longer follows it: a publish as that session on the shared token, whose record only the bucket
+// holds, is refused 403 too.
 //
 // The negative control drops the refusal from sessionNotBound for a caller with no broker token:
-// the arm for the session of PRIV fails on the first route. A second one drops the read-through of
-// a miss: the last row fails.
+// the arm for the session of PRIV fails on the first route. Dropping the Dispatch principal check
+// fails dispatch_principal_unsubscribes. Returning 403 for an unknown project fails
+// fail_closed_503. Dropping the read-through of a miss fails uncached_session.
 func TestACallerWithNoBrokerTokenCannotActAsAPrivateProjectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, knownSessions: true, bearers: true})
+	rig.deps.dispatchPrincipal = listenerListedSubject
 	revision := rig.putValue(t, privatebucket.NewProject(actsPriv, nil, []string{actsPerson}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
-
 	// as is a request of method to path with body, under token, or under the shared token where
 	// token is "".
 	as := func(t *testing.T, token, method, path, body string) *httptest.ResponseRecorder {
@@ -130,6 +138,63 @@ func TestACallerWithNoBrokerTokenCannotActAsAPrivateProjectsSession(t *testing.T
 			}
 		})
 	}
+
+	// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL) sees every project and removes a
+	// subscriber for a session of PRIV; another platform identity token is still refused 403.
+	t.Run("dispatch_principal_unsubscribes", func(t *testing.T) {
+		const (
+			priv         = "ses_acts_dispatch_unsub_priv"
+			otherSubject = "system:serviceaccount:dispatch:other-caller"
+		)
+		rig.register(t, rig.token(priv, actsPerson, actsPriv), priv, actsTopic)
+		body := actsBody(t, map[string]any{"session_id": priv, "topics": []string{actsTopic}})
+		refused := rig.callBearer(t, http.MethodPost, rig.cluster.token(t, otherSubject), "/v1/interests/unsubscribe", body)
+		requireEdgeRefusal(t, refused, http.StatusForbidden, sessionTokenRequired, "unsubscribe as "+priv+" from another platform principal")
+		allowed := rig.callBearer(t, http.MethodPost, rig.cluster.token(t, listenerListedSubject), "/v1/interests/unsubscribe", body)
+		requireStatus(t, allowed, http.StatusOK, "unsubscribe as "+priv+" from Dispatch's own principal")
+	})
+
+	// With the view failed closed, a shared-token caller acting as a session that lists any
+	// project is answered 503 private_projects_unconfirmed (with Retry-After), not 403, and is
+	// answered as on main again once the view is current.
+	t.Run("fail_closed_503", func(t *testing.T) {
+		const (
+			priv = "ses_acts_fail_closed_priv"
+			pub  = "ses_acts_fail_closed_pub"
+		)
+		rig.register(t, rig.token(priv, actsPerson, actsPriv), priv, actsTopic)
+		rig.register(t, rig.token(pub, actsPerson, actsPub), pub, actsTopic)
+
+		release := rig.failClosed(t)
+		for _, tc := range []struct {
+			what, session string
+		}{
+			{"the session of " + actsPriv, priv},
+			{"the session of " + actsPub, pub},
+		} {
+			ans := as(t, "", http.MethodPost, "/v1/messages/publish", actsBody(t, publishFields(tc.session, actsTopic, "a publish while failed closed")))
+			requireStatus(t, ans, http.StatusServiceUnavailable, "publish as "+tc.what+" while the view has failed closed")
+			if code := answerCode(ans); code != privateProjectsUnconfirmedCode {
+				t.Fatalf("publish as %s while failed closed answered code %q (%s), want %q", tc.what, code, strings.TrimSpace(ans.Body.String()), privateProjectsUnconfirmedCode)
+			}
+			if got := ans.Header().Get("Retry-After"); got != "2" {
+				t.Fatalf("publish as %s while failed closed answered Retry-After %q, want 2", tc.what, got)
+			}
+		}
+		// A non-record route (unsubscribe) also answers 503 private_projects_unconfirmed with Retry-After.
+		unsub := as(t, "", http.MethodPost, "/v1/interests/unsubscribe", actsBody(t, map[string]any{"session_id": pub, "topics": []string{actsTopic}}))
+		requireStatus(t, unsub, http.StatusServiceUnavailable, "unsubscribe as the session of "+actsPub+" while failed closed")
+		if code := answerCode(unsub); code != privateProjectsUnconfirmedCode || unsub.Header().Get("Retry-After") != "2" {
+			t.Fatalf("unsubscribe as %s while failed closed answered code %q Retry-After %q, want %q and 2", pub, answerCode(unsub), unsub.Header().Get("Retry-After"), privateProjectsUnconfirmedCode)
+		}
+
+		release()
+		rig.awaitCurrent(t)
+		requireStatus(t, as(t, "", http.MethodPost, "/v1/messages/publish", actsBody(t, publishFields(pub, actsTopic, "a publish after recovery"))),
+			http.StatusOK, "publish as the session of "+actsPub+" once the view is current again")
+		requireEdgeRefusal(t, as(t, "", http.MethodPost, "/v1/messages/publish", actsBody(t, publishFields(priv, actsTopic, "a publish after recovery"))),
+			http.StatusForbidden, sessionTokenRequired, "publish as the session of "+actsPriv+" once the view is current again")
+	})
 
 	// The last row: a session whose record the bucket holds and this listener's copy has not read.
 	// A second listener's registry writes it while the rig's copy no longer follows the bucket, as
@@ -242,6 +307,149 @@ func TestARepeatedPublishShowsAPrivateCopyOnlyToATokenThatSeesItsProject(t *test
 		t.Fatalf("a repeat by the publisher's own token, which lists PRIV for a person PRIV's value names, was answered %s; want the stored copy %s whole",
 			whole.raw, held.eventID)
 	}
+
+	// Repeated sends, hand-offs, role publishes and role-marked sends carry the same rule
+	// (requestSender.ofProject on every call site in api.go): a caller that does not see PRIV gets
+	// no word of the stored copy, while a token that sees PRIV gets it whole.
+	t.Run("send_repeat", func(t *testing.T) {
+		const (
+			target    = "ses_stored_copy_target"
+			sendWords = "cobalt compass"
+		)
+		rig.register(t, rig.token(target, actsPerson, actsPriv, actsPub), target, actsTopic)
+		send := func(t *testing.T, call func(body string) *httptest.ResponseRecorder, key, message, what string) repeated {
+			t.Helper()
+			fields := sendFields(sender, target, message, actsPriv)
+			fields["idempotency_key"] = key
+			answer := call(actsBody(t, fields))
+			requireStatus(t, answer, http.StatusOK, what)
+			var sent listenerwire.SendResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil {
+				t.Fatalf("%s: decode %s: %v", what, answer.Body.String(), err)
+			}
+			return repeated{raw: answer.Body.String(), eventID: sent.EventID, duplicate: sent.Duplicate}
+		}
+		bySendToken := func(token string) func(string) *httptest.ResponseRecorder {
+			return func(body string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPost, token, "/v1/messages/send", body)
+			}
+		}
+		bySendBearer := func(bearer string) func(string) *httptest.ResponseRecorder {
+			return func(body string) *httptest.ResponseRecorder {
+				return rig.callBearer(t, http.MethodPost, bearer, "/v1/messages/send", body)
+			}
+		}
+		key := uuid.NewString()
+		held := send(t, bySendToken(seeing), key, sendWords, "the first send naming PRIV")
+		for _, arm := range []struct {
+			what string
+			call func(string) *httptest.ResponseRecorder
+		}{
+			{"a caller with no broker token", bySendBearer(privateRigSharedToken)},
+			{"a caller whose broker token does not list PRIV", bySendToken(rig.tokenAs("send-pub-only-of-"+sender, sender, actsPerson, actsPub))},
+			{"a caller whose broker token lists PRIV for a person PRIV's value does not name", bySendToken(rig.tokenAs("send-outsider-of-"+sender, sender, "outsider@example.com", actsPriv))},
+		} {
+			answer := send(t, arm.call, key, "a repeat's own words", "a send repeat by "+arm.what)
+			if holds(answer, strings.Fields(sendWords)...) || !answer.duplicate || answer.eventID == held.eventID {
+				t.Fatalf("a send repeat by %s was answered %s; want its own envelope, a duplicate, with no word of the stored message", arm.what, answer.raw)
+			}
+		}
+		whole := send(t, bySendToken(seeing), key, "a repeat's own words", "a send repeat by the sender's own token")
+		if !holds(whole, sendWords) || whole.eventID != held.eventID {
+			t.Fatalf("a send repeat by the sender's own token was answered %s; want the stored copy %s whole", whole.raw, held.eventID)
+		}
+	})
+
+	t.Run("send_handoff_repeat", func(t *testing.T) {
+		const (
+			stopped      = "ses_stored_copy_stopped"
+			handoffWords = "velvet sextant"
+		)
+		rig.withLegionAgent(t, legionagents.Entry{
+			SessionID: stopped, LegionProject: "priv", Issue: "PRIV-77", Role: "implementer",
+			RoleToken: legionagents.RoleToken("priv", "PRIV-77", "implementer"), Title: "Legion implementer · PRIV-77",
+			Harness: "omp", StartedAt: "2026-11-28T03:00:00Z",
+		})
+		send := func(t *testing.T, call func(body string) *httptest.ResponseRecorder, key, message, what string) repeated {
+			t.Helper()
+			fields := sendFields(sender, stopped, message, actsPriv)
+			fields["idempotency_key"] = key
+			answer := call(actsBody(t, fields))
+			requireStatus(t, answer, http.StatusOK, what)
+			var sent listenerwire.SendResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil {
+				t.Fatalf("%s: decode %s: %v", what, answer.Body.String(), err)
+			}
+			return repeated{raw: answer.Body.String(), eventID: sent.EventID, duplicate: sent.Duplicate}
+		}
+		key := uuid.NewString()
+		held := send(t, func(body string) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodPost, seeing, "/v1/messages/send", body)
+		}, key, handoffWords, "the first handed-off send naming PRIV")
+		repeat := send(t, func(body string) *httptest.ResponseRecorder {
+			return rig.callBearer(t, http.MethodPost, privateRigSharedToken, "/v1/messages/send", body)
+		}, key, "a repeat's own words", "a handed-off send repeat with no broker token")
+		if holds(repeat, strings.Fields(handoffWords)...) || !repeat.duplicate || repeat.eventID == held.eventID {
+			t.Fatalf("a handed-off send repeat with no broker token was answered %s; want its own envelope, a duplicate, with no word of the stored message", repeat.raw)
+		}
+	})
+
+	t.Run("role_publish_repeat", func(t *testing.T) {
+		const (
+			roleTopic = contracts.RoleTopicPrefix + "legion-priv-priv-88-reviewer"
+			roleWords = "saffron astrolabe"
+		)
+		publishRole := func(t *testing.T, call func(body string) *httptest.ResponseRecorder, key, message, what string) repeated {
+			t.Helper()
+			fields := publishFields(sender, roleTopic, message)
+			fields["idempotency_key"] = key
+			answer := call(actsBody(t, fields))
+			requireStatus(t, answer, http.StatusAccepted, what)
+			var published listenerwire.PublishResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &published); err != nil {
+				t.Fatalf("%s: decode %s: %v", what, answer.Body.String(), err)
+			}
+			return repeated{raw: answer.Body.String(), eventID: published.EventID, duplicate: published.Duplicate}
+		}
+		key := uuid.NewString()
+		held := publishRole(t, byToken(seeing), key, roleWords, "the first kept role publish of PRIV")
+		repeat := publishRole(t, byBearer(privateRigSharedToken), key, "a repeat's own words", "a kept role publish repeat with no broker token")
+		if holds(repeat, strings.Fields(roleWords)...) || !repeat.duplicate || repeat.eventID == held.eventID {
+			t.Fatalf("a role publish repeat with no broker token was answered %s; want its own envelope, a duplicate, with no word of the stored message", repeat.raw)
+		}
+	})
+
+	t.Run("role_send_repeat", func(t *testing.T) {
+		const (
+			role          = "legion-priv-priv-89-reviewer"
+			staleTarget   = "ses_stored_copy_stale_target"
+			roleSendWords = "obsidian sundial"
+		)
+		rig.deps.dispatchPrincipal = listenerListedSubject
+		dispatchToken := rig.cluster.token(t, listenerListedSubject)
+		// First send: Dispatch keeps the role-marked send of PRIV under its own principal and a
+		// source_session so the copy is kept. A repeat with no broker token (or Dispatch's own
+		// identity token, which is no broker token) must not see the stored words.
+		sendMarked := func(t *testing.T, bearer, key, message, what string) repeated {
+			t.Helper()
+			fields := sendFields(sender, staleTarget, message, actsPriv)
+			fields["role"] = role
+			fields["idempotency_key"] = key
+			answer := rig.callBearer(t, http.MethodPost, bearer, "/v1/messages/send", actsBody(t, fields))
+			requireStatus(t, answer, http.StatusAccepted, what)
+			var kept listenerwire.KeptSendResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil {
+				t.Fatalf("%s: decode %s: %v", what, answer.Body.String(), err)
+			}
+			return repeated{raw: answer.Body.String(), eventID: kept.EventID, duplicate: kept.Duplicate}
+		}
+		key := uuid.NewString()
+		held := sendMarked(t, dispatchToken, key, roleSendWords, "the first kept role-marked send naming PRIV")
+		repeat := sendMarked(t, dispatchToken, key, "a repeat's own words", "a kept role-marked send repeat with no broker token")
+		if holds(repeat, strings.Fields(roleSendWords)...) || !repeat.duplicate || repeat.eventID == held.eventID {
+			t.Fatalf("a role-marked send repeat with no broker token was answered %s; want its own envelope, a duplicate, with no word of the stored message", repeat.raw)
+		}
+	})
 
 	const (
 		pubTopic = "notifications.legion.pub.PUB-1"

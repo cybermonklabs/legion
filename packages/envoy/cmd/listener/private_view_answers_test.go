@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -503,24 +504,67 @@ func viewCopies(t *testing.T, rig *privateRig, priv projectState, privEvents map
 		return message.item.EventID == lane.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 	}, viewPriv, private)
 
+	// Drive the three late-frame call sites (answeredLateForward, standing, forwardPastLateFrame)
+	// for a frame of PRIV addressed to a role of PUB: each must pass privateProjectOf(subject)
+	// (PRIV) rather than "", so the withdrawal mark and every takeover copy go to PRIV's private
+	// form of the kept lane, never PUB's public kept lane.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cfg := rig.harness.config
+	subject := agentIn(viewPriv, viewLateHolder)
+
 	frame := newEnvelope("agent", contracts.RoleTopicPrefix+viewLateRole, "a message of PRIV to a role of PUB its holder took late")
 	frame.DedupeKey = contracts.RoleForwardDedupePrefix + "view-late-" + frame.EventID
 	frame.IssuedAt = time.Now().Add(-2 * time.Hour).UnixMilli()
 	privEvents[frame.EventID] = true
-	ack, err := rig.adminJS.Publish(agentIn(viewPriv, viewLateHolder), marshalListenerEnvelope(t, frame))
+	ack, err := rig.adminJS.Publish(subject, marshalListenerEnvelope(t, frame))
 	if err != nil {
 		t.Fatalf("store the late frame: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	cfg := rig.harness.config
-	project := privateProjectOf(agentIn(viewPriv, viewLateHolder))
-	if withdrawn, err := withdrawLateForward(ctx, cfg, viewLateRole, project, viewLateHolder, frame, ack.Sequence); err != nil || !withdrawn {
-		t.Fatalf("the late frame's withdrawal answered (%t, %v), want its mark stored", withdrawn, err)
+
+	// 1. roleSend.answeredLateForward (role_forward_retry.go): withdraws the late forward on
+	// PRIV's kept lane, answering 504 delivery_failed.
+	send := &roleSend{
+		w:      httptest.NewRecorder(),
+		record: &requestRecord{logger: cfg.logger, line: "listener publish", laneKey: "topic", lane: frame.Topic, item: &frame},
+		d:      rig.deps,
+		ctx:    ctx,
+		item:   frame,
+		role:   viewLateRole,
+		holder: viewLateHolder,
+		form:   projectAnswer{project: viewPriv, state: projectPrivate},
 	}
-	if withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, ack.Sequence, time.Now(), viewLateRole, project); err != nil || !withdrawn {
-		t.Fatalf("the late frame's takeover copy read it withdrawn %t (%v), want the mark it met", withdrawn, err)
+	if !send.answeredLateForward(ctx, time.Now().Add(-2*time.Hour), frame, bus.StoredAck{Sequence: ack.Sequence}) {
+		t.Fatal("answeredLateForward did not withdraw the late frame of PRIV to a role of PUB")
 	}
+
+	// 2. roleSend.standing (role_forward_retry.go): reads the frame back (its heldCopy looks up
+	// s.forwarded(), which adds RoleForwardDedupePrefix to s.item.DedupeKey) and finds its mark on
+	// PRIV's kept lane (withdrawn == true). Passing "" would store a takeover copy on PUB's
+	// public kept lane instead of meeting the mark.
+	unprefixed := frame
+	unprefixed.DedupeKey = strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
+	standingSend := &roleSend{
+		w:      httptest.NewRecorder(),
+		record: &requestRecord{logger: cfg.logger, line: "listener publish", laneKey: "topic", lane: frame.Topic, item: &unprefixed},
+		d:      rig.deps,
+		ctx:    ctx,
+		item:   unprefixed,
+		role:   viewLateRole,
+		holder: viewLateHolder,
+		form:   projectAnswer{project: viewPriv, state: projectPrivate},
+	}
+	if _, withdrawn, answered := standingSend.standing(ctx, ack.Sequence); answered || !withdrawn {
+		t.Fatalf("roleSend.standing returned withdrawn=%t answered=%t, want withdrawn=true answered=false", withdrawn, answered)
+	}
+
+	// 3. forwardPastLateFrame (role_keep.go): settles a duplicate kept-lane forward against the
+	// withdrawn frame on subject, meeting the mark on PRIV's kept lane and forwarding past it on
+	// subject. Passing "" would store a takeover copy on PUB's public kept lane instead.
+	if err := forwardPastLateFrame(ctx, cfg, viewLateRole, subject, frame, bus.ForwardMsgID(frame.DedupeKey, subject), ack.Sequence); err != nil {
+		t.Fatalf("forwardPastLateFrame returned %v, want nil", err)
+	}
+
 	public := bus.KeptRoleSubject(viewLateRole)
 	for _, message := range rig.storedSince(t, before) {
 		if message.subject == public {

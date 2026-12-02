@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -425,16 +426,22 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		fresh.awaitCurrent(t)
 
 		const (
-			personSession  = "ses_forged_person"
-			serviceSession = "ses_forged_service"
-			topic          = "notifications.dispatch.issue.PUB.PUB-30.>"
-			otherTopic     = "notifications.dispatch.issue.OTHER.OTHER-30.>"
-			role           = "legion-pub-pub-30-reviewer"
+			personSession     = "ses_forged_person"
+			serviceSession    = "ses_forged_service"
+			unadmittedSession = "ses_forged_unadmitted"
+			topic             = "notifications.dispatch.issue.PUB.PUB-30.>"
+			otherTopic        = "notifications.dispatch.issue.OTHER.OTHER-30.>"
+			role              = "legion-pub-pub-30-reviewer"
 		)
 		personToken := fresh.token(personSession, limitedFull, limitedPub)
 		serviceToken := fresh.token(serviceSession, "", limitedPub)
 		person := fresh.startSession(t, personToken, personSession, topic)
 		service := fresh.startSession(t, serviceToken, serviceSession, topic)
+		// Start unadmittedSession on a service token before forging limited-members, then drop
+		// its in-memory admission as a listener restart does: its consumer exists and receives
+		// PUB-30 frames, and the relay must hold them unacknowledged while limitation is unknown.
+		unadmitted := fresh.startSession(t, fresh.token(unadmittedSession, "", limitedPub), unadmittedSession, topic)
+		fresh.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(sessionID string) bool { return sessionID == unadmittedSession })
 		// The first value of limited-members this listener reads is no record, so it has seen no
 		// valid value of the key and cannot tell who is limited.
 		fresh.awaitApplied(t, fresh.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
@@ -455,16 +462,53 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		// Service token (names no person) is served as usual.
 		requireEnvoySubject(t, service, "PUB event to a service token while limited-members holds only a forged value", ev.EventID, ev.Topic)
-		// Person session has its frame held unacknowledged: its consumer delivers it again.
+		// Person session and unadmitted session each have their frame held unacknowledged: their
+		// consumers deliver it again.
 		fresh.requireHeld(t, person, seq, ev.EventID)
+		fresh.requireHeld(t, unadmitted, seq, ev.EventID)
 
-		// A valid limited-members value releases the held frame and allows the role claim.
+		// A valid limited-members value releases the held frames and allows the role claim.
 		rev := fresh.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{}))
 		fresh.awaitApplied(t, rev)
 		requireEnvoySubject(t, person, "held PUB event once valid limited-members arrives", ev.EventID, ev.Topic)
+		requireEnvoySubject(t, unadmitted, "held PUB event to unadmitted session once valid limited-members arrives", ev.EventID, ev.Topic)
 		fresh.claim(t, personToken, personSession, role, "")
 	})
 
+	t.Run("held_limited_members_after_carry_ends_before_drop", func(t *testing.T) {
+		// A recreated empty bucket carries limited-members for one reconcile period; once that
+		// carry has ended and before endCarry removes the key from v.held, getLocked returns
+		// !ok while v.held still contains limited-members. limitationLocked must answer
+		// limitUnknown rather than limitNone, so a person's /v1 request is answered 503.
+		// Drive the view without starting its probe loop so endCarry does not race the check.
+		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+		data, err := privatebucket.Encode(privatebucket.NewLimitedMembers(map[string][]string{limitedPerson: {limitedPub}}), 1<<20)
+		if err != nil {
+			t.Fatalf("encode limited-members: %v", err)
+		}
+		fresh.view.mu.Lock()
+		fresh.view.state = privateProjectsWatched
+		fresh.view.confirmedAt = fresh.view.now()
+		fresh.view.mu.Unlock()
+		cache := privateProjectsCopy{v: fresh.view}
+		cache.BeginRead(kvwatch.Read{Epoch: 1})
+		cache.Apply(kvwatch.Entry{Key: privatebucket.LimitedMembersKey, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{Epoch: 1})
+		cache.CompleteRead(kvwatch.Read{Epoch: 1, LastSeq: 1})
+		// A recreated empty read carries limited-members; advance past carryUntil without calling
+		// endCarry so getLocked returns !ok while limited-members stays in v.held.
+		cache.BeginRead(kvwatch.Read{Epoch: 2, Recreated: true})
+		cache.CompleteRead(kvwatch.Read{Epoch: 2, Recreated: true})
+		fresh.clock.advance(privatebucket.ReconcileEvery + time.Second)
+		fresh.view.mu.Lock()
+		fresh.view.confirmedAt = fresh.view.now()
+		fresh.view.mu.Unlock()
+
+		v1 := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, fresh.broker), privateProjects: fresh.view, logger: fresh.harness.config.logger}, fresh.mux)
+		personToken := fresh.token("ses_held_lim_person", limitedFull, limitedPub)
+		recorder := httptest.NewRecorder()
+		v1.ServeHTTP(recorder, brokerTokenRequest(t, fresh.caller, http.MethodGet, "/v1/sessions", personToken, ""))
+		requireUnconfirmed(t, recorder, "person session list while limited-members is in the held set alone")
+	})
 	t.Run("start_no_answer_yet", func(t *testing.T) {
 		// The view has had no answer, so it cannot tell who is limited. main mounts /v1 behind a
 		// starting gate that answers "service starting" until the view's first answer, so this
@@ -517,7 +561,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		}
 
 		// With no limited-members key, a public frame of a session this replica has not admitted
-		// passes as it always has.
+		// passes.
 		fresh.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(sessionID string) bool { return sessionID == personSession })
 		unadmitted := dispatchComment(t, limitedPub, 40, "PUB event to a session this replica has not admitted, with no limited-members key")
 		storeAsDispatch(t, fresh, unadmitted.Topic, unadmitted)

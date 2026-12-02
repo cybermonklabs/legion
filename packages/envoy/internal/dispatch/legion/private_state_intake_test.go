@@ -19,8 +19,8 @@ import (
 // state lane in a private project's form on a durable of its own, legion-state-private-events,
 // whose one filter is private.*.notifications.legion.*.state, and records a state it reads there
 // for its project exactly as it records one of the public lane; the public durable,
-// legion-state-events, keeps its one filter notifications.legion.*.state and reads a public state
-// as it always did. Neither durable is handed the other form. A
+// legion-state-events, keeps its one filter notifications.legion.*.state and reads public state
+// messages. Neither durable is handed the other form. A
 // project's starting point runs on the durable of its form as the database holds it, and a whole
 // read whose snapshot a message applied on the other durable has passed records nothing.
 func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {

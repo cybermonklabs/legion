@@ -954,7 +954,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, strings.TrimSpace(body.SourceSession)); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, strings.TrimSpace(body.SourceSession)); refusal != nil {
 			refusal.refuse(w, record, "source_session")
 			return
 		}
@@ -1281,7 +1281,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, sessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, sessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -1505,7 +1505,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, strings.TrimSpace(request.SourceSession)); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, strings.TrimSpace(request.SourceSession)); refusal != nil {
 			refusal.refuse(w, record, "source_session")
 			return
 		}
@@ -2227,7 +2227,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
 // the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
 // repository reader, nil on every other listener).
-func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal string, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2293,7 +2293,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			// /v1/interests/unsubscribe, the route every client hands a role back through,
 			// is scoped to the process that asks and cannot; closing this one needs a
 			// credential naming the process rather than the session.
-			if refusal := sessionNotBound(r, logger, sessions, view, sessionID); refusal != nil {
+			if refusal := sessionNotBound(r, logger, sessions, view, dispatchPrincipal, sessionID); refusal != nil {
 				refusal.write(w, "session_id")
 				return
 			}
@@ -2516,7 +2516,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -3741,7 +3741,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -4229,7 +4229,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -4296,7 +4296,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
 	// 503.
-	v1.Handle("/v1/interests/", adminInterestsHandler(d.registry, d.sessions, d.view, d.repositories, func(ctx context.Context, sessionID string) error {
+	v1.Handle("/v1/interests/", adminInterestsHandler(d.registry, d.sessions, d.view, d.dispatchPrincipal, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))

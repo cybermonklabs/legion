@@ -492,18 +492,19 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 }
 
 // sessionRefusal is what sessionNotBound refuses a request that acts as a session: a 403 whose
-// error is message and whose reason is reason, "" for a broker token that acts as another session,
-// or, where unread is set, the bus-unavailable 503 of a read of the session's registration that
-// did not answer.
+// error is message and whose reason is reason, "" for a broker token that acts as another session;
+// where unconfirmed is set, the 503 private_projects_unconfirmed (writeUnconfirmed) of a session
+// whose listed project the view answers unknown and none private; or, where unread is set, the
+// bus-unavailable 503 of a read of the session's registration that did not answer.
 type sessionRefusal struct {
 	reason, message string
+	unconfirmed     bool
 	unread          error
 }
 
 // body is the 403's body about the request field expected names: the error alone for a broker
-// token that acts as another session, as it always was, and the error with its reason for a
-// request with no broker token (listenerwire.EdgeRefusal), as the other 403s of a closing or
-// private project are.
+// token that acts as another session, and the error with its reason for a request with no broker
+// token (listenerwire.EdgeRefusal), as the other 403s of a closing or private project are.
 func (s *sessionRefusal) body(expected ...string) any {
 	if s.reason == "" {
 		return listenerwire.APIError{Error: s.message, Expected: expected}
@@ -514,43 +515,61 @@ func (s *sessionRefusal) body(expected ...string) any {
 // write answers the refusal on a route that keeps no request record, about the request field
 // expected names.
 func (s *sessionRefusal) write(w http.ResponseWriter, expected ...string) {
-	if s.unread != nil {
+	switch {
+	case s.unconfirmed:
+		writeUnconfirmed(w, nil)
+	case s.unread != nil:
 		writeBusUnavailable(w, s.unread)
-		return
+	default:
+		writeJSON(w, http.StatusForbidden, s.body(expected...))
 	}
-	writeJSON(w, http.StatusForbidden, s.body(expected...))
 }
 
 // refuse answers the refusal through record, the send's or the publish's, about the request field
-// expected names: the 403 recorded as capability_refused, and the 503 as the bus's.
+// expected names: the 403 recorded as capability_refused, the unconfirmed 503 as
+// private_projects_unconfirmed, and the unread 503 as the bus's.
 func (s *sessionRefusal) refuse(w http.ResponseWriter, record *requestRecord, expected ...string) {
-	if s.unread != nil {
+	switch {
+	case s.unconfirmed:
+		writeUnconfirmed(w, record)
+	case s.unread != nil:
 		record.refuseBusUnavailable(w, s.unread)
-		return
+	default:
+		record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, s.body(expected...))
 	}
-	record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, s.body(expected...))
+}
+
+// principalActsAsAnySession reports whether r's verified identity principal (verifiedPrincipal)
+// may act as a session of a closing or private project without that session's broker token:
+// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL), which sees every project and removes a
+// subscriber for a session.
+func principalActsAsAnySession(r *http.Request, dispatchPrincipal string) bool {
+	return dispatchPrincipal != "" && verifiedPrincipal(r) == dispatchPrincipal
 }
 
 // sessionNotBound is the refusal a write that acts as session gets from the credential the
 // request presented, and nil where it acts as that session. A broker token acts only as the
 // session it names (brokerSessionNotBound). A request with no broker token - the shared token, a
 // platform identity token, or none where /v1 is open - acts as any session, except one whose
-// registration lists a project that view answers closing, private or unknown: that session's own
-// broker token is the one credential that acts as it, so such a request is refused 403
-// session_token_required, with an error that names the session and no project, since the caller
-// may see none of them. Each refusal is logged where it is decided, one line naming the session
-// and the path and never the token, as apiAuth's own refusals are.
+// registration lists a project that view answers closing, private or unknown, unless the request
+// proved a principal that acts as any session (principalActsAsAnySession): that session's own
+// broker token is otherwise the one credential that acts as it, so a session listing a closing or
+// private project is refused 403 session_token_required with an error naming the session and no
+// project, and one listing no closing or private project and at least one unknown project is
+// answered 503 private_projects_unconfirmed so the caller retries once the view can tell. Each
+// refusal is logged where it is decided, one line naming the session and the path and never the
+// token, as apiAuth's own refusals are.
 //
 // view is asked first. While it answers every project public (privateProjects.answers), no
 // registration lists a project it refuses, so no registration is read and the request is answered
-// as an all-public listener always answered it. Otherwise the registration is the record the
-// listener's copy of the session bucket holds (sessions). A session the copy holds no record of
-// may be one registered a moment ago on another listener, which the copy has not read yet, so a
-// miss is read through to the bucket (session.SessionRegistry.Refresh): only the bucket's own word
-// that it holds none makes a session with no registration, which lists no project and is answered
-// as before, and a read that does not answer within sendSessionReadTimeout is the bus-unavailable
-// 503, so a session whose record cannot be read is not acted as. A registration made with no
-// broker token lists no project, so its session is acted as by any request, as before.
+// as on an all-public listener. Otherwise the registration is the record the listener's copy of
+// the session bucket holds (sessions). A session the copy holds no record of may be one registered
+// a moment ago on another listener, which the copy has not read yet, so a miss is read through to
+// the bucket (session.SessionRegistry.Refresh): only the bucket's own word that it holds none
+// makes a session with no registration, which lists no project and is answered as before, and a
+// read that does not answer within sendSessionReadTimeout is the bus-unavailable 503, so a session
+// whose record cannot be read is not acted as. A registration made with no broker token lists no
+// project, so its session is acted as by any request, as before.
 //
 // It is called by each of the seven routes that act as a session, after that route has read the
 // session it names, rather than being a wrapper around them: the routes name the session in five
@@ -573,7 +592,7 @@ func (s *sessionRefusal) refuse(w http.ResponseWriter, record *requestRecord, ex
 // An empty session is no refusal: the body names no session, so the request acts as none, and
 // nothing is recorded under another session's name. The two message routes alone allow that, and
 // what they produce is an envelope with no source session.
-func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, sessionID string) *sessionRefusal {
+func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal, sessionID string) *sessionRefusal {
 	if _, proven := brokerCaller(r); proven {
 		if refusal := brokerSessionNotBound(r, logger, sessionID); refusal != "" {
 			return &sessionRefusal{message: refusal}
@@ -583,8 +602,11 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	if sessionID == "" {
 		return nil
 	}
+	if principalActsAsAnySession(r, dispatchPrincipal) {
+		return nil
+	}
 	// While the view answers every project public, no registration lists a project this refuses,
-	// so the registration is not read at all: an all-public listener answers as it always did.
+	// so the registration is not read at all.
 	answers := view()
 	if !closesAny(answers) {
 		return nil
@@ -605,16 +627,30 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 			slog.String("error", err.Error()))
 		return &sessionRefusal{unread: fmt.Errorf("read the registration of session %s: %w", sessionID, err)}
 	}
+	unknownProject := ""
 	for _, project := range entry.Projects {
-		if answers.project(project).public() {
+		switch answers.project(project).state {
+		case projectPublic:
 			continue
+		case projectUnknown:
+			if unknownProject == "" {
+				unknownProject = project
+			}
+		case projectPrivate:
+			logger.Warn("listener: a request with no broker token acts as a session of a closing or private project",
+				slog.String("request_session", sessionID),
+				slog.String("project", project),
+				slog.String("path", r.URL.Path))
+			return &sessionRefusal{reason: sessionTokenRequired,
+				message: fmt.Sprintf("session %s registered with a token of a closing or private project, so a request that acts as it must present that session's own secrets-broker access token", sessionID)}
 		}
-		logger.Warn("listener: a request with no broker token acts as a session of a closing or private project",
+	}
+	if unknownProject != "" {
+		logger.Warn("listener: a request with no broker token acts as a session whose project the view cannot yet confirm",
 			slog.String("request_session", sessionID),
-			slog.String("project", project),
+			slog.String("project", unknownProject),
 			slog.String("path", r.URL.Path))
-		return &sessionRefusal{reason: sessionTokenRequired,
-			message: fmt.Sprintf("session %s registered with a token of a closing or private project, so a request that acts as it must present that session's own secrets-broker access token", sessionID)}
+		return &sessionRefusal{unconfirmed: true}
 	}
 	return nil
 }

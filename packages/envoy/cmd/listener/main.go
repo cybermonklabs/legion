@@ -957,7 +957,7 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // names none, so the Slack route publishes each envelope once, on its own subject.
 //
 // The Slack route answers every event 503 private_projects_unconfirmed while view, the listener's
-// view of envoy_private_projects, answers any project unknown (privateProjects.answers): a
+// view of envoy_private_projects, answers any project unknown (privateProjects.slackChannel): a
 // channel's event may be that project's, which only an answer can tell. A route list without a
 // view is refused here, where it is built.
 func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *privateProjects) []webhookRoute {
@@ -973,14 +973,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 	}
 	if slack := cfg.Slack; slack != nil {
 		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.SlackPublisher, _ *cistore.Store) http.Handler {
-			events := webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if _, unknown := view.answers(); unknown {
-					writeUnconfirmed(w, nil)
-					return
-				}
-				events.ServeHTTP(w, r)
-			})
+			return webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
 		}})
 	}
 	return routes

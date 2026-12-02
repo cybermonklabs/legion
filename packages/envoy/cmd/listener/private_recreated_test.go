@@ -75,9 +75,7 @@ func TestABucketRecreatedUnderTheWatchKeepsTheKeysItHeld(t *testing.T) {
 // key; a recreated read finds the bucket empty and carries PRIV for one reconcile period; the
 // clock passes the carry's end; and a second recreated read, of a bucket still empty, begins and
 // completes. Once the second carry has ended too and the loop drops it, PRIV, which neither new
-// bucket held, reads public. Before, the second carry took none of the ended carry's keys, so
-// PRIV stayed in the held set with no carry left to take it out, and answered unknown until the
-// listener restarted: every publish, send and claim of PRIV 503, and every Slack event too.
+// bucket held, reads public.
 func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}

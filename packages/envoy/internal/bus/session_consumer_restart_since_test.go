@@ -296,9 +296,9 @@ func TestRestartSinceKeepsAConsumerWhereNothingIsStoredSinceItsTime(t *testing.T
 	requireNoMessage(t, pull, 300*time.Millisecond)
 }
 
-// A write the rule answers none for is the update it was before the rule: the consumer that passed
-// messages over is kept, its filters change in place, and it delivers none of the messages it
-// passed over. A write that changes no filter asks the rule nothing.
+// A write the rule answers none for keeps the consumer that passed messages over, changes its
+// filters in place, and delivers none of the messages it passed over. A write that changes no
+// filter asks the rule nothing.
 func TestRestartSinceAnsweredNoneUpdatesTheFilterInPlace(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

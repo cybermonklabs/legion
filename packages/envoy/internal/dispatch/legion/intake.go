@@ -16,7 +16,7 @@ package legion
 // The private durable is its own because a second filter on the public one would change that
 // durable's create subject, which the grant of a build before it does not hold. That grant refuses
 // the private durable, and the private durable waits out the refusal a minute at a time, logging
-// it at WARN (delivery.WithRefusalWait), while the public durable delivers as it always did.
+// it at WARN (delivery.WithRefusalWait), while the public durable keeps delivering.
 //
 // Each project's messages run one at a time on that project's runner (messageKey), and so does
 // every whole read of the project (readWhole): a take-over's and a settings change's are queued on

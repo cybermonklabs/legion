@@ -67,8 +67,7 @@ const (
 //   - follower_gets_each_event: the session whose person the key names gets each of the three
 //     events once the refilter has given it the private filters, named by its public subject: the
 //     refilter restarted its consumer at the key's time, less keyTimeMargin, and logged that once
-//     for the session and the project. Before, the refilter updated the filter in place and the
-//     consumer, already past the three, never delivered them;
+//     for the session and the project;
 //   - unseeing_session_not_restarted: the session whose token lists the project but whose person
 //     the key does not name gains no private filter, and the refilter of it restarts nothing: its
 //     consumer is the one created before, at the same start, with its position not moved back, and
@@ -181,9 +180,7 @@ func TestARefilterThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKeyTim
 // three, named by its public subject, while the refilter is still held: the registration's write
 // restarted its consumer at the key's time, less keyTimeMargin, and that restart is logged once
 // for the session and the project. The refilter, once the decoy's lock is free, gains nothing more
-// and restarts nothing again. Before, the registration updated the filter in place, and the
-// refilter, finding the filter already there, did too: the consumer, past the three, never
-// delivered them.
+// and restarts nothing again.
 func TestARegistrationThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKeyTime(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
