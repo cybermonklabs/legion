@@ -1168,7 +1168,7 @@ func TestARestrictedMemberDecidesNoSecretRequest(t *testing.T) {
 }
 
 // dispatchRelayWait is how long Dispatch's server waits for the broker's answer to a route it
-// relays (internal/dispatch/cipher's defaultTimeout): a read of Dispatch that such a route makes
+// relays (internal/dispatch/cipher's CallTimeout): a read of Dispatch that such a route makes
 // must end before it, or the route answers nobody.
 const dispatchRelayWait = 5 * time.Second
 

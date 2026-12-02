@@ -18,6 +18,7 @@ const (
 	Fail     = "FAIL"
 	NoResult = "NORESULT"
 	NotRun   = "NOTRUN"
+	Deferred = "DEFERRED"
 )
 
 type Verdict struct {
@@ -38,8 +39,8 @@ var (
 	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
 )
 
-func quintProblem(out checker.Output) Verdict {
-	if m := fetch.FindStringSubmatch(manifest.NormalizeLines(out.Text + out.Stderr)); m != nil {
+func quintProblem(out checker.Output, text string) Verdict {
+	if m := fetch.FindStringSubmatch(text + manifest.NormalizeLines(out.Stderr)); m != nil {
 		return Verdict{Status: NoResult, Detail: "Quint tried to fetch " + m[1] + m[2]}
 	}
 	if out.Incomplete() {
@@ -49,7 +50,7 @@ func quintProblem(out checker.Output) Verdict {
 }
 
 func Typecheck(out checker.Output, resultPath string) Verdict {
-	if v := quintProblem(out); v.Status != "" {
+	if v := quintProblem(out, manifest.NormalizeLines(out.Text)); v.Status != "" {
 		return v
 	}
 	var result struct {
@@ -75,10 +76,10 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 }
 
 func QuintTest(out checker.Output) Verdict {
-	if v := quintProblem(out); v.Status != "" {
+	text := manifest.NormalizeLines(out.Text)
+	if v := quintProblem(out, text); v.Status != "" {
 		return v
 	}
-	text := manifest.NormalizeLines(out.Text)
 	if quintFailed.MatchString(text) {
 		return Verdict{Status: Fail, Detail: "Quint tests failed", Trace: out.Text}
 	}
