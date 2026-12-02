@@ -47,8 +47,19 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	stopped := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped || held.WorkerAt(phase.Step) != "checker" {
-		t.Fatalf("premise: %s after the stop stands in %s with hold %+v at the %q step, want held %+v at the checker's", root.Key, held.Phase, held.Hold, held.WorkerAt(phase.Step), stopped)
+	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
+	stoppedRole := func(held record.Issue) claim.Role {
+		t.Helper()
+		var role claim.Role
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			role, err = StoppedStepRole(ctx, engine.store, tx, held)
+			return err
+		})
+		return role
+	}
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped || stoppedRole(held) != "checker" {
+		t.Fatalf("premise: %s after the stop stands in %s with hold %+v at the %q step, want held %+v at the checker's", root.Key, held.Phase, held.Hold, stoppedRole(held), stopped)
 	}
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(3) {
 		t.Fatalf("premise: task a = %s at %+v, want stopped at step 3", task.State, task.Place)
