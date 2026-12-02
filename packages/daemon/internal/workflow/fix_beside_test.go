@@ -187,6 +187,29 @@ func TestAChangesRequestBesideTheFixGoesToItAndCountsItsRound(t *testing.T) {
 	})
 }
 
+// A reviewer's request_backward_move beside the running fix is a move back from the review step
+// (TriggerBackward), which counts no review round, as transition counts none for it: only a review
+// that requests changes counts one, as the test above holds. So the task is held for its fix from
+// reviewing, no round is counted and no return either, and the review round cap's notice does not
+// go. Its red is a round counted for every move back from a review step beside the fix.
+func TestARequestBackwardMoveBesideTheFixCountsNoRound(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	engine.cfg.ReviewRoundCap = 1
+	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
+	r.fails(fixHead, "k-ci")
+	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+
+	r.move(TriggerBackward, phase.Implementing, reviewReport("the widget renders twice"))
+
+	r.assertHeldForTheFix(phase.Reviewing)
+	if counts := r.counts(); counts.Rounds != 0 || counts.Pass != 0 || len(counts.BackwardMoves) != 0 {
+		t.Fatalf("the task counts %+v, want no round and no return", counts)
+	}
+	assertStrings(t, "the cap's notices", outboxStrings(t, r.pool, `select payload->>'kind' from outbox
+		where kind = 'notice' and issue = $1 and payload->>'kind' = 'pr-blocked'`, "LEGION-208"), nil)
+}
+
 // stepReports is each step-report row of LEGION-208, oldest first, as `<role> <reader> <branch>`,
 // with `-` for no branch.
 func (r *fixRig) stepReports() []string {

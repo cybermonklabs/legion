@@ -1148,8 +1148,9 @@ func WorkStanding(issue record.Issue, role claim.Role) record.Issue {
 	return issue
 }
 
-// OpenPhaseRole is the older answer, the one role that works p, for the callers that still ask
-// it; OpenRoles names the fix's implementer beside it.
+// OpenPhaseRole is the one role that works p, "" for a phase the architect works or no role
+// works, for the callers that ask for one role: the daemon's wakes, its idle pass, its pauses and
+// the pod it keeps. OpenRoles names a running fix's implementer beside it.
 func OpenPhaseRole(p phase.Phase) claim.Role {
 	if role := phase.RoleFor(p); role != claim.RoleArchitect {
 		return role

@@ -58,9 +58,9 @@ type testingJudgement struct {
 // implementer by its own message where no fix takes it (tellCIFailure), and the end of the task
 // holds it until it passes at the task's head (retroHold), so the testing step judges only the
 // checks that no CI job runs. The move passes it for a run that takes a fix alone
-// (record.Store.RunFixesCI, decideTesting): a run started before this release has no fix to
-// answer such a failure and no hold at its end to catch it, so it reads every check as it does
-// today (dispatch://INFRA-3570 R20, "A release changes no issue that runs").
+// (record.Store.RunFixesCI, decideTesting): a run that takes none has no fix to answer such a
+// failure and no hold at its end to catch it, so it reads every check, the ones a CI job runs
+// among them (dispatch://INFRA-3570 R20, "A release changes no issue that runs").
 //
 // Reading every check, one a CI job runs whose job has not ended at the head, or whose end
 // Dispatch could not read (cicase.NotEnded: its run has not concluded, no run of its name is on
@@ -126,7 +126,7 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // before those results. At the fence it decides only once every check it reads holds a conclusive
 // state there (judgeStates: the checks that no CI job runs in a run that takes a fix
 // (record.Store.RunFixesCI), and every check, those a CI job runs among them, in a run that
-// takes none, as it reads today): a head with no set held, or a check the judgement waits for, a
+// takes none): a head with no set held, or a check the judgement waits for, a
 // check with no state among them, moves nothing, whatever the other checks read, since a later
 // state of the waiting check changes what the task must name. Then every check it reads passing
 // moves the issue on to the task's next step, and the step the completion named for its task to
@@ -156,7 +156,7 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	// A run that takes no fix reads every check, as it does before this release: nothing opens a
+	// A run that takes no fix reads every check, the ones a CI job runs among them: nothing opens a
 	// fix for a CI failure of such a run and no hold at its end waits for the check to pass
 	// (retroHold), so leaving those checks out would end its task with no step that read them.
 	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
