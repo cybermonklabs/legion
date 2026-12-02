@@ -1,4 +1,5 @@
-import { decodeBlockId, isIdPrefix } from "@legion/contracts";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -24,22 +25,19 @@ import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../a
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
+import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
-  badgeMed,
   dangerText,
   linkHoverText,
   linkText,
-  pageFailedText,
   pageInkText,
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
@@ -50,17 +48,14 @@ import {
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
-import {
-  buildDispatchReference,
-  buildIssuePath,
-  buildProjectPath,
-  documentRoute,
-} from "../refs/routes";
+import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -424,6 +419,10 @@ export function ProofDocument({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
   });
+  // When the aside is drawn, leave 3rem for its 2.75rem button and a gap.
+  const hasBlockReferences = blockReferencesQuery.data?.some(
+    (block) => block.references.comments + block.references.asks > 0
+  );
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
@@ -587,11 +586,12 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now and `refocus` once more after the drawing around its
-  // target has settled (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own
-  // blocks, whose hosted cards and pictures draw after it opened and push a target below them
-  // down. The editor's drawn root is what grows, so it is what is watched. One re-run waits at a
-  // time: a newer focus drops an older one's, and so does the editor unbinding.
+  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
+  // drawing around its target, until the reader moves on or the limit passes
+  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
+  // hosted cards and pictures draw after it opened and push a target below them down. The
+  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
+  // newer focus drops an older one's, and so does the editor unbinding.
   const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
     disposeRefocusRef.current?.();
     focus();
@@ -679,6 +679,7 @@ export function ProofDocument({
     page
       ? [
           {
+            effect: "moves the reader",
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
@@ -983,13 +984,15 @@ export function ProofDocument({
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // A pane publishes no presence at all: the reader is skimming a document from a
-                // list, not working in it, and the width rule would read the window rather than
-                // the column and send it.
+                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
+                // window's pixels: that query is in rem, so the layout and the rule switch at one
+                // width at any default font size. A pane publishes no presence at all: the reader
+                // is skimming a document from a list, not working in it, and the width rule would
+                // read the window rather than the column and send it.
                 awareness:
                   !page ||
                   (globalThis.document.documentElement.clientWidth > 0 &&
-                    globalThis.document.documentElement.clientWidth < 1280)
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
@@ -1307,7 +1310,7 @@ export function ProofDocument({
       editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
-        className="dispatch-doc relative"
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
@@ -1342,9 +1345,7 @@ export function ProofDocument({
             />
           );
         })}
-        {blockReferencesQuery.data?.some(
-          (block) => block.references.comments + block.references.asks > 0
-        ) ? (
+        {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
             className="pointer-events-none absolute top-0 right-0 z-10 w-8"

@@ -1807,6 +1807,7 @@
         "Advances: ship-the-daemon (own), legion-first (inherited); revision 7",
         "Route: none",
         "Repository: owner/repo (own)",
+        "Due date: none",
         "Progress: none",
         "Coverage: the spec marks no requirements",
         "External links:",
@@ -2134,6 +2135,16 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
             "state": "approved"
           }
         }

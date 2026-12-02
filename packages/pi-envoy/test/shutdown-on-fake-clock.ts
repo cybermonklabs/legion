@@ -1,5 +1,6 @@
-// The one way the suite times a `session_shutdown` handler: `extensions/envoy.test.ts` times the
-// Envoy entry's through it, and `extensions/askgate/askgate.test.ts` the gate's.
+// Times a `session_shutdown` handler on Bun's fake clock: `extensions/envoy.test.ts` times the
+// Envoy entry's through it. `extensions/askgate/askgate.test.ts` times the gate's with its own
+// `shutdownOnTestClock`, which also checks its row before each move of the clock.
 import { jest } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { timeLeft } from "@legion/test-fixtures/wait";

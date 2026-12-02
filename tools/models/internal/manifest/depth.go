@@ -1,0 +1,430 @@
+package manifest
+
+import (
+	"fmt"
+	"math/big"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var searchStages = []string{"simulate", "exhaustive"}
+
+// SeedPattern is the syntax accepted for nonnegative integer seed strings.
+const SeedPattern = `[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`
+
+func IsSeed(s string) bool { return seedPattern.matches(s) }
+
+// ParseSeed converts a seed matching SeedPattern to a Go test's uint64 seed.
+func ParseSeed(seed string) (uint64, error) {
+	base := 10
+	if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
+		base = 0
+	}
+	return strconv.ParseUint(seed, base, 64)
+}
+
+// tlcKinds are the bounds an exhaustive depth can override. `transpile` bounds the one
+// `quint compile --target=tlaplus` of an entry; the others bound one TLC run each.
+var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
+var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
+
+// DefaultTLCTimeout applies when neither an override nor a timeout is set.
+const DefaultTLCTimeout = "1800s"
+
+const deepMinutes = 350
+
+type modelFacts struct {
+	dir, kind      string
+	config         object
+	fuzz, deepFuzz int
+	props          []property
+	faults         []fault
+	familyTimeout  big.Int
+}
+
+func duration(value any) time.Duration {
+	s, _ := value.(string)
+	d, _ := time.ParseDuration(s)
+	return d
+}
+
+func tlcDefault(bounds object) string {
+	if bounds.has("timeout") {
+		return bounds.text("timeout")
+	}
+	return DefaultTLCTimeout
+}
+
+func tlcTimeout(bounds object, kind string) string {
+	overrides := bounds.obj("timeouts")
+	if overrides.has(kind) {
+		return overrides.text(kind)
+	}
+	return tlcDefault(bounds)
+}
+
+// tlcRun is one TLC run, with the bound it names for itself, if any. A run of the `transpile`
+// kind is not a check but the one `quint compile --target=tlaplus` of an entry, which the checks
+// of that entry share.
+type tlcRun struct{ kind, timeout string }
+
+func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
+	if !depth.has("exhaustive") || !slices.Contains(stages, "exhaustive") {
+		return nil
+	}
+	d := Depth{}
+	if depth.has("simulate") {
+		b := entryBounds(depth.obj("simulate"))
+		d.Simulate = &b
+	}
+	if depth.has("exhaustive") {
+		b := entryBounds(depth.obj("exhaustive"))
+		d.Exhaustive = &b
+	}
+	cfg := entryConfig(config)
+	var runs []tlcRun
+	// One transpile for each entry the unpatched checks read, and one for each fault, which
+	// patches a tree of its own.
+	var entries []QuintEntry
+	transpiles := 0
+	reads := func(p property) {
+		e := d.Exhaustive.Entry(cfg, "exhaustive", p.routing())
+		if !slices.ContainsFunc(entries, func(o QuintEntry) bool { return SameQuintEntry(e.Main, e.Module, o.Main, o.Module) }) {
+			entries = append(entries, e)
+		}
+	}
+	holds := false
+	for _, p := range props {
+		if !p.routing().ChecksStage("exhaustive") {
+			continue
+		}
+		decided := SimulationBacked(cfg, d, stages, p.routing()) && p.stage == "" && !p.temporal
+		switch {
+		case p.temporal:
+			runs = append(runs, tlcRun{"temporal", p.timeout})
+			reads(p)
+		case p.kind == "hold":
+			// Every non-temporal hold shares one run at its kind's bound, and the reruns after a
+			// combined violation share what that run left of it (runner/search_batch.go).
+			if !holds {
+				holds = true
+				runs = append(runs, tlcRun{kind: "hold"})
+				reads(p)
+			}
+		case !decided:
+			runs = append(runs, tlcRun{p.kind, p.timeout})
+			reads(p)
+		}
+		for _, f := range faults {
+			if f.violates == p.name && f.stage != "simulate" &&
+				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
+				runs = append(runs, tlcRun{"fault", f.timeout})
+				transpiles++
+			}
+		}
+	}
+	for range len(entries) + transpiles {
+		runs = append(runs, tlcRun{kind: "transpile"})
+	}
+	return runs
+}
+
+// SameQuintEntry compares the cleaned main paths and the Quint module names.
+func SameQuintEntry(main, module, otherMain, otherModule string) bool {
+	return filepath.Clean(main) == filepath.Clean(otherMain) && module == otherModule
+}
+
+func tlcBudget(config, depth object, props []property, faults []fault, stages []string) *big.Int {
+	bounds, total := depth.obj("exhaustive"), new(big.Int)
+	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+		timeout := run.timeout
+		if timeout == "" {
+			timeout = tlcTimeout(bounds, run.kind)
+		}
+		total.Add(total, big.NewInt(int64(duration(timeout))))
+	}
+	return total
+}
+
+// ExhaustiveBudget returns the selected model's TLC-only budget, without simulation.
+// The model must have been loaded and validated by Load.
+func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
+	for _, value := range m.models {
+		model := value.(object)
+		if model.text("id") != id {
+			continue
+		}
+		props := array(model, "properties", func(p object) property {
+			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
+		})
+		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
+		faults := array(model, "faults", func(f object) fault {
+			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
+		})
+		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
+	}
+	return new(big.Int)
+}
+
+// budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
+// without them: the stages that decide a property share a leg (legs.go), so the leg that runs
+// exhaustive runs every TLC check of the depth, and the other legs run none.
+func (v validator) budget(depth object, facts *modelFacts) error {
+	if facts.kind == "lean" {
+		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
+	}
+	props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
+	total := tlcBudget(facts.config, depth, props, facts.faults, searchStages)
+	if slices.ContainsFunc(props, func(p property) bool {
+		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
+	}) {
+		total.Add(total, &facts.familyTimeout)
+	}
+	return v.withinBudget("depths.deep", total)
+}
+
+func (v validator) withinBudget(field string, total *big.Int) error {
+	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
+		return nil
+	}
+	whole, ns := new(big.Int), new(big.Int)
+	whole.QuoRem(total, big.NewInt(int64(time.Second)), ns)
+	seconds := whole.String()
+	if ns.Sign() != 0 {
+		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
+	}
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+}
+
+func (v validator) depths(value any, facts modelFacts) error {
+	optionalDepth := ""
+	if facts.kind == "quint" {
+		optionalDepth = "sim"
+	}
+	depths, err := v.fields(value, "depths", "ci deep", optionalDepth)
+	if err != nil {
+		return err
+	}
+	inTLC := make(set) // The properties a depth that checks them runs in TLC.
+	for _, name := range depths.keys {
+		field := "depths." + name
+		if name == "sim" {
+			d, err := v.fields(depths.get(name), field, "limit", "")
+			if err != nil {
+				return err
+			}
+			if err := v.depthSettings(d, name, field); err != nil {
+				return err
+			}
+			continue
+		}
+		var required string
+		optional := "seeds cases legs"
+		if name == "ci" {
+			required = "limit"
+		} else {
+			optional += " limit"
+		}
+		if facts.fuzz > 0 {
+			required += " fuzz"
+		}
+		if facts.kind == "quint" {
+			optional += " simulate exhaustive"
+		}
+		d, err := v.fields(depths.get(name), field, required, optional)
+		if err != nil {
+			return err
+		}
+		if err := v.depthSettings(d, name, field); err != nil {
+			return err
+		}
+		if facts.kind == "lean" {
+			if facts.fuzz > 0 && duration(d.get("fuzz")) <= 0 {
+				return v.error(field+".fuzz", "expected a positive Go duration")
+			}
+			continue
+		}
+		if !d.has("simulate") && !d.has("exhaustive") {
+			return v.error(field, "a Quint depth needs simulate or exhaustive")
+		}
+		var requiredBy []string
+		for i, p := range facts.props {
+			if !p.routing().ChecksAt(name) {
+				continue
+			}
+			if d.has("exhaustive") && p.routing().ChecksStage("exhaustive") {
+				inTLC[p.name] = true
+			}
+			if p.stage != "" && !d.has(p.stage) {
+				return v.error(fmt.Sprintf("properties[%d].stage", i), field+" has no "+p.stage+" bounds, so this check would not run at that depth")
+			}
+			if p.temporal {
+				requiredBy = append(requiredBy, fmt.Sprintf("properties[%d].temporal", i))
+			}
+			for j, f := range facts.faults {
+				if f.violates != p.name {
+					continue
+				}
+				if f.stage != "" && !d.has(f.stage) {
+					return v.error(fmt.Sprintf("faults[%d].stage", j), field+" has no "+f.stage+" bounds, so this check would not run at that depth")
+				}
+				if (p.temporal || p.kind == "witness") && f.stage != "simulate" {
+					requiredBy = append(requiredBy, fmt.Sprintf("faults[%d].violates", j))
+				}
+			}
+		}
+		if !d.has("exhaustive") && len(requiredBy) > 0 {
+			return v.error(field+".exhaustive", "required by: "+strings.Join(requiredBy, ", "))
+		}
+		for _, stage := range searchStages {
+			if !d.has(stage) {
+				continue
+			}
+			if err := v.stage(d.get(stage), facts, name, stage, field+"."+stage); err != nil {
+				return err
+			}
+		}
+	}
+	for i, p := range facts.props {
+		if p.timeout != "" && !inTLC[p.name] {
+			return v.error(fmt.Sprintf("properties[%d].timeout", i), "no depth that checks this property runs it in TLC")
+		}
+	}
+	for j, f := range facts.faults {
+		if f.timeout != "" && !inTLC[f.violates] {
+			return v.error(fmt.Sprintf("faults[%d].timeout", j), "no depth that checks this fault runs it in TLC")
+		}
+	}
+	return nil
+}
+
+func (v validator) depthSettings(d object, name, field string) error {
+	if d.has("limit") {
+		limit := duration(d.get("limit"))
+		if limit <= 0 {
+			return v.error(field+".limit", "expected a positive Go duration")
+		}
+		if name == "ci" && limit > 5*time.Minute {
+			return v.error(field+".limit", "must be at most 5 minutes")
+		}
+	}
+	if d.has("seeds") {
+		seeds, err := v.array(d, "seeds", field+".seeds")
+		if err != nil {
+			return err
+		}
+		if len(seeds) == 0 {
+			return v.error(field+".seeds", "expected a non-empty array")
+		}
+		for i, s := range seeds {
+			key := fmt.Sprintf("%s.seeds[%d]", field, i)
+			if !seedPattern.matches(s) {
+				return v.error(key, "expected a nonnegative integer string")
+			}
+			if _, err := ParseSeed(s.(string)); err != nil {
+				return v.error(key, "must fit in an unsigned 64-bit integer")
+			}
+		}
+	}
+	if d.has("cases") && !positive(d.get("cases")) {
+		return v.error(field+".cases", "expected a positive integer")
+	}
+	return nil
+}
+
+func (v validator) stage(value any, facts modelFacts, depth, stage, field string) error {
+	var bounds object
+	var err error
+	var ints []string
+	if stage == "simulate" {
+		required := "samples steps"
+		if depth == "ci" {
+			required = "seed " + required
+		}
+		bounds, err = v.fields(value, field, required, "main module trace_module")
+		if err != nil {
+			return err
+		}
+		if depth == "ci" && !seedPattern.matches(bounds.get("seed")) {
+			return v.error(field+".seed", "expected a nonnegative integer string")
+		}
+		ints = []string{"samples", "steps"}
+	} else {
+		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts")
+		if err != nil {
+			return err
+		}
+		if duration(tlcDefault(bounds)) <= 0 {
+			return v.error(field+".timeout", "expected a positive Go duration")
+		}
+		if bounds.has("timeouts") {
+			overrides, err := v.fields(bounds.get("timeouts"), field+".timeouts", "", strings.Join(tlcKinds, " "))
+			if err != nil {
+				return err
+			}
+			for _, kind := range overrides.keys {
+				if duration(overrides.get(kind)) <= 0 {
+					return v.error(field+".timeouts."+kind, "expected a positive Go duration")
+				}
+			}
+		}
+		if !heapPattern.matches(bounds.get("heap")) {
+			return v.error(field+".heap", "expected a JVM heap size such as 2G")
+		}
+		ints = []string{"workers"}
+	}
+	for _, name := range ints {
+		if !positive(bounds.get(name)) {
+			return v.error(field+"."+name, "expected a positive integer")
+		}
+	}
+	if bounds.has("main") {
+		if _, err := v.path(bounds.get("main"), field+".main", facts.dir, "file"); err != nil {
+			return err
+		}
+	}
+	for _, key := range []string{"module", "trace_module", "temporal_module"} {
+		if bounds.has(key) && !identPattern.matches(bounds.get(key)) {
+			return v.error(field+"."+key, "expected a Quint module name")
+		}
+	}
+	b := entryBounds(bounds)
+	config := entryConfig(facts.config)
+	entries := []QuintEntry{b.Entry(config, stage, Property{Kind: "hold"})}
+	if bounds.has("trace_module") {
+		entries = append(entries, b.Entry(config, stage, Property{Kind: "witness"}))
+	}
+	if bounds.has("temporal_module") {
+		entries = append(entries, b.Entry(config, stage, Property{Temporal: true}))
+	}
+	for _, entry := range entries {
+		defs, err := v.quintMain(entry, field, facts.dir)
+		if err != nil {
+			return err
+		}
+		var missing, mismatched []string
+		for _, p := range facts.props {
+			prop := p.routing()
+			if !prop.ChecksAt(depth) || !prop.ChecksStage(stage) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
+				continue
+			}
+			if defs[p.name] == "" {
+				missing = append(missing, p.name)
+			} else if (defs[p.name] == "temporal") != p.temporal {
+				mismatched = append(mismatched, p.name)
+			}
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			return v.error(field+"."+entry.ModuleField, "missing definitions: "+strings.Join(missing, ", "))
+		}
+		if len(mismatched) > 0 {
+			slices.Sort(mismatched)
+			return v.error(field+"."+entry.ModuleField, mismatched[0]+" does not match its temporal flag")
+		}
+	}
+	return nil
+}
