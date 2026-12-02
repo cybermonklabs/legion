@@ -104,9 +104,7 @@ func deploymentRolesDropped() string {
 // withoutRecordFields already clears it, and is served no worker of its checker; neither names a
 // stepRole; no stranded claim names the checker; and one line names the row. At the contract,
 // LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
-// the checker's stranded claim is served. The populated state holds the checker as LEGION-241's
-// worker and not as a stranded claim, which this release's report never names (the deployment
-// roles' test rows say why), so the claim is added to the state served (withStrandedChecker).
+// the checker's stranded claim, which the populated state's report names, is served.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -118,7 +116,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	contracts = append(contracts, added)
 	for _, contract := range contracts {
 		t.Run(fmt.Sprint(contract), func(t *testing.T) {
-			served, narrowings, _ := stateServedWithLog(t, withStrandedChecker(populatedState(t)), contract)
+			served, narrowings, _ := stateServedWithLog(t, populatedState(t), contract)
 			older := contract < added
 			step, held := served.Issues["LEGION-240"], served.Issues["LEGION-241"]
 			if step == nil || held == nil {
@@ -246,12 +244,30 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
+// withCheckerClaims is state with LEGION-241's checker, whose stranded claim and worker the
+// populated and paused states hold, waiting on a wake too, added after the wakes state holds, and,
+// where state carries an open pause, the pause waiting on its stop, added after the stops it waits
+// on. No golden holds either. The lists and the pause are copied, so the state handed in is left as
+// it was.
+func withCheckerClaims(state State) State {
+	const checker = "legion-legion-legion-241-checker"
+	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker, Issue: "LEGION-241",
+		Role: "checker", Kind: "launch", DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
+	if state.Paused != nil {
+		paused := *state.Paused
+		paused.WaitsOn = append(slices.Clone(paused.WaitsOn), PauseStopView{Claim: checker, Issue: "LEGION-241",
+			Role: "checker", AskedAt: time.Date(2026, 9, 22, 9, 18, 30, 0, time.UTC)})
+		state.Paused = &paused
+	}
+	return state
+}
+
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
 // plugin contract and the claim with the list it left: the checker's stranded claim on LEGION-241,
 // its waiting wake, the open pause's wait on its stop and its worker of LEGION-241 are four lines,
 // and none of the four is served. The pause is the paused state's (pausedState), since the
-// populated state holds none, and the worker is that state's too; the other three claims are added
-// to it here (withCheckerClaims).
+// populated state holds none, and the stranded claim and the worker are that state's too; the wake
+// and the pause's wait are added to it here (withCheckerClaims).
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	state := withCheckerClaims(pausedState(t))
 	contract := entryNumber(deploymentRolesContract) - 1
@@ -371,9 +387,9 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
 	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
-	// The paused state (pausedState) carries claims of the six in each of the three lists, and the
-	// open pause; the checker's stranded claim, its waiting wake and the pause's wait on its stop
-	// are added here (withCheckerClaims).
+	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
+	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
+	// and the pause's wait on its stop are added here (withCheckerClaims).
 	state := withCheckerClaims(pausedState(t))
 	for _, tc := range []struct {
 		answer  AnswerID

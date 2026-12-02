@@ -105,7 +105,7 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
 //     (populatedDeployment), at work in a slot, with no claim of the checker yet; and LEGION-241,
-//     a root held from that step with the checker's failed claim as its worker.
+//     a root held from that step with the checker's failed claim nothing will wake.
 func populatedRecord(s *seeding) {
 	issue := func(key, tree string, ph phase.Phase, status, repo string, generation uint64, seq int64) record.Issue {
 		branch := "main"
@@ -591,10 +591,9 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		{Token: token("LEGION-219", claim.RoleReviewer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleReviewer,
 			Generation: 3, State: supervise.StateIdle, Session: "ses_reviewer_219", GivenEntry: 2,
 			Locator: populatedPodLocator(token("LEGION-219", claim.RoleReviewer), "LEGION-219", 3), PluginContract: api.ServingFloor},
-		// LEGION-241's checker failed and nothing has launched it since. It is the worker of the
-		// step its hold took the issue from, with no start of that step queued. The stranded
-		// report does not name it: workflow.Stranded reads a phase's worker through phase.RoleFor,
-		// which names no role at step.
+		// LEGION-241's checker failed and nothing has launched it since. It is a worker of the step
+		// its hold took the issue from, with no start of that step queued, so nothing will wake it
+		// (workflow.Stranded), as LEGION-210's implementer is of implementing.
 		{Token: token("LEGION-241", populatedChecker), Project: "legion", Tree: "LEGION-241", Issue: "LEGION-241", Role: populatedChecker,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_checker_241", GivenEntry: 1,
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 12, 40),

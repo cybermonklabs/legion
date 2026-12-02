@@ -1424,11 +1424,10 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 // contract, a pod whose claims record no contract at all, and a caller the daemon cannot place in a
 // pod —
 // the operator's `legion state`, which names a retired claim under the workflow start it needs —
-// are served every entry. The populated state holds no stranded claim of a role of the deployment
-// (the deployment roles' test rows say why), so LEGION-241's failed checker is added to the state
-// served (withStrandedChecker): a pod below deploymentRolesContract is served no entry of it.
+// are served every entry. The populated state's report names LEGION-241's failed checker, a claim
+// of a role of the deployment, so a pod below deploymentRolesContract is served no entry of it.
 func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
-	full := stateFrom(t, withStrandedChecker(populatedState(t)), "192.0.2.1:41000", podClaims(retiredStrandedContract-1))
+	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(retiredStrandedContract-1))
 	every, carried := strandedServed(t, full)
 	// A pod below retiredStrandedContract is below deploymentRolesContract too, so its entries are
 	// those of Legion's six roles alone (withoutDeploymentRoleClaims) whose state it knows.
@@ -1456,7 +1455,7 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(retiredStrandedContract - 1), retired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := stateFrom(t, withStrandedChecker(populatedState(t)), tc.remote, tc.claims)
+			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 			stranded, carried := strandedServed(t, body)
 
 			want := kept

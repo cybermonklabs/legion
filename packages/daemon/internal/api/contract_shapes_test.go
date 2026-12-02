@@ -2114,15 +2114,15 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
 		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
 		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
-		// out would serve them. The state body of the entry's test rows carries the checker's
-		// stranded claim on LEGION-241 (withStrandedChecker), so each contract below the entry is
-		// served `checker` at `strandedClaims.*.role`, where the record's domain is Legion's six,
-		// and the gate names it there once each. From the entry on the row is open (answers.go's
-		// claimRoles), and the gate names nothing, though the checker is served there too.
+		// out would serve them. The golden state carries the checker's stranded claim on
+		// LEGION-241, so each contract below the entry is served `checker` at
+		// `strandedClaims.*.role`, where the record's domain is Legion's six, and the gate names it
+		// there once each. From the entry on the row is open (answers.go's claimRoles), and the
+		// gate names nothing, though the checker is served there too.
 		added := entryNumber(deploymentRolesContract)
 		checker := func(c StrandedClaim) bool { return c.Role == "checker" }
-		if !slices.ContainsFunc(stateFixtures(t), func(state State) bool { return slices.ContainsFunc(state.StrandedClaims, checker) }) {
-			t.Fatal("no state body of the shape gate carries a stranded claim of the checker; this proves nothing")
+		if !slices.ContainsFunc(populatedState(t).StrandedClaims, checker) {
+			t.Fatal("the golden state carries no stranded claim of the checker; this proves nothing")
 		}
 		entries := slices.Clone(registeredEntries)
 		at := slices.IndexFunc(entries, func(entry contractEntry) bool {
