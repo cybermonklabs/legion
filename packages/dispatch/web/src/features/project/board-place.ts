@@ -18,12 +18,13 @@ import { defineWriteKind } from "../writes/write-store";
  *  read it, Dispatch did not answer the read of it, that press could record no standing to hold
  *  the card to, since a change of the card's own was still out as it was moved (`outstanding`,
  *  `board-moves.ts`'s `commit`), or no place could be planned (`board-moves.ts`'s
- *  `placeUnplanned`): the board's list was gone when the place came to be planned (`unlisted`),
- *  or both cards the drop fell between had left its cell (`unanchored`, `insertionIndexAt`). */
+ *  `placeUnplanned`): the card was no longer in the board's list (`gone`), the board's list was
+ *  gone when the place came to be planned (`unlisted`), or both cards the drop fell between had
+ *  left its cell (`unanchored`, `insertionIndexAt`). */
 export type PlaceNotKeptWhy = "changed" | "outstanding" | "unread" | UnplannedWhy;
 
 /** Why no place of a move could be planned (`PlaceNotKeptWhy`). */
-const UNPLANNED_WHYS = ["unanchored", "unlisted"] as const;
+const UNPLANNED_WHYS = ["gone", "unanchored", "unlisted"] as const;
 export type UnplannedWhy = (typeof UNPLANNED_WHYS)[number];
 
 /** What the board says of the place of `key` a move made and did not write. A place is written
@@ -31,13 +32,16 @@ export type UnplannedWhy = (typeof UNPLANNED_WHYS)[number];
  *  it at. A place refused for want of a standing (`outstanding`) or of a plan (`unanchored`,
  *  `unlisted`) is refused the same way however often it is made again, so its words say what
  *  the reader can do instead: move the card again, which records a standing and plans a place of
- *  its own (`boardPlaceWrite`'s `retries`). */
+ *  its own (`boardPlaceWrite`'s `retries`). A card no longer on the board (`gone`) cannot be
+ *  moved on it again, so its words say only what happened. */
 export function placeNotKeptMessage(key: string, why: PlaceNotKeptWhy): string {
   switch (why) {
     case "changed":
       return `${key} changed since you moved it, so the place you moved it to was not kept.`;
     case "outstanding":
       return `${key} had a change of its own still out when you moved it, so the place you moved it to was not kept. Move it again on the board to place it.`;
+    case "gone":
+      return `${key} is no longer on this board, so the place you moved it to was not kept.`;
     case "unanchored":
       return `The cards you dropped ${key} between have left that column, so the place you moved it to was not kept. Move it again on the board to place it.`;
     case "unlisted":
@@ -84,9 +88,10 @@ function stillStands(now: PressedCard, at: PressedCard): boolean {
  *  at - `null` where the press of its move could record none - and what the PATCH writes, the
  *  card's rank, its priority for a move into another lane, and its status where the move's own
  *  PATCH carries it. A place marked `unplanned` is one that could not be planned, since the
- *  board's list was gone or could not be read (`unlisted`) or both cards its drop fell between
- *  had left the cell (`unanchored`): it records no standing and writes nothing, and goes only so
- *  that the store keeps its refusal where the reader reads it (`placeAttempt`). */
+ *  card was no longer in the board's list (`gone`), the list was gone or could not be read
+ *  (`unlisted`), or both cards its drop fell between had left the cell (`unanchored`): it
+ *  records no standing and writes nothing, and goes only so that the store keeps its refusal
+ *  where the reader reads it (`placeAttempt`). */
 export interface BoardPlace {
   readonly at: PressedCard | null;
   readonly input: Pick<UpdateIssueInput, "priority" | "rank" | "status">;

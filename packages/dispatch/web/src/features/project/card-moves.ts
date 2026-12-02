@@ -1,17 +1,25 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { UnplannedWhy } from "./board-place";
 
-/** A move as the board makes it of the list it reads: the list with the card placed, and the
- *  change the PATCH sends; `UNANCHORED` where both cards its drop fell between have left the cell
- *  (`insertionIndexAt`), so no place is the one the reader chose; undefined when the card is
- *  unknown or would not move. */
-export type MovePlan = (
-  issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: UpdateIssueInput } | typeof UNANCHORED | undefined;
+/** What a move's plan answers of the list it reads, which is one of four kinds and no other:
+ *  - `write`: the list with the card placed, and the change the PATCH sends;
+ *  - `placed`: the card stands already where the move puts it, as Dispatch holds it, so nothing
+ *    is written;
+ *  - `yielded`: the reader moved the card again since, and that newer move places it
+ *    (`isNewest`), so this one writes nothing and says nothing;
+ *  - `notKept`: no place the reader chose can be written, for `why`, which the board says
+ *    (`placeUnplanned`).
+ *  Every outcome that is not one of the first three is not kept. */
+export type PlanOutcome =
+  | { readonly kind: "write"; readonly issues: IssueSummary[]; readonly input: UpdateIssueInput }
+  | { readonly kind: "placed" }
+  | { readonly kind: "yielded" }
+  | { readonly kind: "notKept"; readonly why: UnplannedWhy };
 
-/** What a move's plan answers where both cards its drop fell between have left the cell. */
-export const UNANCHORED = Symbol("unanchored");
+/** A move as the board makes it of the list it reads (`PlanOutcome`). */
+export type MovePlan = (issues: readonly IssueSummary[]) => PlanOutcome;
 
 /** The board's moves of each card, by its issue key, as one client keeps them (`boardMovesOf`). */
 export interface CardMoves {
@@ -25,6 +33,10 @@ export interface CardMoves {
   ) => { readonly earlier: boolean; readonly end: () => void };
   /** Whether `plan` is the newest move of the card `key` still: no move of it began since. */
   readonly isNewest: (key: string, plan: MovePlan) => boolean;
+  /** Whether a move of the card `key` is not done yet: its PATCH or its place still out, or its
+   *  dry run or its question still open. The board draws such a card where the move put it,
+   *  which its list entry does not hold until the move's answer comes (`withAnsweredRank`). */
+  readonly moving: (key: string) => boolean;
 }
 
 const cardMoves = new WeakMap<QueryClient, CardMoves>();
@@ -67,6 +79,7 @@ export function boardMovesOf(client: QueryClient): CardMoves {
       };
     },
     isNewest: (key, plan) => newest.get(key) === plan,
+    moving: (key) => out.has(key),
   };
   cardMoves.set(client, moves);
   return moves;

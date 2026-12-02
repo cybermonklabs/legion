@@ -19,7 +19,7 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, type Write, writesOf } from "../writes/write-store";
+import { isLive, signedInLogin, type Write, writesOf } from "../writes/write-store";
 import {
   dropSpotAt,
   groupIssuesByStatus,
@@ -38,7 +38,7 @@ import {
   placeAttempt,
   type UnplannedWhy,
 } from "./board-place";
-import { boardMovesOf, type MovePlan, UNANCHORED } from "./card-moves";
+import { boardMovesOf, type MovePlan } from "./card-moves";
 import { compareRankOrder } from "./issues-table-model";
 
 export const staleBoardMessage =
@@ -63,21 +63,26 @@ function liveOnTheLine(key: string): (write: Write) => boolean {
   return (write) => write.target === line && isLive(write);
 }
 
-/** Which issues the list draws where a write of this page still out put them: those with a write
- *  live on their line (`liveOnTheLine`), a board move among them, whose list entry keeps the rank
- *  the issue stood at until that write answers (`withAnsweredRank`). Sorting one by that rank
- *  would draw the reader's drop undone, so `inRankOrder` leaves it where it is drawn. */
-function heldByWrites(queryClient: QueryClient): (issue: IssueSummary) => boolean {
-  const lines = new Set(
-    writesOf(queryClient)
-      .rows()
-      .filter(isLive)
-      .map((write) => write.target)
-  );
-  return (issue) => lines.has(issuesLine(issue.key));
+/** Which issues the list draws where a move of this board still not done put them: those with a
+ *  board move out (`boardMovesOf`'s `moving`) - its PATCH or its place, or its dry run or its
+ *  question - whose list entry keeps the rank and the status the issue stood at until that move's
+ *  answer comes (`withAnsweredRank`). Sorting one by that rank would draw the reader's drop
+ *  undone, so `inRankOrder` leaves it where it is drawn. Any other write of an issue - a priority
+ *  pick, a field, a status written on the issue page - draws it nowhere it does not stand, so the
+ *  issue is drawn in Dispatch's order. */
+function heldByMoves(queryClient: QueryClient): (issue: IssueSummary) => boolean {
+  const moves = boardMovesOf(queryClient);
+  return (issue) => moves.moving(issue.key);
 }
 
 const everyIssue = () => true;
+
+/** One turn of the board's scope (`inScope`): what it runs, and the login of the person who
+ *  pressed the move it is for, read at that press (`commit`). */
+interface ScopeTurn {
+  readonly login: string | undefined;
+  readonly run: () => Promise<void>;
+}
 
 /** What one board move sends: the issue (`key`) and its change (`input`). */
 export interface BoardMoveVariables {
@@ -145,12 +150,11 @@ function inRankOrder(
 }
 
 /** `issues` as the status change Dispatch answered leaves them: each issue it moved but the card
- *  `key` at the status and under the parent Dispatch answered for it, and the issues of each
- *  status it set - the card's own included - in Dispatch's order (`inRankOrder`), but for an
- *  issue it did not move that `held` keeps where a write still out drew it (`heldByWrites`). The
- *  card is left to its move's plan, which places it among them, so the plan finds no move only
- *  where Dispatch already holds the card where the move puts it. An answer of null leaves the
- *  list as it is. */
+ *  `key` at the status and under the parent Dispatch answered for it, and the issues of each status
+ *  it set - the card's own included - in Dispatch's order (`inRankOrder`), but for an issue it did
+ *  not move that `held` keeps where a board move not done drew it (`heldByMoves`). The card is left
+ *  to its move's plan, which places it among them, so the plan finds no move only where Dispatch
+ *  already holds the card where the move puts it. An answer of null leaves the list as it is. */
 function withStatusChange(
   issues: readonly IssueSummary[],
   key: string,
@@ -183,9 +187,9 @@ function withAnsweredRank(issues: IssueSummary[], key: string, rank: string): Is
 /** `issues` with the card `key` at `status`, a status Dispatch holds it at while its place is not
  *  written: the one that went out alone where the press of a move recorded no standing
  *  (`sendPlace`), or the one a chosen change landed while the late place waits for its turn
- *  (`placeOnceChanged`), and the issues of that status in Dispatch's order (`inRankOrder`), but
- *  for another issue that `held` keeps where a write still out drew it (`heldByWrites`). The list
- *  is left as it is where it holds no such card or holds it at that status already. */
+ *  (`placeOnceChanged`), and the issues of that status in Dispatch's order (`inRankOrder`), but for
+ *  another issue that `held` keeps where a board move not done drew it (`heldByMoves`). The list is
+ *  left as it is where it holds no such card or holds it at that status already. */
 function withCardStatus(
   issues: IssueSummary[],
   key: string,
@@ -318,11 +322,18 @@ export function useBoardMoves(
     write: placeAttempt,
   });
   // A move the rule could refuse, made as one turn of the board's scope: its dry run, its
-  // question and the writes that follow. It carries the board's move key, so a read of the list
-  // that starts meanwhile waits for it, as it waits for a PATCH.
+  // question and the writes that follow, or a chosen change's late place (`placeOnceChanged`).
+  // It carries the board's move key, so a read of the list that starts meanwhile waits for it,
+  // as it waits for a PATCH. A turn runs only while the person who pressed its move is the one
+  // signed in: where that person's session lapsed and someone else signed in in this tab before
+  // the turn came, it runs nothing. Every write of the person who pressed it was dropped at that
+  // sign-in (`Writes`), so the move is not kept, and nothing of it - no dry run, no status, no
+  // place, no word of it - goes out or shows under the other person's login.
   const check = useMutation({
     mutationKey: boardMoveMutationKey(project),
-    mutationFn: (turn: () => Promise<void>) => turn(),
+    mutationFn: async ({ login, run }: ScopeTurn) => {
+      if (signedInLogin(queryClient) === login) await run();
+    },
     networkMode: "always",
     scope: { id: `board:${project}` },
   });
@@ -392,9 +403,10 @@ export function useBoardMoves(
    *  two and nothing of it went. Its landing leaves `error` as it stands: the press of the move
    *  cleared it (`commit`), so what it says now came after that press, and stays. Answers
    *  whether anything of the move landed - that status counts, so the lists are read again for
-   *  it (`refetch`) - and the refusal. A list gone by the time the place is planned, or a plan
-   *  whose drop has neither of its cards left (`UNANCHORED`), ends it as not kept
-   *  (`placeUnplanned`). */
+   *  it (`refetch`) - and the refusal. A list gone by the time the place is planned ends it as
+   *  not kept, and so does every plan that answers not kept (`PlanOutcome`), each with its reason
+   *  (`placeUnplanned`); a plan that finds the card already placed, or given way to a newer move
+   *  of it, writes nothing and says nothing. */
   const place = useCallback(
     async (
       key: string,
@@ -407,14 +419,20 @@ export function useBoardMoves(
         await placeUnplanned(key, "unlisted");
         return { landed: false };
       }
-      const moved = plan(previous);
-      if (moved === undefined) {
-        return { landed: false };
+      const outcome = plan(previous);
+      switch (outcome.kind) {
+        case "write":
+          break;
+        case "placed":
+        case "yielded":
+          return { landed: false };
+        case "notKept":
+          await placeUnplanned(key, outcome.why);
+          return { landed: false };
+        default:
+          return outcome satisfies never;
       }
-      if (moved === UNANCHORED) {
-        await placeUnplanned(key, "unanchored");
-        return { landed: false };
-      }
+      const moved = outcome;
       // Not awaited: the cancel takes effect synchronously, and the write must land in this
       // tick so a second move computes from it. The refetch after it restores what it drops.
       void queryClient.cancelQueries({ queryKey, exact: true });
@@ -441,7 +459,7 @@ export function useBoardMoves(
           queryKey,
           landedStatus === undefined
             ? previous
-            : withCardStatus(previous, key, landedStatus, heldByWrites(queryClient))
+            : withCardStatus(previous, key, landedStatus, heldByMoves(queryClient))
         );
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
         return { landed: landedStatus !== undefined, refusal: cause };
@@ -472,10 +490,12 @@ export function useBoardMoves(
       const { landed } = await place(
         key,
         (issues) => {
-          const moved = plan(withStatusChange(issues, key, answer, heldByWrites(queryClient)));
-          if (moved === undefined || moved === UNANCHORED) return moved;
-          const { status: _status, ...input } = moved.input;
-          return Object.keys(input).length === 0 ? undefined : { ...moved, input };
+          // The reader's newer move of the card places it, so this place gives way to it.
+          if (!boardMovesOf(queryClient).isNewest(key, plan)) return { kind: "yielded" };
+          const outcome = plan(withStatusChange(issues, key, answer, heldByMoves(queryClient)));
+          if (outcome.kind !== "write") return outcome;
+          const { status: _status, ...input } = outcome.input;
+          return Object.keys(input).length === 0 ? { kind: "placed" } : { ...outcome, input };
         },
         send,
         onPlaced
@@ -503,20 +523,20 @@ export function useBoardMoves(
    *  `error` shows (or Pending changes once the board has gone, `inline`). The change landed, so
    *  the list draws what it changed at once - the card at the status it set, and every other issue
    *  it moved, each status the change set in Dispatch's order (`withStatusChange`,
-   *  `withCardStatus`), but for another card a write still out drew where it is (`heldByWrites`):
-   *  that is what Dispatch holds. The place itself is one turn of the board's scope of its own
-   *  (`inScope`), in turn with the board's other moves, and its write goes on the issue's line in
-   *  turn with every other write of that issue (`placeInTurn`). Nothing of the place - its rank,
-   *  its lane's priority - is drawn or sent before that turn, and at the turn it asks whether its
-   *  move is still the card's newest (`boardMovesOf`), and places nothing where the card has been
-   *  moved since - on this board, or on one opened after the reader left it. A move of the card
-   *  pressed while the place waits for its turn so reads the card as Dispatch holds it, on a board
-   *  with lanes too, and that move places the card itself; a later move waits on the issue's line
-   *  behind the change and would go before this place, which would overwrite it. At its turn the
-   *  place is planned from the list as it reads then, each status the change set in Dispatch's
-   *  order again, since a place that landed meanwhile keeps its card where it is drawn
-   *  (`withAnsweredRank`): so a drop made meanwhile is kept, the plan finds no move only where
-   *  Dispatch already holds the card at the drop's spot, and what the card must stand at is
+   *  `withCardStatus`), but for another card a board move not done drew where it is
+   *  (`heldByMoves`): that is what Dispatch holds. The place itself is one turn of the board's
+   *  scope of its own (`inScope`), in turn with the board's other moves, and its write goes on the
+   *  issue's line in turn with every other write of that issue (`placeInTurn`). Nothing of the
+   *  place - its rank, its lane's priority - is drawn or sent before that turn, and at the turn it
+   *  asks whether its move is still the card's newest (`boardMovesOf`), and places nothing where
+   *  the card has been moved since - on this board, or on one opened after the reader left it. A
+   *  move of the card pressed while the place waits for its turn so reads the card as Dispatch
+   *  holds it, on a board with lanes too, and that move places the card itself; a later move waits
+   *  on the issue's line behind the change and would go before this place, which would overwrite
+   *  it. At its turn the place is planned from the list as it reads then, each status the change
+   *  set in Dispatch's order again, since a place that landed meanwhile keeps its card where it is
+   *  drawn (`withAnsweredRank`): so a drop made meanwhile is kept, the plan finds no move only
+   *  where Dispatch already holds the card at the drop's spot, and what the card must stand at is
    *  Dispatch's answer to a read of the issue the write makes at its own turn on the line, so a
    *  write of this page that went before it has landed by then, and one from elsewhere the page has
    *  not learned of counts too; the status that answer holds must be the one the chosen change set.
@@ -544,6 +564,7 @@ export function useBoardMoves(
       status: string,
       plan: MovePlan,
       at: PressedCard | null,
+      login: string | undefined,
       onPlaced?: OnPlaced
     ) => {
       // The card stands at the status the chosen change set once it has landed.
@@ -577,7 +598,7 @@ export function useBoardMoves(
             // draw the card as it stood before, so it is given up, and the lists are read again
             // once a move of the card is placed - this one at its turn, or a newer one.
             void queryClient.cancelQueries({ queryKey, exact: true });
-            const writing = heldByWrites(queryClient);
+            const writing = heldByMoves(queryClient);
             queryClient.setQueryData<IssueSummary[]>(queryKey, (issues) =>
               issues === undefined
                 ? issues
@@ -592,10 +613,14 @@ export function useBoardMoves(
             // the move's caller is told now, as at the place's own draw (`onPlaced`), and the
             // focus follows the card while the place waits for its turn.
             onPlaced?.();
-            // The place's own turn of the board's scope: nothing of the place is drawn before it.
-            await inScope(async () => {
-              if (!newest()) return;
-              await placeAfterChange(key, plan, landing.answer, send, onPlaced);
+            // The place's own turn of the board's scope: nothing of the place is drawn before it,
+            // and nothing of it runs under another login than the one that pressed the move.
+            await inScope({
+              login,
+              run: async () => {
+                if (!newest()) return;
+                await placeAfterChange(key, plan, landing.answer, send, onPlaced);
+              },
             });
           })
           .finally(held);
@@ -611,11 +636,12 @@ export function useBoardMoves(
       status: string,
       plan: MovePlan,
       at: PressedCard | null,
+      login: string | undefined,
       conflict: ApiError,
       onPlaced?: OnPlaced
     ) => {
       const end = await ask({ key, status }, conflict);
-      await placeOnceChanged(end, key, status, plan, at, onPlaced);
+      await placeOnceChanged(end, key, status, plan, at, login, onPlaced);
     },
     [ask, placeOnceChanged]
   );
@@ -632,6 +658,7 @@ export function useBoardMoves(
       status: string,
       plan: MovePlan,
       at: PressedCard | null,
+      login: string | undefined,
       onPlaced?: OnPlaced
     ) => {
       const end = await move({
@@ -641,14 +668,14 @@ export function useBoardMoves(
           const { landed, refusal } = await place(key, plan, send, onPlaced);
           void refetch(landed);
           if (isParentStatusConflict(refusal)) {
-            await asked(key, status, plan, at, refusal, onPlaced);
+            await asked(key, status, plan, at, login, refusal, onPlaced);
           }
         },
         related: true,
         status,
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
-      await placeOnceChanged(end, key, status, plan, at, onPlaced);
+      await placeOnceChanged(end, key, status, plan, at, login, onPlaced);
     },
     [asked, move, place, placeOnceChanged, refetch, sendPlace]
   );
@@ -676,11 +703,15 @@ export function useBoardMoves(
       // A plan places no card the list has none of, so a move that is made has one; and a plan
       // made at the press finds the cards its drop fell between in this very list.
       const card = previous?.find((issue) => issue.key === key);
-      const moved = previous === undefined || card === undefined ? undefined : plan(previous);
-      if (moved === undefined || moved === UNANCHORED || card === undefined) {
+      // Who pressed the move: each turn of it in the board's scope runs only while they are the
+      // one signed in (`check`).
+      const login = signedInLogin(queryClient);
+      const outcome = previous === undefined || card === undefined ? undefined : plan(previous);
+      if (outcome?.kind !== "write" || card === undefined) {
         onPlaced?.();
         return;
       }
+      const moved = outcome;
       setError(undefined);
       const { earlier, end } = boardMovesOf(queryClient).begin(key, plan);
       try {
@@ -696,7 +727,7 @@ export function useBoardMoves(
             ? null
             : { priority: card.priority, rank: card.rank, status: card.status };
         if (cardHasParentOrOpenChild(card)) {
-          await inScope(() => checked(key, status, plan, at, onPlaced));
+          await inScope({ login, run: () => checked(key, status, plan, at, login, onPlaced) });
           return;
         }
         const { landed, refusal } = await place(key, () => moved, patchMove, onPlaced);
@@ -714,7 +745,7 @@ export function useBoardMoves(
         // that turn where it has not ended (`boardMovesSettled`), so waiting for it here would
         // keep the question shut for as long as the browser is offline.
         void refetch(landed);
-        await inScope(() => asked(key, status, plan, at, refusal, onPlaced));
+        await inScope({ login, run: () => asked(key, status, plan, at, login, refusal, onPlaced) });
       } finally {
         end();
       }
@@ -725,8 +756,11 @@ export function useBoardMoves(
    *  (`dropSpotAt`, read from the list at the press), not at its index: a plan made after
    *  waiting - the place a chosen change makes, with its question open or once it closed - reads
    *  the list as it is then, and the issues the change moved into the cell take indexes the
-   *  reader never dropped at. Where both cards have left the cell, the plan is `UNANCHORED`. A
-   *  board with lanes names the drop's `lane`; one without names none. */
+   *  reader never dropped at. A plan that finds no card - it has left the board's list, as when
+   *  its label is taken off a labelled board - is not kept (`gone`), and so is one whose drop has
+   *  both its cards gone from the cell (`unanchored`). A card that stands already where the drop
+   *  puts it is placed, and writes nothing. A board with lanes names the drop's `lane`; one
+   *  without names none. */
   const planDrop = useCallback(
     (
       key: string,
@@ -743,11 +777,14 @@ export function useBoardMoves(
         isVisible
       );
       return (issues) => {
+        if (!issues.some((issue) => issue.key === key)) return { kind: "notKept", why: "gone" };
         const index = insertionIndexAt(issues, key, targetStatus, lane, spot, isVisible);
-        if (index === undefined) return UNANCHORED;
-        return lane === undefined
-          ? moveIssue(issues, key, targetStatus, index, isVisible)
-          : moveIssueToLane(issues, key, targetStatus, lane, index, isVisible);
+        if (index === undefined) return { kind: "notKept", why: "unanchored" };
+        const placed =
+          lane === undefined
+            ? moveIssue(issues, key, targetStatus, index, isVisible)
+            : moveIssueToLane(issues, key, targetStatus, lane, index, isVisible);
+        return placed === undefined ? { kind: "placed" } : { kind: "write", ...placed };
       };
     },
     [isVisible, queryClient, queryKey]
