@@ -20,20 +20,37 @@ include "broker-fence";
 one_array($principals; "the principals") as $principals | one_array($rights; "the rights") as $rights
 | (reduce $rights[] as $r ({}; .[$r.key] = $r)) as $by_key
 | (reduce $principals[] as $p ({}; .["\($p.user)|\($p.groups | join(","))"] = $p.principal)) as $names
-| (to_entries
-   | map(select((.value | type) != "object" or .value.kind != "SubjectAccessReview" or (.value.status | type) != "object"
-               or (.value.status.allowed | type) != "boolean"))
-   | first) as $bad
-| if $bad != null then error("document \($bad.key + 1) of the answer's \(length) is not a SubjectAccessReview with a status that says allowed true or false") else . end
+| def unread: (.value | type) != "object" or .value.kind != "SubjectAccessReview" or (.value.status | type) != "object"
+    or (.value.status.allowed | type) != "boolean";
+  if any(.[] | {value: .}; unread) then
+    (to_entries | map(select(unread)) | first) as $bad
+    | error("document \($bad.key + 1) of the answer's \(length) is not a SubjectAccessReview with a status that says allowed true or false")
+  else . end
 | [.[]
    | (.spec.resourceAttributes // {}) as $a
-   | ([$a.verb, $a.group, $a.resource, $a.subresource, $a.namespace, $a.name] | map(. // "") | join("|")) as $key
+   | ($a.verb // "") as $verb | ($a.group // "") as $group | ($a.resource // "") as $resource
+   | ($a.subresource // "") as $subresource | ($a.namespace // "") as $namespace | ($a.name // "") as $object
+   # join, a loop written in jq, is the dearest step of a document: six strings are joined by
+   # interpolation, which gives join's text, and any other field by join, whose text or error it keeps.
+   | (if ($verb | type) == "string" and ($group | type) == "string" and ($resource | type) == "string"
+        and ($subresource | type) == "string" and ($namespace | type) == "string" and ($object | type) == "string"
+      then "\($verb)|\($group)|\($resource)|\($subresource)|\($namespace)|\($object)"
+      else [$verb, $group, $resource, $subresource, $namespace, $object] | join("|") end) as $key
    | ("\(.spec.user // "")|\((.spec.groups // []) | join(","))") as $who
    | (if .status.allowed == true then "allowed" elif (.status.evaluationError // "") != "" then "error" else "refused" end) as $verdict
-   | {pair: (if ($names | has($who)) and ($by_key | has($key)) then [$names[$who], $key] else null end),
-      row: ([($names[$who] // ""), ($by_key[$key].label // ""), $verdict, (.status.evaluationError // ""), (.status.reason // "")]
-            + (if $verdict == "allowed" and $by_key[$key] then fence_fields($fence; $by_key[$key]) else ["", ""] end))}] as $answers
-| ([$answers[].pair | select(. != null)] | unique | length) as $answered
+   | $by_key[$key] as $right | $names[$who] as $name
+   | {pair: (if $right and ($name != null or ($names | has($who))) then [$name, $key] else null end),
+      row: ([($name // ""), ($right.label // ""), $verdict, (.status.evaluationError // ""), (.status.reason // "")]
+            + (if $verdict == "allowed" and $right then fence_fields($fence; $right) else ["", ""] end))}] as $answers
+# With every principal a string, as principals_json writes them, a pair's JSON text names it alone,
+# so the keys of one object count the pairs with no sort; equal values of another type can differ
+# in their text, so any other is counted as unique counts it.
+| ([$answers[].pair | select(. != null)]
+   | if all($names[]; type == "string") then reduce (.[] | tojson) as $pair ({}; .[$pair] = 0) | length
+     else unique | length end) as $answered
 | (($principals | length) * ($rights | length)) as $asked
 | if $answered != $asked or ($answers | length) != $asked then ["short", $answered, $asked, ($answers | length)] | rec
-  else $answers[].row | rec end
+  # rec tests and joins each record alone, a regex and a jq loop a record: one test over every row's
+  # fields stands for the tests, and with none found each row of seven is joined as rec joins it.
+  elif [$answers[].row[] | tostring] | add // "" | test("[[:cntrl:]]") then $answers[].row | rec
+  else $answers[].row | "\(.[0])\u001f\(.[1])\u001f\(.[2])\u001f\(.[3])\u001f\(.[4])\u001f\(.[5])\u001f\(.[6])" end
