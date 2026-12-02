@@ -488,8 +488,8 @@ func smPullJSON(g smGitHub, numbers ...int) string {
 		open, merged = "closed", g.state == "merged"
 	}
 	updated := smClock.Add(time.Duration(g.head+1) * time.Second).Format(time.RFC3339)
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"base":{"ref":"main"},"head":{"ref":"legion/%s","sha":%q},"mergeable":%s,"mergeable_state":%q,"requested_reviewers":[],"requested_teams":[],"updated_at":%q}`,
-		number, open, merged, smIssue, smSHA(g.head), mergeable, state, updated)
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"base":{"ref":"main","repo":{"full_name":%q}},"head":{"ref":"legion/%s","sha":%q,"repo":{"full_name":%q}},"mergeable":%s,"mergeable_state":%q,"requested_reviewers":[],"requested_teams":[],"updated_at":%q}`,
+		number, open, merged, smRepo, smIssue, smSHA(g.head), smRepo, mergeable, state, updated)
 }
 
 // smClock is the clock of the record's head (record.PullRequest.HeadUpdatedAt): GitHub's updated_at
