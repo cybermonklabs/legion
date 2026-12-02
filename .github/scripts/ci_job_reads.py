@@ -3171,7 +3171,13 @@ def model_go_workspaces(root, modules):
 
 
 def formal_model_runs(workflow, legs):
-    """The manifest's property-linked Go test package closures in their runner workspaces."""
+    """The manifest's property-linked Go test package closures, each listed in the root go.work where
+    it uses the test's module, and otherwise in a workspace that adds that module and tools.
+
+    The runner's own test workspace also adds tools where the root uses the module. No model package
+    imports tools, so that adds no repository path to the closure: it can change only the versions
+    of modules outside the repository, which the module pins this listing reads already decide.
+    """
     try:
         tests = model_test_specs(Path("."))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
