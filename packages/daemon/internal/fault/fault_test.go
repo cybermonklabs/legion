@@ -113,6 +113,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.GitHubReviewBody:               {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubReviewPermission:         {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubBranchCreate:             {fault.GitHubBoundary, fault.Architect},
+		fault.GitHubBranchMerge:              {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubBaseRules:                {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubArchive:                  {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubVisibility:               {fault.GitHubBoundary, fault.Controller},

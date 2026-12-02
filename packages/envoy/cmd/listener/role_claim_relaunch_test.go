@@ -70,10 +70,16 @@ func (r *roleClaimRelaunchRig) claim(instance string) *httptest.ResponseRecorder
 
 // cleanStop is the daemon's clean stop of a dead role's session: DELETE
 // /v1/sessions/<session_id>?if_not_registered_after=<the moment the probe judged the process
-// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession).
+// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession). It returns once the
+// consumer delete that a stop removing the registration starts after its answer has ended
+// (awaitConsumerDeletes), so the relaunch's registration comes after that delete and the rig's
+// close of the session-consumer connection meets no delete still running on it.
 func (r *roleClaimRelaunchRig) cleanStop(goneAt time.Time) *httptest.ResponseRecorder {
+	r.t.Helper()
 	target := fmt.Sprintf("/v1/sessions/%s?if_not_registered_after=%d", r.session, goneAt.UnixMilli())
-	return r.send(http.MethodDelete, target, "")
+	recorder := r.send(http.MethodDelete, target, "")
+	awaitConsumerDeletes(r.t, r.deps.consumers, "the clean stop of "+r.session+" returns")
+	return recorder
 }
 
 // unsubscribe is POST /v1/interests/unsubscribe with no topics at all: the client's own clean

@@ -200,6 +200,8 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"review body is redelivered", fault.GitHubReviewBody, 403, nil, `{}`, fault.Transient},
 		{"review body waits for a working token", fault.GitHubReviewBody, 401, nil, `{}`, fault.CallerFault},
 		{"branch creation is retried", fault.GitHubBranchCreate, 401, nil, `{}`, fault.Transient},
+		{"fork read takes a repository answer", fault.GitHubForkRepository, 200, nil, `{}`, fault.NoFault},
+		{"fork read rejects other 2xx", fault.GitHubForkRepository, 201, nil, `{}`, fault.Permanent},
 		{"installation lookup remints on refusal", fault.GitHubInstallationRepositories, 401, nil, `{}`, fault.CallerFault},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -207,6 +209,47 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 				t.Errorf("%s: class = %v (%d), want %v (%d)", row.op, got, got, row.want, row.want)
 			}
 		})
+	}
+}
+
+func TestGitHubMergeReadsTheOutcome(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status  int
+		header  http.Header
+		outcome fault.GitHubMergeResult
+		class   fault.Class
+	}{
+		{http.StatusCreated, nil, fault.GitHubMergeJoined, fault.NoFault},
+		{http.StatusNoContent, nil, fault.GitHubMergeNothing, fault.NoFault},
+		{http.StatusConflict, nil, fault.GitHubMergeConflict, fault.NoFault},
+		{http.StatusOK, nil, "", fault.Permanent},
+		{http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, "", fault.Transient},
+		{http.StatusServiceUnavailable, nil, "", fault.Transient},
+		{http.StatusNotFound, nil, "", fault.Permanent},
+	} {
+		if got := fault.GitHubMerge(row.status); got != row.outcome {
+			t.Errorf("merge status %d = %q, want %q", row.status, got, row.outcome)
+		}
+		if got := fault.GitHub(fault.GitHubBranchMerge, row.status, row.header, ""); got != row.class {
+			t.Errorf("merge status %d has class %d, want %d", row.status, got, row.class)
+		}
+	}
+}
+
+func TestGitHubNoContentSkipsOnlyNoContent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusNoContent, true},
+		{http.StatusResetContent, false},
+		{http.StatusOK, false},
+	} {
+		if got := fault.GitHubNoContent(row.status); got != row.want {
+			t.Errorf("bodyless status %d = %t, want %t", row.status, got, row.want)
+		}
 	}
 }
 

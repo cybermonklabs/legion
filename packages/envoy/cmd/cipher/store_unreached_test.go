@@ -21,6 +21,7 @@ import (
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	gax "github.com/googleapis/gax-go/v2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -165,7 +166,7 @@ func zeroAddressesUnreached() unreachedTarget {
 // not printed. Control: Secret Manager's own Unavailable, with a made-up secret in its message,
 // prints as its answer.
 func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:192); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "unavailable-" + "6d2c"
 	forbidden := []string{planted, "connection error", "transport:", "desc =", "127.0.0.1", "resolver error", "zero addresses"}
 	for _, row := range []struct {
@@ -236,8 +237,8 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 // ends the call (its context is cancelled once that attempt returns), so a retry is counted, not
 // timed, and a row ends as soon as it has its answer.
 func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:192); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
-	// (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:188).
+	// Not parallel: it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:178).
 	attempts := func(t *testing.T, to unreachedTarget) (int32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -259,7 +260,7 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = client.Close() })
-		_, err = client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: "projects/p/secrets/s/versions/latest"})
+		_, err = client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: "projects/p/secrets/s/versions/latest"}, withShortRetryPauses(client.CallOptions.AccessSecretVersion))
 		return tries.Load(), err
 	}
 	t.Run("a TLS handshake no root here trusts", func(t *testing.T) {
@@ -272,4 +273,36 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 			t.Fatalf("tried %d times, err %v; want gax to try the call again", tries, err)
 		}
 	})
+}
+
+// withShortRetryPauses is the call option that retries a call as defaults (a method's own call
+// options, such as client.CallOptions.AccessSecretVersion) retry it, with each pause taken down to
+// 1 ms (shortRetryPauses): whether a call is tried again stays the decision of the retryer defaults
+// give, and no row waits out gax's backoff, which before AccessSecretVersion's first retry is
+// uniform in (0, 2 s].
+func withShortRetryPauses(defaults []gax.CallOption) gax.CallOption {
+	var settings gax.CallSettings
+	for _, o := range defaults {
+		o.Resolve(&settings)
+	}
+	return gax.WithRetry(func() gax.Retryer {
+		if settings.Retry == nil {
+			return nil
+		}
+		if r := settings.Retry(); r != nil {
+			return shortRetryPauses{r}
+		}
+		return nil
+	})
+}
+
+// shortRetryPauses answers its Retryer's decision on each error with a 1 ms pause in place of the
+// pause that Retryer answers, so a retry it allows comes at once.
+type shortRetryPauses struct{ gax.Retryer }
+
+func (r shortRetryPauses) Retry(err error) (time.Duration, bool) {
+	if _, again := r.Retryer.Retry(err); !again {
+		return 0, false
+	}
+	return time.Millisecond, true
 }

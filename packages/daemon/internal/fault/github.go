@@ -30,6 +30,7 @@ const (
 	GitHubReviewBody               Op = "read_review_body"
 	GitHubReviewPermission         Op = "read_review_permission"
 	GitHubBranchCreate             Op = "create_github_branch"
+	GitHubBranchMerge              Op = "merge_github_branch"
 	GitHubBaseRules                Op = "read_base_rules"
 	GitHubArchive                  Op = "read_github_archive"
 	GitHubVisibility               Op = "read_github_visibility"
@@ -71,6 +72,27 @@ func githubStatusRule(status int, class Class) rule[githubAnswer] {
 	return rule[githubAnswer]{input: strconv.Itoa(status), class: class, matches: func(a githubAnswer) bool {
 		return a.status == status
 	}}
+}
+
+// GitHubMergeResult is the outcome GitHub reports after a branch merge. The
+// zero value means GitHub did not report a merge outcome.
+type GitHubMergeResult string
+
+const (
+	GitHubMergeJoined   GitHubMergeResult = "joined"
+	GitHubMergeNothing  GitHubMergeResult = "nothing to merge"
+	GitHubMergeConflict GitHubMergeResult = "conflict"
+)
+
+// GitHubMerge reads the outcome from the branch merge operation's rules.
+func GitHubMerge(status int) GitHubMergeResult {
+	return GitHubMergeResult(matchRule(GitHubBranchMerge, githubRows[:], githubAnswer{status: status}).code)
+}
+
+func githubMergeRule(status int, result GitHubMergeResult) rule[githubAnswer] {
+	r := githubStatusRule(status, NoFault)
+	r.code = string(result)
+	return r
 }
 
 var (
@@ -149,6 +171,12 @@ var githubRows = [...]ruleRow[githubAnswer]{
 		}},
 		{input: "other refusal", class: Transient},
 	}},
+	{GitHubBranchMerge, Architect, []rule[githubAnswer]{
+		githubMergeRule(http.StatusCreated, GitHubMergeJoined),
+		githubMergeRule(http.StatusNoContent, GitHubMergeNothing),
+		githubMergeRule(http.StatusConflict, GitHubMergeConflict),
+		githubRate, githubOutage, githubRefusal,
+	}},
 	{GitHubBaseRules, Architect, githubHTTPRules(githubMissing,
 		// The plan has no rulesets or classic protection.
 		rule[githubAnswer]{input: "403 for a plan with no rules", matches: func(a githubAnswer) bool {
@@ -197,6 +225,9 @@ func GitHubRedirect(status int) bool {
 
 // GitHubNotModified is useful only to a caller that has a cached answer.
 func GitHubNotModified(status int) bool { return status == http.StatusNotModified }
+
+// GitHubNoContent reports whether the REST answer carries no body to decode.
+func GitHubNoContent(status int) bool { return status == http.StatusNoContent }
 
 // GitHubTransfer reads an outage status printed by git. Git can print a
 // number beyond the HTTP range; that is not a server outage.
