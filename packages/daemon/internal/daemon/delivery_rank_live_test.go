@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,6 +254,59 @@ func (r *rankProject) line(setting string, issues ...scratchIssue) api.State {
 		keys = append(keys, issue.Key)
 	}
 	return r.wait("current rank line "+fmt.Sprint(keys), func(s api.State) bool { return rankCurrent(s, setting, keys...) })
+}
+
+// lineWithin bounds both the polling and each state request from the release time.
+func (r *rankProject) lineWithin(released time.Time, bound time.Duration, setting string, issues ...scratchIssue) (api.State, time.Duration) {
+	r.t.Helper()
+	deadline := released.Add(bound)
+	ctx, cancel := context.WithDeadline(r.t.Context(), deadline)
+	defer cancel()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	var last api.State
+	for ctx.Err() == nil {
+		last = r.rankStateWithContext(ctx)
+		if rankCurrent(last, setting, keys...) {
+			if observed := time.Now(); !observed.After(deadline) {
+				return last, observed.Sub(released)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-poll.C:
+		}
+	}
+	r.t.Fatalf("waited %v from release for current rank line %v: %s, active %v, waiting %v, blocked %v",
+		bound, keys, rankStateText(last), last.Admission.Active, last.Admission.Waiting, last.Admission.Blocked)
+	return api.State{}, 0
+}
+
+func (r *rankProject) rankStateWithContext(ctx context.Context) api.State {
+	r.t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.d.base+"/legion/v1/state", nil)
+	if err != nil {
+		r.t.Fatalf("build the state request: %v", err)
+	}
+	resp, err := r.d.client.Do(req)
+	if err != nil {
+		r.t.Fatalf("GET the state within the rank-line deadline: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		r.t.Fatalf("GET the state = %s", resp.Status)
+	}
+	var state api.State
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		r.t.Fatalf("decode the state: %v", err)
+	}
+	return state
 }
 
 func (r *rankProject) slot(winner scratchIssue, other ...string) api.State {

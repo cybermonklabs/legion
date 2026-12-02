@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/httpoutage"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -163,10 +162,7 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 		Returned []string `json:"returned"`
 		Starting []string `json:"starting"`
 	}{returned, starting}
-	var response struct {
-		record.RankDecision
-		Unread *RankUnread `json:"unread"`
-	}
+	var response deliveryRankResponse
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
 	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
 		if NoRoute(err) {

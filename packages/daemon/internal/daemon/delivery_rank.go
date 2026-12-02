@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const rankRetryBase = time.Second
@@ -152,9 +153,27 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 	case answer.Unread != nil:
 		fact.Unread = fmt.Sprintf("Dispatch could not read the decision: %s: %s", answer.Unread.Code, answer.Unread.Reason)
 	default:
-		fact.Answer = answer.Decision
+		fact.Answer = rankDecisionFromDispatch(answer.Decision)
 	}
 	return fact
+}
+
+func rankDecisionFromDispatch(d *dispatch.RankDecision) *record.RankDecision {
+	if d == nil {
+		return nil
+	}
+	var bands []record.RankBand
+	if d.Bands != nil {
+		bands = make([]record.RankBand, len(d.Bands))
+		for i, band := range d.Bands {
+			bands[i] = record.RankBand{Band: band.Band, Returned: band.Returned, Starting: band.Starting}
+		}
+	}
+	return &record.RankDecision{
+		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands,
+		ReadSet:      record.RankReadSet{Issues: d.ReadSet.Issues, Projects: d.ReadSet.Projects},
+		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
+	}
 }
 
 // applyRankFact retries the fact, not the network call. It keeps the same id if the store

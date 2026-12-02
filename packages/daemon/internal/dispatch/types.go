@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
@@ -809,8 +807,37 @@ const (
 
 // DeliveryRankAnswer carries either a decision or Dispatch's reason it could not read one.
 type DeliveryRankAnswer struct {
-	Decision *record.RankDecision
+	Decision *RankDecision
 	Unread   *RankUnread
+}
+
+// RankDecision is Dispatch's ordering of the exact returned and starting keys.
+type RankDecision struct {
+	Project      string      `json:"project"`
+	Setting      string      `json:"rank_order"`
+	Bands        []RankBand  `json:"bands"`
+	ReadSet      RankReadSet `json:"read_set"`
+	HiddenInputs bool        `json:"hidden_inputs"`
+	ReadAt       time.Time   `json:"read_at"`
+}
+
+// RankBand carries the ordered returned and starting parts of a band.
+type RankBand struct {
+	Band     string   `json:"band"`
+	Returned []string `json:"returned"`
+	Starting []string `json:"starting"`
+}
+
+// RankReadSet carries the sequences Dispatch read for visible inputs.
+type RankReadSet struct {
+	Issues   map[string]int64 `json:"issues"`
+	Projects map[string]int64 `json:"projects"`
+}
+
+// deliveryRankResponse decodes both top-level response shapes.
+type deliveryRankResponse struct {
+	RankDecision
+	Unread *RankUnread `json:"unread"`
 }
 
 // RankUnread is Dispatch's refusal to give a partial decision.

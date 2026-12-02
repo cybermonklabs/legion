@@ -166,11 +166,8 @@ type rankInput struct {
 // the boot stands after it (record.RankReasonBoot).
 var bootRankInput = rankInput{}
 
-// isBoot says whether i is the boot's input (bootRankInput).
 func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }
 
-// issueRankInput is the input of one observation of an issue: its key, the sequence it was read
-// at, its status and what it waits on.
 func issueRankInput(key string, seq int64, status string, blockers []string) rankInput {
 	return rankInput{issue: key, seq: seq, status: status, blockers: blockers}
 }
@@ -187,7 +184,7 @@ func (i rankInput) change(set record.RankReadSet) string {
 			if i.seq > seq {
 				return fmt.Sprintf("A newer Dispatch observation changed %s.", i.issue)
 			}
-		} else if i.status != "done" {
+		} else if i.status != record.DoneStatus {
 			for _, blocker := range i.blockers {
 				if _, found := set.Issues[blocker]; found {
 					return fmt.Sprintf("An issue outside the read now waits on %s.", blocker)

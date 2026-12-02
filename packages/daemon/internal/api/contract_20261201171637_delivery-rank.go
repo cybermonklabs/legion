@@ -2,7 +2,7 @@ package api
 
 import "github.com/sjawhar/legion/daemon/internal/record"
 
-// 20261201171637 delivery-rank: dispatch://INFRA-7240 -- `GET /legion/v1/state` gains
+// 20261201171637 delivery-rank: `GET /legion/v1/state` gains
 // `admission.rank`, the daemon's last read of Dispatch's delivery rank
 // (`POST /api/v1/projects/{key}/delivery-rank`). It carries `setting` when known, `order`
 // (an array of issue keys, empty before the first read), `readAt` (null before the first read),

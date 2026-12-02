@@ -527,8 +527,7 @@ type Project struct {
 	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
 	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
 	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first. No route writes it in this
-	// release (dispatch://INFRA-6648 adds the writer).
+	// rank_order from an older release as priority_first.
 	RankOrder string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
 	CreatedAt time.Time `json:"created_at"`
 }

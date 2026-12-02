@@ -221,7 +221,6 @@ func (p *deliveryRankProof) lenderEvent() {
 	a.putHolder("Occupied capacity")
 	// E is P2: equal P1 ranks from different projects are incomparable and the
 	// own-rank tiebreak would then put E first even before the setting changes.
-	// See verification v4 (dispatch://INFRA-7240/artifact/verification-md@v4).
 	e, d := a.file("Independent earlier place", 2, nil), a.file("Borrowing later place", 2, nil)
 	lender := q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
 	q.todo(lender)
@@ -243,8 +242,8 @@ func (p *deliveryRankProof) lenderEvent() {
 
 // lenderDuringRead is c-event's lender step with Q's setting changed while the first read that
 // names Q's setting is out. The answer is held while Q's project.updated goes onto the stream and
-// an unrelated issue event moves A's durable past it. A takes the held answer only then, so R3
-// and R4 need A to read again and put E first, as the lender step does.
+// an unrelated issue event moves A's durable past it. A takes the held answer only then,
+// so A must read again and put E first, as the lender step does.
 func (p *deliveryRankProof) lenderDuringRead() {
 	board := p.board()
 	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
@@ -287,8 +286,10 @@ func (p *deliveryRankProof) lenderDuringRead() {
 		return err == nil && ci.AckFloor.Stream >= last
 	})
 	p.note("Q's project.updated is stream sequence %d; A's durable acknowledged through %d before the held answer went", event.Sequence, last)
+	released := time.Now()
 	held.open()
-	after := a.line(rankPriority, e, d)
+	after, elapsed := a.lineWithin(released, 10*time.Second, rankPriority, e, d)
+	p.note("c-event-lender-during-read: %s first %v after release, %s", e.Key, elapsed, rankStateText(after))
 	for _, candidate := range []scratchIssue{e, d} {
 		if band := after.Issues[candidate.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
 			p.t.Fatalf("%s did not stand in P2 after Q stopped lending priority", candidate.Key)

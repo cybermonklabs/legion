@@ -20,8 +20,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -38,13 +36,13 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
 			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"]}`,
 			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
-			want: DeliveryRankAnswer{Decision: &record.RankDecision{
-				Project: "LEGION", Setting: record.PriorityFirst,
-				Bands: []record.RankBand{
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "priority_first",
+				Bands: []RankBand{
 					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
 					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
 				},
-				ReadSet: record.RankReadSet{
+				ReadSet: RankReadSet{
 					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
 					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
 				},

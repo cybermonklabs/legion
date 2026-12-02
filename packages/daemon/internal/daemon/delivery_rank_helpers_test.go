@@ -18,20 +18,30 @@ import (
 )
 
 // fixtureRank is the test board's default, with no rank inherited from blocked issues.
-func fixtureRank(project string, returned, starting []string, issue func(string) dispatch.IssueSummary) *record.RankDecision {
+func fixtureRank(project string, returned, starting []string, issue func(string) dispatch.IssueSummary) *dispatch.RankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting}
-	if issue == nil {
-		return testrank.PriorityDecision(ask, nil)
-	}
-	return testrank.PriorityDecision(ask, func(key string) testrank.Issue {
-		i := issue(key)
-		level := i.Priority
-		if i.Resolved != nil {
-			level = i.Resolved.Priority
+	var lookup func(string) testrank.Issue
+	if issue != nil {
+		lookup = func(key string) testrank.Issue {
+			i := issue(key)
+			level := i.Priority
+			if i.Resolved != nil {
+				level = i.Resolved.Priority
+			}
+			priority, _ := record.DispatchPriority(level)
+			return testrank.Issue{Rank: i.Rank, Priority: priority, Seq: i.LastSeq}
 		}
-		priority, _ := record.DispatchPriority(level)
-		return testrank.Issue{Rank: i.Rank, Priority: priority, Seq: i.LastSeq}
-	})
+	}
+	decision := testrank.PriorityDecision(ask, lookup)
+	bands := make([]dispatch.RankBand, len(decision.Bands))
+	for i, band := range decision.Bands {
+		bands[i] = dispatch.RankBand{Band: band.Band, Returned: band.Returned, Starting: band.Starting}
+	}
+	return &dispatch.RankDecision{
+		Project: decision.Project, Setting: string(decision.Setting), Bands: bands,
+		ReadSet:      dispatch.RankReadSet{Issues: decision.ReadSet.Issues, Projects: decision.ReadSet.Projects},
+		HiddenInputs: decision.HiddenInputs, ReadAt: decision.ReadAt,
+	}
 }
 
 // seedFixtureRank gives a test of one specific pass the current decision for its input line.
@@ -154,7 +164,7 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 		if answer.Decision == nil {
 			return nil, fmt.Errorf("no decision in %+v", answer)
 		}
-		return answer.Decision, nil
+		return rankDecisionFromDispatch(answer.Decision), nil
 	}, handlers...); err != nil {
 		t.Fatal(err)
 	}

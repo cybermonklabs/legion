@@ -485,7 +485,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.WaitingLine.Priority = &placed
 			}
 		}
-		// These identify the starting issue's own board place and the tree it belongs to.
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
 			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
