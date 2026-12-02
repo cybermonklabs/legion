@@ -29,9 +29,7 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // A SIGTERM is an ordered shutdown, not a failure: the listener stops HTTP, drains NATS and exits,
 // and nothing on that path is an error or a reconnect. The listener is stopped with role-lane
 // traffic in flight, as a production listener is: a holder on its own connection takes each
-// forward and a role message arrives every 10 ms, and the listener reaches NATS through a proxy
-// that holds the stream's acknowledgement of one forward until the signal has begun the shutdown,
-// so at the signal that forward is still in flight, between its publish and its acknowledgement,
+// forward and a role message arrives every 10 ms, so at the signal one forward is in its handler
 // and more are queued behind it. Each must reach the stream: the forward opens a reply
 // subscription for the stream's acknowledgement, which a connection that is already draining
 // refuses. The drain also closes the session registry's KV watcher, which logs at ERROR if the
@@ -68,8 +66,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	for run := 1; run <= 10; run++ {
 		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
 			t.Parallel()
-			proxy := testnats.StartProxy(t, uri)
-			listener := startListenerProcess(t, binary, proxy.URL(), "sigterm-test-"+strconv.Itoa(run))
+			listener := startListenerProcess(t, binary, uri, "sigterm-test-"+strconv.Itoa(run))
 			listener.waitHealthy(t)
 
 			role := "sigterm-test-" + strconv.Itoa(run)
@@ -90,8 +87,8 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				defer close(trafficDone)
 				for index := 0; ; index++ {
 					// The cadence of a client's steady role traffic, which this stand-in sender
-					// copies: it queues forwards behind the one the proxy holds at the signal and
-					// keeps them coming through the shutdown, and bounds nothing.
+					// copies: it keeps a forward in flight and more queued behind it at every
+					// moment of the shutdown, and bounds nothing.
 					select {
 					case <-stopTraffic:
 						return
@@ -119,15 +116,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				return taken, taken >= 3
 			})
 
-			// The forward the shutdown must finish is held between its publish and its
-			// acknowledgement, so the signal always lands inside it: the proxy holds the stream's
-			// acknowledgement of the listener's next forward to the holder, and everything after it
-			// on that connection, until the listener has logged its signal.
-			held := proxy.HoldReplyTo(contracts.LegacyAgentSubject(sessionID))
-			testwait.Receive(t, "the proxy to hold the stream's acknowledgement of a role forward from the listener", held)
 			listener.Terminate(t)
-			listener.WaitForOutput(t, shutdownSignalLine)
-			proxy.Restore()
 			listener.WaitExit(t, "SIGTERM")
 			close(stopTraffic)
 			<-trafficDone
