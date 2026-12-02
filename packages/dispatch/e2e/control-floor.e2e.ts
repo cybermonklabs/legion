@@ -232,7 +232,7 @@ function legacyWidth(condition: string): string {
   return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
 }
 
-const COARSE_FLOOR = "(max-width: 1279px) and (any-pointer: coarse)";
+const COARSE_FLOOR = "(width < 80rem) and (any-pointer: coarse)";
 const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 

@@ -815,9 +815,10 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
-/** The opened item's content below the approval question, outside More's controls. */
+/** The opened item's box under the request's question and its replies, which holds the request's
+ *  state and the document (`FloorHeld`, `[data-approval-held]`), outside More's controls. */
 function approvalItem(page: Page): Locator {
-  return readingView(page).locator('[data-testid="pane-approval-question"] + *');
+  return readingView(page).locator("[data-approval-held]");
 }
 
 /** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */

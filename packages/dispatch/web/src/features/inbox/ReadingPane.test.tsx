@@ -768,9 +768,11 @@ function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
 }
 
+/** The box under the request's question and its replies that holds the request's state and the
+ *  document (`FloorHeld`, `[data-approval-held]`). */
 function approvalItem(): HTMLElement {
-  const item = screen.getByTestId("pane-approval-question").nextElementSibling;
-  if (!(item instanceof HTMLElement)) throw new Error("the question has no item below it");
+  const item = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
+  if (item === null) throw new Error("the question has no box under it");
   return item;
 }
 
