@@ -38,7 +38,7 @@ type Hook struct {
 	Moves      []string // empty selects every backward move (`moves: any`)
 	Every      int
 	Roles      []claim.Role
-	Prompt     string
+	Prompt     string // the words, inline
 	PromptFile string // or the path boot reads them from, resolved against the config directory
 	// promptUnshaped is whether the file writes prompt_file in no path's shape (pathShape), so
 	// ReadHookPrompt's refusal of the file names the key and never the path. It is judged on the

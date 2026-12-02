@@ -1595,7 +1595,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				}
 			}
 			t.Setenv("NATS_NKEY_SEED", paneSeed)
-			t.Setenv("NATS_DAEMON_NKEY_SEED", "hunter2")
+			t.Setenv("NATS_DAEMON_NKEY_SEED", "hunter2") // the key's file outranks it, as at boot
 
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)

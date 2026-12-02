@@ -239,7 +239,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 			return nil
 		}
 		m.claim.Enrollment = &Enrollment{ID: storetext.Text(id), Incarnation: incarnation}
-		m.identity.PodToken = ""
+		m.identity.PodToken = "" // held no longer than the enrollment needs it
 		m.enrollmentSent = false
 		m.log.Info("supervise: agent-secrets: enrolled", "incarnation", incarnation, "enrollment", id, "thumbprint", m.identity.Thumbprint)
 		if err := m.persist(ctx); err != nil {
