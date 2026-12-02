@@ -203,7 +203,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		if !ok {
 			return fmt.Errorf("open the retro after the close of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
-		if err := e.startStep(ctx, tx, stood, step, plan.agent); err != nil {
+		if err := e.startStep(ctx, tx, stood, step, plan.agent, "", ""); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds

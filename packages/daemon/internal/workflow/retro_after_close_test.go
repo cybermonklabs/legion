@@ -67,7 +67,9 @@ func (r *retroRig) root(t *testing.T, at phase.Phase) {
 }
 
 // member seeds key, a member of LEGION-208's tree beneath parent, standing at at, generation 3,
-// titled by its key, and its open pull request numbered pr (none for 0).
+// titled by its key, and its open pull request numbered pr (none for 0). Dispatch holds no check
+// of key at its pull request's head (noChecksAt), so the sign-off's move into the retro waits for
+// no CI (retroHold).
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
 	t.Helper()
 	seedIssue(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -75,6 +77,7 @@ func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr i
 	if pr != 0 {
 		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pr,
 			Branch: "legion/" + key, HeadSHA: "head-" + key, Failing: []string{}})
+		noChecksAt(t, r.pool, key, "sjawhar/legion", "head-"+key)
 	}
 }
 

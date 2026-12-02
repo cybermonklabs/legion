@@ -187,11 +187,6 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
-	// TestingLeavesCI is whether the testing move leaves out each check a CI job runs, the one
-	// whose state names its job's case (judgeStates' leaveCI, which decideTesting reads from here
-	// alone): true, the move reads only the checks that no CI job runs; false, the zero value, it
-	// reads every check, those a CI job runs among them. The daemon wires it false (engineConfig).
-	TestingLeavesCI bool
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
