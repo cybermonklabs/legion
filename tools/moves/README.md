@@ -25,7 +25,8 @@ git worktree remove "$src"
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
-It writes the result into your checkout and commits it with your own configuration (`git status`, `git read-tree`, `git commit`, or jj's commands): your identity, signing, hooks and filters apply there.
+In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
+In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
@@ -74,6 +75,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
+In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
+For a manual CI run on `main`, the registry test checks each commit that changes the registry after the supplied base against its first parent.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move

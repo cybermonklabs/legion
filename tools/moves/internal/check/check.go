@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -47,9 +48,9 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 			continue
 		}
 		if manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, p+": the head differs from what the map makes of the merge base")
+			problems = append(problems, strconv.Quote(p)+": the head differs from what the map makes of the merge base")
 		} else {
-			problems = append(problems, p+": the head changes this path, which is outside the map's writes and not what the map makes")
+			problems = append(problems, strconv.Quote(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
 		}
 	}
 	made, err := r.DiffPaths(ctx, base, want)
@@ -58,7 +59,7 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	}
 	for _, p := range made {
 		if !manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, p+": the map writes this path, and its writes do not name it")
+			problems = append(problems, strconv.Quote(p)+": the map writes this path, and its writes do not name it")
 		}
 	}
 	if len(problems) > 0 {
@@ -70,7 +71,7 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 
 // CheckUnedited refuses a modification or an addition under any registry directory main already
 // holds, among the paths head changes from its merge base with main, and allows a whole such
-// directory deleted: R1 and R2 delete a map once no open pull request predates its move.
+// directory deleted. See "Delete a registry directory" in tools/moves/README.md.
 func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 	base, err := mergeBase(ctx, r, head, main)
 	if err != nil {
@@ -96,7 +97,7 @@ func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 		}
 		id, _, _ := strings.Cut(rest, "/")
 		if slices.Contains(merged, id) && slices.Contains(kept, id) {
-			edited = append(edited, p)
+			edited = append(edited, strconv.Quote(p))
 		}
 	}
 	if len(edited) > 0 {

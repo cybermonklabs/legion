@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 )
 
-// Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the target
-// and stage 3 the branch.
-const (
-	stageBase   = 1
-	stageTarget = 2
-	stageBranch = 3
-)
-
 // conflictTrees are the three trees jj merges to hold m's conflicts: m.Tree with each conflicted
 // path at merge-tree's version of that side, a missing stage a missing file. These are git's own
 // versions at the path git put the conflict, which a rename can make a path the base or a side

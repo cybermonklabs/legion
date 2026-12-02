@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Refusal is a checkout, a history or a tree the carry will not touch, found before anything is
@@ -18,7 +22,11 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("REFUSED [%s]: %s: %s", r.Kind, r.Subject, r.Reason)
+	subject := r.Subject
+	if !utf8.ValidString(subject) || strings.ContainsFunc(subject, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		subject = strconv.Quote(subject)
+	}
+	return fmt.Sprintf("REFUSED [%s]: %s: %s", r.Kind, subject, r.Reason)
 }
 
 // Failure is an error after writing began: What was being done, the cause, and Next, the

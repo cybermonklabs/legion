@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -31,6 +32,44 @@ func Head(ctx context.Context, dir, main string) (Report, error) {
 		return Report{}, fmt.Errorf("cannot read the head of the checkout %s: %w", co.Root(), err)
 	}
 	return holdTo(ctx, co.Repo(), head, main)
+}
+
+// MergedRange checks the registry at each commit that changed it on main after base.
+// Unrelated commits after a move do not become part of that move's write set.
+func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Report, error) {
+	head, err := r.Commit(ctx, headRef)
+	if err != nil {
+		return Report{}, err
+	}
+	base, err := r.Commit(ctx, baseRef)
+	if err != nil {
+		return Report{}, err
+	}
+	report := Report{Head: head, Base: base}
+	ancestor, err := r.IsAncestor(ctx, base, head)
+	if err != nil {
+		return report, err
+	}
+	if !ancestor {
+		return report, fmt.Errorf("registry range base %s is not an ancestor of %s", base, head)
+	}
+	commits, err := r.Line(ctx, "rev-list", "--first-parent", "--full-history", "--reverse", base+".."+head, "--", manifest.RegistryDir)
+	if err != nil {
+		return report, err
+	}
+	for commit := range strings.FieldsSeq(commits) {
+		parent, err := r.Commit(ctx, commit+"^1")
+		if err != nil {
+			return report, err
+		}
+		checked, err := holdTo(ctx, r, commit, parent)
+		if err != nil {
+			return report, err
+		}
+		report.Moves = append(report.Moves, checked.Moves...)
+		report.Problems = append(report.Problems, checked.Problems...)
+	}
+	return report, nil
 }
 
 func holdTo(ctx context.Context, r *gitx.Repo, head, main string) (Report, error) {

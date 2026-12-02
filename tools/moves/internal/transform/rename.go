@@ -239,9 +239,13 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	if len(clashes) > 0 {
 		slices.Sort(clashes)
 		clashes = slices.Compact(clashes)
+		first := clashes[0]
+		for i, path := range clashes {
+			clashes[i] = strconv.Quote(path)
+		}
 		return "", &refuse.Refusal{
 			Kind:    "occupied-destination",
-			Subject: clashes[0],
+			Subject: first,
 			Reason: fmt.Sprintf("map %s moves a path here, and the tree already holds other content at %s (%d such paths: %s)",
 				m.ID, clashes[0], len(clashes), strings.Join(clashes, ", ")),
 			Next: fmt.Sprintf("move or remove %s in your branch, commit, and run legion-carry again: map %s puts the moved files there", strings.Join(clashes, ", "), m.ID),

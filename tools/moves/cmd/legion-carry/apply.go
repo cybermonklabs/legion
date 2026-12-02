@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
@@ -37,6 +38,12 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	if onto != "" {
 		if _, target, err = co.Heads(ctx, onto); err != nil {
 			return err
+		}
+	}
+	if target != head {
+		loaded := manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + id}
+		if err := check.CheckRegenerates(ctx, r, head, target, loaded); err != nil {
+			return fmt.Errorf("cannot refresh a move whose head does not match its map: %w", err)
 		}
 	}
 	tree, err := transform.Apply(ctx, r, target+"^{tree}", m)

@@ -124,6 +124,8 @@ jobs:
       # the first parent on a pull request or merge-group run, the merge base with main on a
       # branch dispatch, and migration-base on a main dispatch. --require-ancestor also
       # connects a shallow HEAD to the pinned migration-base.
+      # On a manual main run the registry test checks each changed registry commit against its
+      # own first parent, so an unrelated later commit does not become part of a move.
       - uses: ./.github/actions/install-jj
       - name: Point origin/main at the commit this run's tree lands onto
         env:

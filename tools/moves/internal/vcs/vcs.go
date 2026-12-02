@@ -69,6 +69,14 @@ type Merge struct {
 	Stages []gitx.Stage
 }
 
+// Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the target
+// and stage 3 the branch.
+const (
+	stageBase   = 1
+	stageTarget = 2
+	stageBranch = 3
+)
+
 // Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {
 	var paths []string
@@ -95,7 +103,10 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 
 // pointing are the caller's GIT_* variables that would point a command at another store, work
 // tree or index than the checkout's: run drops them.
-var pointing = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+var pointing = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+}
 
 // run runs a program in dir with the caller's own environment, as the person would run it: their
 // identity, their hooks and their filters apply; only the variables of pointing are dropped. It

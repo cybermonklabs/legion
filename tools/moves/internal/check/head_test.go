@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
@@ -29,5 +30,25 @@ func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	}
 	if report.Head != move || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
 		t.Fatalf("Head = head %s, moves %v, problems %v; want the workspace's head %s with move %s and no problem", report.Head, report.Moves, report.Problems, move, moveID)
+	}
+}
+
+func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepo(t)
+	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
+
+	changed := edit(t, x, move+"^{tree}", map[string]string{"README.md": "unrelated edit\n"})
+	mixed := commitOn(t, x, changed, x.main)
+	bad, err := check.MergedRange(ctx, x.r, mixed, x.main)
+	if err != nil || len(bad.Problems) != 1 || !strings.Contains(bad.Problems[0].Error(), "README.md") {
+		t.Fatalf("mixed move was not refused for the unrelated edit: %+v, %v", bad, err)
+	}
+
+	tip := commitOn(t, x, changed, move)
+	good, err := check.MergedRange(ctx, x.r, tip, x.main)
+	if err != nil || !slices.Equal(good.Moves, []string{moveID}) || len(good.Problems) != 0 {
+		t.Fatalf("the same edit after the move must not count against the map: %+v, %v", good, err)
 	}
 }

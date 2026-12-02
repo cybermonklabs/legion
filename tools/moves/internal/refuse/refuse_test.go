@@ -25,6 +25,12 @@ func TestPrint(t *testing.T) {
 			want: "legion-carry: REFUSED [occupied-destination]: b/x.go: the branch holds this path\nNext: git mv b/x.go b/y.go\n",
 		},
 		{
+			name: "refusal quotes a path with a line break",
+			err:  &refuse.Refusal{Kind: "occupied-destination", Subject: "b/two\nlines.go", Reason: "the branch holds this path", Next: "move the file"},
+			code: 1,
+			want: "legion-carry: REFUSED [occupied-destination]: \"b/two\\nlines.go\": the branch holds this path\nNext: move the file\n",
+		},
+		{
 			name: "failure after writing began",
 			err:  &refuse.Failure{What: "write the merge", Err: errors.New("disk full"), Next: "git -C /r merge --abort"},
 			code: 3,

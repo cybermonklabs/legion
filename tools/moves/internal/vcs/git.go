@@ -228,10 +228,10 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 	for _, s := range m.Stages {
 		number := s.Number
 		switch number {
-		case 2:
-			number = 3
-		case 3:
-			number = 2
+		case stageTarget:
+			number = stageBranch
+		case stageBranch:
+			number = stageTarget
 		}
 		fmt.Fprintf(&info, "%s %s %d\t%s\x00", s.Mode, s.OID, number, s.Path)
 	}

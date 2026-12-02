@@ -276,6 +276,24 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 
 	testrepo.Git(t, dir, "checkout", "-q", "main")
 	mainNext := testrepo.Commit(t, dir, map[string]string{oldDir + "/late.go": "package asks\n\nfunc Late() {}\n", "api/late.go": "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar L = asks.Late\n"}, nil, "main adds under the source")
+
+	t.Run("an unrelated edit is not discarded", func(t *testing.T) {
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "move-with-extra", "move")
+		edited := testrepo.Commit(t, dir, map[string]string{"unrelated.txt": "keep me\n"}, nil, "an unrelated edit")
+		got := legionCarry("apply", "-C", dir, moveID, "main")
+		if got.code != 1 || !strings.Contains(got.stderr, "unrelated.txt") {
+			t.Fatalf("apply must refuse and name the unrelated edit:\n%s", got)
+		}
+		if head := testrepo.Git(t, dir, "rev-parse", "HEAD"); head != edited {
+			t.Fatalf("apply moved HEAD to %s, want %s", head, edited)
+		}
+		if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+			t.Fatalf("apply changed the checkout:\n%s", status)
+		}
+	})
+	if t.Failed() {
+		return
+	}
 	testrepo.Git(t, dir, "checkout", "-q", "move")
 	out = legionCarry("apply", "-C", dir, moveID, "main")
 	if out.code != 0 {

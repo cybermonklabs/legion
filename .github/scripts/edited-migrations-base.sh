@@ -59,6 +59,32 @@ case "$#:${1:-}" in
   *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
 esac
 
+# Retry only while the predicate says more history could answer the question.
+deepen_until() {
+  local predicate=$1 depth=$2 status
+  shift 2
+  while :; do
+    if "$predicate"; then
+      return 0
+    else
+      status=$?
+    fi
+    [ "$status" -eq 1 ] || return "$status"
+    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@" >&2
+    depth=$((depth * 4))
+  done
+}
+
+no_shallow_commit_in() {
+  local all uncut
+  local -a cut_off=()
+  [ -s "$shallow_file" ] || return 0
+  mapfile -t cut_off < "$shallow_file" || return 2
+  all=$(git rev-list --count "$@") || return 2
+  uncut=$(git rev-list --count "$@" "${cut_off[@]}") || return 2
+  [ "$all" -eq "$uncut" ]
+}
+
 if [ "$event" != workflow_dispatch ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
@@ -71,32 +97,27 @@ ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}
 if [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
-    depth=64
     shallow_file=$(git rev-parse --git-path shallow)
-    while :; do
+    explicit_ancestor_ready() {
+      local status
       if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
-        break
+        return 0
       else
         status=$?
       fi
       if [ "$status" -ne 1 ]; then
         echo "::error::git could not check ancestry from $sha to $MIGRATION_BASE (exit $status)" >&2
-        exit 2
-      fi
-      cut_off=()
-      if [ -s "$shallow_file" ]; then
-        mapfile -t cut_off < "$shallow_file"
+        return 2
       fi
       # An unrelated shallow ref does not make HEAD's ancestry incomplete.
-      commits=$(git rev-list --count "$sha")
-      uncut=$(git rev-list --count "$sha" --not "${cut_off[@]}")
-      if [ "$commits" -eq "$uncut" ]; then
+      if no_shallow_commit_in "$sha" --not; then
         echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
-        exit 2
+        return 2
+      else
+        return "$?"
       fi
-      "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" >&2
-      depth=$((depth * 4))
-    done
+    }
+    deepen_until explicit_ancestor_ready 64 "$sha"
   fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
   echo "$MIGRATION_BASE"
@@ -137,7 +158,8 @@ depth=64
 "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
 main_sha=$(git rev-parse "$main")
 shallow_file=$(git rev-parse --git-path shallow)
-while :; do
+branch_base_ready() {
+  local found shallow_repo
   if base=$(git merge-base HEAD "$main_sha"); then
     found=0
   else
@@ -145,26 +167,19 @@ while :; do
   fi
   if [ "$found" -gt 1 ]; then
     echo "::error::git merge-base HEAD $main_sha exited $found, not 0 (a base) or 1 (no base), so this workflow_dispatch run on $ref could not tell its base; git's message is above" >&2
-    exit 2
-  fi
-  shallow_repo=$(git rev-parse --is-shallow-repository)
-  if [ "$shallow_repo" = false ]; then
-    if [ "$found" -eq 1 ]; then
-      echo "::error::HEAD $sha and main $main_sha share no commit, so this workflow_dispatch run on $ref has no base to compare its migrations with; name one with -f migration-base=<commit>" >&2
-      exit 2
-    fi
-    break
+    return 2
   fi
   if [ "$found" -eq 0 ]; then
-    mapfile -t cut_off < "$shallow_file"
-    above=$(git rev-list --count HEAD "$main_sha" --not "$base")
-    above_uncut=$(git rev-list --count HEAD "$main_sha" --not "$base" "${cut_off[@]}")
-    if [ "$above" -eq "$above_uncut" ]; then
-      break
-    fi
+    no_shallow_commit_in HEAD "$main_sha" --not "$base"
+    return "$?"
   fi
-  depth=$((depth * 4))
-  "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "$main_sha" >&2
-done
+  shallow_repo=$(git rev-parse --is-shallow-repository) || return 2
+  if [ "$shallow_repo" = false ]; then
+    echo "::error::HEAD $sha and main $main_sha share no commit, so this workflow_dispatch run on $ref has no base to compare its migrations with; name one with -f migration-base=<commit>" >&2
+    return 2
+  fi
+  return 1
+}
+deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: this workflow_dispatch run on $ref names no migration-base, and a branch lands onto main" >&2
 echo "$base"

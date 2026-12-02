@@ -4,10 +4,12 @@ package registry_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 )
 
 // main is the branch every move is checked against: main as the remote has it.
@@ -19,13 +21,24 @@ const main = "origin/main"
 // it cannot read the head, origin/main or the merge base, it fails and names what it could not
 // read; it never passes having checked nothing.
 func TestRegistryMoves(t *testing.T) {
-	report, err := check.Head(context.Background(), ".", main)
+	ctx := context.Background()
+	report, err := registryReport(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, problem := range report.Problems {
 		t.Error(problem)
 	}
-	t.Logf("the head %s adds %d move map(s) over its merge base %s with %s: [%s]; each was checked against its map, and the head was checked to edit no map %s holds",
-		report.Head, len(report.Moves), report.Base, main, strings.Join(report.Moves, " "), main)
+	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
+}
+
+func registryReport(ctx context.Context) (check.Report, error) {
+	if os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main" {
+		r, err := gitx.Open(ctx, ".")
+		if err != nil {
+			return check.Report{}, err
+		}
+		return check.MergedRange(ctx, r, "HEAD", main)
+	}
+	return check.Head(ctx, ".", main)
 }

@@ -116,6 +116,26 @@ func TestGitAdapter(t *testing.T) {
 		_ = refusalOf(t, co.Refuse(ctx), "rebase-in-progress")
 	})
 
+	t.Run("writes the merge in the checkout's object store", func(t *testing.T) {
+		h := gitHistory(t)
+		co, err := vcs.Detect(ctx, h.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := cleanMerge(t, h)
+		foreign := t.TempDir()
+		t.Run("unrelated object store in the environment", func(t *testing.T) {
+			t.Setenv("GIT_OBJECT_DIRECTORY", foreign)
+			t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", foreign)
+			if err := co.WriteClean(ctx, m, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got := testrepo.Git(t, h.dir, "rev-parse", "HEAD^{tree}"); got != m.Tree {
+			t.Fatalf("HEAD tree = %s, want %s", got, m.Tree)
+		}
+	})
+
 	t.Run("WriteClean commits the merge with parents H then U", func(t *testing.T) {
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
