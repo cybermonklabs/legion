@@ -596,10 +596,10 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 		// root is the bundle, configDir the directory of it GH_CONFIG_DIR names, and readToken
 		// that directory's token, the one the fake GitHub takes.
 		root, configDir, readToken string
-		path                       string // the path git asks for
-		answer                     string // the file the fake GitHub prints
-		viaGh                      bool   // asked through `legion gh auth git-credential get`
-		token                      string // the token answered
+		path                       string
+		answer                     string
+		viaGh                      bool
+		token                      string
 	}{
 		{
 			name: "a fork of a served repository", root: root, configDir: acme, readToken: "ghs_acme_write",

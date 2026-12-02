@@ -26,6 +26,7 @@ type stepsPrinted struct {
 // attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running> set
 // <set model|-> answered <answers>`. The model is the one that answered last, and the answers
 // are `running`, `unknown`, `none`, or each model that answered as `<model>=<calls>(<share>%)`.
+// The commits of the run and the check a fix fixes may follow (runLine); it holds the 16 words.
 type stepLine struct {
 	text                                 string
 	task, kind, role, typ                string

@@ -14,6 +14,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import type { Actor, CheckBlock } from "../../../api/types";
 import { ShowMore } from "../../../components/ShowMore";
+import { shortCommit } from "../../../lib/commits";
 import {
   pageColumn,
   pageControlHeight,
@@ -89,7 +90,6 @@ import {
 import {
   type CheckReading,
   type StatementReading,
-  shortCommit,
   type VerificationReading,
   verificationReading,
 } from "./statement-state";
