@@ -179,7 +179,7 @@ func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.Iss
 	return nil, nil
 }
 
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (r *statusRecorder) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err
@@ -381,6 +381,12 @@ func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.I
 }
 func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
+// IssueChildren answers that the issue has no child. No route of this package reads an issue's
+// children.
+func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
 }
 
 // UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no

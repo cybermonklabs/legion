@@ -14,7 +14,6 @@ import {
 // each stored state, from the issue's Legion read and its documents. The words themselves are
 // `legion-words.test.ts`'s; how they are drawn is `LegionBlock.test.tsx`'s.
 
-/** The page's own issue, whose key every link of the block names. */
 const KEY = "ACME-1";
 
 /** An ask of the issue, as the daemon names the oldest question still with a person. */
@@ -31,8 +30,6 @@ const DOCUMENTS: LegionDocuments = [
 const PHASE_SINCE = "2026-11-20T18:35:00Z";
 const READ_AT = "2026-11-20T20:22:00Z";
 
-/** A1's state: `implementing`, a slot, the architect and the implementer in a turn, the tester
- *  idle and the planner paused, in no line, held by nothing and waiting on nobody. */
 const IMPLEMENTING: LegionIssueState = {
   blocked_by: [],
   phase: "implementing",
@@ -49,7 +46,6 @@ const IMPLEMENTING: LegionIssueState = {
   waiting_on: null,
 };
 
-/** The issue's Legion read: A1's state of a project that names a daemon, and a good read. */
 function answerOf(
   state: Partial<LegionIssueState> | null,
   over: Partial<LegionIssueResponse> = {}
@@ -65,7 +61,6 @@ function answerOf(
   };
 }
 
-/** What the block draws of `state` over A1's, with the issue's documents read. */
 function blockOf(
   state: Partial<LegionIssueState> | null,
   over: Partial<LegionIssueResponse> = {}
@@ -73,14 +68,12 @@ function blockOf(
   return legionBlockOf(answerOf(state, over), KEY, DOCUMENTS);
 }
 
-/** What the block draws of its place and its wait, for `state` over A1's. */
 function placeOf(state: Partial<LegionIssueState>): LegionPlacePart[] {
   const block = blockOf(state);
   if (block === null) throw new Error("the state drew no block");
   return [...block.place];
 }
 
-/** `awaiting_person` with the wait `waiting_on`, out of every slot and line. */
 function waitingOn(waiting_on: LegionIssueWaitingOn | null): Partial<LegionIssueState> {
   return { phase: "awaiting_person", slot: null, waiting_on };
 }
@@ -190,7 +183,6 @@ describe("the block reads each state", () => {
     expect(legionBlockOf(answerOf(unread), KEY, undefined)?.place).toEqual([
       { href: null, kind: "waits_on_person", members: ["gate", DOCUMENT_ID, "7"] },
     ]);
-    // An artifact_id that is no UUID is never looked up, so its gate reads no documents.
     const notAnId = waitingOn({ artifact_id: DOCUMENT_SLUG, gate_version: 7, kind: "gate" });
     expect(placeOf(notAnId)).toEqual([
       { href: null, kind: "waits_on_person", members: ["gate", DOCUMENT_SLUG, "7"] },
@@ -199,7 +191,6 @@ describe("the block reads each state", () => {
   });
 
   test("A11: a wait of another kind", () => {
-    // A member of another kind is never a target, though it holds a UUID of an ask or a document.
     const state = waitingOn({
       artifact_id: DOCUMENT_ID,
       ask: ASK_ID,
@@ -237,7 +228,6 @@ describe("the block reads each state", () => {
     };
     expect(placeOf(state)).toEqual([{ ending: "th", kind: "line", length: 6, place: 4 }]);
     expect(waitReadsDocuments(answerOf(state))).toBe(false);
-    // A gate wait answered reads no documents: it is drawn as its place alone.
     const gate = {
       ...state,
       waiting_on: { answered_at: READ_AT, artifact_id: DOCUMENT_ID, gate_version: 7, kind: "gate" },
@@ -326,7 +316,6 @@ describe("the block reads each state", () => {
     );
     expect(block?.read).toEqual({ at: READ_AT, failed: true });
     expect(JSON.stringify(block), "the block holds the read's error text").not.toContain("refused");
-    // The stored state stays.
     expect(block?.phase).toBe("Implementing");
     expect(block?.place).toEqual([AT_WORK]);
   });

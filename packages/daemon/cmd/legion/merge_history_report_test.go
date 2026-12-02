@@ -22,8 +22,8 @@ import (
 // the merge-read outbox kind (merged_new_work). The release before's schema, the one the test calls
 // main's, is every other embedded migration.
 var thisReleasesNewMigrations = map[int]bool{
-	20261130081101: true,
-	20261130081102: true,
+	20261201223437: true,
+	20261201223438: true,
 }
 
 // mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a

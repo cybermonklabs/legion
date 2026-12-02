@@ -55,10 +55,11 @@ const (
 	// migration of the outbox's kind check and no row left that one release cannot run.
 	OutboxKindIssueBundle  OutboxKind = "issue_bundle"
 	OutboxKindIssueRelease OutboxKind = "issue_release"
-	// OutboxKindGatedStepsPublish is the one kind whose row belongs to no issue: its issue column
-	// holds the bare project key (GatedStepsPublish).
+	// OutboxKindGatedStepsPublish uses the bare project key in the issue column (GatedStepsPublish).
 	OutboxKindGatedStepsPublish OutboxKind = "gated_steps_publish"
-	OutboxKindClaimRelease      OutboxKind = "claim_release"
+	// OutboxKindProjectControllerPublish also uses the bare project key (ProjectControllerPublish).
+	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
+	OutboxKindClaimRelease             OutboxKind = "claim_release"
 	// OutboxKindDesignGatesPublish publishes one issue's design-gate documents onto its Dispatch
 	// row (DesignGatesPublish). Unlike the gated_steps_publish above it, this row's issue column
 	// is an issue key like every other kind's.
@@ -179,7 +180,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges},
@@ -1886,6 +1887,14 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
+	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
+	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
+	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
+	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
+	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
+	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
+	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -1999,6 +2008,12 @@ type GatedStepsPublish struct {
 }
 
 func (GatedStepsPublish) OutboxKind() OutboxKind { return OutboxKindGatedStepsPublish }
+
+// ProjectControllerPublish queues a read of the current registration, not a copy of the session.
+// The row's issue column is the Dispatch project this publication updates.
+type ProjectControllerPublish struct{}
+
+func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProjectControllerPublish }
 
 // DesignGatesPublish is the document each of an issue's design-gate steps records, written onto
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
@@ -3223,6 +3238,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindProjectControllerPublish:
+		value := ProjectControllerPublish{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindDesignGatesPublish:
 		value := DesignGatesPublish{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3655,9 +3676,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("role message requires body")
 		}
 		if c := value.Conflict; c != nil {
-			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+			if _, _, valid := claim.Token(value.Role).Cut(); !valid || c.Generation == 0 ||
 				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
-				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+				return fmt.Errorf("conflict notice requires a claim token, generation, phase, repository, pull request and head")
 			}
 		}
 	case GatedStepsPublish:
@@ -3668,6 +3689,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if !step.Valid() {
 				return fmt.Errorf("a gated-steps publish names %q, which is no design-gate step", step)
 			}
+		}
+	case ProjectControllerPublish:
+		if !claim.IsProjectKey(issue) {
+			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
 		}
 	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries
 	// rather than ends, so a row carrying one would be sent for as long as the issue lives:
@@ -4262,7 +4287,7 @@ func validSuperviseOp(op SuperviseOp) bool {
 // vocabulary a start's WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakePause:
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause:
 		return true
 	default:
 		return false

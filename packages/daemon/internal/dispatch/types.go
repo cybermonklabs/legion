@@ -21,7 +21,32 @@ type Client interface {
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
+	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
+	// own fields, read with none of its documents, so the read's time does not grow with them. It is
+	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
+	// (a 4xx other than a 404 IssueNotFound, a 408 and a 429: a Dispatch older than the row read
+	// answers 400 QUERY_KEY_UNKNOWN), it reads the issue's whole detail, GET /api/v2/issues/{key},
+	// and on the same refusal of that read GET /api/v1/issues/{key}, and returns the answer of the
+	// last read it makes as it is, so a missing issue is Missing on every Dispatch and no refusal of
+	// the row read is. Before each of those detail reads it logs one Warn line, "Dispatch does not
+	// serve the issue row read; reading the issue's whole detail", with the issue, the refusal
+	// (`refused`, its status and its code) and the read it makes next (`read`). A success, a 404
+	// IssueNotFound and every other failure (a 5xx, a 408, a 429, a transport failure, a deadline)
+	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
+	// the row read is the row read.
+	IssueRow(ctx context.Context, key string) (Issue, error)
+	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
+	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
+	// the issue's row with its children and none of its documents. Where Dispatch refuses that
+	// read as one it does not serve (IssueRow's rule), it reads GET
+	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
+	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
+	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
+	// does not serve the issue children read; reading the issue's whole detail", with the issue,
+	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
+	// member is an error naming the read, so a read that lists none is never taken for an issue
+	// with no child; `"children": []` is an issue with none, an empty slice.
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	// IssueResults is Dispatch's computed state of each check of the issue's Verification
 	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
 	// states with each check compared with commit alone (?at=<commit>).
@@ -317,27 +342,21 @@ type Issue struct {
 	// Claim is the issue's claim Dispatch shows, nil for none; ClaimUnread is IssueSummary's.
 	Claim       *Claim
 	ClaimUnread bool
-	// Children is the issue's direct children as the issue read lists them (GET
-	// /api/v1/issues/{key}, its children), every status, icebox included, in Dispatch's order.
-	// It is empty for an issue with no child, for an Issue made from a listing
-	// (IssueSummary.Issue), and for the Issue a status write answers (SetStatus, SetStatusAt),
-	// whose PATCH answer carries none.
-	Children []IssueChild
-	// Links is the issue's external links as the issue read lists them (GET /api/v1/issues/{key},
-	// its external_links), in Dispatch's order. It is empty for an issue with none, and for an
-	// Issue made from a listing (IssueSummary.Issue), which carries none.
+	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
+	// external_links), in Dispatch's order. It is empty for an issue with none, and for an Issue
+	// made from a listing (IssueSummary.Issue), which carries none.
 	Links []IssueLink
 }
 
-// IssueChild is one direct child of an issue as Dispatch's issue read lists it (its
+// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
 // model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps. The
-// JSON names are Dispatch's own, which the issue read decodes a child by.
+// JSON names are Dispatch's own, which the read decodes a child by.
 type IssueChild struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
 }
 
-// IssueLink is one external link of an issue as Dispatch's issue read lists it (its
+// IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
 // model.ExternalLink): the URL, and the kind Dispatch names it by, "" for none.
 type IssueLink struct {
 	URL  string `json:"url"`
