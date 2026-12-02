@@ -469,18 +469,11 @@ echo "scratch: $scratch"
       const others = [
         ...new Set(paths.flatMap((p) => /^\/proc\/(\d+)(\/|$)/.exec(p)?.[1] ?? [])),
       ].filter((pid) => !asked.includes(pid));
-      const globals = paths.filter(
-        (p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/stat" && p !== "/proc/self/maps"
-      );
+      const globals = paths.filter((p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/self/maps");
       const listed = [
         ...new Set([...trace.matchAll(/getdents64\(\d+<([^>]*)>/g)].map((m) => m[1] ?? "")),
       ].filter((p) => !asked.some((pid) => p === `/proc/${pid}/task`));
-      expect({ others, globals, listed, readsStat: paths.includes("/proc/stat") }).toEqual({
-        others: [],
-        globals: [],
-        listed: [],
-        readsStat: true,
-      });
+      expect({ others, globals, listed }).toEqual({ others: [], globals: [], listed: [] });
       for (const pid of asked.slice(0, 3)) {
         await untilGone(Number(pid), "a process of the tree the traced shell stopped", waits.end());
       }
