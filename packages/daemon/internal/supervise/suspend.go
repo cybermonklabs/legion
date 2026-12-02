@@ -30,8 +30,8 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // that suspension ends no phase, and the wake that brings the pod back resumes the claim with the
 // task it kept (SuspendSource.RetiresPhaseTask).
 func suspend(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
-	if err != nil {
+	request, ok, err := suspendRequest(m, ev)
+	if err != nil || !ok {
 		return err
 	}
 	return m.suspendNow(ctx, request, false)
@@ -94,8 +94,8 @@ func suspend(m *Machine, ctx context.Context, ev Event) error {
 // It answers ErrSuspendHeld, except to a suspension that may not be held
 // (RequestSuspend.NeverHold), which it refuses before it records anything.
 func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
-	if err != nil {
+	request, ok, err := suspendRequest(m, ev)
+	if err != nil || !ok {
 		return err
 	}
 	// Read before the refusal below and before anything is recorded, because this claim is the
@@ -217,8 +217,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // suspendRequest before this reads it), and the idle release's leaves a pause's hold its pause, so
 // that hold still fires for the pause and is dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
-	if err != nil {
+	request, ok, err := suspendRequest(m, ev)
+	if err != nil || !ok {
 		return err
 	}
 	if m.stoppedAStart() && m.launchRecordsNoProcess() {
@@ -265,8 +265,8 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 // later wake acts on it. Anything else changes nothing, and the controller's suspend of an agent
 // the operator holds is refused before it gets here (suspendRequest, Claim.HeldAgainst).
 func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
-	if err != nil {
+	request, ok, err := suspendRequest(m, ev)
+	if err != nil || !ok {
 		return err
 	}
 	if suspensionRank(request.By) <= suspensionRank(m.claim.SuspendedBy) {
@@ -349,28 +349,37 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 // stopStart): that start leaves the claim launching with nothing running, which only this stop's
 // own row completes (holdSuspendUntilReady), and the stop transaction then owes the role its
 // launch, since its pause has ended (projectPause.stopTx in internal/daemon).
-func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
+// A suspension that leaves a session (RequestSuspend.LeavesSession) is rechecked under the
+// decision's lock: where the claim no longer records that session — and this suspension did not
+// cut a start short leaving the claim launching with no process (startCutShort) — it decides
+// nothing, answering ok == false and err == nil.
+func suspendRequest(m *Machine, ev Event) (RequestSuspend, bool, error) {
 	request, ok := ev.(RequestSuspend)
 	if !ok {
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspend action was handed %T, not a RequestSuspend", m.claim.Token, ev)
+		return RequestSuspend{}, false, fmt.Errorf("suspend %s: the suspend action was handed %T, not a RequestSuspend", m.claim.Token, ev)
 	}
 	switch request.By {
 	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased:
 	default:
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon or released", m.claim.Token, request.By)
+		return RequestSuspend{}, false, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon or released", m.claim.Token, request.By)
 	}
 	if request.Pause < 0 {
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names pause %d, which is no pause's id", m.claim.Token, request.Pause)
+		return RequestSuspend{}, false, fmt.Errorf("suspend %s: the suspension names pause %d, which is no pause's id", m.claim.Token, request.Pause)
 	}
 	if request.Pause != 0 && request.By != SuspendedByReleased {
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names pause %d with source %q; a pause's stop names its pause's id with source %q",
+		return RequestSuspend{}, false, fmt.Errorf("suspend %s: the suspension names pause %d with source %q; a pause's stop names its pause's id with source %q",
 			m.claim.Token, request.Pause, request.By, SuspendedByReleased)
 	}
 	if m.pauseStopEnded(request) && !m.startCutShort() {
-		return RequestSuspend{}, fmt.Errorf("suspend %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
+		return RequestSuspend{}, false, fmt.Errorf("suspend %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
+	}
+	if request.LeavesSession != "" && m.claim.Session != request.LeavesSession && !m.startCutShort() {
+		m.log.Info("supervise: the claim no longer records the session the suspension was asked to leave; deciding nothing",
+			"leavesSession", request.LeavesSession, "session", m.claim.Session)
+		return RequestSuspend{}, false, nil
 	}
 	if err := m.current().HeldAgainst(request.By); err != nil {
-		return RequestSuspend{}, &RefusedError{State: m.claim.State, Request: "suspend", Err: err}
+		return RequestSuspend{}, false, &RefusedError{State: m.claim.State, Request: "suspend", Err: err}
 	}
 	// A held suspension that holds — an operator's or the controller's — wins everywhere —
 	// launching, registered, ready while its stop retries, and working — over every request it
@@ -378,9 +387,9 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 	// use that hold's source rather than change a deliberate hold into a rule-resumable daemon
 	// suspension or a released one.
 	if m.held != nil && m.held.By.Holds() && suspensionRank(request.By) < suspensionRank(m.held.By) {
-		return *m.held, nil
+		return *m.held, true, nil
 	}
-	return request, nil
+	return request, true, nil
 }
 
 // suspendNow stops the claim's process for request and keeps its session, recording what the

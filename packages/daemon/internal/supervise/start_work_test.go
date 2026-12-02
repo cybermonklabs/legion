@@ -915,6 +915,133 @@ func TestAPlainSuspensionRacingAParkedStartWaitsForTheAgent(t *testing.T) {
 	})
 }
 
+// contextStore wraps a Store so PutClaim fails with ctx.Err() when its context is already
+// cancelled, as Postgres does.
+type contextStore struct {
+	Store
+	onPut func(context.Context, Claim) error
+}
+
+func (s *contextStore) PutClaim(ctx context.Context, c Claim) error {
+	if s.onPut != nil {
+		if err := s.onPut(ctx, c); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+// A plain suspension (LeavesSession == "") cancelling a registered relaunch of an idle claim — a
+// stale-plugin relaunch whose launchNow has already letGo the claim's locator — ends as on main:
+// launchTries does not return early before writeTry, so writeTry writes StateLaunching with no
+// process before its store write fails on the cancelled context (or the runtime call fails), and
+// the suspension's own row decides it from StateLaunching (holdSuspendUntilReady) rather than
+// finding StateIdle with a nil locator (which would dereference nil in makeStop).
+func TestAPlainSuspensionCancellingAnIdleRelaunchWritesLaunchingAndSuspendsWithoutNilLocator(t *testing.T) {
+	t.Run("plain suspension cancels the relaunch before writeTry completes", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = h.claim().PluginContract + 1
+		h.m.deps.PluginRelaunchable = true
+		// Wrap the store so PutClaim respects ctx.Err(), as Postgres does.
+		h.m.deps.Store = &contextStore{Store: h.store}
+
+		// Cancel the relaunch's context before launchTries reaches writeTry (as when a shutdown
+		// or cancellation meets the relaunch after letGo, before writeTry): on main, launchTries
+		// reaches writeTry, sets m.claim.State = StateLaunching with Locator == nil, and persist
+		// fails on ctx.Canceled. At 95b448686bc9, launchTries returned early before writeTry,
+		// leaving the claim in StateIdle with a nil locator so a plain suspension's suspend row
+		// panicked in makeStop.
+		relaunchCtx, cancel := context.WithCancel(h.ctx)
+		cancel()
+		err := h.m.Handle(relaunchCtx, StalePlugin{Claim: h.token, Trigger: "sweep"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled idle relaunch = %v, want context.Canceled", err)
+		}
+		got := h.claim()
+		if got.State != StateLaunching || got.Locator != nil {
+			t.Fatalf("after the cancelled idle relaunch the claim is %s with locator %+v; want %s with no locator so a plain suspension never meets StateIdle with a nil locator",
+				got.State, got.Locator, StateLaunching)
+		}
+		// Mark a start as stopped by a plain suspension, as if a plain suspension cancelled it,
+		// and deliver the plain suspension: it must suspend the claim cleanly from StateLaunching
+		// without panicking in makeStop.
+		h.m.startMu.Lock()
+		h.m.startStopped = true
+		h.m.startMu.Unlock()
+		if err := h.handle(plainSuspension(h.token)); err != nil {
+			t.Fatalf("the plain suspension after the cancelled idle relaunch = %v, want nil", err)
+		}
+		if after := h.claim(); after.State != StateSuspended || after.SuspendedBy != SuspendedByDaemon || after.Locator != nil {
+			t.Fatalf("after the plain suspension the claim is %s by %q with locator %+v; want suspended by the daemon with no locator",
+				after.State, after.SuspendedBy, after.Locator)
+		}
+	})
+
+	t.Run("plain suspension cancels a registered idle relaunch in flight", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = h.claim().PluginContract + 1
+		h.m.deps.PluginRelaunchable = true
+
+		// Hold the first try's Resume until a plain suspension cancels it in flight; the try must
+		// run m.start and mark stopUnconfirmed = true as on main, and the suspension's row must
+		// suspend the claim cleanly from StateLaunching.
+		entered := make(chan struct{}, 1)
+		h.rt.OnResume = func(ctx context.Context) error {
+			entered <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		relaunching := h.postAsync(h.m, StalePlugin{Claim: h.token, Trigger: "sweep"})
+		testwait.Receive(t, "the idle relaunch entering Resume", entered)
+		suspended := h.postAsync(h.m, plainSuspension(h.token))
+		if err := testwait.ReceiveWithin(t, helperWait(t), "the cancelled idle relaunch", "the relaunch has not ended", relaunching); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled idle relaunch = %v, want context.Canceled", err)
+		}
+		if err := testwait.ReceiveWithin(t, helperWait(t), "the plain suspension", "the suspension has not ended", suspended); err != nil {
+			t.Fatalf("the plain suspension = %v, want nil", err)
+		}
+		if after := h.claim(); after.State != StateSuspended || after.SuspendedBy != SuspendedByDaemon || after.Locator != nil {
+			t.Fatalf("after the plain suspension the claim is %s by %q with locator %+v; want suspended by the daemon with no locator",
+				after.State, after.SuspendedBy, after.Locator)
+		}
+		if !h.m.stopUnconfirmed {
+			t.Fatal("stopUnconfirmed = false after a plain suspension cancelled an in-flight relaunch, want true as on main")
+		}
+	})
+}
+
+// A leaving suspension (RequestSuspend.LeavesSession) rechecks under the decision's lock that the
+// claim still records the session being left: where the claim has moved to another session (or no
+// session) before the suspension's decision takes the lock, the suspension decides nothing, stops
+// no process, and leaves no mark standing.
+func TestALeavingSuspensionDecidesNothingWhenTheClaimNoLongerRecordsThatSession(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateIdle)
+	mark := h.m.MarkLeave()
+	if got := h.m.LeaveMarks(); got != 1 {
+		t.Fatalf("LeaveMarks after MarkLeave = %d, want 1", got)
+	}
+	req := leavingSuspension(h.token, "ses-already-left")
+	req.LeaveMark = mark
+	if err := h.handle(req); err != nil {
+		t.Fatalf("the leaving suspension for another session = %v, want nil", err)
+	}
+	if got := h.m.LeaveMarks(); got != 0 {
+		t.Fatalf("LeaveMarks after Handle = %d, want 0", got)
+	}
+	got := h.claim()
+	if got.State != StateIdle || got.Locator == nil {
+		t.Fatalf("the claim after a leaving suspension for another session = %s with locator %+v, want still %s with its process",
+			got.State, got.Locator, StateIdle)
+	}
+	h.wantCalls("Suspend", 0)
+}
+
 // A start's launch the session store could not answer is tried again a minute later with the claim
 // launching and no process (startWaitsForStore), and that retry judges the claim's start
 // (Claim.Start) as a parked launch's turn does: a start whose work the issue left during the

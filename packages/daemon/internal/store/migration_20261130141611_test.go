@@ -45,11 +45,12 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 			t.Fatalf("seed the release before's issues: %v", err)
 		}
 	}
-	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
-	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for LEGION-3.
+	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1,
+	// LEGION-2 (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which
+	// LEGION-4 has left), the tester's for LEGION-3. The rows are seeded as the release before
+	// 20261130141611 wrote them, naming only the columns the schema at that version holds —
+	// before later migrations add plan_steps.leave_session, which record.PutPlan now writes.
 	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	records := record.NewStore()
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, plan := range []struct {
 			key   string
@@ -61,16 +62,30 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 			{"LEGION-3", "tester", record.TaskRunning},
 			{"LEGION-4", "checker", record.TaskRunning},
 		} {
-			version := record.PlanVersion{Issue: plan.key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
-				GivenBy: "legion-legion-legion-1-architect", GivenAt: given}
-			task := record.PlanTask{Issue: plan.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: plan.state,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-			steps := []record.PlanStep{
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 2, Role: plan.role, Type: "testing"},
-			}
-			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, 1, 1, $2, 'artifact-plan', 'legion-legion-legion-1-architect', $3)`,
+				plan.key, record.PlanSourceOwner, given); err != nil {
 				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
+				steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+				values ($1, 1, 'a', 1, 'Check the widget.', '{}', '', '', '', false, false, $2, '', $3, 2, 0, 0, 0, '{}', 0)`,
+				plan.key, plan.state, record.PlaceStep); err != nil {
+				return err
+			}
+			for _, step := range []struct {
+				position int
+				role     string
+				typ      string
+			}{
+				{1, "implementer", "implementation"},
+				{2, plan.role, "testing"},
+			} {
+				if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+					values ($1, 1, 'a', $2, $3, $4, '', '')`,
+					plan.key, step.position, step.role, step.typ); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

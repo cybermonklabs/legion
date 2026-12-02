@@ -637,10 +637,14 @@ type RequestReady struct {
 // begins in a session of its own (StartWork.LeaveSession), and the daemon suspends the claim
 // first so that no agent of the old session runs beside it (internal/daemon's suspendToLeave),
 // which alone sets it. Such a suspension cuts short a start of the claim that registers before
-// its decision takes the lock, as well as the start in flight (Handle, stopStart), since a start
-// it let through would resume the very session it leaves. Every other suspension leaves it "" and
-// cuts short only the start in flight: a start that registers before its decision runs, and the
-// suspension waits for that agent to be ready (holdSuspendUntilReady).
+// its decision takes the lock, as well as the start in flight (Handle, MarkLeave, stopStart),
+// since a start it let through would resume the very session it leaves, and decides nothing under
+// the lock where the claim no longer records that session (suspendRequest). LeaveMark, when set,
+// is the mark the caller already placed with Machine.MarkLeave before reading the claim, which
+// Handle takes back as its decision takes the lock without setting a second one. Every other
+// suspension leaves both zero and cuts short only the start in flight: a start that registers
+// before its decision runs, and the suspension waits for that agent to be ready
+// (holdSuspendUntilReady).
 type RequestSuspend struct {
 	Claim         claim.Token
 	Reason        string
@@ -649,6 +653,7 @@ type RequestSuspend struct {
 	NeverHold     bool
 	Pause         int64
 	LeavesSession string
+	LeaveMark     *LeaveMark
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,

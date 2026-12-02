@@ -229,8 +229,11 @@ type outbox struct {
 	// between suspendToLeave's answer and the read of the claim's state that the start's bring-back
 	// switches on, the second between that read and the request the bring-back makes (the outbox's
 	// supervise), so the test can make something come in each window: an operator's resume of the
-	// claim, or a suspension of it. nil runs nothing, and no production path sets either.
-	beforeStateRead, beforeBringBack func(record.OutboxRow)
+	// claim, or a suspension of it. afterLeaveMark, where a test sets it, runs right after the
+	// start row places its leave mark on the machine (supervise.Machine.MarkLeave) and before its
+	// first read that takes the machine's lock. nil runs nothing, and no production path sets any
+	// of them.
+	beforeStateRead, beforeBringBack, afterLeaveMark func(record.OutboxRow)
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through a daemon of an earlier release during an upgrade, which takes no
@@ -3368,6 +3371,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
 	case "start":
+		// A start row that leaves a session (record.SuperviseRequest.LeaveSession) marks the
+		// machine under startMu alone before any read that takes the machine's lock (Machine.Claim),
+		// so a pod grant or paced wake already holding the lock cannot register and start a process
+		// in the left session while this row waits to read the claim and suspend it. suspendToLeave
+		// hands the mark to its leaving RequestSuspend (which releases it as its decision takes the
+		// lock) and releases it on every path before the bring-back below; the defer here covers
+		// every earlier return from the start row so no mark can ever be left standing.
+		var leaveMark *supervise.LeaveMark
+		if found && payload.LeaveSession != "" {
+			leaveMark = machine.MarkLeave()
+			defer leaveMark.Release()
+			if r.afterLeaveMark != nil {
+				r.afterLeaveMark(row)
+			}
+		}
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
@@ -3515,7 +3533,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (supervise's revive).
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, LeaveSession: payload.LeaveSession}
 		if found {
-			if err := suspendToLeave(ctx, machine, token, row.Issue, payload.Role, work); err != nil {
+			if err := suspendToLeave(ctx, machine, token, row.Issue, payload.Role, work, leaveMark); err != nil {
 				return err
 			}
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -371,5 +374,158 @@ func TestAStartThatLeavesTheSessionOfAFailedClaimWaitsOutTheWriteWindowBeforeIts
 				t.Fatalf("the claim holds task %+v, want the start's task %s, for its fresh agent", got.Pending, task)
 			}
 		})
+	}
+}
+
+// A claim's resume in key k's session (ses-k) is parked at its issue pod's start gate behind
+// another role's session load. The pod gate grants that parked launch while the outbox's start row
+// — naming LeaveSession: "ses-k" — runs. Because the start row places its leave mark under startMu
+// alone before its first read that takes the machine's lock (supervise.Machine.MarkLeave), the
+// grant's start registers under that mark, is born cancelled, and asks the runtime for no Resume
+// of ses-k; suspendToLeave then suspends the claim cleanly and releases the mark before the
+// bring-back spawns a fresh agent in a session of its own, leaving no mark standing (LeaveMarks()
+// == 0). The test also verifies that a start row returning without suspending (the claim no longer
+// records the session) releases its leave mark and leaves LeaveMarks() == 0.
+func TestAnOutboxStartLeavingASessionCutsShortAGrantedParkedPodStartBeforeItsReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+	putOutboxIssue(t, pool, records, issue)
+	tester := mustClaimToken(t, issue.Key, claim.RoleTester)
+	architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: tester, Entry: 2})
+	}); err != nil {
+		t.Fatalf("write the tester's phases row: %v", err)
+	}
+
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	clock := &heldClock{at: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	sup.deps.Clock = clock
+	sup.deps.PodStarts = supervise.NewPodStarts(clock)
+
+	var holding atomic.Bool
+	reading, release := make(chan struct{}, 1), make(chan struct{})
+	releaseRead := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseRead)
+	sup.deps.PhaseHolds = func(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
+		if c.Token == tester && holding.CompareAndSwap(true, false) {
+			reading <- struct{}{}
+			<-release
+		}
+		return true, nil
+	}
+
+	archM, _, err := sup.Create(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleArchitect, State: supervise.StateSuspended, Generation: 1, Session: "ses-arch", SessionFile: "/tmp/arch.jsonl",
+		SuspendedBy: supervise.SuspendedByDaemon}, "")
+	if err != nil {
+		t.Fatalf("create the architect's claim: %v", err)
+	}
+	testerM, _, err := sup.Create(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, State: supervise.StateSuspended, Generation: 1, Session: "ses-k", SessionFile: "/tmp/k.jsonl",
+		SuspendedBy: supervise.SuspendedByDaemon}, "")
+	if err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+
+	// Start the architect so it holds the issue pod's start gate, then park the tester's resume
+	// of ses-k at that gate.
+	if err := archM.Handle(ctx, supervise.RequestResume{Claim: architect, By: supervise.SuspendedByOperator}); err != nil {
+		t.Fatalf("resume the architect to occupy the pod gate: %v", err)
+	}
+	if err := testerM.Handle(ctx, supervise.RequestRuleResume{Claim: tester, Reason: "it owns its issue's phase",
+		Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}); err != nil {
+		t.Fatalf("park the tester's resume at the pod gate: %v", err)
+	}
+	if got := testerM.Claim(); got.State != supervise.StateLaunching || got.Locator != nil {
+		t.Fatalf("the parked tester claim is %s with locator %+v, want launching with no locator", got.State, got.Locator)
+	}
+	resumesBefore := len(rt.CallsOf("Resume"))
+	spawnsBefore := len(rt.CallsOf("Spawn"))
+
+	// Release the pod gate by letting the architect register and become ready, then suspending it
+	// to end its session load: the gate grants the tester's parked launch, which takes testerM's
+	// lock and blocks inside PhaseHolds reading the start's work.
+	archGen := archM.Claim().Generation
+	if err := archM.Handle(ctx, supervise.RequestRegister{Claim: architect, Generation: archGen, Session: "ses-arch", SessionFile: "/tmp/arch.jsonl"}); err != nil {
+		t.Fatalf("register the architect: %v", err)
+	}
+	if err := archM.Handle(ctx, supervise.RequestReady{Claim: architect, Generation: archGen, Session: "ses-arch"}); err != nil {
+		t.Fatalf("ready the architect: %v", err)
+	}
+	holding.Store(true)
+	if err := archM.Handle(ctx, supervise.RequestSuspend{Claim: architect, By: supervise.SuspendedByOperator, Reason: "free the pod gate"}); err != nil {
+		t.Fatalf("suspend the architect to grant the pod gate: %v", err)
+	}
+	testwait.Receive(t, "the pod grant's read of the parked start's work", reading)
+
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		},
+	}
+	marked := make(chan struct{})
+	runner.afterLeaveMark = func(record.OutboxRow) { close(marked) }
+	// Verify the mark is already gone before the start row's bring-back runs so the fresh spawn
+	// cannot be born cancelled.
+	var marksBeforeBringBack atomic.Int64
+	marksBeforeBringBack.Store(-1)
+	runner.beforeBringBack = func(record.OutboxRow) {
+		marksBeforeBringBack.Store(int64(testerM.LeaveMarks()))
+	}
+
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Phase: phase.Testing,
+		Entry: 2, Task: "Test the change.", Generation: 1, LeaveSession: "ses-k"}, time.Now())
+	start.ID = 82
+	task := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.ID)
+
+	// Run the outbox start row while the grant holds testerM's lock inside PhaseHolds. Once the
+	// start row has placed its leave mark (under startMu alone, without waiting for mu), release
+	// the grant's PhaseHolds read.
+	done := make(chan error, 1)
+	go func() { done <- runner.execute(ctx, start) }()
+	testwait.Receive(t, "the outbox start row placing its leave mark", marked)
+	releaseRead()
+
+	if err := testwait.ReceiveWithin(t, 5*time.Second, "the outbox start row", "the start row has not finished", done); err != nil {
+		t.Fatalf("the outbox start row answered %v, want nil", err)
+	}
+	if resumed := len(rt.CallsOf("Resume")) - resumesBefore; resumed != 0 {
+		t.Fatalf("the runtime called Resume %d times while leaving ses-k, want 0: the granted launch must not resume ses-k", resumed)
+	}
+	if spawned := len(rt.CallsOf("Spawn")) - spawnsBefore; spawned != 1 {
+		t.Fatalf("the runtime called Spawn %d times, want 1 fresh agent", spawned)
+	}
+	if got := marksBeforeBringBack.Load(); got != 0 {
+		t.Fatalf("LeaveMarks before bring-back = %d, want 0 so the bring-back is not born cancelled", got)
+	}
+	if got := testerM.LeaveMarks(); got != 0 {
+		t.Fatalf("LeaveMarks after the start row = %d, want 0", got)
+	}
+	got := testerM.Claim()
+	if got.State != supervise.StateLaunching || got.Locator == nil || got.Session != "" || got.Abandoned.Session != "ses-k" {
+		t.Fatalf("after the start row the claim is %s with locator %+v, session %q, abandoned %q; want launching over a fresh process with ses-k abandoned",
+			got.State, got.Locator, got.Session, got.Abandoned.Session)
+	}
+	if got.Pending == nil || got.Pending.ID != task {
+		t.Fatalf("the claim holds task %+v, want %s", got.Pending, task)
+	}
+
+	// Also verify a path that sends no suspension (the claim no longer records the session) leaves
+	// no mark standing after the row returns.
+	runner.afterLeaveMark, runner.beforeBringBack = nil, nil
+	startAgain := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Phase: phase.Testing,
+		Entry: 2, Task: "Test the change.", Generation: 1, LeaveSession: "ses-k"}, time.Now())
+	startAgain.ID = 83
+	if err := runner.execute(ctx, startAgain); err != nil {
+		t.Fatalf("the second start row (already left ses-k) = %v, want nil", err)
+	}
+	if got := testerM.LeaveMarks(); got != 0 {
+		t.Fatalf("LeaveMarks after a start row that sent no suspension = %d, want 0", got)
 	}
 }
