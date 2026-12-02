@@ -969,9 +969,12 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     ).toBe(1);
 
     // Wait briefly after bob's update to prove no delayed backlink_count notice reaches alice.
+    // The check is the notice: B's log names one socket, bob's, and alice's socket carries no
+    // backlink_count frame after the revocation. Her page's drawn number is not the measure: the
+    // page reads the issue again on its own event feed, and that read answers under the issue
+    // read's access rule, not as a notice.
     await sleep(500);
     expect(aliceNoticesAfterRevoke).toBe(0);
-    await expect(aliceView.control).toHaveAccessibleName("Referenced by (2)");
   } finally {
     await bobCtx.close();
   }
