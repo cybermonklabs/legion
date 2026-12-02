@@ -1,6 +1,6 @@
 /** The Content-Security-Policy reports `e2e/csp.e2e.ts` accepts, one entry each: the content of
- *  Dispatch's own pages that the report-only policy refuses and that the enforced policy of
- *  dispatch://INFRA-7181 must therefore allow, or that the change which finds it fixes first.
+ *  Dispatch's own pages that the report-only policy refuses and that the enforced policy must
+ *  therefore allow, or that the change which finds it fixes first.
  *
  *  A report the rows meet is an entry here, never a filter: a row fails on any report no entry
  *  covers, and the run fails on an entry that matched nothing on a route a worker visited, so a

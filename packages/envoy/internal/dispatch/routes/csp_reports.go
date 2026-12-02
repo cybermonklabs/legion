@@ -20,10 +20,10 @@ import (
 
 // POST /api/csp-reports takes the reports a browser sends of what a page's report-only policy
 // (pageReportPolicy) would have blocked, and logs and counts each one, so the policy can be
-// enforced (INFRA-7181) once the reports say the dashboard breaks none of it. It needs no
-// credential and reads none: a browser sends a report with or without the reader's cookie and
-// with an Origin of its own choice, from whatever page broke the policy, and the route writes
-// nothing as anyone (enforceCookieOrigin lets it through).
+// enforced once the reports say the dashboard breaks none of it. It needs no credential and reads
+// none: a browser sends a report with or without the reader's cookie and with an Origin of its own
+// choice, from whatever page broke the policy, and the route writes nothing as anyone
+// (enforceCookieOrigin lets it through).
 
 const (
 	// cspReportsRoute is the report route's path, which every page's policy names in report-uri.
@@ -222,7 +222,9 @@ func readCSPReport(body []byte) ([]cspReport, error) {
 
 // readReportingAPIReports is the reports of an application/reports+json body: each entry of type
 // csp-violation whose body decodes and names a directive, the page its documentURL, else the
-// entry's url. Any other entry is skipped.
+// entry's url. Any other entry is skipped. It stops once it holds more than cspReportBurst
+// reports, which takeCSPReports refuses whatever follows, so a refused list costs at most
+// cspReportBurst+1 decodes of a report's body.
 func readReportingAPIReports(body []byte) ([]cspReport, error) {
 	var entries []reportingAPIReport
 	if err := json.Unmarshal(body, &entries); err != nil {
@@ -248,6 +250,9 @@ func readReportingAPIReports(body []byte) ([]cspReport, error) {
 		}
 		if report.directive != "" {
 			reports = append(reports, report)
+			if len(reports) > cspReportBurst {
+				break
+			}
 		}
 	}
 	return reports, nil

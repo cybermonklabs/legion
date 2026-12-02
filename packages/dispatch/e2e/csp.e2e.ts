@@ -1,8 +1,8 @@
-/** Dispatch's report-only Content-Security-Policy over its own pages (dispatch://INFRA-7325).
+/** Dispatch's report-only Content-Security-Policy over its own pages.
  *
  *  One row for each reviewed route of `e2e/review-routes.ts` opens the page over the review
  *  corpus and records each `securitypolicyviolation` the page raises: a thing the policy would
- *  refuse once dispatch://INFRA-7181 enforces it. The row fails on a report that no entry of
+ *  refuse once it is enforced. The row fails on a report that no entry of
  *  `e2e/csp-known-reports.ts` covers, naming the route, the directive and the blocked origin, and
  *  the run fails on an entry that matched nothing on a route a worker visited. Each row logs one
  *  `CSP route=<name> reports=<n>` line, so a run's log gives the count of reports by route.

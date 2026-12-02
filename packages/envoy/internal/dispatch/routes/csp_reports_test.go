@@ -235,6 +235,12 @@ func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
 		refuses(refusal.what, post(refusal.contentType, refusal.body, nil), refusal.status, refusal.code, refusal.reason)
 	}
 
+	// A list refused for its count is read no further than the report past the burst, so a body of
+	// a thousand small reports costs no more decodes than one of 101.
+	if read, err := readReportingAPIReports([]byte(violations(1000))); err != nil || len(read) != cspReportBurst+1 {
+		t.Errorf("readReportingAPIReports of a list of 1000 reports: %d reports, error %v; want %d and none", len(read), err, cspReportBurst+1)
+	}
+
 	// The process takes 100 reports at once from every caller together, and the held clock gives
 	// it no more: a list of all but one of what is left is taken, a list of two is then refused
 	// whole, the one report it leaves room for is still taken, and the next report is refused.
