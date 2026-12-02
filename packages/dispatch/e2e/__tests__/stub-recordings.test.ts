@@ -43,6 +43,7 @@ import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
+import { ISSUE_READ_MARK_PATH } from "../layout-sockets";
 import { recordedOrigin } from "../stub/origin";
 import { bodyUnread, type Har } from "../stub/recording";
 import {
@@ -614,16 +615,24 @@ describe("every committed recording answers what the generated contract declares
   // (dispatch://INFRA-5200: a re-record left 42 such answers in the layout recordings before
   // `normalise` preferred an answer with its body). The family is read the one way the stubbed
   // layer reads it, so a changed path scheme matches no file and fails here rather than passing.
+  // The read mark is left out: the rows answer it themselves on replay (`ISSUE_READ_MARK_PATH`).
   test("no layout recording replays an answer whose body it never read", () => {
     const layout = files.filter(
       (file) => recordingFamily(file) === familyOf("layout-rule.stub.e2e.ts")
     );
     expect(layout.length, "the layout rows' recordings this guard reads").toBeGreaterThan(0);
-    const unread = layout.flatMap((file) =>
-      (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
-        .filter(bodyUnread)
-        .map(({ request }) => `${file}: ${request.method} ${new URL(request.url).pathname}`)
-    );
+    const unread: string[] = [];
+    for (const file of layout) {
+      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+      for (const entry of har.log.entries) {
+        if (!bodyUnread(entry)) continue;
+        const { method, url } = entry.request;
+        const { pathname } = new URL(url);
+        // The layout rows answer this write themselves on replay via answerIssueReadMarks.
+        if (method === "PUT" && ISSUE_READ_MARK_PATH.test(pathname)) continue;
+        unread.push(`${file}: ${method} ${pathname}`);
+      }
+    }
     expect(unread, "answers whose body the recording never read").toEqual([]);
   });
 
