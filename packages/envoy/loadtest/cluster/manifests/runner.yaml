@@ -45,6 +45,36 @@ spec:
             # loadgen's default root; under -allow-foreign it reads no stack.json from it.
             - name: LOADTEST_ROOT
               value: /work
+            # @cloudsql
+            # For --database cloudsql: the clone's five DSN parts from INFRA-7289's Secret, so the
+            # target guard cluster.sh runs here (loadgen copy -check-target) composes the DSN in
+            # this pod's own command and reads the instance and address the Secret holds.
+            - name: DSN_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_HOST_KEY__
+            - name: DSN_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_PORT_KEY__
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_USER_KEY__
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_PASSWORD_KEY__
+            - name: DSN_INSTANCE
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_INSTANCE_KEY__
+            # @end
           resources:
             requests:
               cpu: "8"

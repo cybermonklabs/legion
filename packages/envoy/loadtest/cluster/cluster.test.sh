@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -540,6 +540,18 @@ case $verb in
       exit 1
     fi
     case $c in
+      # The copy target guard (cloudsql_guard): the runner's sh composes the DSN and runs
+      # loadgen copy -check-target. The fake answers it in place of loadgen: FAKE_GUARD=broker
+      # refuses, naming broker, as the guard refuses a clone that still holds it; any other value
+      # passes. The call is recorded so a part can see the guard ran.
+      *"copy -check-target"*)
+        printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
+        if [ "${FAKE_GUARD:-pass}" = broker ]; then
+          echo 'loadgen copy: refusing Cloud SQL clone: database "broker" still exists (INFRA-7289 deletes every database but dispatch and the system ones before the copy)' >&2
+          exit 1
+        fi
+        exit 0
+        ;;
       "sh -c while :; do"*)
         if [ -n "${FAKE_EXEC_FAIL:-}" ]; then
           echo 'error: unable to upgrade connection: container not found ("envoy-dispatch")' >&2
@@ -5706,6 +5718,93 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
   fail "up's refusal of a two-pod runner Job does not name both pods: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimit 0, restartPolicy Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished, resolves and records its one generated pod, every exec and cp names that pod, down deletes the Job with --cascade=foreground, and a Job of two pods makes up refuse naming both"
+}
+
+# cloudsql_args: up --database cloudsql with the clone's Secret flags. The instance and address come
+# from INFRA-7289's Secret, so up takes only the Secret name, the production address to refuse and
+# the clone-name prefix. The password lives only in that Secret, never a cluster.sh flag; the
+# sentinel below stands in for it so a part can prove no recorded command line holds it.
+readonly cloudsql_secret=scratch1 cloudsql_prod_addr=10.0.0.9 cloudsql_prefix=loadtest-clone-
+readonly cloudsql_pw='p@ss w/ord'"'"'!'
+cloudsql_args=(--database cloudsql --dsn-secret "$cloudsql_secret" --prod-address "$cloudsql_prod_addr" --instance-prefix "$cloudsql_prefix")
+
+part_cloudsql_up() {
+# ---- up --database cloudsql with a passing guard --------------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-up
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up --database cloudsql with a passing guard exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+
+# No Postgres pod: postgres.yaml was never applied, so no Postgres StatefulSet.
+! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "up --database cloudsql applied the Postgres StatefulSet"
+# The target guard ran in the runner before Dispatch was ever scaled above 0.
+[ -s "$fake/guard-runs" ] || fail "up --database cloudsql ran no target guard in the runner"
+grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "the guard call is not loadgen copy -check-target -target cloudsql: $(cat "$fake/guard-runs")"
+grep -q -- '-instance-prefix' "$fake/guard-runs" || fail "the guard call names no -instance-prefix"
+! grep -q -- '-project' "$fake/guard-runs" || fail "the guard call still passes -project: $(cat "$fake/guard-runs")"
+! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
+  fail "up --database cloudsql scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
+
+# The Dispatch Deployment is applied at 0 replicas and composes DATABASE_URL in its own command
+# from the Secret's four keys as secretKeyRef env.
+awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
+  dep && /replicas: 0/ { r = 1 } END { exit !(dep && r) }' "$fake/applied.yaml" ||
+  fail "up did not apply the Dispatch Deployment at 0 replicas"
+grep -q 'command: \[/bin/sh, -ec\]' "$fake/applied.yaml" || fail "the Dispatch container does not compose DATABASE_URL in its own command"
+grep -q 'exec /usr/local/bin/envoy-dispatch' "$fake/applied.yaml" || fail "the Dispatch command does not exec envoy-dispatch after composing the DSN"
+for key in host port user password; do
+  grep -qE "key: $key$" "$fake/applied.yaml" || fail "the Dispatch Deployment has no secretKeyRef for key $key"
+done
+[ "$(grep -c -- "name: dispatch-copy-$cloudsql_secret" "$fake/applied.yaml")" -ge 4 ] ||
+  fail "the Dispatch Deployment's DSN env do not all read the Secret dispatch-copy-$cloudsql_secret"
+# The runner Job reads the same Secret, including its instance key, for the guard.
+grep -q "key: instance$" "$fake/created.yaml" || fail "the runner Job has no secretKeyRef for the instance key"
+# state.json records the mode and the Secret, not the password (which cluster.sh never holds).
+[ "$(jq -r .database "$run_dir/state.json")" = cloudsql ] || fail "state.json does not record database cloudsql"
+[ "$(jq -r .cloudsql.dsn_secret "$run_dir/state.json")" = "$cloudsql_secret" ] || fail "state.json does not record the dsn-secret"
+! grep -qF -- "$cloudsql_pw" "$run_dir/state.json" || fail "state.json holds the Secret's password"
+# No recorded command line of cluster.sh holds the Secret's password value.
+! grep -qF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" 2>/dev/null ||
+  fail "a recorded kubectl command line holds the Secret's password"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the cloudsql run exited $RC: $(cat "$tmp/out")"
+pass "up --database cloudsql with a passing guard applies no Postgres StatefulSet, runs the target guard in the runner, applies Dispatch at 0 replicas with the four keys' secretKeyRefs and a command that composes DATABASE_URL, and holds no part of the Secret's password on any command line"
+}
+
+part_cloudsql_broker() {
+# ---- the guard refuses a clone that still holds broker --------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-broker
+FAKE_GUARD=broker run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 1)) || fail "up --database cloudsql with a guard that refuses broker exited $RC, not 1: $(cat "$tmp/out")"
+[ -s "$fake/guard-runs" ] || fail "up ran no target guard in the runner"
+grep -qF 'broker' "$tmp/out" || fail "up's refusal does not name broker: $(cat "$tmp/out")"
+grep -qF 'the copy target guard refused' "$tmp/out" || fail "up does not say the target guard refused: $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused cloudsql up exited $RC: $(cat "$tmp/out")"
+pass "the guard refuses a clone that still holds broker: up --database cloudsql exits 1 and prints the guard's refusal naming broker"
+}
+
+part_cloudsql_no_dispatch() {
+# ---- a refused target never starts Dispatch ------------------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-nodispatch
+FAKE_GUARD=broker run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 1)) || fail "up --database cloudsql with a refusing guard exited $RC, not 1: $(cat "$tmp/out")"
+# No Postgres StatefulSet was applied, and Dispatch was never scaled above 0 replicas.
+! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "a refused target applied the Postgres StatefulSet"
+! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
+  fail "a refused target scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
+! grep -q -- 'scale deployment/dispatch' "$fake/kubectl.log" ||
+  fail "a refused target scaled deployment/dispatch: $(grep -- 'scale deployment' "$fake/kubectl.log")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused cloudsql up exited $RC: $(cat "$tmp/out")"
+pass "a refused target never starts Dispatch: with a refusing guard no kubectl call scales Dispatch above 0 and no Postgres StatefulSet is applied"
 }
 
 "part_${cluster_test_part//-/_}"

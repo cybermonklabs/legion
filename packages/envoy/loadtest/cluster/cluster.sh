@@ -34,6 +34,23 @@
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, and prints each copy container's requests and limits and the size of the
 #       Postgres data volume.
+#       With --database cloudsql, the database is INFRA-7289's scratch copy of production's Cloud
+#       SQL, in namespace dispatch-scratch of cluster dispatch, rather than a Postgres pod:
+#   cluster.sh up ... --database cloudsql --dsn-secret NAME --prod-address IP --instance-prefix P
+#                 [--dsn-secret-host-key host] [--dsn-secret-port-key port] [--dsn-secret-user-key user]
+#                 [--dsn-secret-password-key password] [--dsn-secret-instance-key instance]
+#       INFRA-7289's own Job makes and deletes the scratch copy and writes its instance name, private
+#       address, port, user and a random password into the Secret dispatch-copy-NAME in the run's
+#       namespace; up reads nothing of Google and calls no instance or database creation or deletion.
+#       It installs no Postgres pod; Dispatch reads the clone's DSN from that Secret's four keys as
+#       secretKeyRef env and composes it in its own command (keyword/value, sslmode=require), and
+#       the runner reads the same Secret to run the target guard (loadgen copy -check-target) before
+#       anything opens the DSN: the guard refuses production's --prod-address, an instance outside
+#       --instance-prefix, and a clone still holding broker. Dispatch stays at 0 replicas through up
+#       (only cluster.sh copy scales it up, after its own guard), so a refused target never starts
+#       Dispatch. --dsn-secret, --prod-address and --instance-prefix are required with --database
+#       cloudsql and no private name is a default; --database incluster (the default) is the Postgres
+#       pod path above. No value of the Secret ever reaches a command line of cluster.sh.
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
@@ -557,6 +574,13 @@ valid() {
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
+    # A Cloud SQL instance name, a Google project id and a clone-name prefix: lowercase letters,
+    # digits and '-', beginning with a letter or digit (a prefix may end in '-').
+    gcpname) re='^[a-z0-9][-a-z0-9]*$' ;;
+    # A Kubernetes Secret data key: letters, digits, '-', '_' and '.'.
+    secret_key) re='^[-._A-Za-z0-9]+$' ;;
+    # An IPv4 or IPv6 address, loosely (the target guard parses it strictly with netip.ParseAddr).
+    ip) re='^[0-9A-Fa-f:.]+$' ;;
     *) die "valid: no kind $1" ;;
   esac
   [[ $2 =~ $re ]]
@@ -705,6 +729,8 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [DSN_SECRET_NAME]=pod [DSN_HOST_KEY]=secret_key [DSN_PORT_KEY]=secret_key
+  [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
 )
 
 # The placeholders that are a label's whole value, on that label's own line
@@ -714,12 +740,35 @@ declare -A PLACEHOLDER_KIND=(
 # read as a number and a boolean).
 LABEL_PLACEHOLDERS=" OMP_SESSION "
 
+# manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql blocks are each closed by a # @end,
+# none nested and none left open. Returns non-zero when a marker is unclosed, nested or an # @end
+# stands with no open block, so render_manifest can refuse it rather than delete to end of file.
+manifest_markers_ok() {
+  awk '
+    /^[[:space:]]*# @(incluster|cloudsql)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
+    END { if (open) exit 1 }' "$1"
+}
+
 # render_manifest FILE KEY=VALUE...: FILE with each __KEY__ replaced by its VALUE, which must have
 # the key's shape (a LABEL_PLACEHOLDERS key's empty value leaves its line out); dies when a
-# placeholder is left. The sed script goes through stdin, so no credential is on a command line.
+# placeholder is left. It first chooses the database shape by state.json's database (incluster when
+# no state file): it deletes the other mode's # @<mode> ... # @end blocks and every marker line, so
+# a file holding both shapes renders as one. The sed script goes through stdin, so no credential is
+# on a command line.
 render_manifest() {
-  local file=$1 kv key value kind script="" out left
+  local file=$1 kv key value kind script="" out left mode=incluster
   shift
+  [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE")
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql marker left unclosed or an # @end with no open block"
+  # Delete the inactive mode's blocks, then every marker line; a manifest with no marker is
+  # unchanged. These lead the sed script so the substitutions below run on the kept lines alone.
+  if [ "$mode" = cloudsql ]; then
+    script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
+  else
+    script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
+  fi
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -759,7 +808,13 @@ manifest_values() {
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
-    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
+    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)",
+    (if .database == "cloudsql" then
+       "DSN_SECRET_NAME=dispatch-copy-\(.cloudsql.dsn_secret)",
+       "DSN_HOST_KEY=\(.cloudsql.keys.host)", "DSN_PORT_KEY=\(.cloudsql.keys.port)",
+       "DSN_USER_KEY=\(.cloudsql.keys.user)", "DSN_PASSWORD_KEY=\(.cloudsql.keys.password)",
+       "DSN_INSTANCE_KEY=\(.cloudsql.keys.instance)"
+     else empty end)' "$STATE"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -1379,8 +1434,11 @@ cmd__sampler() {
   parse "namespace run" "" "$@"
   use_run any-run
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
-  local role
-  for role in "${SAMPLE_ROLES[@]}"; do
+  # cloudsql has no Postgres pod (the clone is the database), so the sampler drops that role.
+  local role roles=("${SAMPLE_ROLES[@]}")
+  [ "$(state '.database // "incluster"')" != cloudsql ] || roles=("${roles[@]/postgres/}")
+  for role in "${roles[@]}"; do
+    [ -n "$role" ] || continue
     while :; do
       # In an || context errexit is off inside, so no failed read ends the role's loop.
       sample_role_once "$role" "$RUN_DIR/cgroup.jsonl" || true
@@ -1815,6 +1873,35 @@ start_copy() {
 stop_copy() {
   scale_to dispatch 0
   scale_to listener 0
+}
+
+# CLOUDSQL_GUARD_SCRIPT: the runner's own script for the copy target guard. The runner composes the
+# clone's DSN from its four secretKeyRef env vars (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD) into
+# pgx's keyword/value form, the password single-quoted as pgdsn reads it (\ -> \\, ' -> \'), writes
+# it to a mode-600 file in /work (never a command line), and runs loadgen copy -check-target against
+# it. -instance is the Secret's own DSN_INSTANCE (INFRA-7289 writes the clone's name there); $1 is
+# the production address the guard refuses and $2 the clone-name prefix it requires; there is no
+# -project. The temporary DSN file is removed however the guard ends (the EXIT trap).
+# shellcheck disable=SC2016 # expanded by the runner's sh
+read -r -d '' CLOUDSQL_GUARD_SCRIPT <<'GUARD' || true
+esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
+f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require" >"$f"
+/work/loadgen copy -check-target -target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE" -prod-address "$1" -instance-prefix "$2"
+GUARD
+
+# cloudsql_guard: the copy target guard, in the runner, before anything opens the DSN for a write
+# or starts Dispatch. Dispatch (dispatch-cloudsql.yaml) is at 0 replicas and up scales it nowhere,
+# so a refused guard ends up with the guard's message and exit 1 and no scale of Dispatch above 0:
+# a refused target never starts Dispatch, whose boot migrates the database it is given.
+cloudsql_guard() {
+  local out rc=0
+  note "checking the copy target guard in the runner (loadgen copy -check-target -target cloudsql, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)"
+  out=$(runner_exec -i sh -c "$CLOUDSQL_GUARD_SCRIPT" sh "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" 2>&1) || rc=$?
+  [ -z "$out" ] || note "$out"
+  ((rc == 0)) ||
+    die "up --database cloudsql: the copy target guard refused the clone (exit $rc), so Dispatch was not started (it is still at 0 replicas); its message is above"
 }
 
 # loadgen_mints BIN: die, naming BIN, when its oidc-mint -h lists no -sub <subject>=<file>. up runs
@@ -3758,7 +3845,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3813,6 +3900,47 @@ resolve_runner_pod() {
   note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
 }
 
+# cloudsql_opts: --database and, for cloudsql, the clone's Secret flags. It sets DATABASE (incluster
+# or cloudsql) and, for cloudsql, DSN_SECRET, CS_PROD_ADDRESS and CS_INSTANCE_PREFIX (the guard's
+# inputs) and CS_HOST_KEY, CS_PORT_KEY, CS_USER_KEY, CS_PASSWORD_KEY, CS_INSTANCE_KEY (the Secret's
+# keys, default host/port/user/password/instance). INFRA-7289's own Job makes and deletes the
+# scratch copy and writes the clone's instance name and private address into the Secret, so up reads
+# nothing of Google: it takes the Secret's name, the address production uses (to refuse) and the
+# clone-name prefix, and the runner reads the instance and the address from the Secret. No private
+# name is a default. The incluster path refuses every cloudsql flag, so it stays today's.
+cloudsql_opts() {
+  DATABASE=${OPT[database]:-incluster}
+  local f
+  case $DATABASE in
+    incluster)
+      for f in dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key \
+        dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key; do
+        [ -z "${OPT[$f]:-}" ] || die "up: --$f is only for --database cloudsql"
+      done
+      return 0
+      ;;
+    cloudsql) ;;
+    *) die "up: --database '$DATABASE' is not incluster or cloudsql" ;;
+  esac
+  DSN_SECRET=${OPT[dsn-secret]:-}
+  CS_PROD_ADDRESS=${OPT[prod-address]:-}
+  CS_INSTANCE_PREFIX=${OPT[instance-prefix]:-}
+  CS_HOST_KEY=${OPT[dsn-secret-host-key]:-host}
+  CS_PORT_KEY=${OPT[dsn-secret-port-key]:-port}
+  CS_USER_KEY=${OPT[dsn-secret-user-key]:-user}
+  CS_PASSWORD_KEY=${OPT[dsn-secret-password-key]:-password}
+  CS_INSTANCE_KEY=${OPT[dsn-secret-instance-key]:-instance}
+  [ -n "$DSN_SECRET" ] || die "up --database cloudsql: --dsn-secret <name> is required: the copy's Secret dispatch-copy-<name>, which INFRA-7289's scratch-copy run makes in $NS"
+  valid gcpname "$DSN_SECRET" || die "up: --dsn-secret '$DSN_SECRET' is not a name (lowercase letters, digits and '-')"
+  [ -n "$CS_PROD_ADDRESS" ] || die "up --database cloudsql: --prod-address <ip> is required: production's Cloud SQL IP the guard refuses"
+  valid ip "$CS_PROD_ADDRESS" || die "up: --prod-address '$CS_PROD_ADDRESS' is not an IP address"
+  [ -n "$CS_INSTANCE_PREFIX" ] || die "up --database cloudsql: --instance-prefix <prefix> is required: the clone-name prefix the guard requires"
+  valid gcpname "$CS_INSTANCE_PREFIX" || die "up: --instance-prefix '$CS_INSTANCE_PREFIX' is not a clone-name prefix"
+  for f in "$CS_HOST_KEY" "$CS_PORT_KEY" "$CS_USER_KEY" "$CS_PASSWORD_KEY" "$CS_INSTANCE_KEY"; do
+    valid secret_key "$f" || die "up: a --dsn-secret-*-key value '$f' is not a Secret data key"
+  done
+}
+
 # up_run: up from OPT (also all's first phase).
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
@@ -3842,6 +3970,7 @@ up_run() {
   valid pod "$HOLDER_POD" || die "up: this pod's name '$HOLDER_POD' is not a pod name"
   valid uid "${POD_UID:-}" || die "up: POD_UID ('${POD_UID:-}') is not a pod uid; the lock names its holder's uid (a Legion pod sets POD_UID)"
   valid issue "${LEGION_ISSUE:-}" || die "up: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the lock names it (a Legion pod sets LEGION_ISSUE)"
+  cloudsql_opts
   up_session
   stored_order_args "$commit" "$so_source" "$so_checker"
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
@@ -3922,13 +4051,19 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" \
+    --arg session "$RUN_SESSION" --arg database "$DATABASE" \
+    --arg csn "${DSN_SECRET:-}" \
+    --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
+    --arg ckh "${CS_HOST_KEY:-}" --arg ckp "${CS_PORT_KEY:-}" --arg cku "${CS_USER_KEY:-}" --arg ckw "${CS_PASSWORD_KEY:-}" --arg cki "${CS_INSTANCE_KEY:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
-      session: (if $session == "" then null else $session end),
+      session: (if $session == "" then null else $session end), database: $database,
+      cloudsql: (if $database == "cloudsql" then {dsn_secret: $csn,
+        prod_address: $csa, instance_prefix: $csx,
+        keys: {host: $ckh, port: $ckp, user: $cku, password: $ckw, instance: $cki}} else null end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -3942,29 +4077,53 @@ up_run() {
   fi
 
   note "installing the copy in $NS"
-  apply_manifest secrets.yaml.tmpl
-  apply_manifest postgres.yaml
-  apply_manifest nats.yaml
-  apply_manifest oidc-issuer.yaml
-  apply_manifest listener.yaml
-  apply_manifest dispatch.yaml
-  apply_manifest runner.yaml create -f -
-  kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
+  if [ "$DATABASE" = cloudsql ]; then
+    # No Postgres pod: the clone is the database, so postgres.yaml is skipped. render_manifest reads
+    # state.json's database=cloudsql and renders dispatch.yaml, runner.yaml and secrets.yaml.tmpl in
+    # their # @cloudsql shape. Dispatch starts at 0 and up leaves it there; only cluster.sh copy
+    # scales it up after its own guard.
+    apply_manifest secrets.yaml.tmpl
+    apply_manifest nats.yaml
+    apply_manifest oidc-issuer.yaml
+    apply_manifest listener.yaml
+    apply_manifest dispatch.yaml
+    apply_manifest runner.yaml create -f -
+  else
+    apply_manifest secrets.yaml.tmpl
+    apply_manifest postgres.yaml
+    apply_manifest nats.yaml
+    apply_manifest oidc-issuer.yaml
+    apply_manifest listener.yaml
+    apply_manifest dispatch.yaml
+    apply_manifest runner.yaml create -f -
+    kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
+  fi
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
   kube_for 960 wait --for=condition=Ready pod -l job-name=runner --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
   resolve_runner_pod
   kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
     die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
-  start_copy
-  check_dispatch_identity
-  put_loadgen
-  put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
-  [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
-  save_pg_settings "$RUN_DIR/postgres-settings.txt"
-  psql_at postgres 'select version()' >"$RUN_DIR/postgres-version.txt" || die "select version() failed"
-  start_daemon sampler
-  note "the copy is up: run $RUN, $(<"$RUN_DIR/postgres-version.txt")"
+  if [ "$DATABASE" = cloudsql ]; then
+    # Run the target guard in the runner before anything opens the DSN or starts Dispatch, which is
+    # still at 0 replicas: a refused guard ends up with exit 1 and no scale of Dispatch above 0.
+    put_loadgen
+    put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
+    [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
+    cloudsql_guard
+    start_daemon sampler
+    note "the copy is up: run $RUN, the database is the Cloud SQL clone (Secret dispatch-copy-$DSN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
+  else
+    start_copy
+    check_dispatch_identity
+    put_loadgen
+    put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
+    [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
+    save_pg_settings "$RUN_DIR/postgres-settings.txt"
+    psql_at postgres 'select version()' >"$RUN_DIR/postgres-version.txt" || die "select version() failed"
+    start_daemon sampler
+    note "the copy is up: run $RUN, $(<"$RUN_DIR/postgres-version.txt")"
+  fi
   print_resources
 }
 
@@ -3989,7 +4148,8 @@ nats_manifest_images() {
 # volume, which is the claim's and no container's.
 print_resources() {
   local jp='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"\t"}{.name}{": requests "}{.resources.requests}{", limits "}{.resources.limits}{end}{"\n"}{end}'
-  printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
   printf '$ kubectl -n %s get pod -l %s=%s -o jsonpath='"'"'%s'"'"'\n' "$NS" "$RUN_LABEL" "$RUN" "$jp"
   kube get pod -l "$RUN_LABEL=$RUN" -o jsonpath="$jp" || die "kubectl could not read the copy's pods"
 }
@@ -4260,7 +4420,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in

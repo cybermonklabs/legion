@@ -108,15 +108,55 @@ spec:
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
+          # @incluster
           command: [/usr/local/bin/envoy-dispatch]
+          # @end
+          # @cloudsql
+          # Compose DATABASE_URL from the Secret's four parts in pgx's keyword/value form, the
+          # password single-quoted as pgdsn reads it (\ -> \\, ' -> \'), then exec Dispatch. The
+          # parts are the DSN secretKeyRef env below; none is an argument of this command.
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
+              DATABASE_URL="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require"
+              export DATABASE_URL
+              exec /usr/local/bin/envoy-dispatch
+          # @end
           env:
             - name: HOME
               value: /home/envoy
+            # @incluster
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DATABASE_URL
+            # @end
+            # @cloudsql
+            # The clone's DSN parts from INFRA-7289's Secret dispatch-copy-<name>; the container
+            # command above composes DATABASE_URL from them.
+            - name: DSN_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_HOST_KEY__
+            - name: DSN_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_PORT_KEY__
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_USER_KEY__
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_SECRET_NAME__
+                  key: __DSN_PASSWORD_KEY__
+            # @end
             - name: DISPATCH_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
