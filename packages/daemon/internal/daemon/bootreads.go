@@ -31,6 +31,9 @@ type bootReads struct {
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
+	// warnings are the lines of what the operator configured that the daemon takes and warns of
+	// (checkOperatorConfig).
+	warnings []string
 }
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
@@ -48,16 +51,16 @@ type variantInstructions struct {
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
 // and getenv for the OMP invocation) and the files they name, writing nothing: the project key's
 // shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
-// configuration colliding with Legion's own (checkOperatorConfig), the daemon's service token set
-// beside a setting of its own NATS nkey seed (natsauth.RefuseServiceTokenBesideDaemonSeed, on
-// presence alone, before the launch secrets or any seed is read, so the refusal names both
-// settings whatever the pane seed's file holds), the launch secrets (readLaunchSecrets), the
-// deployment's private-name rule file among them, which it compiles (compilePrivateNameRules), the
-// daemon's own NATS credential (natsauth.DaemonCredential: its service token's file, else its own
-// nkey seed, else the pane seed, with their refusals), the instructions file, every declared
-// variant's instructions file, the file of every hook that reads its words from one
-// (`hooks[].prompt_file`), the prompt file of every role of `roles` (`roles.<name>.prompt_file`),
-// the Dispatch bearer's file, or under dispatch_token_broker the
+// configuration colliding with Legion's own (checkOperatorConfig, whose warnings it logs on log,
+// each as it reads), the daemon's service token set beside a setting of its own NATS nkey seed
+// (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
+// any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
+// launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
+// compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
+// its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
+// instructions file, every declared variant's instructions file, the file of every hook that reads
+// its words from one (`hooks[].prompt_file`), the prompt file of every role of `roles`
+// (`roles.<name>.prompt_file`), the Dispatch bearer's file, or under dispatch_token_broker the
 // transition token's file where the configuration names one, and the runtime's own reads
 // (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
@@ -83,8 +86,11 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if r.operatorToken, err = config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile); err != nil {
 		return bootReads{}, err
 	}
-	if err := checkOperatorConfig(cfg, lookup); err != nil {
+	if r.warnings, err = checkOperatorConfig(cfg, lookup); err != nil {
 		return bootReads{}, err
+	}
+	for _, warning := range r.warnings {
+		log.Warn(warning)
 	}
 	// The service token beside a daemon seed setting is refused before the launch secrets are
 	// read, so a pane seed file the daemon cannot read does not hide which two settings collide.
@@ -311,22 +317,23 @@ type CheckedNATS struct {
 // anything (readBoot), over the daemon's environment (lookup, and the process's for the OMP
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
-// such refusal, and whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
-// credential. The store refuses a postgres_dsn pgx cannot parse, such as a malformed URL, a bad
-// pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and one whose
-// default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN leaves unset
-// from the process's own PG* environment variables, whatever lookup holds, as it does at boot.
-// Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot parse is named
-// by its setting alone, with none of pgx's text, since that text quotes the DSN (a keyword DSN's
-// password among it, which pgx masks only when written `password=<value>`); any other refusal
-// names the DSN's address and the driver's detail, never the DSN's password.
-func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedNATS, error) {
+// such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
+// credential, and the warnings boot logs of what the operator configured that the daemon takes
+// and warns of (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
+// malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
+// one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
+// leaves unset from the process's own PG* environment variables, whatever lookup holds, as it does
+// at boot. Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot parse
+// is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
+// keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
+// other refusal names the DSN's address and the driver's detail, never the DSN's password.
+func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedNATS, []string, error) {
 	r, err := readBoot(cfg, lookup, os.Getenv, true, slog.New(slog.DiscardHandler))
 	if err != nil {
-		return CheckedNATS{}, err
+		return CheckedNATS{}, nil, err
 	}
 	if _, err := store.PoolConfig(cfg.PostgresDSN); err != nil {
-		return CheckedNATS{}, pgdsn.ConnectError(store.DSNSetting, cfg.PostgresDSN, err)
+		return CheckedNATS{}, nil, pgdsn.ConnectError(store.DSNSetting, cfg.PostgresDSN, err)
 	}
 	checked := CheckedNATS{PaneUser: r.paneNatsUser}
 	switch r.nats.credential.Source() {
@@ -335,5 +342,5 @@ func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedN
 	case natsauth.SourceServiceToken:
 		checked.DaemonServiceAccount = r.nats.user
 	}
-	return checked, nil
+	return checked, r.warnings, nil
 }

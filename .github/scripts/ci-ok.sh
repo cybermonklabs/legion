@@ -59,10 +59,10 @@
 #   EVENT              `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
-#                      'true' (ci-ok.jq). check-ci-filters.sh holds it to ci.yaml.
+#                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
 #   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also admits only
 #                      pull_request: one is selected only when EVENT is pull_request too.
-#                      check-ci-filters.sh holds it to ci.yaml. (A job an event must hold back
+#                      ci-ok-classes.sh reads it off ci.yaml's jobs. (A job an event must hold back
 #                      otherwise needs no list: `changes` sets its output false there, as it does
 #                      for the slow suites on a pull request without the label full-ci or the
 #                      job's own lane:<output>, whose skip this verdict accepts and whose line
@@ -72,10 +72,9 @@
 #                      the full lane's coverage, and it gets no not-run line.)
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
-#                      skip, a cancellation or an absence fails. ci.yaml's env names them in
-#                      CI_OK_ALWAYS_RUN, and check-ci-filters.sh holds every job of that file to
-#                      exactly one of the three classes this list, SELECTED_BY and CI_OK_EXEMPT
-#                      make.
+#                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
+#                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
+#                      those CI_OK_EXEMPT names to exactly one of the three classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -209,7 +208,7 @@ include "ci-ok";
         else empty end
     else
       ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
-      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; map it in CI_OK_SELECTED_BY in ci.yaml's env when a changes output gates it, name it in CI_OK_ALWAYS_RUN when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
+      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),

@@ -133,23 +133,26 @@ type ciRun struct {
 // compared without case (R3): a head of another repository is no head of the check, and no check
 // run is read there for it. The checks of one scope share their heads (ciHeadSetsOf, ciHeadsOf),
 // and the merged ones are ordered by the read's fill (fillMergeTimes, over fills, the memo
-// listCheckResults made). Where Dispatch cannot tell which merged one merged last, it reads no
-// head for that scope, and the `ci` of each of its checks is unread for the case read_failed
-// (ciCaseReadFailed). Where the scope holds no head, the `ci` of each of its checks is the case
-// no_head, and that of a check naming a repository names it as its repo. GitHub is read once for
-// each distinct head of every scope (readCIHeads), so a head two scopes share is read once, and
-// each check is answered at its own heads alone. It answers each check's read at each of its
-// heads, by block id and then by the head's repository and commit (ciHeadKey), which the
-// comparison gives each subject (comparison.ci): two repositories at one commit each read their
-// own runs there, and each derives a result of its own, so a fail in one is never hidden by a
-// pass in the other (R8). At a head where the check's CI job recorded a result of its own for the
-// check, the run would derive the check none (jobAtHead, ciCaseJobRecorded); no row this build
-// reads is such a result, so jobs is nil and every head reads jobAtHeadNone. A head whose read did
-// not end within the one ciReadDeadline of the whole read is unread there alone (readCIHeads). An
-// issue holding no check CI proves asks nothing of the database or of GitHub. issueKey is the
-// route's issue, whose Verification document holds the checks and whose pull request heads they
-// are read at. Only a failed read of Dispatch's own database is an error; whatever GitHub answers
-// is a case of the answer.
+// listCheckResults made). In a read at a commit a reader named, each head of an open or a merged
+// pull request at that commit, out of the same pull requests (those of the check's repository
+// alone, where it names one) and of a repository and commit not among the heads yet, is read too,
+// so a check CI proves read at a merged pull request's head answers from it. Where Dispatch cannot
+// tell which merged one merged last, it reads no head for that scope, and the `ci` of each of its
+// checks is unread for the case read_failed (ciCaseReadFailed). Where the scope holds no head, the
+// `ci` of each of its checks is the case no_head, and that of a check naming a repository names it
+// as its repo. GitHub is read once for each distinct head of every scope (readCIHeads), so a head
+// two scopes share is read once, and each check is answered at its own heads alone. It answers
+// each check's read at each of its heads, by block id and then by the head's repository and commit
+// (ciHeadKey), which the comparison gives each subject (comparison.ci): two repositories at one
+// commit each read their own runs there, and each derives a result of its own, so a fail in one is
+// never hidden by a pass in the other (R8). At a head where the check's CI job recorded a result
+// of its own for the check, the run would derive the check none (jobAtHead, ciCaseJobRecorded);
+// no row this build reads is such a result, so jobs is nil and every head reads jobAtHeadNone. A
+// head whose read did not end within the one ciReadDeadline of the whole read is unread there
+// alone (readCIHeads). An issue holding no check CI proves asks nothing of the database or of
+// GitHub. issueKey is the route's issue, whose Verification document holds the checks and whose
+// pull request heads they are read at. Only a failed read of Dispatch's own database is an error;
+// whatever GitHub answers is a case of the answer.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	names := map[string]struct{}{}
@@ -351,6 +354,17 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // once the read's fill (fillMergeTimes, over fills) says those rows can be: where it says they
 // cannot, ordered is false and no head is read, since the head of the highest number, or of a
 // merge with no time ordered last, may be an older merge's than the newest.
+//
+// In a read at a commit a reader named (`?at=`), each head of an open or a merged pull request
+// at that commit, out of the same rows (those of the repository scope names, where it names one),
+// is read too, after the heads those rules select, and alone where ordered is true and they select
+// none (withNamedCommitHeads): a check CI proves read at a merged pull request's head answers from
+// that head's run though no read naming no commit selects it (R8 lets `--at` name a merged pull
+// request's head), and each repository among those rows whose pull request heads the commit is
+// read there, so a fail in one is never hidden by a pass in another. A commit that heads no open
+// or merged pull request there adds no head, so ciAt answers it not_derived_at and Dispatch reads
+// no check run at it: the head of a pull request in another repository than the one scope names is
+// no head of the check.
 func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
@@ -363,16 +377,13 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *
 		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
-			read := delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
-			if head.Open && !slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
-				return held.Repo == read.Repo && held.HeadSHA == read.HeadSHA
-			}) {
-				heads = append(heads, read)
+			if head.Open {
+				heads = withCIHead(heads, head)
 			}
 		}
 		if len(heads) > 0 {
 			slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
-			return heads, true, nil
+			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
 		merged := make([]delivery.MergeTime, len(attributed))
 		for index, head := range attributed {
@@ -388,17 +399,47 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *
 		if scope != "" {
 			for _, head := range attributed {
 				if head.NewestMerged {
-					return []delivery.NewestHead{{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}}, true, nil
+					heads = withCIHead(heads, head)
+					break
 				}
 			}
-			return nil, true, nil
+			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
 		head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-		if err != nil || !found {
+		if err != nil {
 			return nil, true, err
 		}
-		return []delivery.NewestHead{head}, true, nil
+		if found {
+			heads = append(heads, head)
+		}
+		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 	}
+}
+
+// withNamedCommitHeads is heads followed by each of attributed whose commit is at, the commit a
+// reader named, unless heads holds its repository and commit already (withCIHead), and heads
+// alone where at is noCommitNamed.
+func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
+	if at == noCommitNamed {
+		return heads
+	}
+	for _, head := range attributed {
+		if head.HeadSHA == at {
+			heads = withCIHead(heads, head)
+		}
+	}
+	return heads
+}
+
+// withCIHead is heads with head after them, read in the repository of its own row, unless one of
+// them is of that repository and commit already: two repositories at one commit are two heads,
+// each read there (ciHeadKey).
+func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []delivery.NewestHead {
+	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
+		return heads
+	}
+	return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 }
 
 // ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the
