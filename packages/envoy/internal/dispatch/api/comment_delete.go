@@ -227,11 +227,14 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	// below is queued, so the attempts it settles are set in the answer as it leaves them, and
 	// each one's receipt is built from that. The settle refuses should a row no longer stand as
 	// this read found it (queueDeletedPostSettlement).
-	answer, err := s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	// They are read as stored, since the settle and its receipts keep the true state; the answer is
+	// then masked as every read of the comment is (maskCommentDeliveryReads).
+	stored, err := s.hydrateStoredCommentSideTables(r.Context(), tx, actor, []model.Comment{comment})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer := stored[0]
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
@@ -242,6 +245,10 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
+	}
+	if err := maskCommentDeliveryReads(r.Context(), tx, &answer); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))

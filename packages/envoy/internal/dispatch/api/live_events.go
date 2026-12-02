@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -354,11 +355,13 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	if sight.SeesEveryProject(ctx) {
 		return sendReplayedEvents(ctx, stream, sub, run)
 	}
-	readable, err := s.readableEventIDs(sight.Viewing(ctx), run)
+	viewing := sight.Viewing(ctx)
+	readable, err := s.readableEventIDs(viewing, run)
 	if err != nil {
 		endEventsAfterFailure(ctx, stream, sub, "read which events the caller may read", err)
 		return false
 	}
+	sent := make([]relayedEvent, 0, len(readable))
 	for _, event := range run {
 		if len(readable) == 0 {
 			break
@@ -367,11 +370,49 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 			continue
 		}
 		readable = readable[1:]
+		sent = append(sent, event)
+	}
+	sent, err = s.maskRelayedEvents(viewing, sent)
+	if err != nil {
+		endEventsAfterFailure(ctx, stream, sub, "read which delivery sessions the caller sees", err)
+		return false
+	}
+	for _, event := range sent {
 		if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
 			return false
 		}
 	}
 	return true
+}
+
+// maskRelayedEvents is run as the viewer ctx carries reads it (maskDeliveryEvents): the relay's
+// own encoding of each event it leaves as it is, and an encoding of its own for each it rewrites.
+func (s *server) maskRelayedEvents(ctx context.Context, run []relayedEvent) ([]relayedEvent, error) {
+	events := make([]model.Event, len(run))
+	for index, event := range run {
+		events[index] = event.Event
+	}
+	masked, changed, err := s.maskDeliveryEvents(ctx, s.deps.Store.Pool, events)
+	if err != nil || changed == nil {
+		return run, err
+	}
+	encoded := make(map[int64]relayedEvent, len(run))
+	for _, event := range run {
+		encoded[event.Event.ID] = event
+	}
+	out := make([]relayedEvent, 0, len(masked))
+	for index, event := range masked {
+		if !changed[index] {
+			out = append(out, encoded[event.ID])
+			continue
+		}
+		bytes, err := encodeLiveEvent(event)
+		if err != nil {
+			return nil, fmt.Errorf("encode event %d for its reader: %w", event.ID, err)
+		}
+		out = append(out, relayedEvent{Event: event, Encoded: bytes})
+	}
+	return out, nil
 }
 
 // readableEventIDs is the ids of the events of run that the viewer ctx carries may read, in id

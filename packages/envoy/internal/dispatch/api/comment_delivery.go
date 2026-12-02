@@ -1395,7 +1395,11 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		// way is.
 		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry()))
 	}
-	WriteJSON(w, http.StatusCreated, attempt)
+	// A Retry of a mention of a session the caller does not see reads as one of a session id that
+	// does not exist (maskCommentDeliveryAnswer).
+	answer := model.Comment{Deliveries: []model.CommentDelivery{attempt}}
+	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 
 // commentReplyInput is the body of POST /api/v1/comments/{id}/reply and of POST

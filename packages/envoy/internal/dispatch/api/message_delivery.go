@@ -78,7 +78,12 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, attempt)
+	// A Retry of a message to a session the caller does not see reads as one to a session id that
+	// does not exist (maskMessageDeliveryAnswer).
+	answer := message
+	answer.Deliveries = []model.MessageDelivery{attempt}
+	s.maskMessageDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
@@ -1614,7 +1619,19 @@ func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageID
 // pool after the write committed, so a read that fails there fails the answer of a write that
 // stands: a keyed repeat's answer (recoveredMessage, freshMessage), and the answer of a targeted
 // message whose attempt 1 another sender took (createStoredMessage's errAttemptNotPending).
+//
+// An attempt to a session the writer does not see reads as one to a session id that does not exist
+// (maskMessageDeliveryReads), as every read of the message does; the delete, which settles the
+// attempts it read, reads them as stored (hydrateStoredWrittenMessage) and masks its answer itself.
 func (s *server) hydrateWrittenMessage(ctx context.Context, q queryer, message *model.Message) error {
+	if err := s.hydrateStoredWrittenMessage(ctx, q, message); err != nil {
+		return err
+	}
+	return s.maskMessageDeliveryReads(ctx, q, message)
+}
+
+// hydrateStoredWrittenMessage is hydrateWrittenMessage with every attempt as stored.
+func (s *server) hydrateStoredWrittenMessage(ctx context.Context, q queryer, message *model.Message) error {
 	deliveries, err := s.loadMessageDeliveries(ctx, q, []string{message.ID})
 	if err != nil {
 		return err

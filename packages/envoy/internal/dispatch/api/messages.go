@@ -635,6 +635,9 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		default:
 			message.Deliveries = []model.MessageDelivery{attempt}
+			// An attempt to a session the writer does not see reads as one to a session id that
+			// does not exist (maskMessageDeliveryAnswer).
+			s.maskMessageDeliveryAnswer(sending, s.deps.Store.Pool, &message)
 		}
 	}
 	return message, advice, nil
@@ -1091,6 +1094,14 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	if err != nil {
 		return nil, err
 	}
+	// An attempt to a session the reader does not see reads as one to a session id that does not
+	// exist (maskMessageDeliveryReads).
+	for index := range roots {
+		roots[index].Deliveries = deliveries[roots[index].ID]
+	}
+	if err := s.maskMessageDeliveryReads(ctx, s.deps.Store.Pool, messagePointers(roots)...); err != nil {
+		return nil, err
+	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
 	if err != nil {
 		return nil, err
@@ -1101,7 +1112,6 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := make([]messageRead, len(roots))
 	for index, root := range roots {
-		root.Deliveries = deliveries[root.ID]
 		reads[index].Message.Message = root
 		reads[index].Message.shape(reader)
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
@@ -1407,10 +1417,17 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if err != nil {
 		return nil, err
 	}
+	replies := []*model.Message{}
 	for _, chain := range chains {
 		for index := range chain {
 			chain[index].Deliveries = deliveries[chain[index].ID]
+			replies = append(replies, &chain[index])
 		}
+	}
+	// An attempt to a session the reader does not see reads as one to a session id that does not
+	// exist (maskMessageDeliveryReads).
+	if err := s.maskMessageDeliveryReads(ctx, q, replies...); err != nil {
+		return nil, err
 	}
 	return chains, nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's comment list and its activity feed are the two answers a dashboard tab reads again
@@ -74,11 +75,17 @@ const (
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeListAnswer).
+//
+// viewer is the request's viewer, encoded, where it does not see every project: such a reader's
+// answer masks each delivery to a session it does not see (maskCommentDeliveryReads,
+// maskDeliveryEvents), which no ETag carries, so an answer kept for one such viewer is handed to no
+// other. It is "" for a viewer that sees every project, whose answers are every such reader's.
 type listAnswerKey struct {
-	route string
-	owner string
-	etag  string
-	gzip  bool
+	route  string
+	owner  string
+	etag   string
+	gzip   bool
+	viewer string
 }
 
 // listAnswerBytes is one answer exactly as it goes on the wire, under the coding its key names.
@@ -129,7 +136,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 // answer alone would let a caller keep three-byte lists under keys of a megabyte until the
 // process died, with the cache counting kilobytes.
 func listAnswerEntrySize(key listAnswerKey, body listAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)) + listAnswerEntryBytes
+	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)+len(key.viewer)) + listAnswerEntryBytes
 }
 
 // answered is how many answers this cache has written since the process started.
@@ -236,11 +243,27 @@ func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {
 // the answer it is sent and which form the entry holds.
 func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey {
 	return listAnswerKey{
-		route: route,
-		owner: owner,
-		etag:  etag,
-		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
+		route:  route,
+		owner:  owner,
+		etag:   etag,
+		gzip:   AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
+		viewer: listAnswerViewer(r),
 	}
+}
+
+// listAnswerViewer is the viewer part of a list answer's key (listAnswerKey): the request's viewer
+// encoded where it does not see every project, and "" otherwise.
+func listAnswerViewer(r *http.Request) string {
+	viewer, ok := store.ViewerFrom(r.Context())
+	if !ok || viewer.SeesEveryProject() {
+		return ""
+	}
+	encoded, err := json.Marshal(viewer)
+	if err != nil {
+		// A viewer that does not encode keeps no answer of anyone else's: its own key is unique.
+		return fmt.Sprintf("unencoded %p", r)
+	}
+	return string(encoded)
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's

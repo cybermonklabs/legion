@@ -11,6 +11,10 @@ body: |-
   `403 SESSION_OUTSIDE_PROJECT` with nothing written or sent, and `503 ENVOY_UNAVAILABLE` where
   the verdict rests on a listener list the listener does not renew, when the writer sees that
   session; a session the writer cannot see is refused nothing, so no refusal shows that it exists.
+  A reader who does not see a session reads each mention of it, message to it and broadcast
+  exclusion of it, on the post, on the delivery routes and in every event read and live-event
+  frame, as those of a session id that does not exist, naming no title, mode or pin of it, while
+  the send and the stored attempt keep their true state.
   Every later send of a mention or a message to such a session, by its lane, a Retry, the delivery
   sweep or the copy Dispatch queues for a session no listener knows, settles failed under
   `withheld:`, and a send whose sight Dispatch could not read sends nothing and is tried again. A

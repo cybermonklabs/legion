@@ -494,8 +494,29 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 
 // hydrateCommentSideTables loads mentions, delivery attempts and the block each reply answers once
 // per comment page, avoiding a per-comment query while keeping all reads of a Comment's visible
-// delivery state consistent.
+// delivery state consistent. It is what a reader is answered: a mention of a session the reader
+// does not see reads as one of a session id that does not exist (maskCommentDeliveryReads). A write
+// that builds a stored payload or settles the attempts from them reads them as stored
+// (hydrateStoredCommentSideTables).
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	hydrated, err := s.hydrateStoredCommentSideTables(ctx, q, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	pointers := make([]*model.Comment, len(hydrated))
+	for index := range hydrated {
+		pointers[index] = &hydrated[index]
+	}
+	if err := maskCommentDeliveryReads(ctx, q, pointers...); err != nil {
+		return nil, err
+	}
+	return hydrated, nil
+}
+
+// hydrateStoredCommentSideTables is hydrateCommentSideTables with every attempt and mention row as
+// stored, for a write that stores what it read (commentAnchorRefreshEvent's payload) or settles the
+// attempts it read (deleteCommentAs): the log and the rows keep the true state.
+func (s *server) hydrateStoredCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	ids := make([]string, len(comments))
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {

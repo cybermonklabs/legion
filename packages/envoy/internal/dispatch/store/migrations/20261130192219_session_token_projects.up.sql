@@ -17,9 +17,9 @@
 --
 -- Row security as on the other tables of a session's rows (class S,
 -- 20261128165637_row_security_sessions): enabled, not forced, with one policy named viewer, for all
--- commands and to public, through dispatch_session_visible. dispatch_app holds its privileges
--- through the default privileges of 20261130181128_dispatch_app_role. store.RowSecurityClasses
--- classes the table.
+-- commands and to public, through dispatch_session_visible. dispatch_app takes its privileges on
+-- the table from the request role's migration (*_dispatch_app_role), which runs after this one
+-- and grants it every table of schema public. store.RowSecurityClasses classes the table.
 --
 -- This creates a new table, its key's index and its policy, and touches no existing table. It
 -- neither rewrites nor refuses any existing row, and the census answers 0. The release before this

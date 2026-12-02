@@ -222,6 +222,12 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		recipients = append(recipients, target)
 	}
+	// A session the writer does not see is left out as a session id that does not exist is
+	// (maskBroadcastExclusions), so neither the answer nor its refusal names its title or mode.
+	if err := maskBroadcastExclusions(r.Context(), s.deps.Store.Pool, excluded); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if len(recipients) == 0 {
 		writeError(w, r, apicode.BroadcastEmpty,
 			"no selected session can receive this message: "+excludedSummary(excluded))
@@ -816,6 +822,14 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
+	// An attempt to a session the reader does not see reads as one to a session id that does not
+	// exist (maskMessageDeliveryReads).
+	for index := range messages {
+		messages[index].Deliveries = deliveries[messages[index].ID]
+	}
+	if err := s.maskMessageDeliveryReads(ctx, s.deps.Store.Pool, messagePointers(messages)...); err != nil {
+		return nil, err
+	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
@@ -825,7 +839,6 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
-		message.Deliveries = deliveries[message.ID]
 		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.shape(reader)
