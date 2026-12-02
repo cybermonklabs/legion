@@ -6,26 +6,21 @@
 package api
 
 import (
-	"fmt"
 	"go/ast"
 	"go/types"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
 // a merge or a truncate, anywhere in the statement, a CTE's included.
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
-
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
-var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
 
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
@@ -117,43 +112,8 @@ type keyedWriteGuard struct {
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
 	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
+	// (store.WritingSQLFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
-}
-
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
-func writingFunctions(root string) ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("no migrations under %s", root)
-	}
-	slices.Sort(paths)
-	bodies := map[string]string{}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
-		}
-	}
-	writing := map[string]bool{}
-	for changed := true; changed; {
-		changed = false
-		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(writing)), nil
 }
 
 // writingCallOf matches a call of any of functions, nil when there are none.
@@ -161,7 +121,11 @@ func writingCallOf(functions []string) *regexp.Regexp {
 	if len(functions) == 0 {
 		return nil
 	}
-	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
+	patterns := make([]string, 0, len(functions))
+	for _, name := range functions {
+		patterns = append(patterns, regexp.QuoteMeta(name))
+	}
+	return regexp.MustCompile(`\b(?:` + strings.Join(patterns, "|") + `)\s*\(`)
 }
 
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks enforces what KEY_COMMITTED rests on
@@ -285,11 +249,7 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
 	}
-	writing, err := writingFunctions(graph.root)
-	if err != nil {
-		t.Fatalf("read the SQL functions the migrations define: %v", err)
-	}
-	guard.writingCall = writingCallOf(writing)
+	guard.writingCall = writingCallOf(store.WritingSQLFunctions())
 	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
 		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })

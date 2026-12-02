@@ -1,5 +1,5 @@
 # The text-check job: one `go test` of each module's text checks, in that module's own
-# directory, the Dispatch API's source guards by name, the supervise table's two pure
+# directory, the Dispatch source guards by name, the supervise table's two pure
 # pins by name, and the tools module's unit tests. Three workspaces meet here - the root go.work
 # binds packages/daemon and packages/envoy, packages/envoy/infra's own binds itself and
 # packages/envoy, and tools/go.work binds tools alone - so each Run's workspace names the module
@@ -13,10 +13,9 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
 ], exact=[
     # The static tests by name: a -run is outside the simple form, so the step is
     # pinned whole. A -run moves no closure - the whole package compiles whichever tests the
-    # run selects - so the Run is the plain go test of the package, which is why this gate
-    # reads everything the API's tests read.
+    # run selects - so this gate reads everything the API's and store's tests read.
     pinned_step(TEXT_CHECK_JOB, GUARD_STEP, ENVOY, GUARD_SCRIPT, [
-        (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's source-check tests in {GUARD_PACKAGE}", {}),
+        (ENVOY, GUARD_PACKAGES, "go test -run of the Dispatch API and store source guards", {}),
     ]),
     # The supervise table's two pure pins by name (SUPERVISE_TABLE_TESTS), which the
     # daemon-go plain step skips: pinned whole for the same reason, and its Run is the plain

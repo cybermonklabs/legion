@@ -2271,9 +2271,8 @@ def go_top_level_spans(code: str, path) -> list:
     return spans
 
 
-# The static checks of internal/dispatch/api, keyed by their path in this repository: the
-# source guards and one_expression_guard_test.go, which reads the module's text for the same
-# reason. Each reads the module's own source and carries `//go:build !race` for it, so the walk
+# The Dispatch API and store's static checks, keyed by their path in this repository.
+# Each reads the module's own source and carries `//go:build !race`, so the walk
 # below would put all of their tests in the plain step; they are left out of it instead,
 # because the text-check job runs them by name and a test run twice is a test whose second run
 # tells nobody anything. The exemption is held to the files it is about in three ways, so a
@@ -2320,6 +2319,8 @@ TEXT_CHECK_TESTS = {
         "TestEveryRouteThatWritesADocumentChecksItsWriter",
         "TestTheSpecWriterExemptionsStillHold",
         "TestTheSpecWriterGuardSeesAPlantedWriter"},
+    f"{ENVOY}/internal/dispatch/store/bookkeeping_guard_test.go": {
+        "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable"},
 }
 
 # The mention sender's claim model (internal/dispatch/api), keyed by path as TEXT_CHECK_TESTS is:
@@ -2614,12 +2615,11 @@ DAEMON_STAMPED_GATE_SCRIPT = (
     "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'")
 
 
-# The text-check job: the three modules' text checks, and the tests of the Dispatch API's
-# static checks - its source guards and one_expression_guard_test.go. They read the
-# module's source and no database, so they belong here rather than in the Postgres-backed
-# suites, and they are the one thing here the job cannot name by package: their package holds
-# the API's own Postgres-backed tests too, so the step selects them by name. The -run list is
-# built from TEXT_CHECK_TESTS, the same declaration that leaves exactly those out of
+# The text-check job runs the three modules' text checks and the Dispatch source guards.
+# The guards read the module's source and no database, so they belong here rather than in the
+# Postgres-backed suites. The step selects them by name because their packages also have
+# Postgres-backed tests.
+# TEXT_CHECK_TESTS supplies the -run list and leaves exactly those tests out of
 # envoy-go's plain step, so neither step can lose one of them or run one twice. Each call passes
 # -count=1: these packages read files outside their own modules, which Go's test cache keys on
 # neither, so a cached pass would say nothing about the text as it now stands.
@@ -2635,11 +2635,11 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"
 QUALITY_BUILD_STEP = "Build the quality report"
-GUARD_PACKAGE = "./internal/dispatch/api"
-GUARD_STEP = "Test the Dispatch API's source guards (no database)"
+GUARD_PACKAGES = ("./internal/dispatch/api", "./internal/dispatch/store")
+GUARD_STEP = "Test the Dispatch source guards (no database)"
 GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "
                 f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
-                f"{GUARD_PACKAGE}")
+                f"{' '.join(GUARD_PACKAGES)}")
 
 # The claim model's job: the mention sender's claim model and the test of the rules it restates,
 # by name (CLAIM_MODEL_TESTS), the same declaration that leaves exactly those two out of envoy-go's

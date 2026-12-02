@@ -96,6 +96,42 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 	return failure
 }
 
+// MigrationToken is one non-trivia span from the migration lexer. Identifier is its SQL name
+// when the token is a word or quoted identifier. Word reports whether it can be a keyword.
+type MigrationToken struct {
+	Start, End                 int
+	Identifier                 string
+	Word, String, DollarString bool
+}
+
+// MigrationTokens reads tokens with standard_conforming_strings on. Unlike scanSQL, it reports
+// the first lexical refusal: callers deriving facts from a migration must not use a partial read.
+func MigrationTokens(text string) ([]MigrationToken, error) {
+	var tokens []MigrationToken
+	at := lexSQL(text, true, func(t sqlToken) {
+		if t.kind == sqlSpace || t.kind == sqlComment {
+			return
+		}
+		token := MigrationToken{Start: t.start, End: t.end}
+		switch t.kind {
+		case sqlWord:
+			token.Word = true
+			token.Identifier = strings.ToLower(text[t.start:t.end])
+		case sqlQuotedIdentifier:
+			token.Identifier = t.identifier
+		case sqlString:
+			token.String = true
+		case sqlDollarString:
+			token.String, token.DollarString = true, true
+		}
+		tokens = append(tokens, token)
+	}, nil)
+	if at >= 0 {
+		return nil, fmt.Errorf("cannot read SQL token at byte %d", at)
+	}
+	return tokens, nil
+}
+
 // WithoutComments is text with each comment blanked: every byte of it becomes a space but a line
 // break, which stays, so an offset into the answer is the same offset into text, a line is the
 // same line, and a comment between two words still parts them, as it does for Postgres. Comments

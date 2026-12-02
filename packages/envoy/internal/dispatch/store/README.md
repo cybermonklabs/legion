@@ -49,6 +49,12 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and what the census is held to.
 
+**The transaction's statement class comes from its SQL text.**
+`ClassOf` uses the same tokenizer as past-time reads, without sending anything to PostgreSQL.
+A write confined to `request_keys`, `request_key_steps` and `doc_conditional_edit_queue` is bookkeeping unless it calls a writing function.
+After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include the generated file.
+The generated list uses the migrations' apply order and treats a call as writing if any overload writes.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

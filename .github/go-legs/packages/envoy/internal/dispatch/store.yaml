@@ -116,6 +116,7 @@
   - TestTheBlockEmbeddingMigrationsLockOneTableEach  # 0.5 s
   - TestTheBlockGrammarSeedOwesOlderText  # 13.1 s
   - TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit  # 12.6 s
+  - TestTheBookkeepingTablesKeepTheirRules
   - TestTheBootNamesEveryProjectItCannotGiveAnOwner  # 17.4 s
   - TestTheBtreeGinMigrationIsOneCreateExtensionStatement  # 0.0 s
   - TestTheCensusCountsAProjectWithNoDefault  # 5.5 s
