@@ -106,7 +106,7 @@ Reads at a cut stay correct until then, and slower.
 - `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
 
 - `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
-  The index stays because this release adds no migration.
+  The index stays with the table `repo_projects`, which this release still holds.
   The release that drops `repo_projects` can also drop the index.
 
 - `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).

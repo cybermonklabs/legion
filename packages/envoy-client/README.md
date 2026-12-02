@@ -2256,6 +2256,22 @@ from ACME-1, the nearest issue above it that has one, and no line where it resol
 (`priorityText`). The rows of `dispatch issues`, `dispatch open-asks` and `dispatch inbox` print it
 in the same words. From a Dispatch release that sends no `resolved_priority`, each line prints the
 issue's own priority, as before.
+`dispatch issue` and `dispatch issue-update` send an issue's due date, a day `YYYY-MM-DD`, as
+`due_date`: `--due-date <day>` sets it and `--clear-due-date` sends null. `dispatch issue-update`
+sends an empty `--due-date ''` as null too, as it sends `--parent ''`; `dispatch issue` sends what
+it is given, and Dispatch refuses anything but a day with `400 DUE_DATE_INPUT`. The update's line
+says `due date -> <day>` or `due date cleared`, from the answer. `dispatch read --issue <KEY>`
+prints `Due date: <day>`, or `Due date: none`, directly under `Repository:` (`dueDateLine`). A
+Dispatch release that predates due dates answers no `due_date` and ignores one in a body, so
+`dispatch read` prints `Due date: unknown (this Dispatch server predates due dates; upgrade it)`
+and warns on stderr (`olderServerWarnings`); `dispatch issue-update` naming the due date checks
+the issue it reads first and, finding no `due_date`, sends nothing, the closing reason included,
+and exits 1 (`refuseServerWithoutDueDate`); a PATCH that reaches such a release anyway, while a
+release rolls and the read reached the newer build, is answered without `due_date`, and the update
+says the day was not saved, or the due date not cleared, and exits 1; and `dispatch issue` naming a
+day whose answer carries no `due_date` says the day was not saved and exits 1
+(`refuseUnsavedDueDate`), while a create with `--clear-due-date` stores what such a release
+stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
 the PATCH. The three flags go with `--status` alone, and with `--reason` beside `done`, which is

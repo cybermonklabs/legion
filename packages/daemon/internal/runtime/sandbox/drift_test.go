@@ -132,7 +132,9 @@ func shapedOptions(o *Options) {
 // pod's under testMicroVM's block, under that block naming no metadata endpoint, and under that
 // block with keep_volume on (keptMicroVM), the one shape that records the setting. The last is the
 // controller's pod's in a microVM under testMicroVM's block, on the controller's own reservation,
-// which names no storage class: its disk stays on runtime.kubernetes.storage_class.
+// which names no storage class: its disk stays on runtime.kubernetes.storage_class. Each microVM
+// shape records the runtime's default RuntimeClass and guest memory, since testMicroVM's block
+// names neither.
 const (
 	shapedGVisorShape = `{"image":"` + testImage + `",` +
 		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
@@ -144,7 +146,7 @@ const (
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
-		`"sandbox":{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo",` +
+		`"sandbox":{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm","storage_class":"example-microvm-rwo",` +
 		`"metadata":{"workload_pool":"example-project.svc.id.goog",` +
 		`"identity_provider":"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"}}}`
 	shapedMicroVMShapeWithoutMetadata = `{"image":"` + testImage + `",` +
@@ -152,13 +154,13 @@ const (
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
-		`"sandbox":{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo"}}`
+		`"sandbox":{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm","storage_class":"example-microvm-rwo"}}`
 	shapedKeptMicroVMShape = `{"image":"` + testImage + `",` +
 		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
-		`"sandbox":{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo","keep_volume":true,` +
+		`"sandbox":{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm","storage_class":"example-microvm-rwo","keep_volume":true,` +
 		`"metadata":{"workload_pool":"example-project.svc.id.goog",` +
 		`"identity_provider":"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"}}}`
 	shapedControllerMicroVMShape = `{"image":"` + testImage + `",` +
@@ -166,14 +168,14 @@ const (
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
-		`"sandbox":{"runtime_class":"microvm","compute_class":"example-microvm",` +
+		`"sandbox":{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm",` +
 		`"metadata":{"workload_pool":"example-project.svc.id.goog",` +
 		`"identity_provider":"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"}}}`
 )
 
 // testMicroVMSandboxShape is the sandbox member a microVM pod under testMicroVM's block records,
 // as a drift reason names it (shapeValue).
-const testMicroVMSandboxShape = `{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo",` +
+const testMicroVMSandboxShape = `{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm","storage_class":"example-microvm-rwo",` +
 	`"metadata":{"workload_pool":"example-project.svc.id.goog",` +
 	`"identity_provider":"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"}}`
 
@@ -196,11 +198,12 @@ func sandboxBlock(kind SandboxType, canaries ...string) func(*Options) {
 
 // A pod's recorded shape is the configuration it was built from, in a fixed field order, each
 // value as the operator wrote it: the image, the kind's own reservation, the operator's volumes and
-// mounts, the disk, and, for a microVM pod alone, where it runs — the microVM RuntimeClass and the
-// microvm block's ComputeClass, StorageClass, keep_volume where it is on, and metadata endpoint,
-// which a block naming none leaves out. The controller's microVM pod records no StorageClass and no
-// keep_volume: its disk stays on runtime.kubernetes.storage_class (diskSpec), and it keeps the
-// volume its Sandbox owns whatever keep_volume says (keptVolume), so neither key is in its shape. A
+// mounts, the disk, and, for a microVM pod alone, where it runs — the RuntimeClass and the guest
+// memory the microvm block names, which it renders, and the block's ComputeClass, StorageClass,
+// keep_volume where it is on, and metadata endpoint, which a block naming none leaves out. The
+// controller's microVM pod records no StorageClass and no keep_volume: its disk stays on
+// runtime.kubernetes.storage_class (diskSpec), and it keeps the volume its Sandbox owns whatever
+// keep_volume says (keptVolume), so neither key is in its shape. A
 // gVisor pod records no sandbox at all, beside a microvm block or without one, keep_volume on or
 // off, so its shape is the one every release before the sandbox setting recorded. It is pinned
 // whole because it is what every later daemon compares a running pod against: a change of
@@ -209,6 +212,13 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 	t.Parallel()
 	withoutMetadata := testMicroVM()
 	withoutMetadata.Metadata = nil
+	// roomy names its own runtime class and guest memory; roomyShape is what a microVM pod under it
+	// records, testMicroVM's class and memory replaced by the two it names.
+	roomy := testMicroVM()
+	roomy.RuntimeClass, roomy.DefaultMemory = "legion-microvm-roomy", 512
+	roomyShape := func(shape string) string {
+		return strings.Replace(shape, `"runtime_class":"microvm","default_memory":256,`, `"runtime_class":"legion-microvm-roomy","default_memory":512,`, 1)
+	}
 	for name, tc := range map[string]struct {
 		block SandboxConfig
 		key   podShapeKey
@@ -230,11 +240,20 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 		"a gVisor issue pod beside a microvm block that keeps its volume": {
 			SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: keptMicroVM()}, issueInGVisor, shapedGVisorShape,
 		},
+		"a microVM issue pod whose block names its runtime class and guest memory": {
+			SandboxConfig{Type: SandboxMicroVM, MicroVM: roomy}, issueInMicroVM, roomyShape(shapedMicroVMShape),
+		},
+		"a gVisor issue pod beside a microvm block that names its runtime class and guest memory": {
+			SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: roomy}, issueInGVisor, shapedGVisorShape,
+		},
 		"the controller's pod in a microVM": {
 			SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, controllerInMicroVM, shapedControllerMicroVMShape,
 		},
 		"the controller's pod in a microVM whose block keeps an issue pod's volume": {
 			SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}, controllerInMicroVM, shapedControllerMicroVMShape,
+		},
+		"the controller's pod in a microVM whose block names its runtime class and guest memory": {
+			SandboxConfig{Type: SandboxMicroVM, MicroVM: roomy}, controllerInMicroVM, roomyShape(shapedControllerMicroVMShape),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -580,10 +599,14 @@ func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
 }
 
 // The microvm block's storage class is in a microVM pod's shape, as its disk's class, so a change
-// of it opens a round over every microVM pod and the round's next pod is on the new class; the
-// gVisor pods of the same project are on runtime.kubernetes.storage_class, which the block's does
-// not touch, and read nothing. The block's metadata endpoint is the other setting a microVM pod
-// alone is built from (the launcher's flags and its projected token), and drifts the same pods.
+// of it drifts every microVM issue pod: the sandbox is drift that drains, so each such pod keeps
+// working until its idle release and the issue's next pod is on the new class; the gVisor pods of
+// the same project are on runtime.kubernetes.storage_class, which the block's does not touch, and
+// read nothing. The block's metadata endpoint, its runtime class and its guest memory are the
+// other settings a microVM pod alone is built from (the launcher's flags and its projected token,
+// the pod's RuntimeClass, and its Kata annotation), and each drifts the same pods, which drain the
+// same way, while the controller's pod is replaced at its next launch that installs nothing: a pod
+// runs under one RuntimeClass and boots its guest with one memory for its whole life.
 func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -596,7 +619,15 @@ func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 		},
 		"its metadata endpoint": {
 			func(m *MicroVM) { m.Metadata = nil },
-			`{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo"}`,
+			`{"runtime_class":"microvm","default_memory":256,"compute_class":"example-microvm","storage_class":"example-microvm-rwo"}`,
+		},
+		"its runtime class": {
+			func(m *MicroVM) { m.RuntimeClass = "legion-microvm-roomy" },
+			strings.Replace(testMicroVMSandboxShape, `"runtime_class":"microvm"`, `"runtime_class":"legion-microvm-roomy"`, 1),
+		},
+		"its guest memory": {
+			func(m *MicroVM) { m.DefaultMemory = 512 },
+			strings.Replace(testMicroVMSandboxShape, `"default_memory":256`, `"default_memory":512`, 1),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -617,10 +648,11 @@ func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 }
 
 // keep_volume is in a microVM issue pod's shape, as where its disk comes from, so turning it on or
-// off opens a round over every microVM pod and the round's next pod is on the disk the setting
-// now gives it. The gVisor pods of the same project read nothing: the setting keeps none of their
-// volumes. The setting off is written nowhere, so a microVM pod's shape with it off is the one the
-// release before the setting recorded, byte for byte, and the setting's arrival opens no round.
+// off drifts every microVM issue pod, which drains, and the pod after its idle release is on the
+// disk the setting now gives it. The gVisor pods of the same project read nothing: the setting
+// keeps none of their volumes. The setting off is written nowhere, so a microVM pod's shape with it
+// off carries no keep_volume key, as the release before the setting recorded, and the setting's
+// arrival drifted no pod.
 func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
 	t.Parallel()
 	kept := strings.Replace(testMicroVMSandboxShape, `"storage_class":"example-microvm-rwo"`, `"storage_class":"example-microvm-rwo","keep_volume":true`, 1)
@@ -649,7 +681,7 @@ func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
 			}
 		})
 	}
-	t.Run("off encodes the bytes of the release before it", func(t *testing.T) {
+	t.Run("off writes no keep_volume key", func(t *testing.T) {
 		opts := testOptions()
 		shapedOptions(&opts)
 		block := testMicroVM()
