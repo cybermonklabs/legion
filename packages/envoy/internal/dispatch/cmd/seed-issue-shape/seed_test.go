@@ -878,7 +878,7 @@ func steps(project string, shape Shape, cites citing) []step {
 		{"mention the issue from the citing documents", `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'artifact', a.id::text, 'issue', $1 from artifacts a
-			where a.issue_key = $2 and a.slug like 'cite-%' and substr(a.slug, 6)::int <= $3`,
+			where a.issue_key = $2 and a.slug = any (select 'cite-' || n from generate_series(1, $3) n)`,
 			[]any{issue, host, shape.DocumentMentions}},
 	}
 	all = append(all, itemSteps(project, "comment", "body", true, cites(project, "comment", shape.Comments))...)

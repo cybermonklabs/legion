@@ -6197,7 +6197,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/_test/suggestion-mark` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   Take `{"mark_id": "<id>", "quote": "<words>"}` and mark the one match of the quote in the document as an insert suggestion of the caller's, as an editor in suggestion mode marks the words it typed, so a browser test can anchor an insert suggestion on it (`anchor: {artifact, mark_id}`) and reject it, which takes the words out of the document;
-  `204` once the mark is stored, `400 INVALID_JSON` for a quote the document does not hold exactly once, `404 ARTIFACT_NOT_FOUND` for no such document.
+  `204` once the mark is stored, `400 INVALID_JSON` for an empty `mark_id` or `quote` or a quote the document does not hold exactly once, `400 NOT_DOCUMENT` for a file or an image, `404 ARTIFACT_NOT_FOUND` for no such artifact.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)

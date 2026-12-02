@@ -33,6 +33,7 @@ import {
   type Locator,
   type Page,
   queryQNull,
+  readStoredCounts,
   test,
 } from "./corpus-test";
 import { harnessPorts } from "./harness-ports";
@@ -899,6 +900,11 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
 
   // Wait for A's worker to store count 2 before both readers subscribe.
   await expect.poll(async () => queryQNull(target.key), { timeout: 15_000 }).toBe(2);
+  await expect
+    .poll(async () => (await readStoredCounts([target.key]))[target.key]?.count, {
+      timeout: 15_000,
+    })
+    .toBe(2);
 
   // Watch alice's live socket before navigation so frames arriving on the already-open socket
   // after revocation are counted.
