@@ -411,6 +411,22 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
 			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
+	record.HeldFixRunning: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
+		started := ""
+		if heldBy != "" {
+			started = ", started for the check and the head " + heldBy
+		}
+		return "It passed the last step of its task, so the daemon holds it before its retro while a fix of its task reads its failed job or runs" +
+			started + ". Its retro does not start while the fix runs."
+	}},
+	record.HeldCIAtHead: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
+		waits := "; the daemon holds no set of checks at that head yet"
+		if heldBy != "" {
+			waits = "; these have not passed there yet: " + heldBy
+		}
+		return "It passed the last step of its task, so the daemon holds it before its retro until each check a CI job runs passes at its task's head" +
+			waits + ". Its retro does not start while one of them has not passed."
+	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +
 			"its workers run as they did, and no other issue holds it."
