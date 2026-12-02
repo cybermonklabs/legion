@@ -3,8 +3,10 @@ package supervise
 import "testing"
 
 // A claim whose sixth provider-error turn in a row fails it sends no provider-errors notice
-// (tellOfProviderErrors). The claim's failure goes to the issue's architect, or to the controller
-// if a tree root's architect failed. The failed claim keeps its run at six. Admitting the retry
+// (tellOfProviderErrors). For a phase worker's claim, the architect that owns the issue receives
+// the failure. For a child's own architect, the architect above the child receives it.
+// For the tree root's architect, the controller receives a worker-died notice.
+// The failed claim keeps its run at six. Admitting the retry
 // resets the run to zero (retry). When the architect retries the claim in the same session and
 // its next six turns end in a provider error that can clear, the controller is told of that run once.
 func TestARetriedClaimThatFailedAtItsSixthProviderErrorTellsTheRunAfterTheRetry(t *testing.T) {

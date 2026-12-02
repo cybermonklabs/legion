@@ -1347,7 +1347,7 @@ type ClaimView struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row
 	// (supervise.Claim.ProviderErrorRun), and is absent for a claim whose last turn ended with
 	// none. It bounds nothing — a limit here would fail every claim of a project at once in a
-	// provider outage (dispatch://INFRA-956's R2). The daemon sends no provider-errors notice if the
+	// provider outage. The daemon sends no provider-errors notice if the
 	// sixth turn's error fails the claim. Otherwise it sends the notice once at six (internal/daemon's
 	// providerErrorRunReached says to whom). Only this key shows the count before or after the notice.
 	ProviderErrorRun int `json:"providerErrorRun,omitempty"`

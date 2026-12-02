@@ -820,13 +820,11 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
-	// A suspended, a stopped and a failed claim: each runs no Oh My Pi session, so each is told
-	// what starts it again instead. For the stopped and the failed claim that is the fresh session,
-	// through both doors. The suspended claim is the operator's own suspension (`legion claims
-	// suspend`), which the controller may not get past: the controller's door names the operator's
-	// resume and no fresh session, since its fresh_session of that agent is refused
-	// SUSPENDED_BY_OPERATOR (api's holdSentences; TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension),
-	// while the operator's door names the fresh session.
+	// Suspended, stopped and failed claims run no Oh My Pi session. Both doors name the
+	// fresh session for stopped and failed claims. Both name the operator's resume for the
+	// implementer suspended by `legion claims suspend`. The controller cannot lift that
+	// suspension: its fresh_session is refused SUSPENDED_BY_OPERATOR (api's holdSentences;
+	// TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension).
 	implementer := r.token(r.notice, claim.RoleImplementer)
 	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
 	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
@@ -834,7 +832,7 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	})
 	r.refusedThroughEachDoor("a worker the operator suspended", compactDoors, implementer, r.notice, claim.RoleImplementer,
 		http.StatusConflict, "CLAIM_NOT_RUNNING",
-		[]string{string(supervise.StateSuspended), compactNamesFreshSession},
+		[]string{string(supervise.StateSuspended), "the operator's `legion claims resume`"},
 		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
 		"fresh_session")
 

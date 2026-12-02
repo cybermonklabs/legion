@@ -790,7 +790,7 @@ carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
-A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the claim's failure already goes to whoever handles a failed claim: the issue's architect, or the controller (`worker-died`) for a tree root's architect.
+A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the claim's failure already goes to whoever handles a failed claim: the architect that owns the issue for a phase worker, the architect above the child for a child's own architect, and the controller (`worker-died`) for the tree root's architect.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -813,8 +813,9 @@ For any other claim, the controller reads the cause in the notice:
 
 - For `a provider error` with no HTTP status, `compact` the agent once.
   An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
-  An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` compacted nothing (the claim was not taken) or compacted and could not give the claim back, which can leave the stored run as it was: note the claim's `providerErrorRun` in the `read_state` read right after that answer, and start a fresh session only once a later `read_state` shows a higher `providerErrorRun`, which is a new provider-error turn.
-  An answer `CLAIM_NOT_RUNNING` for a claim that is not `failed`, `retired` or `suspended` is a claim no process stands behind, and takes `fresh_session`.
+  An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` compacted nothing (the claim was not taken) or compacted and could not give the claim back, which can leave the stored run as it was or put it back at zero: note the claim's `providerErrorRun` in the `read_state` read right after that answer.
+  A run that reads zero (absent) means the compaction ran, so a second notice of this class takes `fresh_session`, as after `compacted: true`; a run above zero takes a fresh session only once a later `read_state` shows it higher, which is a new provider-error turn.
+  An answer `CLAIM_NOT_RUNNING` for a claim that reads `working` is a claim no process stands behind, and takes `fresh_session`; a claim in any other state but `failed`, `retired` or `suspended` after that answer has started again, and takes nothing.
   An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
   If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
   Do not compact the agent or start another fresh session for it.
@@ -1058,7 +1059,8 @@ It reaches a claim whose agent is ready or idle, a root architect included, and 
 suspended, failed or retired claim naming what starts it again: for a suspended workflow role,
 what lifts its suspension (`resume_agent` for the controller's own, the operator's
 `legion claims resume` for the operator's, the role's next wake for a pod release, the daemon's
-rule for the rest), `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
+rule for the daemon's, a workflow start for a root architect that reported its exit, and the
+operator's `legion claims resume` for a suspension with no recorded source), `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
 `--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
 `cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
 `cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.

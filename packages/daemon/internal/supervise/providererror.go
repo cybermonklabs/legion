@@ -418,8 +418,10 @@ func providerErrorTask(cause string) string {
 // Deps.ProviderErrorRunReached, once, when it reaches providerErrorRunTold. The run goes on past
 // it, and another notice can go only after the run is back at zero (Claim.ProviderErrorRun says
 // what puts it there). A turn whose error fails the claim (class.fails) sends no provider-errors
-// notice. The claim's failure goes to the issue's architect, or to the controller if a tree
-// root's architect failed. A provider-errors notice would say that the task goes again.
+// notice. For a phase worker's claim, the architect that owns the issue receives the failure.
+// For a child's own architect, the architect above the child receives it.
+// For the tree root's architect, the controller receives a worker-died notice.
+// A provider-errors notice would say that the task goes again.
 // Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
 // attempt limit. model is the model the failed request went to, and is empty when the error named

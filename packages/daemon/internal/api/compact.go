@@ -57,14 +57,15 @@ const reasonBound = 200
 
 // The refusals the compaction writes itself, which both doors give word for word (compact).
 const (
-	// claimNotRunning: no agent runs behind the claim, so there is no session to compact, and
-	// what starts the agent again is what reaches it — fresh_session for a workflow role, the
-	// daemon's controller keeper for the project's own controller (startsAgain, startsAgainName),
-	// and the holder's resume for an agent a suspension outranking the caller holds
-	// (holdSentences). Two claims take it: one that is suspended, failed or retired, and one
-	// stored working that the read of its process at the request finds nothing behind, which
-	// runs no agent either however the record reads (refuseState, refuseWorkingClaim). The
-	// project's own controller in that second window is named the operator's suspend and
+	// claimNotRunning: no agent runs behind the claim, so there is no session to compact.
+	// The refusal says what lifts a workflow claim's suspension (startsAgainOf) or names
+	// fresh_session for a failed or retired workflow claim. It names the daemon's controller
+	// keeper for the project's own controller (startsAgainName), unless the keeper no longer
+	// retries it (startsAgainOf). If a suspension outranks the caller, the refusal names the
+	// holder's resume (holdSentences).
+	// The refusal also reaches claims stored working whose process is gone. It names
+	// fresh_session for a workflow claim in that state (refuseState, refuseWorkingClaim).
+	// For the project's own controller in that state, it names the operator's suspend and
 	// resume instead, since its keeper ends a controller turn only past
 	// controller_turn_bound_minutes (refuseDeadController).
 	claimNotRunning = "CLAIM_NOT_RUNNING"
@@ -481,13 +482,12 @@ const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 // resumeAgentName names the controller's resume operation as callers of both compaction doors know it.
 const resumeAgentName = "resume_agent (`legion claims resume`)"
 
-// What starts a suspended workflow claim again when the controller did not suspend it
-// (startsAgainOf): the operator's own resume for the operator's suspension, the wake that brings a
-// released claim's pod back, and the daemon's rule for every other source.
 const (
 	operatorResumeName = "the operator's `legion claims resume`"
 	roleWakeName       = "its role's next wake, which brings its pod back,"
 	daemonRuleName     = "the daemon's rule that suspended it"
+	exitResumeName     = "a workflow start for the root architect that reported its exit"
+	unknownResumeName  = "the operator's `legion claims resume` (the suspension source was not recorded)"
 )
 
 // controllerKeeperName is what starts the project's own controller again, in the words the
@@ -500,10 +500,10 @@ const (
 // refusal, which it retries no more (startsAgainOf).
 const controllerKeeperName = "the daemon's controller keeper (whose resume an operator's own suspension holds)"
 
-// startsAgainName is what a refusal names as starting the claim again once its process is gone —
-// a claim that is suspended, failed or retired (startsAgain) — which the claim's role decides.
-// Every workflow role's is the fresh session, which reaches all three of those states
-// (freshSessionOp). The project's own controller's is the daemon's controller keeper: the fresh
+// startsAgainName names the recovery available for the role. A compaction refusal uses it for
+// a failed or retired workflow claim or one stored working with no process: the fresh session.
+// For a suspended workflow claim, startsAgainOf says what lifts its suspension instead.
+// For the project's own controller, it names the daemon's controller keeper: the fresh
 // session refuses every controller its keeper retries, since stopping its process and starting it
 // again is that keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the
 // fresh session is sent to a door that refuses it; a controller the keeper retries no more is
@@ -521,13 +521,19 @@ func startsAgainName(role claim.Role) string {
 // which its keeper retries no more (supervise.Claim.KeeperRetries). That controller's way back is
 // the operator's retry, which starts its agent again in a new session (supervise.RetryCommand); the
 // controller's own fresh_session cannot name the controller's claim, so freshSessionName would
-// send the operator to a door that does not reach it. For a suspended workflow claim, the refusal
-// names what lifts that suspension, by who suspended it (supervise.Claim.SuspendedBy): resume_agent
-// for the controller's own, the operator's resume for the operator's, the role's next wake for a
-// pod release, and the daemon's rule for the rest. Only the controller's own names resume_agent: a
-// released claim starts again at its next wake, and an early resume would only start its pod for
-// nothing; the operator's suspension only the operator lifts; and a daemon rule's starts again by
-// that rule.
+// send the operator to a door that does not reach it. For a suspended workflow claim, what
+// starts it again depends on its suspension source (supervise.Claim.SuspendedBy):
+//
+//   - controller: resume_agent.
+//   - operator: the operator's resume.
+//   - released: the role's next wake, which brings its pod back.
+//   - daemon: the daemon's rule that suspended it.
+//   - exit: a workflow start for the root architect that reported its exit.
+//   - unknown: the operator's resume. The claim does not record who suspended it.
+//
+// Only the controller's own suspension names resume_agent: a released claim starts again at its
+// next wake, and an early resume would only start its pod for nothing; the operator's suspension
+// only the operator lifts; and the daemon's starts again by the rule that made it.
 func startsAgainOf(c supervise.Claim) string {
 	if c.Role == claim.RoleController && !c.KeeperRetries() {
 		return "the operator's `" + supervise.RetryCommand(c.Token) + "`"
@@ -540,8 +546,12 @@ func startsAgainOf(c supervise.Claim) string {
 			return operatorResumeName
 		case supervise.SuspendedByReleased:
 			return roleWakeName
-		default:
+		case supervise.SuspendedByDaemon:
 			return daemonRuleName
+		case supervise.SuspendedByExit:
+			return exitResumeName
+		case supervise.SuspendedByUnknown:
+			return unknownResumeName
 		}
 	}
 	return startsAgainName(c.Role)

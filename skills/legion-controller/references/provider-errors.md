@@ -24,9 +24,12 @@ Then, by `reason`:
 - `a provider error` with no HTTP status: `compact` the agent once.
   `compacted: true` puts the run back at zero, so a second such notice takes `fresh_session`.
   `compacted: false`, `CLAIM_IN_A_TURN` and `CLAIM_UNSETTLED` compacted nothing and keep the run.
-  `COMPACTION_FAILED` compacted nothing (the claim was not taken), or Oh My Pi compacted and the daemon could not give the claim back, which can leave the stored run as it was.
-  After any of these, note `providerErrorRun` in the `read_state` right after the answer, and `fresh_session` the agent only once a later `read_state` shows it higher, which is a new provider-error turn.
-  `CLAIM_NOT_RUNNING` for a claim that is not `failed`, `retired` or `suspended` is a claim no process stands behind: `fresh_session` it.
+  `COMPACTION_FAILED` compacted nothing (the claim was not taken), or Oh My Pi compacted and the daemon could not give the claim back, which can leave the stored run as it was or put it back at zero.
+  After any of these, note `providerErrorRun` in the `read_state` right after the answer.
+  Absent, it reads zero: the compaction ran, so a second such notice takes `fresh_session`, as after `compacted: true`.
+  Above zero: `fresh_session` the agent only once a later `read_state` shows it higher, which is a new provider-error turn.
+  `CLAIM_NOT_RUNNING` for a claim that reads `working` is a claim no process stands behind: `fresh_session` it.
+  A claim in any other state after that answer has started again (the states above aside): take nothing.
   `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact: `fresh_session` it in place of the compaction.
   After your `fresh_session`, such a notice takes one finding ask for the operator, as the provider key may be unreadable, and no more `compact` or `fresh_session`.
 
@@ -44,4 +47,6 @@ Outside a `provider-errors` wake, act on the claim's state in `read_state`, and 
 
 - `suspended` by anything else: take nothing; a pod release starts again at its next wake, only the operator lifts the operator's suspension, and a daemon rule's suspension starts again by that rule.
 
-- Any other state is a claim stored working with no process behind it: `fresh_session` it.
+- `working`: a claim stored working with no process behind it, so `fresh_session` it.
+
+- Any other state: the claim started again after the answer, so take nothing.
