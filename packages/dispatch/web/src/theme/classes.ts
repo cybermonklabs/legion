@@ -932,11 +932,10 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The one shape both menus of the filter row wear, the prototype's `#menu`: the presets' own at
- *  1024 px and below, and the node menu's at every width. The caller says which edge it hangs
- *  from (`left-0` or `right-0`). */
+/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
+ *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
-/** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
+/** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 

@@ -10,7 +10,15 @@ import { holdHandOff } from "./focus-place";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
 
-function Host({ count, held = false }: { count?: number; held?: boolean }) {
+function Host({
+  count,
+  held = false,
+  openOnArrow,
+}: {
+  count?: number;
+  held?: boolean;
+  openOnArrow?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -20,6 +28,7 @@ function Host({ count, held = false }: { count?: number; held?: boolean }) {
         label="Columns"
         onOpenChange={setOpen}
         open={open}
+        openOnArrow={openOnArrow}
       >
         {(close) => (
           <button onClick={close} type="button">
@@ -123,6 +132,45 @@ test("a count given is read on the trigger, the way a multi-select counts its pi
   const view = render(<Host count={2} />);
   try {
     expect(screen.getByRole("button", { name: "Columns · 2" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A trigger that stands where a menu button stood keeps its keys (`openOnArrow`): Down and Up on
+// it open the panel, as Enter and Space do. Any other trigger leaves the arrows to the page, and
+// a held one opens nothing by them either.
+test("with openOnArrow, Down and Up on the closed trigger open the panel, and on no other trigger", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host openOnArrow />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Columns" });
+    for (const key of ["{ArrowDown}", "{ArrowUp}"]) {
+      act(() => trigger.focus());
+      await user.keyboard(key);
+      expect(
+        screen.queryByRole("dialog", { name: "Columns" }),
+        `${key} opened no panel`
+      ).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Done" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    }
+
+    view.rerender(<Host held openOnArrow />);
+    act(() => trigger.focus());
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.queryByRole("dialog"),
+      "Down opened a held trigger's panel"
+    ).not.toBeInTheDocument();
+
+    view.rerender(<Host />);
+    act(() => trigger.focus());
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.queryByRole("dialog"),
+      "Down opened a panel without openOnArrow"
+    ).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }

@@ -27,6 +27,7 @@ import {
   phase,
   presetChooser,
   presetCount,
+  presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
@@ -631,14 +632,11 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetChooser(page).click();
       await expect(openMenu(page)).toHaveCount(1);
       await expect(
-        openMenu(page).getByRole("menuitemradio"),
+        presetMenu(page).getByRole("radio"),
         "the menu does not hold every view"
       ).toHaveCount(PRESET_ORDER.length);
       for (const preset of PRESET_ORDER) {
-        await expect(presetMenuItem(page, preset)).toHaveAttribute(
-          "aria-checked",
-          preset === "spec" ? "true" : "false"
-        );
+        await expect(presetMenuItem(page, preset)).toBeChecked({ checked: preset === "spec" });
       }
       await page.keyboard.press("Escape");
       await expect(openMenu(page)).toHaveCount(0);
@@ -657,15 +655,20 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetMenuItem(page, "conversation").click();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
     }
-    // With the menu open under the Outline sheet, Escape closes the sheet and leaves the menu.
+    // A press on Outline while the menu is open closes the menu first, as a press outside every
+    // shared panel does, and Escape in the sheet then closes the sheet alone. The menu, opened
+    // again, closes on the next Escape.
     await gotoIssue(page, `/issues/${key}/conversation`);
     await presetChooser(page).click();
     await expect(openMenu(page)).toHaveCount(1);
     await outlineControl(page).click();
     await expect(outlineSheet(page)).toHaveCount(1);
+    await expect(openMenu(page), "opening the sheet left the menu open under it").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(outlineSheet(page), "Escape in the sheet did not close it").toHaveCount(0);
-    await expect(openMenu(page), "Escape in the sheet closed the menu under it").toHaveCount(1);
+    await expect(openMenu(page), "Escape in the sheet opened the menu again").toHaveCount(0);
+    await presetChooser(page).click();
+    await expect(openMenu(page)).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(openMenu(page)).toHaveCount(0);
     for (const width of [1023, 390]) {
@@ -919,7 +922,9 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds, the menu's items among them, takes the margin.
+    // Each control the row holds takes the margin. The menu's choices stand outside the row, in
+    // the shared panel, drawn in the body and fixed over the page, and the focus the menu takes
+    // as it opens leaves the page where it is (`stays`, above and below).
     await pressChooser();
     await expect(openMenu(page)).toHaveCount(1);
     const margins = await filterRow(page).evaluate((row) =>

@@ -37,6 +37,13 @@ export interface PanelTriggerProps {
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
   readonly open: boolean;
+  /** Whether Down and Up on the closed trigger open the panel, as Enter and Space do: a trigger
+   *  that stands where a menu button stood keeps that button's keys. Off, the arrows are the
+   *  page's, as on every other trigger. A held trigger refuses them as it refuses a press. */
+  readonly openOnArrow?: boolean;
+  /** The panel's accessible name where the label is no string - an icon beside words - and no
+   *  `title` names it. */
+  readonly panelLabel?: string;
   readonly size?: ControlSize;
   /** A panel of controls - a page's filter panel: its multi-selects, flags and boxes - rather
    *  than a list of rows. The controls stand one under another with a gap between, each at its
@@ -78,6 +85,8 @@ export function PanelTrigger({
   label,
   onOpenChange,
   open,
+  openOnArrow = false,
+  panelLabel,
   size = "comfortable",
   stacked = false,
   title,
@@ -111,6 +120,16 @@ export function PanelTrigger({
         className={triggerClassName ?? ownTrigger}
         data-control={control}
         onClick={open ? () => onOpenChange(false) : press.onClick}
+        onKeyDown={
+          openOnArrow && !open
+            ? (event) => {
+                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                // The arrow opens the panel and scrolls nothing.
+                event.preventDefault();
+                press.onClick();
+              }
+            : undefined
+        }
         ref={trigger}
         title={title}
         type="button"
@@ -124,7 +143,7 @@ export function PanelTrigger({
           anchorRef={trigger}
           className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
           focusOnOpen={focusOnOpen}
-          label={title ?? (typeof label === "string" ? label : undefined)}
+          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
           role="dialog"
         >

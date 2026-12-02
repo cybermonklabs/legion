@@ -19,12 +19,13 @@ import { flexRender } from "./DataTable";
  * the page's own (`type="search"`, `role="searchbox"`, or a raw input marked as a list filter),
  * a `<table>`, a panel opened through `AnchoredPanel` rather than through `PanelTrigger`,
  * `DisplayMenu` or `MultiSelect`, a `data-control` written by hand, a chip of the page's own (a
- * `<button>` drawn `rounded-full` with `aria-pressed`), and a value import of the table library
- * (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds query parameters
- * through `URLSearchParams` or `URL`, not by joining strings (`HAND_JOINED_QUERY`); exact API
- * request URLs are outside that rule. In the seven features whose address that module owns
- * (`ADDRESS_FEATURES`) it refuses every read and write of the address that goes round it - the
- * router's hooks, a hand-built query, a `navigate` or a
+ * `<button>` drawn `rounded-full` with `aria-pressed`), a menu of radio or check items or a
+ * radio group of the page's own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`), and a value
+ * import of the table library (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds
+ * query parameters through `URLSearchParams` or `URL`, not by joining strings
+ * (`HAND_JOINED_QUERY`); exact API request URLs are outside that rule. In the seven features
+ * whose address that module owns (`ADDRESS_FEATURES`) it refuses every read and write of the
+ * address that goes round it - the router's hooks, a hand-built query, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
@@ -91,6 +92,16 @@ const HAND_BUILT_CHIP: Mark = {
   exceptions: CHIP_EXCEPTIONS,
 };
 
+/** A menu of radio or check items, or a radio group, a page builds for itself: the name of one of
+ *  those roles anywhere in its code - a `role` attribute, a selector, a role read - since a page
+ *  names the role only to draw or find such a menu. The shared menu draws native radios and
+ *  checkboxes, which carry no such role, so no page needs the name, and the mark has no
+ *  exception. */
+const HAND_BUILT_CHOICE_MENU: Mark = {
+  what: "writes a menu of radio or check items, or a radio group, of its own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`) — draw `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`",
+  pattern: /(?<![\w-])(?:menuitemradio|menuitemcheckbox|radiogroup)(?![\w-])/,
+};
+
 /** The marks no page under `features/` may carry, whatever it is. */
 const SHARED_MARKS: readonly Mark[] = [
   {
@@ -106,6 +117,7 @@ const SHARED_MARKS: readonly Mark[] = [
     ),
   },
   HAND_BUILT_CHIP,
+  HAND_BUILT_CHOICE_MENU,
   {
     what: "writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`",
     pattern:
@@ -597,6 +609,41 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals(focusBranch.file, second)).toEqual([
       `${focusBranch.file}:2 ${HAND_BUILT_CHIP.what}`,
     ]);
+  });
+
+  // A menu of radio or check items, or a radio group, a page builds for itself, named wherever
+  // the page names the role: its items' `role`, a role written as an expression, the selector
+  // that finds the checked item, and a role read off an element.
+  test.each([
+    ["a menu's radio items", '<button aria-checked={on} role="menuitemradio" type="button" />'],
+    ["a menu's check items", '<button aria-checked={on} role={"menuitemcheckbox"} />'],
+    ["a radio group", '<div aria-label="Views" role="radiogroup" />'],
+    [
+      "a selector of the checked item",
+      `menu.querySelector('[role="menuitemradio"][aria-checked="true"]')?.focus();`,
+    ],
+    ["a role read", 'const group = element.getAttribute("role") === "radiogroup";'],
+  ])("%s is refused", (_what, line) => {
+    const source = ["export const Probe = ({ on }: { on: boolean }) => (", `  ${line}`, ");"].join(
+      "\n"
+    );
+    expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([
+      `features/issue-page/Probe.tsx:2 ${HAND_BUILT_CHOICE_MENU.what}`,
+    ]);
+  });
+
+  test("a menu of plain items and the shared menu's radios are left alone", () => {
+    const source = [
+      "export const Probe = () => (",
+      "  <>",
+      '    <div role="menu">',
+      '      <button role="menuitem" type="button">Add</button>',
+      "    </div>",
+      '    <DisplayMenu label="View" onOpenChange={setOpen} open={open} sections={sections} />',
+      "  </>",
+      ");",
+    ].join("\n");
+    expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
   });
 
   test("a `<table` the formatter leaves alone at the end of its line is refused", () => {
