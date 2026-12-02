@@ -475,6 +475,15 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err != nil || issue == nil {
 		return false, err
 	}
+	if delivered {
+		phases, err := store.Phases(ctx, tx, key)
+		if err != nil {
+			return false, err
+		}
+		// Do not credit a reply that became late while the publish was in flight.
+		// The undelivered path can still send the current ask if it is owed.
+		delivered = !record.LateAt(record.IssueFence(*issue, phases), ask)
+	}
 	if err := recordAskEnd(ctx, store, tx, key, ask, delivered, told); err != nil {
 		return false, err
 	}

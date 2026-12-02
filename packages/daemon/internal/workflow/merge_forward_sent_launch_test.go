@@ -102,6 +102,25 @@ func TestASentAgainRowDeliveredWithNoLaunchToldIsToldItsLaunch(t *testing.T) {
 	}
 }
 
+func TestAMergeForwardReplyFromBeforeTheReturnDoesNotCreditTheLaunch(t *testing.T) {
+	t.Parallel()
+	pool := sentAgainAtLaunch2(t)
+	if _, err := pool.Exec(t.Context(), `update issues set returns = returns + 1 where key = 'LEGION-208'`); err != nil {
+		t.Fatal(err)
+	}
+
+	askRowEnds(t, pool, readsAfter(3*time.Minute), true, 2, 2)
+
+	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
+		t.Errorf("the earlier reply credited launch 2: %+v; want only launch 1 credited", mf)
+	}
+	why := record.ConflictRequiresCurrent
+	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("messages after the earlier reply = %v, want the new ask to launch 2: %v", got, want)
+	}
+}
+
 // A newer ask replaced the one the row was sent for before the row was delivered: the head moved,
 // and a daemon before this one asked a merge forward of the new head and told the implementer's
 // launch 1. The older row's delivery to launch 2 told launch 2 the old head's merge, not the new

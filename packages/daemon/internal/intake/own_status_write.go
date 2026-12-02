@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -49,9 +50,10 @@ func OwnWriteFact(written dispatch.Issue) DispatchIssue {
 // It answers the refusal a handler gave, or the error that kept the record from taking the write:
 // prepare's, a RetryLater among them, or the application's. Both are nil where the record took it
 // or where there was nothing to apply. The write has landed either way, so a record that did not
-// take it is left to the write's event.
-func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, source, eventID, project string, written dispatch.Issue,
-	prepare func(context.Context, DispatchIssue) (DispatchIssue, error), handlers ...Handler) (*Refusal, error) {
+// take it is left to the write's event. The reply carries the status row's fence. If the fence
+// advanced before the reply was applied, only the stream event applies the write.
+func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, eventID, project string, written dispatch.Issue,
+	write record.StatusWrite, prepare func(context.Context, DispatchIssue) (DispatchIssue, error), handlers ...Handler) (*Refusal, error) {
 	if written.LastSeq <= 0 || !claim.KeyOfOwnProject(project, written.Key) {
 		return nil, nil
 	}
@@ -63,7 +65,7 @@ func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, source, eventID
 		}
 		fact = prepared
 	}
-	result, err := ApplyFact(ctx, pool, source, eventID, fact, handlers...)
+	result, err := ApplyOutboxFact(ctx, pool, eventID, fact, written.Key, write, handlers...)
 	if err != nil {
 		return nil, fmt.Errorf("apply Dispatch's answer to the daemon's write of %s %s: %w", written.Key, written.Status, err)
 	}

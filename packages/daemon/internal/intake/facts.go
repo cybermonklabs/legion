@@ -1728,14 +1728,15 @@ func (f CloseRoot) Message() string {
 
 // CloseRefused is Dispatch's refusal of a close the daemon queued (record.Issue.PendingClose)
 // because a child of the issue is not done (PARENT_STATUS_CONFLICT, R24 of
-// dispatch://INFRA-3320): the run (Generation) and the phase entry (Entry) the close row was
-// queued at, and the issues Dispatch's refusal named, each with the status Dispatch gave it
-// ("KEY (status)"), or the bare key where it gave none. Its one sender is the outbox's status
+// dispatch://INFRA-3320): the run (Generation), phase entry (Entry) and count of returns (Returns)
+// at which the close row was queued, and the issues Dispatch's refusal named, each as "KEY (status)"
+// or as the bare key where Dispatch gave no status. Its one sender is the outbox's status
 // executor, which reads the refusal off a close row (the daemon's (*outbox).status).
 type CloseRefused struct {
 	Issue      string
 	Generation uint64
 	Entry      int64
+	Returns    int64
 	Children   []string
 }
 
@@ -3104,6 +3105,17 @@ func LookIDLine(id string) string {
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return applyFact(ctx, pool, source, eventID, fact, "", nil, handlers...)
+}
+
+// ApplyOutboxFact applies an answer to a queued effect only while the row's issue still stands
+// at the effect's fence. The answer may name another issue, but the fence belongs to the row.
+// Pass the decoded payload: its count of returns comes from the row, not its JSON.
+func ApplyOutboxFact(ctx context.Context, pool store.TxPool, eventID string, fact Fact, issue string, payload record.OutboxPayload, handlers ...Handler) (Result, error) {
+	return applyFact(ctx, pool, "outbox", eventID, fact, issue, payload, handlers...)
+}
+
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, queuedIssue string, queued record.OutboxPayload, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
 	if !joins {
@@ -3125,6 +3137,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		store.OnCommit(ctx, turn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+		}
+		if queued != nil {
+			fence, carries := record.FenceOf(queued)
+			if carries && (fence.Generation != 0 || fence.Entry != 0 || fence.Returns != 0) {
+				current, err := record.ReadFence(ctx, tx, record.NewStore(), queuedIssue, false)
+				if err != nil {
+					return fmt.Errorf("read the fence of %s before applying outbox fact %s: %w", queuedIssue, eventID, err)
+				}
+				if record.LateAt(current, queued) {
+					return nil
+				}
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {

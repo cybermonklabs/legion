@@ -665,9 +665,8 @@ func (r *outbox) wakeWaitingChildren(ctx context.Context, row record.OutboxRow) 
 // (tellHookPromptUndelivered), since their words reach no session otherwise. Each of those rows is
 // written in the finish's own transaction, which owns the commit hook that write registers
 // (projectRecords, store.OnCommit), so the notice's lane is woken as the finish commits and the
-// notice is published without a sweep. No refused row's finish writes anything a fact reads, so
-// it runs in a plain transaction (store.Transact) and waits behind no fact. Each line says the
-// refusal as the row and the notice keep it
+// notice is published without a sweep. The status refusal notice checks the row's fence under the
+// fact lock (statusRefusalTold). Each line says the refusal as the row and the notice keep it
 // (storetext.FarSideError); settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, err := record.DecodeOutboxPayload(row)
@@ -692,7 +691,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			// dropped the row (settleMoved), so nothing follows and a row gone is finished.
 			finish = r.records.FinishOutbox
 		} else {
-			follow, told = r.statusRefusalTold(row, value, cause)
+			follow = r.statusRefusalTold(row, value, cause)
 		}
 	case record.MessagePost:
 		follow = func(ctx context.Context, tx pgx.Tx) error {
@@ -945,23 +944,31 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: told}
 }
 
-// statusRefusalTold is the architect's notice of a status row Dispatch refused for good, which
-// every kind makes: each leaves the architect to settle what the issue holds now
-// (statusWriteRefused). The row's finish queues it beside the finish (finishRefused), and the
-// settle of an include write in the fact that takes back the row's counts (settleMoved). Which of
-// the row's two writes stand is known only to the run that made them, so the status executor
-// carries that back on the failure it ends with (statusWritesOf).
-func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
+// statusRefusalTold queues an architect's notice of a permanent status refusal while the row's
+// fence is current. finishRefused runs it alongside the finish. settleMoved runs it before the
+// undo can advance the issue's fence, in the same transaction as the undo. statusWritesOf says
+// which of the row's writes Dispatch took.
+func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) outboxFollow {
 	wrote := statusWritesOf(cause)
-	follow := func(ctx context.Context, tx pgx.Tx) error {
-		return record.EnqueueFenced(ctx, tx, r.records, row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
+	return func(ctx context.Context, tx pgx.Tx) error {
+		// The finish path runs outside ApplyFact, but must read the same fence under its lock.
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		fence, err := record.ReadFence(ctx, tx, r.records, row.Issue, false)
+		if err != nil || record.LateAt(fence, payload) {
+			return err
+		}
+		if err := record.EnqueueFenced(ctx, tx, r.records, row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC()); err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() {
+			r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
+				"row", row.ID, "issue", row.Issue, "status", payload.Status,
+				"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
+		})
+		return nil
 	}
-	told := func() {
-		r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
-			"row", row.ID, "issue", row.Issue, "status", payload.Status,
-			"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
-	}
-	return follow, told
 }
 
 // retry returns row to the outbox, due again after its backoff, or after the wait GitHub asks for
@@ -1241,7 +1248,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // in work under another still counted out of work. That fact is applied even where the write names
 // no moved issue or each stands where its count put it, and before the row finishes, since it
 // reads the row's status and fence from the row. It tells the architect of
-// the refusal too, as the parent rule's refusal tells in its own fact (statusRefusalTold, after
+// the refusal too, as the parent rule's refusal tells in its own fact (statusRefusalTold, before
 // every handler of the outbox's): its undo of a write into work is a move out of the workflow,
 // which drops the issue's status rows, this row among them (workflow's dropStatusWrites), so the
 // row's finish may find nothing to finish (finishRefused), and a run again after a lost finish
@@ -1285,14 +1292,8 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Kept: kept}
 		handlers := r.handlers
 		if !kept {
-			follow, told := r.statusRefusalTold(row, write, err)
-			handlers = append(slices.Clone(r.handlers), outboxFollow(func(ctx context.Context, tx pgx.Tx) error {
-				if err := follow(ctx, tx); err != nil {
-					return err
-				}
-				store.OnCommit(ctx, told)
-				return nil
-			}))
+			// Check the fence before the settle can change it by returning the issue to work.
+			handlers = append([]intake.Handler{r.statusRefusalTold(row, write, err)}, r.handlers...)
 		}
 		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", movedSettledFactID(row), fact, handlers...); applyErr != nil {
 			return fmt.Errorf("take back the counts of the issues outbox row %d of %s moved that Dispatch did not move: %w", row.ID, row.Issue, applyErr)
@@ -1303,8 +1304,7 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 	return err
 }
 
-// outboxFollow is a write of the outbox's own in the transaction of a fact it applies, run after
-// the fact's handlers (settleMoved): it is a handler that writes its follow-up whatever the fact.
+// outboxFollow runs an outbox write in the transaction of a fact that applies the row's answer.
 type outboxFollow func(ctx context.Context, tx pgx.Tx) error
 
 func (follow outboxFollow) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -1414,7 +1414,7 @@ func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload r
 	case record.CheckLook:
 		return r.checkLook(ctx, row, value)
 	case record.CheckBound:
-		return r.checkBound(ctx, row)
+		return r.checkBound(ctx, row, value)
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
 	case record.PhaseEnded:
@@ -4861,7 +4861,7 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	if fact.Kind == intake.DispatchArtifactVersion && fact.RequestWaitsOnAgent {
 		id += ":with-agent"
 	}
-	_, err = intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
+	_, err = intake.ApplyOutboxFact(ctx, r.pool, id, fact, row.Issue, payload, r.handlers...)
 	if err != nil {
 		return fmt.Errorf("apply approved gate seed for %s: %w", row.Issue, err)
 	}
@@ -5661,8 +5661,8 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 	if err := r.lookBoundAfterPause(ctx, row, payload.Look, *check); err != nil {
 		return err
 	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look:%s:%s:%d", row.Issue, check.ID(), payload.Look),
-		intake.CheckLookEnded{Issue: row.Issue, Look: payload.Look, Cause: "look bound", OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
+	if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("check-look:%s:%s:%d", row.Issue, check.ID(), payload.Look),
+		intake.CheckLookEnded{Issue: row.Issue, Look: payload.Look, Cause: "look bound", OpenedAt: check.OpenedAt}, row.Issue, payload, r.handlers...); err != nil {
 		return fmt.Errorf("end look %d of %s's production check at its bound: %w", payload.Look, row.Issue, err)
 	}
 	return nil
@@ -5737,8 +5737,8 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 // while the issue runs again, and that row's apply must be fresh rather than a duplicate of this
 // one's.
 func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload record.CheckWakeDue) error {
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID),
-		intake.CheckWakeOf(row.Issue, payload), r.handlers...); err != nil {
+	if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID),
+		intake.CheckWakeOf(row.Issue, payload), row.Issue, payload, r.handlers...); err != nil {
 		return fmt.Errorf("wake %s's production check at look %d: %w", row.Issue, payload.Look, err)
 	}
 	return nil
@@ -5748,9 +5748,9 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 // an event of this row's own rather than the check's, since a bound the workflow defers — a look
 // open at the bound, an earlier check's bound — is queued again as a new row, whose apply must be
 // fresh rather than a duplicate of this one's.
-func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow) error {
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-bound:%s:%d", row.Issue, row.ID),
-		intake.CheckBound{Issue: row.Issue}, r.handlers...); err != nil {
+func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow, payload record.CheckBound) error {
+	if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("check-bound:%s:%d", row.Issue, row.ID),
+		intake.CheckBound{Issue: row.Issue}, row.Issue, payload, r.handlers...); err != nil {
 		return fmt.Errorf("apply the bound of %s's production check: %w", row.Issue, err)
 	}
 	return nil

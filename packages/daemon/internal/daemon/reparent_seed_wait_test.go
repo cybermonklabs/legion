@@ -53,7 +53,7 @@ func TestAReparentSeedOfAnIssueItsCloseTookToDoneHasItsParentRead(t *testing.T) 
 	closed := dispatch.Issue{Key: seedWaitIssue, Project: "CAPTURE", Title: seedWaitIssue, Status: "done", Parent: new(seedWaitParent),
 		Rank: "B", LastSeq: 3, ResolvedRepo: "acme/widgets"}
 	client.serve(closed)
-	if err := w.outbox.applyEntries(ctx, record.OutboxRow{Issue: seedWaitIssue}, seedWaitIssue,
+	if err := w.outbox.applyEntries(ctx, record.OutboxRow{Issue: seedWaitIssue}, seedWaitIssue, record.StatusWrite{Generation: 1, Entry: 1},
 		[]dispatch.StatusChangeEntry{{Key: seedWaitIssue, Status: "done", Parent: new(seedWaitParent), PreviousLastSeq: 2, Issue: &closed}}); err != nil {
 		t.Fatalf("apply the close's answer: %v", err)
 	}

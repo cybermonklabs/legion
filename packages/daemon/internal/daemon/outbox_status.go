@@ -190,7 +190,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
 		r.logCallWrite(row, payload, read.LastSeq, err)
 		if err == nil {
-			return r.applyOwnWrite(ctx, row, written)
+			return r.applyOwnWrite(ctx, row, payload, written)
 		}
 		if answered, err := r.statusRefusal(ctx, row, payload, rule, err); answered {
 			return err
@@ -715,7 +715,7 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 		written, err := r.dispatch.SetStatusAt(ctx, dispatch.Issue{Key: row.Issue, LastSeq: payload.ObservedSeq}, payload.Status)
 		r.logCallWrite(row, payload, payload.ObservedSeq, err)
 		if err == nil {
-			return issue, true, r.applyOwnWrite(ctx, row, written)
+			return issue, true, r.applyOwnWrite(ctx, row, payload, written)
 		}
 		return issue, true, r.callWriteRefused(ctx, row, payload, rule, err)
 	}
@@ -880,7 +880,7 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, payload 
 		IncludeChildren: sent.IncludeChildren, UnlinkChildren: sent.UnlinkChildren, IncludeParent: sent.IncludeParent, IdempotencyKey: key})
 	if answer == nil {
 		r.logCallWrite(row, payload, sent.ExpectedSequence, nil)
-		return nil, nil, r.applyEntries(ctx, row, key, result.Changed)
+		return nil, nil, r.applyEntries(ctx, row, key, payload, result.Changed)
 	}
 	if !errors.As(answer, &refusal) || sentAgain(answer, refusal) {
 		return refusal, answer, nil
@@ -889,7 +889,7 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, payload 
 	if err = r.putAttempt(ctx, row, *attempt); err != nil {
 		return refusal, answer, err
 	}
-	if err = r.applyEntries(ctx, row, key, refusal.Changed); err != nil {
+	if err = r.applyEntries(ctx, row, key, payload, refusal.Changed); err != nil {
 		return refusal, answer, err
 	}
 	r.logCallWrite(row, payload, sent.ExpectedSequence, answer)
@@ -943,9 +943,9 @@ func (r *outbox) putAttempt(ctx context.Context, row record.OutboxRow, attempt r
 // previous_last_seq, since a record below it has events before the step the stream has yet to
 // deliver, which the entry would leave unread. The entry of the row's own issue, where the daemon
 // records nothing of it, is applied as any landed write of such an issue is (applyUnrecordedWrite).
-// Every other entry is left to the events. Each is applied under an id of its own, so a run that
-// applies it again changes nothing more.
-func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key string, entries []dispatch.StatusChangeEntry) error {
+// Every other entry is left to the events, as is an answer late at the status row's fence.
+// Each entry is applied under an id of its own, so a run that applies it again changes nothing more.
+func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key string, payload record.StatusWrite, entries []dispatch.StatusChangeEntry) error {
 	if r.pool == nil {
 		return nil
 	}
@@ -958,14 +958,15 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 			return err
 		}
 		if recorded == nil && entry.Key == row.Issue {
-			r.applyUnrecordedWrite(ctx, row, *entry.Issue)
+			r.applyUnrecordedWrite(ctx, row, payload, *entry.Issue)
 			continue
 		}
 		if recorded == nil || entry.Issue.LastSeq <= recorded.LastDispatchSeq ||
 			entry.Key != row.Issue && recorded.LastDispatchSeq != entry.PreviousLastSeq {
 			continue
 		}
-		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("status-change:%s:%s:%d", key, entry.Key, entry.Issue.LastSeq), intake.OwnWriteFact(*entry.Issue), r.handlers...); err != nil {
+		if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("status-change:%s:%s:%d", key, entry.Key, entry.Issue.LastSeq),
+			intake.OwnWriteFact(*entry.Issue), row.Issue, payload, r.handlers...); err != nil {
 			return fmt.Errorf("apply the status change of %s that %s committed: %w", entry.Key, key, err)
 		}
 	}
@@ -976,7 +977,7 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 // nothing of its issue (applyUnrecordedWrite). A write of a recorded issue was counted on its
 // record when it was queued, and its echo moves only the record's view of Dispatch (the workflow's
 // dispatchIssue).
-func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, written dispatch.Issue) error {
+func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue) error {
 	if r.pool == nil || written.Key == "" {
 		return nil
 	}
@@ -984,7 +985,7 @@ func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, writte
 	if err != nil || recorded != nil {
 		return err
 	}
-	r.applyUnrecordedWrite(ctx, row, written)
+	r.applyUnrecordedWrite(ctx, row, payload, written)
 	return nil
 }
 
@@ -995,9 +996,9 @@ func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, writte
 // legion label, which this records and admission stands in the waiting line before the write's
 // event arrives (decision 5 of dispatch://INFRA-4730). The write has landed, so a record that does
 // not take the answer is logged and left to the write's event, and the row ends.
-func (r *outbox) applyUnrecordedWrite(ctx context.Context, row record.OutboxRow, written dispatch.Issue) {
-	refusal, err := intake.ApplyOwnStatusWrite(ctx, r.pool, "outbox", fmt.Sprintf("status-write:%s:%d:%d", written.Key, row.ID, written.LastSeq),
-		r.dispatchProject, written, r.prepare, r.handlers...)
+func (r *outbox) applyUnrecordedWrite(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue) {
+	refusal, err := intake.ApplyOwnStatusWrite(ctx, r.pool, fmt.Sprintf("status-write:%s:%d:%d", written.Key, row.ID, written.LastSeq),
+		r.dispatchProject, written, payload, r.prepare, r.handlers...)
 	if err == nil && refusal == nil {
 		return
 	}
@@ -1370,7 +1371,7 @@ func (closeRule) waitsForParent(record.StatusWrite) bool { return false }
 // and tells the architect the children Dispatch named. A close moves no other issue, so undo is
 // always empty.
 func (closeRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, _ []record.MovedStatus) intake.Fact {
-	return intake.CloseRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry, Children: named}
+	return intake.CloseRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns, Children: named}
 }
 
 func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {

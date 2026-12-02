@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Dispatch's answer to the daemon's own status write of an issue of another Dispatch project, whose
@@ -37,7 +38,7 @@ func TestAForeignIssuesOwnWriteAppliesNothing(t *testing.T) {
 		written := dispatch.Issue{Key: tc.key, Title: tc.key, Status: "todo", Labels: []string{"legion"}, HandedOver: true, LastSeq: 8,
 			ResolvedRepo: "acme/widgets"}
 
-		refusal, err := ApplyOwnStatusWrite(ctx, pool, "outbox", "own-write:"+tc.key, tc.project, written, nil, recorder)
+		refusal, err := ApplyOwnStatusWrite(ctx, pool, "own-write:"+tc.key, tc.project, written, record.StatusWrite{Generation: 1, Entry: 1}, nil, recorder)
 
 		if err != nil || refusal != nil {
 			t.Fatalf("%s: the answer's application = %+v, %v; want neither a refusal nor an error", tc.name, refusal, err)

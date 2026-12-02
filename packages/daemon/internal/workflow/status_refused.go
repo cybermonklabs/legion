@@ -151,13 +151,13 @@ func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.
 // (undoRefusedRow), and then the issues its option moves, none where the write names none: in
 // this one transaction, so no pass reads a moved issue back in work under the row's issue still
 // counted out of work, nor the reverse for include_parent. The engine tells nobody: the outbox
-// tells the architect of a refusal for good in this same fact, through a handler of its own after
-// this one (the daemon's settleMoved, statusRefusalTold), and a write that ends late or
-// superseded tells nobody of its own issue either. Dispatch's refusal under its parent rule
-// settles the moved issues in its own fact instead (statusRefused), and a drop of the row in the
-// drop's transaction (dropStatusWrites): a row the drop deleted while it ran settles again at its
-// end, which changes nothing of an issue the drop undid, nor of the row's own issue, whose row
-// the outbox no longer holds.
+// tells the architect of a refusal for good in this same fact, after it checks the row's fence
+// and before this handler can change it (the daemon's settleMoved, statusRefusalTold), and a
+// write that ends late tells nobody. Dispatch's refusal under its parent rule settles the moved
+// issues in its own fact instead (statusRefused), and a drop of the row in the drop's transaction
+// (dropStatusWrites): a row the drop deleted while it ran settles again at its end, which changes
+// nothing of an issue the drop undid, nor of the row's own issue, whose row the outbox no longer
+// holds.
 func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedSettled) (intake.Result, error) {
 	var undone []string
 	if !fact.Kept {
