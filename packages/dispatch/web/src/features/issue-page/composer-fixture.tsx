@@ -389,9 +389,10 @@ export function drawBoxPage(
 }
 
 /** Answers every read the box and the writer make, and the reads behind the reference picker and
- *  an edit's blocks, which the box hosts, from `reads` as they stand when each read is made.
- *  Answers the comments read and the search the picker's `#` door reads, for a test to read, and
- *  what puts every read back. */
+ *  an edit's blocks, which the box hosts, from `reads` as they stand when each read is made: the
+ *  picker's `@` door and a `[[` query offer everyone who has signed in beside the issue's people.
+ *  Answers the comments read and the search the picker's `#` and `[[` doors read, for a test to
+ *  read, and what puts every read back. */
 export function answerBoxReads(reads: BoxReads) {
   const commentsRead = spyOn(api, "listComments").mockImplementation(async () => reads.comments);
   const searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
@@ -400,6 +401,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
+    spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({

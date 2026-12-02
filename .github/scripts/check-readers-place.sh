@@ -14,8 +14,8 @@
 # reader wherever a late-drawn diagram or panel pushed them.
 #
 # Nothing in the type system says so. Each of these is one plain line, every browser offers it on
-# every element, and the two packages had eighty-one of them between them, seventy-eight with no
-# reason above them, at `main` 5de92de9, the commit this branch stands on, counted there by the
+# every element, and the two packages had eighty-two of them between them, seventy-nine with no
+# reason above them, at `main` a7b18b02, the commit this branch stands on, counted there by the
 # patterns below: each one read right on the page it was written for and wrongly on the other
 # surface.
 # Closing a class of defect in the tree does not keep it closed, so this check holds the tree to

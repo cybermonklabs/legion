@@ -305,11 +305,13 @@ jobs:
       # Writing them here for each of those builds fails the pull request that brings in a module
       # whose license cannot be determined, before a release does. Writing notices loads packages
       # without type-checking them, so the darwin agent-secrets client and every command of the
-      # envoy-infra module, which no other pull-request job builds for each of its targets, are also
-      # compiled here, with their release builds' CGO_ENABLED and -buildvcs: a compile error on one
-      # platform only fails the pull request rather than the release after the merge. It runs when
-      # the go_notices filter matches (a Go package it loads, a module file, a target list or the
-      # notices script changed), and whenever `changes` did not succeed.
+      # envoy-infra module, which no other pull-request job builds for each of their targets, are
+      # also compiled here, with their release builds' CGO_ENABLED and -buildvcs, and `legion`, for
+      # each of its release targets, is built and linked as the release does, its -X list included,
+      # through .github/scripts/release-build-legion.sh's link mode: a compile error on one
+      # platform, or an -X the linker refuses, fails the pull request rather than the release after
+      # the merge. It runs when the go_notices filter matches (a Go package it loads, a module file,
+      # a target list or the notices script changed), and whenever `changes` did not succeed.
       #
       # The loops are in .github/scripts/go-release-notices.sh, which
       # .github/workflows/ci-caches.yaml's notices job runs too, to fill the go-notices entry this
