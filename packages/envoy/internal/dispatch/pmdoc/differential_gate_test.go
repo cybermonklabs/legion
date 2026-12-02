@@ -128,16 +128,14 @@ func TestDifferentialCompare(t *testing.T) {
 	counts := map[string]int{}
 	const maxReportedIDs = 20
 	flaggedIDs := map[string][]string{}
-	record := func(class, id string) {
+	flag := func(class string, sides [2]diffSide) {
+		id := sides[1].dump.ID
 		counts[class]++
 		if ids := flaggedIDs[class]; len(ids) < maxReportedIDs {
 			flaggedIDs[class] = append(ids, id)
 		}
-	}
-	flag := func(class string, sides [2]diffSide) {
-		record(class, sides[1].dump.ID)
 		line, _ := json.Marshal(map[string]any{
-			"class": class, "id": sides[1].dump.ID,
+			"class": class, "id": id,
 			"base": sides[0].dump, "head": sides[1].dump,
 			"base_reads_as_engine": sides[0].ReadsAsEngine, "base_engine_reads_back": sides[0].EngineReadsBack,
 			"head_reads_as_engine": sides[1].ReadsAsEngine, "head_engine_reads_back": sides[1].EngineReadsBack,
@@ -161,13 +159,9 @@ func TestDifferentialCompare(t *testing.T) {
 		if !corpus.next(t, &written) || written.ID != read.ID {
 			t.Fatalf("the corpus does not follow the engine's readings at %q", read.ID)
 		}
-		// A reading the engine threw on is the engine's own refusal, and only reported; one Go's
-		// schema refuses leaves the document out of every gate below, so it gates itself.
 		source, refused := diffRead(read.MD)
-		switch {
-		case refused:
-			record("engine reading Go's schema refuses", read.ID)
-		case source == nil:
+		// A reading the engine threw on is the engine's own refusal, and only reported.
+		if source == nil && !refused {
 			counts["engine cannot read"]++
 		}
 		var shownRead struct {
@@ -186,6 +180,11 @@ func TestDifferentialCompare(t *testing.T) {
 				t.Fatalf("the runs do not follow the corpus at %q", read.ID)
 			}
 			sides[index] = judge(dump, source, reading)
+		}
+		// A reading Go's schema refuses cannot be judged by the gates that need the engine's
+		// tree, so the refusal gates on its own.
+		if refused {
+			flag("engine reading Go's schema refuses", sides)
 		}
 		base, head := sides[0], sides[1]
 		// The cross-reader gates, on the head alone (gen/differential.sh's usage says why): the
@@ -283,8 +282,6 @@ func TestDifferentialCompare(t *testing.T) {
 	reportCount := func(label, key string) {
 		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", label, counts[key])
 	}
-	// Each nonzero gate count fails the test. With PMDOC_DIFF_RENDERING_REPORTED=1,
-	// the three rendering counts are printed as REPORTED and do not fail the test.
 	gates := []struct {
 		label, key string
 		rendering  bool
