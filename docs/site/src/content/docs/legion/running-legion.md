@@ -895,8 +895,9 @@ What each part is for:
   comes before its tester step), or the word `any`, which is also what a hook that leaves the
   key out takes. A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
-  or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
-  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro
+  just before it on a run from before the retro moved beside the merge (`merging-retro` is a move
+  back and is taken), and a move from `implementing` to `testing`,
   `reviewing` or `accepting`, whose steps come after the implementer's.
   So is a move into or out of `step`, the phase a role the deployment defines runs as
   (`step-implementing`), which no task of this release makes:
