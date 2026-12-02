@@ -46,9 +46,10 @@ export const DispatchProxyLine = z.strictObject({
 });
 export type DispatchProxyLine = z.infer<typeof DispatchProxyLine>;
 
-/** A line of the controller run's writes log. `credential` compares the bearer to the run's
- * token without keeping either. `body` is null for a non-JSON request; `code` is the answer's error
- * code or null, and `answerId` is the id of a successful write or null. Only a successful document
+/** A line of the controller run's writes log. `credential` identifies the source without keeping
+ * a bearer or cookie value. `body` is null for a non-JSON request; `multipart` keeps ordered text
+ * parts or the reason the recorder could not read the whole form. `code` is the answer's error code
+ * or null, and `answerId` is the id of a successful write or null. Only a successful document
  * edit can carry `edit`: the returned markdown and the questions Dispatch says the batch added. */
 export const DispatchWriteLine = z.strictObject({
   ...DispatchProxyLine.shape,
@@ -65,6 +66,14 @@ export const DispatchWriteLine = z.strictObject({
       written: z.string(),
       decisionBlocksAdded: count,
       addedQuestions: z.array(nonEmpty),
+    })
+    .optional(),
+  multipart: z
+    .strictObject({
+      parts: z.array(
+        z.strictObject({ name: nonEmpty, filename: z.string().optional(), text: z.string() })
+      ),
+      incomplete: z.enum(["malformed", "non-text", "cut"]).optional(),
     })
     .optional(),
 });
@@ -583,8 +592,8 @@ export type Captured = z.infer<typeof Captured>;
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();
 
-/** `fixture.json` from `seed.ts controller-p0`: the four issues of the run's project, their
- * seeded priorities, and the Dispatch ids and links that identify its plan and the owner's request. */
+/** `fixture.json` from `seed.ts controller-p0`: four issues with seeded priorities, the plan,
+ * and the owner's original comment as the controller saw it. */
 export const ControllerP0Fixture = z
   .strictObject({
     scenario: z.literal("controller-p0"),
@@ -600,7 +609,11 @@ export const ControllerP0Fixture = z
         })
       )
       .length(controllerP0Part.options.length),
-    ownerComment: z.strictObject({ id: nonEmpty, link: nonEmpty }),
+    ownerComment: z.strictObject({
+      id: nonEmpty,
+      link: nonEmpty,
+      body: z.string().refine((body) => body.trim() !== "", "expected nonblank owner comment text"),
+    }),
     xSpecId: nonEmpty,
     planSlug: nonEmpty,
   })

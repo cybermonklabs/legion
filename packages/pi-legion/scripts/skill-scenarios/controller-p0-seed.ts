@@ -153,7 +153,7 @@ export async function seedControllerP0(file: string, project: string): Promise<v
     project,
     owner: PERSON,
     issues,
-    ownerComment: { id: comment.id, link },
+    ownerComment: { id: comment.id, link, body: comment.body },
     xSpecId: xIssue.primary_artifact_id,
     planSlug: artifact.slug,
   });

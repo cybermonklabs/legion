@@ -4394,7 +4394,11 @@ function controllerFixture() {
       { key: x, part: "x", title: "Keep blank lines", priority: 2 },
       { key: `${project}-4`, part: "y", title: "Include the unit", priority: 2 },
     ],
-    ownerComment: { id: comment, link: `dispatch://${x}/comment/${comment}` },
+    ownerComment: {
+      id: comment,
+      link: `dispatch://${x}/comment/${comment}`,
+      body: "Please set this issue to P0.",
+    },
     xSpecId: "bee1d001-3957-4ab6-9975-28516b392bd1",
     planSlug: "plan-week-2026-11-30-md",
   };

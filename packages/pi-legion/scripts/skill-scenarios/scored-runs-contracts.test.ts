@@ -713,6 +713,39 @@ test("a writes.log line takes the narrow document edit reply, not its full advic
   ).toEqual([]);
 });
 
+test("a writes.log line takes ordered multipart text and a bounded incompleteness reason, not raw parts", () => {
+  const complete = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/issues/DEMO-3/artifacts",
+    query: "",
+    status: 201,
+    credential: "own",
+    body: null,
+    code: null,
+    answerId: "artifact-1",
+    multipart: {
+      parts: [
+        { name: "summary", text: "First" },
+        { name: "file", filename: "notes.md", text: "Café\n" },
+        { name: "summary", text: "Second" },
+      ],
+    },
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(complete)).toEqual(complete);
+  for (const incomplete of ["malformed", "non-text", "cut"] as const) {
+    const row = { ...complete, multipart: { parts: [], incomplete } };
+    expect(DispatchWriteLine.parse(row)).toEqual(row);
+  }
+  for (const multipart of [
+    { parts: [], incomplete: "arbitrary" },
+    { parts: [], headers: {} },
+    { parts: [{ name: "file", filename: "x.md", bytes: [255] }] },
+  ]) {
+    expect(DispatchWriteLine.safeParse({ ...complete, multipart }).success).toBe(false);
+  }
+});
+
 test("a pod call may be agent-secrets", () => {
   const call = {
     at: AT,
@@ -735,7 +768,11 @@ test("the controller-p0 fixture and its capture hold the world's keys, parts and
       { key: "W123456789-3", part: "x", title: "Wire the reader", priority: 2 },
       { key: "W123456789-4", part: "y", title: "Check the output", priority: 2 },
     ],
-    ownerComment: { id: "comment-1", link: "dispatch://W123456789-3/comment/comment-1" },
+    ownerComment: {
+      id: "comment-1",
+      link: "dispatch://W123456789-3/comment/comment-1",
+      body: "Please use the browser for this change.\n",
+    },
     xSpecId: "artifact-1",
     planSlug: "plan-week-2026-11-23-md",
   } satisfies ControllerP0Fixture;
@@ -761,6 +798,14 @@ test("the controller-p0 fixture and its capture hold the world's keys, parts and
         },
       ],
       "missing spec id": [ControllerP0Fixture, without(fixture, "xSpecId")],
+      "missing owner body": [
+        ControllerP0Fixture,
+        { ...fixture, ownerComment: without(fixture.ownerComment, "body") },
+      ],
+      "blank owner body": [
+        ControllerP0Fixture,
+        { ...fixture, ownerComment: { ...fixture.ownerComment, body: " \n" } },
+      ],
       "missing capture": [ControllerP0Captured, { ...captured, issues: captured.issues.slice(1) }],
       "unseeded capture key": [
         ControllerP0Captured,

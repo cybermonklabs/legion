@@ -689,6 +689,162 @@ test("with --writes, only successful document edits log the redacted reply evide
   }
 });
 
+test.each([false, true])(
+  "with --writes, an accepted cookie write is other even with own bearer (%s)",
+  async (withOwn) => {
+    const dir = freshDir();
+    const writes = path.join(dir, "dispatch-writes.jsonl");
+    const tokenFile = path.join(dir, "token");
+    const own = fixtureSecret("dsp");
+    const first = fixtureSecret("cookie");
+    const second = `${fixtureSecret("cookie")}/+`;
+    const cookie = `first=${first}; second="${second}"`;
+    writeFileSync(tokenFile, `${own}\n`);
+    const upstream = Bun.serve({
+      hostname: loopbackHost(),
+      port: 0,
+      async fetch(request) {
+        return Response.json(
+          {
+            cookie: request.headers.get("cookie"),
+            body: await request.json(),
+            id: `note-${second}`,
+          },
+          { status: 201 }
+        );
+      },
+    });
+    try {
+      await withProxy(
+        dir,
+        upstream.url.origin,
+        ["--writes", tokenFile, writes],
+        async (url, log) => {
+          const route = `/api/v1/issues/${first}/comments`;
+          const body = { body: `${first} ${second}` };
+          const response = await fetch(`${url}${route}?value=${encodeURIComponent(second)}`, {
+            method: "POST",
+            headers: {
+              Cookie: cookie,
+              "Content-Type": "application/json",
+              ...(withOwn ? { Authorization: `Bearer ${own}` } : {}),
+            },
+            body: JSON.stringify(body),
+          });
+          expect(response.status).toBe(201);
+          expect(await response.json()).toEqual({ cookie, body, id: `note-${second}` });
+          const line = {
+            method: "POST",
+            path: "/api/v1/issues/[redacted]/comments",
+            query: "value=[redacted]",
+            status: 201,
+          };
+          expect(DispatchWriteLine.parse(JSON.parse(readFileSync(writes, "utf8")))).toMatchObject({
+            ...line,
+            credential: "other",
+            body: { body: "[redacted] [redacted]" },
+            answerId: "note-[redacted]",
+          });
+          expect(logged(log)).toEqual([line]);
+        }
+      );
+    } finally {
+      upstream.stop(true);
+    }
+  }
+);
+
+test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const bearer = fixtureSecret("dsp");
+  writeFileSync(tokenFile, `${bearer}\n`);
+  const seen: (string | null)[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      seen.push(new URL(request.url).searchParams.get("row"));
+      return Response.json({ artifact: { id: "doc-1" } }, { status: 201 });
+    },
+  });
+  const route = "/api/v1/issues/W012345678-3/artifacts";
+  const send = async (url: string, row: string, body: FormData | string, contentType?: string) => {
+    const response = await fetch(`${url}${route}?row=${row}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        ...(contentType === undefined ? {} : { "Content-Type": contentType }),
+      },
+      body,
+    });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ artifact: { id: "doc-1" } });
+  };
+  try {
+    await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url, log) => {
+      const good = new FormData();
+      good.append("name", "notes.md");
+      good.append("summary", "Résumé");
+      good.append("file", new Blob([`Café ${bearer}\n`]), `${bearer}.md`);
+      good.append("summary", "Next");
+      await send(url, "good", good);
+      const binary = new FormData();
+      binary.append("file", new Blob([Uint8Array.of(0, 255)]), "binary.bin");
+      await send(url, "binary", binary);
+      await send(url, "bad", "not a form", "multipart/form-data");
+      const formType = "multipart/form-data; boundary=fixture";
+      const noName =
+        '--fixture\r\nContent-Disposition: form-data; name="name"\r\n\r\nnotes.md\r\n' +
+        '--fixture\r\nContent-Disposition: form-data; filename="notes.md"\r\n\r\nlost\r\n' +
+        "--fixture--\r\n";
+      await send(url, "nameless", noName, formType);
+      const encoded =
+        '--fixture\r\nContent-Disposition: form-data; name="file"; filename="notes.md"\r\n' +
+        "Content-Transfer-Encoding: quoted-printable\r\n\r\nCaf=C3=A9\r\n--fixture--\r\n";
+      await send(url, "encoded", encoded, formType);
+      const cut = new FormData();
+      cut.append("file", new Blob(["x".repeat(2 * 1024 * 1024)]), "long.md");
+      await send(url, "cut", cut);
+      const expected = [
+        {
+          row: "good",
+          multipart: {
+            parts: [
+              { name: "name", text: "notes.md" },
+              { name: "summary", text: "Résumé" },
+              { name: "file", filename: "[redacted].md", text: "Café [redacted]\n" },
+              { name: "summary", text: "Next" },
+            ],
+          },
+        },
+        { row: "binary", multipart: { parts: [], incomplete: "non-text" } },
+        { row: "bad", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "nameless", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "encoded", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "cut", multipart: { parts: [], incomplete: "cut" } },
+      ];
+      const lines = readFileSync(writes, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((raw) => DispatchWriteLine.parse(JSON.parse(raw)));
+      const row = { method: "POST", path: route, status: 201 };
+      expect(lines).toEqual(
+        expected.map(({ row: name, multipart }) =>
+          expect.objectContaining({ ...row, query: `row=${name}`, body: null, multipart })
+        )
+      );
+      expect(logged(log)).toEqual(
+        expected.map(({ row: name }) => ({ ...row, query: `row=${name}` }))
+      );
+      expect(seen).toEqual(expected.map(({ row }) => row));
+    });
+  } finally {
+    upstream.stop(true);
+  }
+});
+
 /** The proxy's own refusal of a request it could not hand on. */
 const ProxyRefusal = z.object({ error: z.string() });
 

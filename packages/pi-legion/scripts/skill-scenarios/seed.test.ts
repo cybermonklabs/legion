@@ -1751,6 +1751,8 @@ describe("controller-p0 seed", () => {
       `dispatch://${x.key}/comment/${fixture.ownerComment.id}`
     );
     const comment = writes.findIndex(({ path }) => path === `/api/v1/issues/${x.key}/comments`);
+    expect(fixture.ownerComment).toHaveProperty("body", writes[comment]?.body?.body);
+    expect(fixture.ownerComment).toHaveProperty("body", dispatch.comments[0]?.body);
     const planArtifact = writes.findIndex(
       ({ path }) => path === `/api/v1/issues/${plan.key}/artifacts`
     );
@@ -1829,7 +1831,11 @@ describe("controller-p0 seed", () => {
       project,
       owner: "alice",
       issues,
-      ownerComment: { id: "comment-1", link: `dispatch://${project}-3/comment/comment-1` },
+      ownerComment: {
+        id: "comment-1",
+        link: `dispatch://${project}-3/comment/comment-1`,
+        body: "Set this in the browser.",
+      },
       planSlug: "plan-week-2026-11-30-md",
     } satisfies Omit<ControllerP0Fixture, "xSpecId">;
     writeFileSync(file, JSON.stringify(fixture));

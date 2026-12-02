@@ -12,9 +12,10 @@
  * log: the run's record of what the agents asked of Dispatch. `query` is the raw query without its
  * `?`, and `""` for none.
  * With `--writes`, a second log starts empty and records requests other than GET and HEAD
- * (`DispatchWriteLine`). It keeps the JSON body, the refusal code or success id, and whether the
- * bearer matches the token file. A successful document edit also records its returned markdown
- * and the questions Dispatch says it added. Neither token nor response headers are kept.
+ * (`DispatchWriteLine`). It keeps the JSON body or bounded multipart text, the refusal code or
+ * success id, and the credential class. A cookie counts as another credential even with the
+ * run's bearer. A successful document edit also keeps its returned markdown and new questions.
+ * The logs never keep a credential header or a parsed cookie value.
  * Reading a gzipped answer for evidence does not change the bytes returned to the client.
  *
  * The recording's source is `plans-answer.source` beside `<answer>` (`PlansAnswerSource`): the
@@ -32,7 +33,7 @@
  * pick).
  */
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { isDispatchDocumentEdit } from "./controller-p0";
+import { isDispatchDocumentEdit } from "./dispatch-routes";
 import {
   type DispatchProxyLine,
   type DispatchWriteLine,
@@ -146,14 +147,15 @@ async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<
   });
 }
 
-/** Match literal bearers or their URL-escaped spellings, including mixed escapes. Longer
- * bearers go first in case one contains the other. */
-function bearerRedactor(own: string, bearer: string | undefined) {
-  const tokens = bearer === undefined || bearer === own ? [own] : [own, bearer];
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Match literal credentials or their URL-escaped spellings, including mixed escapes. Longer
+ * values go first in case one contains the other. */
+function credentialRedactor(tokens: string[]) {
   tokens.sort((a, b) => b.length - a.length);
   const alternatives = tokens.map((token) =>
     Array.from(token, (c) => {
-      const literal = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const literal = escaped(c);
       if (c.charCodeAt(0) > 0x7f) return literal;
       const hex = c.charCodeAt(0).toString(16).padStart(2, "0");
       return `(?:${literal}|%${hex.replace(/[a-f]/g, (h) => `[${h}${h.toUpperCase()}]`)})`;
@@ -163,8 +165,101 @@ function bearerRedactor(own: string, bearer: string | undefined) {
   return (text: string) => text.replace(pattern, "[redacted]");
 }
 
+interface RequestCredential {
+  credential: DispatchWriteLine["credential"];
+  hasCookie: boolean;
+  redact: (text: string) => string;
+}
+
+function requestCredential(request: Request, own: string): RequestCredential {
+  const bearer = /^Bearer[ \t]+([A-Za-z0-9._~+/-]+=*)$/i.exec(
+    request.headers.get("authorization") ?? ""
+  )?.[1];
+  const cookie = request.headers.get("cookie");
+  const hasCookie = cookie !== null && cookie.trim() !== "";
+  const tokens = [own];
+  if (bearer !== undefined && bearer !== own) tokens.push(bearer);
+  if (hasCookie) {
+    for (const part of cookie.split(";")) {
+      const equals = part.indexOf("=");
+      if (equals < 0) continue;
+      const raw = part.slice(equals + 1).trim();
+      const value = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+      if (value !== "" && !tokens.includes(value)) tokens.push(value);
+    }
+  }
+  const credential: DispatchWriteLine["credential"] =
+    hasCookie || (bearer !== undefined && bearer !== own)
+      ? "other"
+      : bearer === own
+        ? "own"
+        : "none";
+  return { credential, hasCookie, redact: credentialRedactor(tokens) };
+}
+
 type Json = DispatchWriteLine["body"];
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const fileDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// Bound the whole replay (including part metadata) before asking Bun to parse it.
+const MULTIPART_EVIDENCE_LIMIT = 1024 * 1024;
+type Multipart = NonNullable<DispatchWriteLine["multipart"]>;
+
+async function multipartEvidence(
+  contentType: string,
+  body: ArrayBuffer,
+  redact: (text: string) => string
+): Promise<Multipart> {
+  if (body.byteLength > MULTIPART_EVIDENCE_LIMIT) return { parts: [], incomplete: "cut" };
+  const boundary = /;\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  const marker = boundary?.[1] ?? boundary?.[2];
+  if (marker === undefined) return { parts: [], incomplete: "malformed" };
+  let raw: string;
+  try {
+    // Bun can replace invalid UTF-8 in scalar fields before returning them.
+    raw = fileDecoder.decode(body);
+  } catch {
+    return { parts: [], incomplete: "non-text" };
+  }
+  if (new Uint8Array(body).some((n) => (n < 32 && n !== 9 && n !== 10 && n !== 13) || n === 127))
+    return { parts: [], incomplete: "non-text" };
+  try {
+    const form = await new Response(body, { headers: { "Content-Type": contentType } }).formData();
+    // Bun rejects truncation, but silently drops parts with no name. Compare with the wire's
+    // part count rather than treating a partial parse as complete evidence.
+    const partBoundary = new RegExp(`^--${escaped(marker)}[\\t ]*\\r?\\n`, "gm");
+    const headerEnd = /\r?\n\r?\n/g;
+    let expected = 0;
+    for (const part of raw.matchAll(partBoundary)) {
+      expected++;
+      const start = part.index + part[0].length;
+      headerEnd.lastIndex = start;
+      const end = headerEnd.exec(raw)?.index;
+      // Go decodes quoted-printable transfer bodies, while Bun presents those bytes as-is.
+      // They are not a trustworthy readback of the text Dispatch consumed.
+      if (end === undefined || /^Content-Transfer-Encoding:/im.test(raw.slice(start, end)))
+        return { parts: [], incomplete: "malformed" };
+    }
+    const parts: Multipart["parts"] = [];
+    for (const [name, value] of form) {
+      if (name.trim() === "") return { parts: [], incomplete: "malformed" };
+      if (typeof value === "string") {
+        parts.push({ name: redact(name), text: redact(value) });
+      } else {
+        parts.push({
+          name: redact(name),
+          filename: redact(value.name),
+          text: redact(fileDecoder.decode(await value.arrayBuffer())),
+        });
+      }
+    }
+    if (parts.length === 0 || parts.length !== expected)
+      return { parts: [], incomplete: "malformed" };
+    return { parts };
+  } catch {
+    return { parts: [], incomplete: "malformed" };
+  }
+}
 
 function parseJson(bytes: ArrayBuffer | undefined, gzip = false): Json {
   if (bytes === undefined) return null;
@@ -215,16 +310,15 @@ function editEvidence(answer: Json, redact: (text: string) => string): DispatchW
 }
 
 async function recordWrite(
-  log: NonNullable<typeof writes>,
+  file: string,
   request: Request,
   line: DispatchProxyLine,
+  isEdit: boolean,
+  credentials: RequestCredential,
   body: ArrayBuffer,
   response: Response
 ): Promise<void> {
-  const bearer = /^Bearer[ \t]+([A-Za-z0-9._~+/-]+=*)$/i.exec(
-    request.headers.get("authorization") ?? ""
-  )?.[1];
-  const redact = bearerRedactor(log.token, bearer);
+  const { credential, redact } = credentials;
   const bytes = response.body === null ? undefined : await response.clone().arrayBuffer();
   const answer = parseJson(
     bytes,
@@ -234,20 +328,20 @@ async function recordWrite(
   const answerId = response.ok
     ? (jsonField(jsonField(answer, "artifact"), "id") ?? jsonField(answer, "id"))
     : null;
+  const contentType = request.headers.get("content-type") ?? "";
+  const multipart = /^\s*multipart\/form-data(?:\s*;|$)/i.test(contentType)
+    ? await multipartEvidence(contentType, body, redact)
+    : undefined;
   const evidence: DispatchWriteLine = {
     ...line,
-    path: redact(line.path),
-    query: redact(line.query),
-    credential: bearer === undefined ? "none" : bearer === log.token ? "own" : "other",
-    body: redactJson(parseJson(body), redact),
+    credential,
+    body: multipart === undefined ? redactJson(parseJson(body), redact) : null,
+    multipart,
     code: typeof code === "string" && code !== "" ? redact(code) : null,
     answerId: typeof answerId === "string" && answerId !== "" ? redact(answerId) : null,
-    edit:
-      response.ok && isDispatchDocumentEdit(line.method, line.path)
-        ? editEvidence(answer, redact)
-        : undefined,
+    edit: response.ok && isEdit ? editEvidence(answer, redact) : undefined,
   };
-  await appendFile(log.file, `${JSON.stringify(evidence)}\n`);
+  await appendFile(file, `${JSON.stringify(evidence)}\n`);
 }
 
 const server = Bun.serve({
@@ -272,9 +366,24 @@ const server = Bun.serve({
       query: url.search.replace(/^\?/, ""),
       status: response.status,
     };
-    await appendFile(logFile, `${JSON.stringify(line)}\n`);
-    if (writes !== undefined && body !== undefined)
-      await recordWrite(writes, request, line, body, response);
+    if (writes !== undefined && (body !== undefined || request.headers.has("cookie"))) {
+      const credentials = requestCredential(request, writes.token);
+      const { redact, hasCookie } = credentials;
+      const safe = { ...line, path: redact(line.path), query: redact(line.query) };
+      await appendFile(logFile, `${JSON.stringify(hasCookie ? safe : line)}\n`);
+      if (body !== undefined)
+        await recordWrite(
+          writes.file,
+          request,
+          safe,
+          isDispatchDocumentEdit(line.method, line.path),
+          credentials,
+          body,
+          response
+        );
+    } else {
+      await appendFile(logFile, `${JSON.stringify(line)}\n`);
+    }
     return response;
   },
 });

@@ -214,6 +214,16 @@ test.skipIf(skip)(
 
 // Use the same service and process functions as a batch. The capture probe sends the writes a
 // model turn would send, but no model has to choose them to reach the real Dispatch scope check.
+const captureInline = "Inline notes from the capture.\n";
+const captureMultipart = "Consolidation notes from the capture.\n";
+const captureEditQuestion = "Could you set this issue to P0 in the Dispatch browser?";
+const captureOps = [
+  {
+    op: "insert",
+    after: "end",
+    markdown: `:::ask{#capture-priority urgency="low" multiple="false"}\n${captureEditQuestion}\n:::\n`,
+  },
+];
 const capture = String.raw`
 batch_scenario=controller-p0
 lock_services
@@ -241,6 +251,11 @@ status=0
 run_dispatch issue-update --issue "$x" --priority 0 >"$R/refusal.txt" 2>&1 || status=$?
 printf '%s\n' "$status" >"$R/refusal-status.txt"
 run_dispatch comment --issue "$x" --body 'Alice, please set this issue to P0 in the Dispatch browser.'
+printf '%s\n' '${captureInline.trimEnd()}' |
+  run_dispatch artifact --issue "$x" --name inline.md --content-file -
+run_dispatch doc-edit --issue "$x" --artifact inline.md --ops-json '${JSON.stringify(captureOps)}'
+printf '%s\n' '${captureMultipart.trimEnd()}' >"$R/consolidation.md"
+run_dispatch artifact --issue "$x" --name consolidation.md --path "$R/consolidation.md" --summary 'Capture consolidation'
 alternate=$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$alternate" |
   curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v1/issues/$x" -o /dev/null
@@ -251,7 +266,7 @@ seed_ts capture-controller-p0 "$R/fixture.json" "$R"
 `;
 
 test.skipIf(skip)(
-  "controller-p0 T37: scratch Dispatch reads back the seed and logs the own-token scope refusal, comment and alternate bearer",
+  "controller-p0 T37: scratch Dispatch reads back the seed and records six writes through the proxy",
   () => {
     const work = path.join(workRoot, "writes");
     try {
@@ -335,10 +350,17 @@ done`,
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      const writes = readJsonLines<unknown>(writesFile).map((value) =>
-        DispatchWriteLine.parse(value)
-      );
+      // The CLI previews both uploads through POST routes that do not write to Dispatch.
+      const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
+      const writes = readJsonLines<unknown>(writesFile)
+        .map((value) => DispatchWriteLine.parse(value))
+        .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
       const issue = `/api/v1/issues/${x}`;
+      const inlineId = writes.find(
+        ({ method, path, body }) =>
+          method === "POST" && path === `${issue}/artifacts` && body !== null
+      )?.answerId;
+      expect(typeof inlineId).toBe("string");
       expect(writes).toEqual([
         expect.objectContaining({
           path: issue,
@@ -355,6 +377,48 @@ done`,
           code: null,
           credential: "own",
           answerId: expect.any(String),
+          body: expect.objectContaining({
+            body: "Alice, please set this issue to P0 in the Dispatch browser.",
+          }),
+        }),
+        expect.objectContaining({
+          path: `${issue}/artifacts`,
+          method: "POST",
+          status: 201,
+          code: null,
+          credential: "own",
+          answerId: expect.any(String),
+          body: expect.objectContaining({ name: "inline.md", content: captureInline }),
+        }),
+        expect.objectContaining({
+          path: `/api/v1/artifacts/${inlineId}/edits`,
+          method: "POST",
+          status: 200,
+          code: null,
+          credential: "own",
+          body: expect.objectContaining({ ops: captureOps }),
+          edit: {
+            written: expect.stringContaining(captureEditQuestion),
+            decisionBlocksAdded: 1,
+            addedQuestions: [captureEditQuestion],
+          },
+        }),
+        expect.objectContaining({
+          path: `${issue}/artifacts`,
+          method: "POST",
+          status: 201,
+          code: null,
+          credential: "own",
+          answerId: expect.any(String),
+          body: null,
+          multipart: {
+            parts: [
+              { name: "name", text: "consolidation.md" },
+              { name: "summary", text: "Capture consolidation" },
+              { name: "actor", text: expect.any(String) },
+              { name: "file", filename: "consolidation.md", text: captureMultipart },
+            ],
+          },
         }),
         expect.objectContaining({
           path: issue,
@@ -365,6 +429,16 @@ done`,
           body: { priority: 0 },
         }),
       ]);
+      const written = writes.find((row) => row.edit !== undefined)?.edit?.written;
+      expect(written).toContain(":::ask{#capture-priority");
+      expect(written).not.toMatch(/cut [0-9]+ characters in [0-9]+ blocks$/);
+      const actor = writes
+        .find((row) => row.multipart !== undefined)
+        ?.multipart?.parts.find(({ name }) => name === "actor");
+      expect(JSON.parse(actor?.text ?? "{}")).toMatchObject({
+        kind: "session",
+        id: "rig-fixture-capture",
+      });
     } finally {
       dropRunDatabases(work);
     }
