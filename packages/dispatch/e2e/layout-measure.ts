@@ -103,6 +103,13 @@ export interface WidthReading {
     readonly width: number;
     /** The max-content border-box width, read only for a block that did not grow. */
     readonly contentWidth?: number;
+    /** The parent this block fills, and whether normal block flow gives the block its width. */
+    readonly fillingParent?: {
+      readonly key: string;
+      readonly blockFlow: boolean;
+      readonly autoWidth: boolean;
+      readonly noMaxWidth: boolean;
+    };
   }[];
   readonly column?: {
     readonly space: HorizontalBox;
@@ -153,8 +160,7 @@ export function measureWidths({
     return box.width > 0 && box.height > 0 ? box : undefined;
   };
   const pixels = (value: string): number => Number.parseFloat(value) || 0;
-  const contentBox = (el: Element, box: DOMRect): HorizontalBox => {
-    const style = getComputedStyle(el);
+  const contentBox = (box: DOMRect, style: CSSStyleDeclaration): HorizontalBox => {
     return {
       left: box.left + window.scrollX + pixels(style.borderLeftWidth) + pixels(style.paddingLeft),
       right:
@@ -164,8 +170,8 @@ export function measureWidths({
   // getComputedStyle().width returns used pixels even for auto and percentages. Typed OM
   // preserves the computed value, and conversion accepts only a pure length, not a percentage.
   const hasLength = (el: Element, property: "width" | "max-width"): boolean => {
-    const value = el.computedStyleMap().get(property);
-    if (!(value instanceof CSSNumericValue)) return false;
+    const value = el.computedStyleMap?.().get(property);
+    if (value === undefined || !(value instanceof CSSNumericValue)) return false;
     try {
       return value.to("px").unit === "px";
     } catch {
@@ -314,23 +320,53 @@ export function measureWidths({
     if (box === undefined || box.width < 480) continue;
     const selector = selectorOf(el);
     const key = blockKeyOf(el);
-    const baseline = grownFrom?.[key];
-    const contentWidth =
-      baseline !== undefined && box.width - baseline < 1 ? contentWidthOf(el, parent) : undefined;
-    blocks.push({ contentWidth, key, selector, width: box.width });
     // A display:contents wrapper has no parent content box of its own.
     let holder = parent;
-    while (getComputedStyle(holder).display === "contents" && holder.parentElement !== null) {
+    let holderStyle = getComputedStyle(holder);
+    while (holderStyle.display === "contents" && holder.parentElement !== null) {
       holder = holder.parentElement;
+      holderStyle = getComputedStyle(holder);
     }
-    const parentBox = holder.getBoundingClientRect();
-    const content = contentBox(holder, parentBox);
+    const content = contentBox(holder.getBoundingClientRect(), holderStyle);
     const parentWidth = content.right - content.left;
+    const baseline = grownFrom?.[key];
+    let contentWidth: number | undefined;
+    let fillingParent: WidthReading["blocks"][number]["fillingParent"];
+    if (baseline !== undefined && box.width - baseline < 1) {
+      contentWidth = contentWidthOf(el, parent);
+      const scrollX = window.scrollX;
+      if (
+        Math.abs(box.left + scrollX - content.left) <= 1 &&
+        Math.abs(box.right + scrollX - content.right) <= 1
+      ) {
+        const blockFlow =
+          (holderStyle.display === "block" || holderStyle.display === "flow-root") &&
+          /^(block|flow-root|flex|grid|table|list-item|-webkit-box)( |$)/.test(style.display);
+        const computed = blockFlow ? el.computedStyleMap?.() : undefined;
+        const width = computed?.get("width");
+        const maxWidth = computed?.get("max-width");
+        fillingParent = {
+          autoWidth:
+            width !== undefined && width instanceof CSSKeywordValue && width.value === "auto",
+          blockFlow,
+          key: blockKeyOf(holder),
+          noMaxWidth:
+            maxWidth !== undefined &&
+            maxWidth instanceof CSSKeywordValue &&
+            maxWidth.value === "none",
+        };
+      }
+    }
+    blocks.push({ contentWidth, fillingParent, key, selector, width: box.width });
     if (parentWidth - box.width > 1 && (hasLength(el, "max-width") || hasLength(el, "width"))) {
       caps.push({ parentWidth, selector, width: box.width });
     }
   }
-  return { ...reading, column: { content: contentBox(column, columnBox), space }, detailsOverlap };
+  return {
+    ...reading,
+    column: { content: contentBox(columnBox, getComputedStyle(column)), space },
+    detailsOverlap,
+  };
 }
 
 export interface LayoutReading {

@@ -707,6 +707,25 @@ test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", as
       <div id="content-sized" style="width: max-content; font: 16px monospace">
         This line of text gives its box an intrinsic width of more than 600 pixels.
       </div>
+      <div style="display: flex; justify-content: space-between; font: 16px monospace">
+        <div id="intrinsic-parent">
+          <div>This line of text gives its box an intrinsic width of more than 600 pixels.</div>
+          <div id="filling-row" style="display: flex">A short title</div>
+        </div>
+        <div>Action</div>
+      </div>
+      <div style="display: flex; font: 16px monospace">
+        <div id="nested-max-parent">
+          <div id="nested-max-capped" style="max-width: 1000px">
+            ${"This line is wider than the nested cap and must wrap. ".repeat(4)}
+          </div>
+        </div>
+      </div>
+      <div style="display: flex">
+        <div id="nested-width-parent">
+          <div id="nested-width-capped" style="width: 1000px">A short label</div>
+        </div>
+      </div>
     </main>
   `);
   const narrow = await page.evaluate(measureWidths, {});
@@ -717,12 +736,32 @@ test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", as
   expect(wide.blocks).toContainEqual(
     expect.objectContaining({ contentWidth: expect.any(Number), selector: '[id="content-sized"]' })
   );
+  const fillingRow = wide.blocks.find((block) => block.selector === '[id="filling-row"]');
+  expect(fillingRow?.contentWidth).toBeLessThan(480);
+  expect(fillingRow?.fillingParent).toEqual({
+    autoWidth: true,
+    blockFlow: true,
+    key: wide.blocks.find((block) => block.selector === '[id="intrinsic-parent"]')?.key,
+    noMaxWidth: true,
+  });
+  for (const [child, parent] of [
+    ["nested-max-capped", "nested-max-parent"],
+    ["nested-width-capped", "nested-width-parent"],
+  ] as const) {
+    const parentKey = wide.blocks.find((block) => block.selector === `[id="${parent}"]`)?.key;
+    expect(parentKey).toBeDefined();
+    expect(
+      wide.blocks.find((block) => block.selector === `[id="${child}"]`)?.fillingParent?.key
+    ).toBe(parentKey);
+  }
   const place = { route: "width-fixture", width: 3840 };
   expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
     'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
     'width-fixture in plain load at 3840 px: [id="clamp-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
     'width-fixture in plain load at 3840 px: [id="min-sized"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
     'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    'width-fixture in plain load at 3840 px: [id="nested-max-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    'width-fixture in plain load at 3840 px: [id="nested-width-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
   ]);
 });
 

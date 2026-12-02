@@ -346,24 +346,32 @@ export function judgeWidths(
   return failures;
 }
 
-/** Judges growth per Verification v19's `c-width` (dispatch://INFRA-6938/artifact/verification-md@v19).
+/** Judges growth per Verification v20's `c-width` (dispatch://INFRA-6938/artifact/verification-md@v20).
  *  An in-flow block that gains less than 1 px has no cap if its width matches its content.
- *  A narrower block wraps or cuts its content. A wider block is held by a length or track.
+ *  A block with auto width and no max-width that fills its measured parent in block flow
+ *  takes its width from that parent, so the check judges the parent instead.
  *  A block marked `data-keeps-width` is left out of the readings. */
 export function judgeGrowth(
   place: ReadingPlace,
   narrow: WidthReading,
   wide: WidthReading
 ): LayoutFailure[] {
-  // A block is matched by its path and its name together: where the wider page draws more of a
-  // group (labels folded by width), a path can name another element, which is not compared.
-  const wideBlocks = new Map(wide.blocks.map((block) => [`${block.key} ${block.selector}`, block]));
+  // The wider page can draw more of a group, so a matching path must also have the same selector.
+  const wideBlocks = new Map(wide.blocks.map((block) => [block.key, block]));
   const failures: LayoutFailure[] = [];
   for (const { key, selector, width } of narrow.blocks) {
-    const wider = wideBlocks.get(`${key} ${selector}`);
-    // A box can be hidden at the larger width. Without a second reading there is no growth to judge.
-    if (wider === undefined || wider.width - width >= 1) continue;
-    const { contentWidth } = wider;
+    const wider = wideBlocks.get(key);
+    // A box can be hidden or replaced at the larger width. Without a match there is no growth to judge.
+    if (wider === undefined || wider.selector !== selector || wider.width - width >= 1) continue;
+    const { contentWidth, fillingParent } = wider;
+    if (
+      fillingParent?.blockFlow &&
+      fillingParent.autoWidth &&
+      fillingParent.noMaxWidth &&
+      wideBlocks.has(fillingParent.key)
+    ) {
+      continue;
+    }
     if (contentWidth !== undefined && Math.abs(wider.width - contentWidth) <= 1) continue;
     const detail = selector.startsWith("[")
       ? ""

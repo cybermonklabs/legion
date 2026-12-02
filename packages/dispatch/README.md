@@ -1393,6 +1393,8 @@ From 1280 px, `measureWidths` reads the space beside the rails and panels, the c
 24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
 The check compares matching in-flow blocks at least 480 px wide at 2560 and 3840 px.
 It reports a block that grows by less than 1 px and differs from its content width by more than 1 px.
+At 3840 px it judges the measured `block` or `flow-root` parent instead when a block in its flow
+has computed `width: auto` and `max-width: none` and fills its content box within 1 px.
 It measures content width on a hidden copy at 3840 px. It skips blocks marked `data-keeps-width`
 and their descendants.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs

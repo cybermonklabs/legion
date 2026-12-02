@@ -312,6 +312,59 @@ describe("the width readings' failures", () => {
     }
   );
 
+  const child = { key: `${block.key}/div:0`, selector: '[id="child"]', width: 600 };
+  const fillingParent = { autoWidth: true, blockFlow: true, key: block.key, noMaxWidth: true };
+  const fillingChild = { ...child, contentWidth: 500, fillingParent };
+
+  test("reports the measured parent instead of its filling child", () => {
+    const narrow = { ...empty, blocks: [block, child] };
+    const wide = { ...empty, blocks: [{ ...block, contentWidth: 500 }, fillingChild] };
+    expect(judgeGrowth(widePlace, narrow, wide).map((failure) => failure.message)).toEqual([
+      'settings in expanded at 3840 px: [id="block"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+    ]);
+  });
+
+  test("reports a filling child when its parent is absent from the wide reading", () => {
+    const narrow = { ...empty, blocks: [block, child] };
+    const wide = { ...empty, blocks: [fillingChild] };
+    expect(judgeGrowth(widePlace, narrow, wide).map((failure) => failure.message)).toEqual([
+      'settings in expanded at 3840 px: [id="child"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+    ]);
+  });
+
+  test.each([
+    { ...fillingParent, autoWidth: false, reason: "has a width of its own" },
+    { ...fillingParent, noMaxWidth: false, reason: "has a max-width of its own" },
+    { ...fillingParent, blockFlow: false, reason: "is a flex item" },
+  ])("reports a filling child that $reason", ({ reason: _, ...parent }) => {
+    const narrow = { ...empty, blocks: [block, child] };
+    const wide = {
+      ...empty,
+      blocks: [
+        { ...block, contentWidth: block.width },
+        { ...fillingChild, fillingParent: parent },
+      ],
+    };
+    expect(judgeGrowth(widePlace, narrow, wide).map((failure) => failure.message)).toEqual([
+      'settings in expanded at 3840 px: [id="child"] is 600 px wide at 2560 px and 600 px wide at 3840 px',
+    ]);
+  });
+
+  test("reports a block that does not fill its wider parent", () => {
+    const capped = { ...child, width: 1000 };
+    const narrow = { ...empty, blocks: [{ ...block, width: 1200 }, capped] };
+    const wide = {
+      ...empty,
+      blocks: [
+        { ...block, width: 2480 },
+        { ...capped, contentWidth: 800 },
+      ],
+    };
+    expect(judgeGrowth(widePlace, narrow, wide).map((failure) => failure.message)).toEqual([
+      'settings in expanded at 3840 px: [id="child"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    ]);
+  });
+
   test("does not judge a block absent from the wide reading", () => {
     const wide = { ...empty, blocks: [{ ...block, key: "/div:1" }] };
     expect(judgeGrowth(widePlace, narrow, wide)).toEqual([]);

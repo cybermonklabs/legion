@@ -11,6 +11,7 @@
 It reads the space beside rails and panels, the column's 24 px insets and capped blocks from 1280 px, compares exempt box widths at 1440 and 3840 px, and checks open Details for overlap above 761 px.
 It compares in-flow blocks at least 480 px wide at 2560 and 3840 px.
 It reports a block that grows by less than 1 px and differs from its content width by more than 1 px.
+At 3840 px it judges the measured `block` or `flow-root` parent instead when a block in its flow has computed `width: auto` and `max-width: none` and fills its content box within 1 px.
 Mark a part that keeps its width by design, such as a chip, a fixed chart track or a control, with `data-keeps-width` and a comment that says why; text is no such part, since every page's text takes the width the window leaves.
 On the new issue page it also checks that header and view controls clear one another and open Details, and compares the page's boxes with a Details-closed page of the same width.
 A reviewer checks the other points.
