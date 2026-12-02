@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -29,6 +30,7 @@ func (e *Error) Error() string { return e.message }
 type Manifest struct {
 	document object
 	models   []any
+	root     string
 }
 
 func (m Manifest) Len() int { return len(m.models) }
@@ -116,10 +118,10 @@ func read(root string) (Manifest, error) {
 	if !ok {
 		return Manifest{}, v.error("models", "expected an array")
 	}
-	return Manifest{document, models}, nil
+	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ToolRows}
+var rootMarkers = [...]string{"tools/go.mod", ToolRows, "go.work", "go.work.sum"}
 
 // Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
@@ -156,10 +158,11 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
 		v := modelValidator(i, model)
-		v.root, v.git, v.record = resolved, git, record
+		v.root, v.git, v.record, v.workUses = resolved, git, record, uses
 		if !ok {
 			return Manifest{}, v.error("model", "expected an object")
 		}
