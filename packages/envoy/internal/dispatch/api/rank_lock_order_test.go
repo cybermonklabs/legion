@@ -5,9 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,8 +50,8 @@ type rankOrderRow struct {
 func rankOrderRows() []rankOrderRow {
 	createWriters := []string{"api.createIssueFrom", "api.newIssueRank"}
 	patchWriters := []string{"api.writeIssue", "api.rankForInput"}
-	priorityCreateWriters := []string{"prioritystore.RankAt"}
-	priorityPatchWriters := []string{"api.patchPriorityFrom"}
+	priorityCreateWriters := []string{"prioritystore.RankAt", "prioritystore.allocateRank"}
+	priorityPatchWriters := []string{"api.patchPriorityFrom", "prioritystore.allocateRank"}
 	create := func(name, version string, options testServerOptions, branch func(*testing.T, http.Handler, map[string]any) []string) rankOrderRow {
 		alias := "/api/" + version + "/issues"
 		return rankOrderRow{name, "POST " + alias, createWriters, options, func(t *testing.T, h http.Handler, _ *store.Store) rankRequest {
@@ -125,7 +123,7 @@ func rankOrderRows() []rankOrderRow {
 			child := seedPriorityIssue(t, h, rankTestProject, "Existing child", "", parent, nil)
 			return child, rankRequest{body: map[string]any{"status": "todo"}, owners: []string{parent}}
 		}),
-		patch("close_with_open_ask", testServerOptions{}, func(t *testing.T, h http.Handler, database *store.Store) (string, rankRequest) {
+		patch("close_with_open_ask", testServerOptions{settle: 20 * time.Millisecond}, func(t *testing.T, h http.Handler, database *store.Store) (string, rankRequest) {
 			made := dispatchRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": rankTestProject, "title": "Work with an open decision", "spec": closedSettlementSpec,
 			}, "alice")
@@ -194,12 +192,13 @@ func dependencyKeys(projects ...string) []string {
 }
 
 func TestEachRankWriteTakesTheRankLockInTheOneOrder(t *testing.T) {
+	t.Parallel()
 	for _, row := range rankOrderRows() {
 		t.Run(row.name, func(t *testing.T) {
 			trace := &storetest.StatementTrace{}
 			options := row.options
 			options.tracer = trace
-			if row.name != "issue_patch_close_with_open_ask" {
+			if options.settle == 0 {
 				options.settle = time.Hour // Leave other requests' settlements out of the fixture.
 			}
 			h, database, _ := newTestServer(t, options)
@@ -247,9 +246,9 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 	if rankCount != 1 {
 		t.Fatalf("rank lock statements = %d, want exactly one:%s", rankCount, listing.String())
 	}
-	wantRank := "hashtext:priority-rank"
+	wantRank := "hashtext:" + rankorder.PriorityList().LockKey()
 	if request.project != "" {
-		wantRank = "hashtext:issue-rank:" + request.project
+		wantRank = "hashtext:" + rankorder.Board(request.project).LockKey()
 	}
 	if found := storetest.ClassifyStatement(rankTx[rankIndex]).Keys; !slices.Equal(found, []string{wantRank}) {
 		t.Errorf("statement %d: rank lock keys = %v, want %s", rankIndex, found, wantRank)
@@ -335,8 +334,9 @@ const rankModule = "github.com/sjawhar/envoy/"
 const rankAllocatorPackage = rankModule + "internal/dispatch/store/rankorder"
 
 // TestEveryRankWriterHasALockOrderRow compares the routes and functions in the table with
-// executable source. It does not import rankorder, so it can report missing callers on the base.
+// executable source.
 func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
+	t.Parallel()
 	writers, calls := rankWriterGraph(t)
 	foundWriters := make(map[string]bool, len(writers))
 	for writer := range writers {
@@ -385,7 +385,7 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 		mounted := routes[route]
 		if reason, excepted := rankless[route]; excepted {
 			for _, body := range mounted.requests {
-				if requestNamesRank(reflect.TypeOf(body), map[reflect.Type]bool{}) {
+				if declaresRankPlacement(body) {
 					t.Errorf("%s is rankless (%s) but its declared request takes rank", route, reason)
 				}
 			}
@@ -395,24 +395,6 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 			t.Errorf("%s reaches a rank writer but has neither a lock-order row nor a rankless entry", route)
 		}
 	}
-}
-
-func requestNamesRank(typ reflect.Type, seen map[reflect.Type]bool) bool {
-	if typ == nil {
-		return false
-	}
-	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
-		typ = typ.Elem()
-	}
-	if typ.Kind() != reflect.Struct || seen[typ] {
-		return false
-	}
-	seen[typ] = true
-	found := false
-	collectDeclaredMembers(typ, func(name string, member reflect.Type) {
-		found = found || name == "rank" || requestNamesRank(member, seen)
-	})
-	return found
 }
 
 type rankCallable struct {
@@ -443,38 +425,24 @@ func reachesRankWriter(fn rankCallable, calls map[rankCallable][]rankCallable, w
 
 func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]rankCallable) {
 	t.Helper()
-	root := filepath.Join("..", "..", "..") // Test binaries run in the package directory.
 	writers, calls := map[rankCallable]bool{}, map[rankCallable][]rankCallable{}
-	files := token.NewFileSet()
-	err := filepath.WalkDir(root, func(filename string, entry fs.DirEntry, err error) error {
+	for _, source := range moduleSources(t) {
+		dir, err := filepath.Rel(moduleRoot, filepath.Dir(source.path))
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		if entry.IsDir() {
-			if filename != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata" || entry.Name() == "vendor" || entry.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			return nil
+		dir = filepath.ToSlash(dir)
+		if dir != "." && slices.ContainsFunc(strings.Split(dir, "/"), func(part string) bool {
+			return strings.HasPrefix(part, ".") || part == "testdata" || part == "vendor" || part == "node_modules"
+		}) {
+			continue
 		}
-		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
-			return nil
-		}
-		// Resolve identifiers within each file so a local call is not mistaken for a
-		// declaration with the same name elsewhere in the package.
-		parsed, err := parser.ParseFile(files, filename, nil, 0)
-		if err != nil {
-			return err
-		}
-		pkg, err := filepath.Rel(root, filepath.Dir(filename))
-		if err != nil {
-			return err
-		}
-		pkg = rankModule + filepath.ToSlash(pkg)
+		pkg := rankModule + dir
 		imports := map[string]string{}
-		for _, imp := range parsed.Imports {
+		for _, imp := range source.file.Imports {
 			target, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
-				return err
+				t.Fatal(err)
 			}
 			alias := path.Base(target)
 			if imp.Name != nil {
@@ -482,7 +450,7 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 			}
 			imports[alias] = target
 		}
-		for _, decl := range parsed.Decls {
+		for _, decl := range source.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
@@ -523,19 +491,17 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 				return true
 			})
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	return writers, calls
 }
 
 func TestAChildCreateAndARankMoveOfItsParentBothCommit(t *testing.T) {
+	// Not parallel: testChildCreateAndRankPatch swaps the process's default logger.
 	testChildCreateAndRankPatch(t, false)
 }
 
 func TestAChildCreateAndARankAndStatusPatchOfItsSiblingBothCommit(t *testing.T) {
+	// Not parallel: testChildCreateAndRankPatch swaps the process's default logger.
 	testChildCreateAndRankPatch(t, true)
 }
 
@@ -605,30 +571,13 @@ type boardRankRaceState struct {
 func boardRankRaceStateOf(t *testing.T, database *store.Store, after int64) boardRankRaceState {
 	t.Helper()
 	ctx := testwait.Context(t)
-	rows, err := database.Pool.Query(ctx, `
-		select key, rank, status, coalesce(parent_key, '') from issues
-		where project_key = $1 order by rank, key
-	`, rankTestProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var state boardRankRaceState
-	for rows.Next() {
-		var issue boardRankRaceEntry
-		if err := rows.Scan(&issue.Key, &issue.Rank, &issue.Status, &issue.Parent); err != nil {
-			t.Fatal(err)
-		}
-		if n := len(state.Issues); n > 0 && state.Issues[n-1].Rank >= issue.Rank {
-			t.Errorf("issue ranks are not strictly increasing: %s then %s", state.Issues[n-1].Rank, issue.Rank)
-		}
-		state.Issues = append(state.Issues, issue)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
+	issues := readRankRaceBoard(t, ctx, database, rankTestProject)
+	checkStrictRanks(issues, func(issue boardRankRaceEntry) string { return issue.Rank }, func(previous, next boardRankRaceEntry) {
+		t.Errorf("issue ranks are not strictly increasing: %s then %s", previous.Rank, next.Rank)
+	})
+	state := boardRankRaceState{Issues: issues}
 	// Compare the event order and the write's fields, not timestamps or generated artifact IDs.
-	rows, err = database.Pool.Query(ctx, `
+	rows, err := database.Pool.Query(ctx, `
 		select type, coalesce(issue_key, ''),
 			jsonb_strip_nulls(jsonb_build_object(
 				'child_key', payload->'child_key', 'from', payload->'from', 'to', payload->'to',
@@ -734,22 +683,10 @@ type rankCycleBoard struct {
 func readRankCycleBoard(t *testing.T, database *store.Store) rankCycleBoard {
 	t.Helper()
 	ctx := testwait.Context(t)
-	rows, err := database.Pool.Query(ctx, `
-		select key, rank, status, coalesce(parent_key, '') from issues
-		where project_key = $1 order by rank, key
-	`, rankCycleProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowToStructByPos[boardRankRaceEntry])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 1; i < len(issues); i++ {
-		if issues[i-1].Rank >= issues[i].Rank {
-			t.Errorf("board ranks are not strictly increasing: %+v then %+v", issues[i-1], issues[i])
-		}
-	}
+	issues := readRankRaceBoard(t, ctx, database, rankCycleProject)
+	checkStrictRanks(issues, func(issue boardRankRaceEntry) string { return issue.Rank }, func(previous, next boardRankRaceEntry) {
+		t.Errorf("board ranks are not strictly increasing: %+v then %+v", previous, next)
+	})
 	state := rankCycleBoard{issues: issues}
 	if err := database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, rankCycleProject).Scan(&state.nextNumber); err != nil {
 		t.Fatal(err)
@@ -757,45 +694,28 @@ func readRankCycleBoard(t *testing.T, database *store.Store) rankCycleBoard {
 	return state
 }
 
-func awaitRankCyclePause(t *testing.T, ctx context.Context, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, pause rankCyclePause) storetest.TracedStatement {
+func readRankRaceBoard(t *testing.T, ctx context.Context, database *store.Store, project string) []boardRankRaceEntry {
 	t.Helper()
-	select {
-	case held := <-pause.Arrived():
-		return held
-	case early := <-answer:
-		t.Fatalf("%s answered before its lock pause: %d %s", call.name, early.Code, early.Body)
-	case <-ctx.Done():
-		t.Fatalf("%s did not reach its lock pause: %v", call.name, ctx.Err())
+	rows, err := database.Pool.Query(ctx, `
+		select key, rank, status, coalesce(parent_key, '') from issues
+		where project_key = $1 order by rank, key
+	`, project)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return storetest.TracedStatement{}
+	issues, err := pgx.CollectRows(rows, pgx.RowToStructByPos[boardRankRaceEntry])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issues
 }
 
-func awaitRankCycleWait(t *testing.T, ctx context.Context, database *store.Store, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, holders ...uint32) uint32 {
-	t.Helper()
-	var pid uint32
-	testwait.Eventually(t, call.name+" to wait behind its scheduled lock holder", func() bool {
-		select {
-		case early := <-answer:
-			t.Fatalf("%s answered before waiting: %d %s", call.name, early.Code, early.Body)
-		case <-ctx.Done():
-			t.Fatalf("%s did not wait behind backends %v: %v", call.name, holders, ctx.Err())
-		default:
+func checkStrictRanks[T any](items []T, rankOf func(T) string, outOfOrder func(previous, next T)) {
+	for i := 1; i < len(items); i++ {
+		if rankOf(items[i-1]) >= rankOf(items[i]) {
+			outOfOrder(items[i-1], items[i])
 		}
-		for _, tx := range trace.Transactions(call.name) {
-			for _, holder := range holders {
-				waiting, err := storetest.BackendWaitsFor(ctx, database.Pool, tx[0].PID, holder)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if waiting {
-					pid = tx[0].PID
-					return true
-				}
-			}
-		}
-		return false
-	})
-	return pid
+	}
 }
 
 func holdsRankCycleIssue(t *testing.T, ctx context.Context, database *store.Store, pid uint32, issue string) bool {
@@ -825,6 +745,7 @@ func rankCycleAnswer(t *testing.T, trace *storetest.StatementTrace, call rankRac
 }
 
 func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
+	// Not parallel: captureLog swaps the process's default logger.
 	trace := &storetest.StatementTrace{}
 	createPause := pauseRankCycle("create", storetest.ProjectLock)
 	movePause := pauseRankCycle("rank move", storetest.IssueLock, storetest.RankLock)
@@ -840,9 +761,9 @@ func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 		map[string]any{"rank": map[string]string{"after": "CORE-4"}}, http.StatusOK}
 	logged := captureLog(t)
 	created := fixture.create.start(t, ctx, h)
-	project := awaitRankCyclePause(t, ctx, fixture.create, created, createPause)
+	project := awaitRankRacePause(t, ctx, fixture.create, created, createPause.Arrived())
 	moved := move.start(t, ctx, h)
-	patch := awaitRankCyclePause(t, ctx, move, moved, movePause)
+	patch := awaitRankRacePause(t, ctx, move, moved, movePause.Arrived())
 	marked := fixture.mark.start(t, ctx, h)
 	// With the old order the PATCH holds the rank lock, so the mark gets the
 	// issue lock and waits on the create instead. Let both schedules finish.
@@ -850,7 +771,7 @@ func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 	if storetest.ClassifyStatement(patch).Class == storetest.RankLock {
 		holder, issueOwner = project.PID, 0
 	}
-	markPID := awaitRankCycleWait(t, ctx, database, trace, fixture.mark, marked, holder)
+	markPID := awaitRankRaceWait(t, ctx, database, trace, fixture.mark, marked, holder)
 	if issueOwner == 0 {
 		issueOwner = markPID
 	}
@@ -893,6 +814,7 @@ func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 }
 
 func TestACreateARankMoveNamingItsKeyAndAReadMarkAllFinish(t *testing.T) {
+	// Not parallel: captureLog swaps the process's default logger.
 	for _, row := range []struct {
 		name, code, message string
 		body                map[string]any
@@ -918,14 +840,14 @@ func TestACreateARankMoveNamingItsKeyAndAReadMarkAllFinish(t *testing.T) {
 			defer pause.Release()
 			logged := captureLog(t)
 			created := fixture.create.start(t, ctx, h)
-			project := awaitRankCyclePause(t, ctx, fixture.create, created, pause)
+			project := awaitRankRacePause(t, ctx, fixture.create, created, pause.Arrived())
 			marked := fixture.mark.start(t, ctx, h)
-			markPID := awaitRankCycleWait(t, ctx, database, trace, fixture.mark, marked, project.PID)
+			markPID := awaitRankRaceWait(t, ctx, database, trace, fixture.mark, marked, project.PID)
 			if !holdsRankCycleIssue(t, ctx, database, markPID, rankCycleIssue) {
 				t.Fatalf("read mark waiting on the project does not hold %s", rankCycleIssue)
 			}
 			moved := move.start(t, ctx, h)
-			patchPID := awaitRankCycleWait(t, ctx, database, trace, move, moved, markPID)
+			patchPID := awaitRankRaceWait(t, ctx, database, trace, move, moved, markPID)
 			if holdsRankCycleIssue(t, ctx, database, patchPID, rankCycleNewKey) {
 				// Still release the create so a regression can show the resulting deadlock.
 				t.Errorf("PATCH holds %s before its row exists", rankCycleNewKey)

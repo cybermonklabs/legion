@@ -734,7 +734,7 @@ func TestAStatementTheRigCouldNotReadIsUnknown(t *testing.T) {
 			{PID: 7, SQL: "commit", Marked: true, locked: 7,
 				Start: base.Add(ms(test.commitStart)), End: base.Add(ms(test.commitEnd)), started: clock(test.commitStart, 4.1), ended: test.ended},
 		}
-		report := analyzeXidWindows(statements, nil, 0, test.reading)
+		report := analyzeXidWindows(statements, nil, 0, test.reading, "")
 		if len(report.Windows) != 1 || len(report.Windows[0].Violations()) != 0 {
 			t.Fatalf("%s: windows %d, want one that breaks no rule, or this row proves nothing", test.name, len(report.Windows))
 		}

@@ -226,7 +226,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	ids := []string{"first", "second", "third"}
 	for _, id := range ids {
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, nil, id, "", "")
+			key, err := RankAt(ctx, tx, id, "", "")
 			if err != nil {
 				return err
 			}
@@ -270,7 +270,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	// answers the live priorities alone, and a move against a gone one would place this
 	// priority against a key nobody reads.
 	writeOnce(t, pool, func(tx pgx.Tx) error {
-		key, err := RankAt(ctx, tx, nil, "retired", "", "")
+		key, err := RankAt(ctx, tx, "retired", "", "")
 		if err != nil {
 			return err
 		}
@@ -318,7 +318,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 // order, and the listing answers the priorities in the order they were written. The seventh key
 // is `a`, the one rank.Between writes after `Z`, and from there on a read that orders
 // `attributes->>'rank'` in the database's default collation answers `Z` as the last key and
-// hands every create after it `a` again (rankKey, rank.go).
+// hands every create after it `a` again (rankorder.PriorityRankKey).
 func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
@@ -342,7 +342,7 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 		id := fmt.Sprintf("priority-%03d", index+1)
 		ids[index] = id
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, nil, id, "", "")
+			key, err := RankAt(ctx, tx, id, "", "")
 			if err != nil {
 				return err
 			}

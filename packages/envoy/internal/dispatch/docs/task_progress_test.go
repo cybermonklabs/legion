@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -60,6 +61,29 @@ func taskCount(t *testing.T, database *store.Store, key string) (done, total, ve
 		t.Fatalf("read the task count of %s: %v", key, err)
 	}
 	return done, total, version
+}
+
+func TestASeededDocumentRecordsItsTaskCountAtTheFirstVersion(t *testing.T) {
+	t.Parallel()
+	f := newCreatedDocuments(t)
+	var artifactID string
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('DOC-1', 'DOC', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&artifactID); err != nil {
+		t.Fatalf("create an empty primary document: %v", err)
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		_, err := WriteDocumentText(ctx, f.service, artifactID, "- [x] done\n- [ ] open\n", actor, nil, true, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the primary document: %v", err)
+	}
+	if done, total, version := taskCount(t, f.database, "DOC-1"); done != 1 || total != 2 || version != 1 {
+		t.Errorf("seed recorded %d/%d tasks at version %d, want 1/2 at version 1", done, total, version)
+	}
 }
 
 // runTaskProgress runs RunTaskProgressReconciliation until it returns or the test ends, and

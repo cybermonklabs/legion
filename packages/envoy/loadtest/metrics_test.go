@@ -110,8 +110,7 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 }
 
 func TestLockHoldReadingCountsEachCreateOnceAndGivesItsPercentiles(t *testing.T) {
-	// The captured fixture in plan O5 step 2 replaces this hand-made pair once the registry
-	// is on main.
+	// Use hand-made scrapes so this test needs no server with the advisory-lock histogram.
 	const beforeText = `envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.01"} 10
 envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.02"} 20
 envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.05"} 50

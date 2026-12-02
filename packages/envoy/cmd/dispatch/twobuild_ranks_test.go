@@ -262,8 +262,9 @@ func requireRankLaneMove(t *testing.T, ctx context.Context, database *store.Stor
 
 const (
 	rankLaneProject = "CORE"
-	rankLaneMoved   = "CORE-2"
-	rankLaneNew     = "CORE-5"
+	rankLaneMoved   = rankLaneProject + "-2"
+	rankLaneLast    = rankLaneProject + "-4"
+	rankLaneNew     = rankLaneProject + "-5"
 )
 
 func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *testing.T) {
@@ -271,9 +272,9 @@ func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *test
 		name, body, code, message string
 		lateCreate                bool
 	}{
-		{"neighbour", `{"rank":{"after":"CORE-5"}}`, "RANK_INPUT", "rank neighbor does not exist", false},
-		{"parent", `{"parent":"CORE-5","rank":{"after":"CORE-4"}}`, "PARENT_INPUT", "parent issue CORE-5 not found", false},
-		{"first read then create", `{"rank":{"after":"CORE-5"}}`, "RANK_INPUT", "rank neighbor does not exist", true},
+		{"neighbour", fmt.Sprintf(`{"rank":{"after":%q}}`, rankLaneNew), "RANK_INPUT", "rank neighbor does not exist", false},
+		{"parent", fmt.Sprintf(`{"parent":%q,"rank":{"after":%q}}`, rankLaneNew, rankLaneLast), "PARENT_INPUT", fmt.Sprintf("parent issue %s not found", rankLaneNew), false},
+		{"first read then create", fmt.Sprintf(`{"rank":{"after":%q}}`, rankLaneNew), "RANK_INPUT", "rank neighbor does not exist", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			builds := newTwoBuilds(t)
@@ -282,7 +283,7 @@ func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *test
 			database, ctx := builds.database, testwait.Context(t)
 			seedRankLane(t, current, rankLaneProject)
 			before := rankLaneBoard(t, ctx, database, rankLaneProject)
-			create := crossBuildWrite{previous, http.MethodPost, "/api/v1/issues", `{"project":"CORE","title":"New board card","force":true}`}
+			create := crossBuildWrite{previous, http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"New board card","force":true}`, rankLaneProject)}
 			move := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + rankLaneMoved, row.body}
 			var created, moved httpAnswer
 			if row.lateCreate {

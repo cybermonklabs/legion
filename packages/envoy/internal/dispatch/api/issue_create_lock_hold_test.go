@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,14 +26,18 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 	// the ordered list's markers are renumbered from 1 through 4000.
 	oversized := strings.Repeat("a", pmdoc.MaxDocumentBytes-40_000) + "\n\n" + strings.Repeat("1. Item\n", 4_000)
 	specs := []struct {
-		name, text, v1Code, v2Code string
-		status                     int
+		name, text string
+		code       apicode.Code
 	}{
-		{"invalid ask block", ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n", "INVALID_ASK_BLOCK", "INVALID_ASK_BLOCK", http.StatusBadRequest},
-		{"oversize document", oversized, "CAP_EXCEEDED", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge},
+		{"invalid ask block", ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n", apicode.InvalidAskBlock},
+		{"oversize document", oversized, apicode.CapExceededTooLarge},
 	}
-	checkRefusal := func(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	checkRefusal := func(t *testing.T, response *httptest.ResponseRecorder, expected apicode.Code, v2 bool) {
 		t.Helper()
+		status, code := expected.V1Status(), expected.V1Name()
+		if v2 {
+			status, code = expected.Status(), expected.Name()
+		}
 		if gotCode, _ := refusalOf(t, response); response.Code != status || gotCode != code {
 			t.Fatalf("create returned status=%d body=%s; want status=%d code=%s", response.Code, response.Body, status, code)
 		}
@@ -51,14 +56,10 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 		}
 		for _, spec := range specs {
 			// Check that each route reaches the spec rules rather than another request check.
-			code := spec.v1Code
-			if route.v2 {
-				code = spec.v2Code
-			}
 			response := dispatchRequest(t, handler, http.MethodPost, route.path, map[string]any{
 				"project": project, "title": "Invalid spec without a lock holder", "spec": spec.text, "force": true,
 			}, "alice")
-			checkRefusal(t, response, spec.status, code)
+			checkRefusal(t, response, spec.code, route.v2)
 		}
 	}
 
@@ -91,11 +92,7 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 				if ctx.Err() != nil {
 					t.Fatalf("create waited on the held project locks for %s instead of refusing its invalid spec (status=%d)", bound, response.Code)
 				}
-				code := spec.v1Code
-				if route.v2 {
-					code = spec.v2Code
-				}
-				checkRefusal(t, response, spec.status, code)
+				checkRefusal(t, response, spec.code, route.v2)
 			})
 		}
 	}

@@ -67,16 +67,22 @@ func fetchTo(url, path string, timeout time.Duration, lg *log.Logger) {
 // file that already exists; a failure is logged, not returned. The file is data, never a program,
 // so the mode carries no execute bit.
 func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
-	b, err := json.MarshalIndent(v, "", "  ")
+	mode &^= 0o111
+	err := saveJSONFile(path, v, mode)
 	if err == nil {
-		err = os.WriteFile(path, append(b, '\n'), mode&^0o111)
-	}
-	if err == nil {
-		err = os.Chmod(path, mode&^0o111)
+		err = os.Chmod(path, mode)
 	}
 	if err != nil {
 		lg.Printf("write %s: %v", path, err)
 	}
+}
+
+func saveJSONFile(path string, v any, mode os.FileMode) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), mode)
 }
 
 // metaMode is meta.json's mode: owner only, since it records the step's command line and the

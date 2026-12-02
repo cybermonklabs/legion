@@ -875,7 +875,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Rank != nil {
 		heldRank, err := rankorder.Lock(ctx, tx, board)
 		if err != nil {
-			return issueWriteResult{}, fmt.Errorf("lock project rank allocation: %w", err)
+			return issueWriteResult{}, err
 		}
 		issueRank, err := s.rankForInput(ctx, tx, heldRank, key, *input.Rank)
 		if err != nil {

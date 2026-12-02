@@ -49,16 +49,32 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 		}
 		dir := filepath.ToSlash(filepath.Dir(relative))
 		files = append(files, sourceFile{filepath.ToSlash(relative), dir, file})
-		if dir != allocatorDir {
-			key := pkg{dir, file.Name.Name}
-			if packages[key] == nil {
-				packages[key] = map[string]*stringConstant{}
-			}
-			collectStringConstants(packages[key], file)
+		key := pkg{dir, file.Name.Name}
+		if packages[key] == nil {
+			packages[key] = map[string]*stringConstant{}
 		}
+		collectStringConstants(packages[key], file)
 		return nil
 	}); err != nil {
 		t.Fatalf("parse non-test Go sources: %v", err)
+	}
+
+	// Include the allocator's constants even though its reads are not checked.
+	// A selector cannot name an unexported constant. Do not resolve an ambiguous
+	// package name to a constant from an arbitrary directory.
+	qualified := map[string]*stringConstant{}
+	for pkg, constants := range packages {
+		for name, value := range constants {
+			if !ast.IsExported(name) {
+				continue
+			}
+			key := pkg.name + "." + name
+			if _, exists := qualified[key]; exists {
+				qualified[key] = nil
+			} else {
+				qualified[key] = value
+			}
+		}
 	}
 
 	for _, src := range files {
@@ -102,7 +118,7 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 				if !ok {
 					return true
 				}
-				text, ok := foldString(expr, constants)
+				text, ok := foldString(expr, constants, qualified)
 				if !ok {
 					return true
 				}
@@ -133,6 +149,7 @@ func callsRankBetween(call *ast.CallExpr, qualifier string) bool {
 type stringConstant struct {
 	decl  *ast.ValueSpec
 	expr  ast.Expr
+	scope map[string]*stringConstant
 	text  string
 	known bool
 }
@@ -140,25 +157,28 @@ type stringConstant struct {
 func collectStringConstants(constants map[string]*stringConstant, file *ast.File) {
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
+		if !ok || (group.Tok != token.CONST && group.Tok != token.VAR) {
 			continue
 		}
 		var values []ast.Expr
 		for _, spec := range group.Specs {
 			value := spec.(*ast.ValueSpec)
+			if group.Tok == token.VAR && len(value.Values) == 0 {
+				continue
+			}
 			if len(value.Values) != 0 {
 				values = value.Values
 			}
 			if len(value.Names) == len(values) {
 				for i, name := range value.Names {
-					constants[name.Name] = &stringConstant{decl: value, expr: values[i]}
+					constants[name.Name] = &stringConstant{decl: value, expr: values[i], scope: constants}
 				}
 			}
 		}
 	}
 }
 
-func foldString(expr ast.Expr, constants map[string]*stringConstant) (string, bool) {
+func foldString(expr ast.Expr, constants, qualified map[string]*stringConstant) (string, bool) {
 	switch expr := expr.(type) {
 	case *ast.BasicLit:
 		if expr.Kind == token.STRING {
@@ -168,23 +188,33 @@ func foldString(expr ast.Expr, constants map[string]*stringConstant) (string, bo
 	case *ast.Ident:
 		value := constants[expr.Name]
 		if value != nil && (expr.Obj == nil || expr.Obj.Decl == value.decl) {
-			if value.expr != nil {
-				pending := value.expr
-				value.expr = nil // Do not follow a cycle in source that has not been type-checked.
-				value.text, value.known = foldString(pending, constants)
+			return value.fold(qualified)
+		}
+	case *ast.SelectorExpr:
+		if pkg, ok := expr.X.(*ast.Ident); ok && pkg.Obj == nil {
+			if value := qualified[pkg.Name+"."+expr.Sel.Name]; value != nil {
+				return value.fold(qualified)
 			}
-			return value.text, value.known
 		}
 	case *ast.BinaryExpr:
 		if expr.Op == token.ADD {
-			left, leftOK := foldString(expr.X, constants)
-			right, rightOK := foldString(expr.Y, constants)
+			left, leftOK := foldString(expr.X, constants, qualified)
+			right, rightOK := foldString(expr.Y, constants, qualified)
 			if leftOK && rightOK {
 				return left + right, true
 			}
 		}
 	case *ast.ParenExpr:
-		return foldString(expr.X, constants)
+		return foldString(expr.X, constants, qualified)
 	}
 	return "", false
+}
+
+func (value *stringConstant) fold(qualified map[string]*stringConstant) (string, bool) {
+	if value.expr != nil {
+		pending := value.expr
+		value.expr = nil // Do not follow a cycle in source that has not been type-checked.
+		value.text, value.known = foldString(pending, value.scope, qualified)
+	}
+	return value.text, value.known
 }

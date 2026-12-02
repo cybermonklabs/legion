@@ -1822,7 +1822,8 @@ after every action has returned, before `run-step.sh` stops Dispatch.
 The step directory's `metrics-bracket.json` has `before` and `after`, each with a UTC `at` and a
 `metrics` map of the `dispatch_*` and `envoy_dispatch_*` series.
 Both scrapes must succeed, so a `--dispatch-commit` must serve `/metrics` on its API port.
-Use these two scrapes, not the 5 s sampler's ticks, to subtract the lock-hold histogram counters.
+On builds with the advisory-lock registry, use these two scrapes, not the 5 s sampler's
+ticks, to subtract the lock-hold histogram counters.
 
 **The manifest** (`replay-2026-10-26.json`, schema 1) names no URL, host or issue. It holds
 `project`, `window` {`from`, `to`}, `bundle` {`tar_zst_sha256`, `bytes`, `fetched_at`,
@@ -2071,7 +2072,7 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 
 | Field | What it is |
 | --- | --- |
-| `inputs` | `rate_factor`, `reads_per_write`, `read_mix`, `upload_share`, `rng_seed`, `from_s`, `to_s`, `bundle_sha256` (of `bundle.meta.json`), `seed_dump_sha256` (from `$LOADTEST_ROOT/replay/last-reset.json`, else `""`), `gomaxprocs` (Dispatch's, from its environment, else `LOADTEST_GOMAXPROCS` or nproc), `dispatch_commit` (from `$LOADTEST_ROOT/bin/envoy-dispatch.json`) |
+| `inputs` | `rate_factor`, `reads_per_write`, `read_mix`, `upload_share`, `write_kinds` (the selected replay write kinds), `rng_seed`, `from_s`, `to_s`, `bundle_sha256` (of `bundle.meta.json`), `seed_dump_sha256` (from `$LOADTEST_ROOT/replay/last-reset.json`, else `""`), `gomaxprocs` (Dispatch's, from its environment, else `LOADTEST_GOMAXPROCS` or nproc), `dispatch_commit` (from `$LOADTEST_ROOT/bin/envoy-dispatch.json`) |
 | `window_s` | Between the two `/proc` reads. |
 | `cpu_source` | `proc`, or `none` with no Dispatch pid (`-allow-foreign`); the CPU fields are null then. On a cluster copy, `loadgen cgroup-merge` fills them from the cgroup and sets `cgroup` (Running on a cluster copy, The replay on the copy). |
 | `dispatch_cpu_s` | Dispatch's CPU-seconds over the window. |
@@ -2717,13 +2718,13 @@ leave it off where Dispatch's CPU is (a replay that compares one build against a
 ### Pools and admission
 
 The 5 s sampler tries to scrape #2402's Prometheus endpoint (`GET <metrics>/metrics`, the port
-that `DISPATCH_METRICS_ADDR` names). It keeps every `dispatch_*` series it reads in `samples.json`
-`metrics`. The table uses the in-window samples (as Resources, above). A maximum is over the
-samples whose scrape worked; a delta is the last such sample minus the first, and needs
-two. A series that the first sample lacks counts from 0 there: a pool that opens on first use has
+that `DISPATCH_METRICS_ADDR` names). It keeps every `dispatch_*` and `envoy_dispatch_*` series
+it reads in `samples.json`'s `metrics`. The table uses the in-window samples (as Resources, above).
+A maximum is over the samples whose scrape worked; a delta is the last such sample minus the
+first, and needs two. A series that the first sample lacks counts from 0 there: a pool that opens on first use has
 no series until it opens. A scrape that fails (the GET fails or answers other than 200, the text
-does not parse, or it holds no `dispatch_*` series) counts as a failed read and a skipped metrics
-sample. This tree's Dispatch does not serve the endpoint, so the table shows zero scraped samples
+does not parse, or it holds neither a `dispatch_*` nor an `envoy_dispatch_*` series) counts as
+a failed read and a skipped metrics sample. This tree's Dispatch does not serve the endpoint, so the table shows zero scraped samples
 and `-` in the columns for the metrics themselves. A skipped scrape is not one of the failed
 reads of the Resources mark. `run.log` shows the first three failed scrapes and their total.
 Under `-allow-foreign` without `-metrics`, every sample is skipped.

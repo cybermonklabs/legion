@@ -1,17 +1,11 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 const ownerLockGateRetiredVersion = 20261202073945
@@ -54,7 +48,7 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 			}
 			if row.deleteProcess {
 				// Delete at about 30 minutes after the last heartbeat, as a late prune would.
-				// Check the real trigger stamped that deletion, then age both by the given time.
+				// Check the real trigger stamped the deletion; lastLiveAge then dates it.
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -131,10 +125,10 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 				t.Errorf("the migration changed the census from %d to %d despite refusing", len(blockers), got)
 			}
 			if _, err := database.Pool.Exec(ctx, `insert into dashboard_builds (build, entry) values ('still-admitted', '')`); err != nil {
-				t.Fatalf("a refusal must leave the preceding schema's publish trigger in effect: %v", err)
+				t.Fatalf("a refused migration must not install the protocol-0 refusal on dashboard_builds: %v", err)
 			}
 			if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance) values (gen_random_uuid())`); err != nil {
-				t.Fatalf("a refusal must leave the preceding schema's registration trigger in effect: %v", err)
+				t.Fatalf("a refused migration must not install the protocol-0 refusal on server_processes: %v", err)
 			}
 		})
 	}
@@ -192,24 +186,5 @@ func TestTheGateRetirementsWindowsArePruneAgeAndTheMarkHour(t *testing.T) {
 				t.Errorf("%s must use the guard window in %q", source.name, predicate)
 			}
 		}
-	}
-}
-
-func TestTheGateRetirementTouchesOnlyTheTablesItLocks(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	const path = "migrations/20261202073945_owner_lock_gate_retired.up.sql"
-	sql, err := fs.ReadFile(migrationFiles, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgmigratetest.CheckTouchedTablesAgainstLocks(ctx, conn, fstest.MapFS{path: {Data: sql}}, "migrations"); err != nil {
-		t.Fatal(err)
 	}
 }

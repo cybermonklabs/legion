@@ -175,8 +175,7 @@ var readsWithoutAViewer = map[string]string{
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
 	"BlockIndexing.KeepRespelled": serverWork + " - a version write's read phase reads the texts recorded for the blocks its index plan names as candidates, " +
 		"to decide which keep their changed version across another renderer version's spelling",
-	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
-	"BlockTextAt":  nodeDetail,
+	"BlockTextAt": nodeDetail,
 	"BlockTexts": "it reads the text of each block GET /api/v1/reference-targets has already named through TargetNames, " +
 		"which binds each block's predicate, as CurrentBlockText and CurrentItemBlockText read one, and answers nothing of any other node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -221,18 +220,19 @@ var readsWithoutAViewer = map[string]string{
 	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
-	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
-	"RecordExcerpts":     serverWork,
-	"RemovedBlockNode":   nodeDetail,
-	"ScopeSources":       serverWork,
-	"SourceText":         serverWork,
-	"StillOwed":          serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"PlanBlocks":          serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanItemIfOwed":      serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanReplace":         serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"QueueAskPartIDs":     nodeDetail,
+	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
+	"RecordExcerpts":      serverWork,
+	"RemovedBlockNode":    nodeDetail,
+	"ResolveBlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
+	"ScopeSources":        serverWork,
+	"SourceText":          serverWork,
+	"StillOwed":           serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as

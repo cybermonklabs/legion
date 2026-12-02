@@ -447,9 +447,11 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 func lockEventOwner(batch *store.WriteBatch, e *model.Event, newIssueProject string) {
 	if newIssueProject != "" {
 		e.Project = newIssueProject
+		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
+		return
 	}
 	owner, ok := eventOwnerLock(*e)
-	if !ok || newIssueProject != "" {
+	if !ok {
 		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
 		return
 	}

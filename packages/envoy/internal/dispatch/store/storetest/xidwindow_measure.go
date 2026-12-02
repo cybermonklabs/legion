@@ -214,7 +214,7 @@ func (x *XidTracer) measure(t testing.TB, pool *store.Pool, openingSQL string, o
 			t.Fatalf("XID RIG PROBLEM (not a finding about the code): %v", err)
 		}
 	}
-	return analyzeWindows(statements, polls, finished.Sub(started), reading, openingSQL)
+	return analyzeXidWindows(statements, polls, finished.Sub(started), reading, openingSQL)
 }
 
 // Record runs operation while it records every statement the traced pool's backends run, and

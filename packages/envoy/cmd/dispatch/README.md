@@ -1915,7 +1915,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
   A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
   The dashboard publish comes before the boot's repairs and background writes and stops a protocol-0 image before it can write; a build started with no web files reaches the refusal at registration instead.
-  The owner lock no longer takes a gate or reads the fleet, and the arrival mark and the read-phase lock on the owner's row are gone.
+  The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
 
 - **Retiring the owner lock gate.**
   The rollback floor above keeps protocol-0 builds out of the fleet; the migration's two windows are a best-effort guard for a protocol-0 process already serving, since a refused heartbeat can leave that process serving.

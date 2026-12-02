@@ -534,7 +534,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	heldRank, err := rankorder.Lock(r.Context(), tx, rankorder.Board(input.Project))
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("lock project rank allocation: %w", err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
@@ -660,14 +660,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	created := issueOwner(key).event("issue.created", actor, payload)
 	var event model.Event
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		appended := func(written model.Event) { event = written }
-		var err error
-		if ledger.PendingIssue(*created.IssueKey) {
-			err = s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, appended)
-		} else {
-			err = s.deps.Events.QueueAppend(b, created, appended)
-		}
-		if err != nil {
+		if err := s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, func(written model.Event) { event = written }); err != nil {
 			return err
 		}
 		refs.QueueStamp(b, "artifact", artifactID)
@@ -716,7 +709,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
 	if advice != nil && hasSpec {
-		advice.documentBlocks = documentBlocksFor(prepared.ReadBackOf(markdown), markdown)
+		advice.documentBlocks = documentBlocksFor(ledger.ReadBackOf(artifactID, markdown), markdown)
 	}
 	// The related-item check runs after the write committed, whatever writeAdvice
 	// answered, and waits at most relatedAllowance; its result rides the advice, or advice of its

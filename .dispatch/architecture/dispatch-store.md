@@ -28,7 +28,8 @@ A patch or create that names a repository locks no project row for it (its reads
 Boards read `issues.rank`, whose column has `C` collation.
 The allocator and `prioritystore.List` both read `rankorder.PriorityRankKey`, which gives the rank in `priority_nodes.attributes` the same byte order.
 A deleted priority cannot be a named neighbour, but its existing key still counts in the gap.
-`AllocateBelowParent` reads the gap below a same-board parent's subtree in one statement and uses the board's end when the parent is on another board.
+`AllocateBelowParent` reads the gap below a same-board parent's subtree in one statement.
+For a parent in another project, `newIssueRank` calls `Allocate` for the end of the new issue's board.
 
 The rank lock is the last new advisory lock of each rank write.
 An issue create (`createIssueFrom`) takes its project's owner lock, reads and then updates `next_number`, and takes the board's rank lock before it locks the parent row or inserts the issue.
@@ -52,7 +53,7 @@ A prune or deregistration stamps `last_live_at` when the process row is deleted,
 These windows are a guard, not a substitute for keeping every build at or above rollback floor `91be99d7ce57` (`cmd/dispatch/README.md`, "Two builds at once").
 
 The migration drops the arrival triggers, the fleet reads and `owner_lock_legacy_mark`.
-`public.owner_lock` now takes just the advisory locks: exclusive and shared in hash order, or tried in the caller's order.
+`public.owner_lock` takes just the advisory locks: exclusive and shared in hash order, or tried in the caller's order.
 It keeps the old SQL signature and result columns for the previous release, ignores the window arguments and always returns `legacy_fleet = false`.
 This build's lock statements pass zeros for the unused arguments and read only `locked_key`.
 No read-phase owner lock takes the gate, locks an owner row, or retries its guarded read.
@@ -147,7 +148,7 @@ The shadows read `schema_migrations`, and some statements name `public.events`, 
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The owner-lock gate retirement leaves `repo_projects` and this index in place; the release that drops the table can drop the index too.
+The index stays with `repo_projects`; the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
 
 Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.

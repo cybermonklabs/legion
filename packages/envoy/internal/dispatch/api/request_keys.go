@@ -494,7 +494,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		r.Body = io.NopCloser(replayable)
-		if mounted.RankWrite != "" {
+		if mounted.RankWrite != "" && !mounted.decoded() {
 			noteRankWriteOfBody(r, mounted, body.bytes())
 		}
 
@@ -817,25 +817,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 }
 
 // digestKeyedBody reads body to its end, at most one byte past limit, writing it to digest as
-// readKeyedBody does. A rank route passes keep to retain at most limit bytes for the access log;
-// every other route keeps none of the body.
+// readKeyedBody does. A rank route that has not already decoded its body passes keep for the
+// access log. The caller discards the captured body if it is over the limit.
 func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64, keep *bytes.Buffer) (int64, error) {
 	target, flush := bodyDigest(digest, contentType)
 	source := io.TeeReader(io.LimitReader(body, limit+1), target)
-	var n int64
+	var sink io.Writer = io.Discard
 	if keep != nil {
-		var err error
-		n, err = io.Copy(keep, io.LimitReader(source, limit))
-		if err != nil {
-			return n, err
-		}
-		if n < limit {
-			flush()
-			return n, nil
-		}
+		sink = keep
 	}
-	rest, err := io.Copy(io.Discard, source)
-	n += rest
+	n, err := io.Copy(sink, source)
 	if err != nil {
 		return n, err
 	}
@@ -1281,7 +1272,7 @@ func (s *server) answerDrainedRepeat(
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)
 	var body *bytes.Buffer
-	if mounted.RankWrite != "" {
+	if mounted.RankWrite != "" && !mounted.decoded() {
 		body = new(bytes.Buffer)
 	}
 	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit, body)

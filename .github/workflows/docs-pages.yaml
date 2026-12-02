@@ -270,6 +270,7 @@ on:
       - 'packages/envoy/internal/dispatch/startup/**'
       - 'packages/envoy/internal/dispatch/store/*'
       - 'packages/envoy/internal/dispatch/store/migrations/**'
+      - 'packages/envoy/internal/dispatch/store/rankorder/**'
       - 'packages/envoy/internal/dispatch/text/*'
       - 'packages/envoy/internal/dispatch/texttreefill/**'
       - 'packages/envoy/internal/dispatch/texttrees/**'

@@ -189,11 +189,11 @@ func (f *rankHistoryFixture) orderedTitles(t *testing.T, ctx context.Context) []
 		if f.ids[c.Title] != c.id() || c.id() == "" {
 			t.Fatalf("listing returned unexpected card %+v", c)
 		}
-		if i > 0 && cards[i-1].Rank >= c.Rank {
-			t.Fatalf("listing is not in byte order: %q (%q) before %q (%q)", cards[i-1].Title, cards[i-1].Rank, c.Title, c.Rank)
-		}
 		order[i] = c.Title
 	}
+	checkStrictRanks(cards, func(card rankHistoryCard) string { return card.Rank }, func(previous, next rankHistoryCard) {
+		t.Fatalf("listing is not in byte order: %q (%q) before %q (%q)", previous.Title, previous.Rank, next.Title, next.Rank)
+	})
 	return order
 }
 

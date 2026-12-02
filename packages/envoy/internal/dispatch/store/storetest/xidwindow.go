@@ -830,11 +830,7 @@ func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 // machine stretches. A window whose transaction's BEGIN could not hold the process's memory
 // (XidStatement.unheldMemory) has its thread not held, so its gaps and statements are unread for
 // that one reason: the window is UNKNOWN, one problem naming it in place of theirs.
-func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
-	return analyzeWindows(statements, polls, duration, reading, "")
-}
-
-func analyzeWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading, openingSQL string) *XidReport {
+func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading, openingSQL string) *XidReport {
 	report := &XidReport{Duration: duration, Polls: len(polls), openingSQL: openingSQL}
 	for i := 1; i < len(polls); i++ {
 		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))

@@ -234,8 +234,8 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	}
 	var stored string
 	var err error
+	var prepared PreparedSeed
 	if created {
-		var prepared PreparedSeed
 		prepared, err = PrepareSeed(markdown)
 		if err != nil {
 			return WrittenText{}, err
@@ -261,7 +261,12 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	// queues the row itself.
 	ledger.WroteVersion(artifactID, version, stored)
 	readBack := ledger.ReadBackOf(artifactID, stored)
-	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored); err != nil {
+	if created && readBack != nil {
+		err = RecordPreparedTaskProgress(ctx, tx, artifactID, prepared.TaskProgress())
+	} else {
+		err = RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored)
+	}
+	if err != nil {
 		return WrittenText{}, err
 	}
 	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored)

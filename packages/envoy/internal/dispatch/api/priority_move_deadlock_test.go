@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,6 +22,7 @@ import (
 // Both PATCHes move the same priority to different gaps. Before the allocator takes
 // the rank lock first, the edit holds the row and the move holds the rank lock.
 func TestARankOnlyMoveAndARenameAndMoveOfOnePriorityBothCommit(t *testing.T) {
+	// Not parallel: captureLog swaps the process's default logger.
 	for _, field := range []struct{ name, value string }{
 		{"title", "Renamed priority"},
 		{"description", "Edited description"},
@@ -86,7 +88,7 @@ func priorityRankRaceStateOf(t *testing.T, database *store.Store) priorityRankRa
 	rows, err := database.Pool.Query(ctx, `
 		select id, attributes->>'rank', attributes->>'title', attributes->>'description', attributes->>'owner'
 		from priority_nodes where kind = 'priority' and state = 'live'
-		order by attributes->>'rank' collate "C", id
+		order by `+rankorder.PriorityRankKey+`, id
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -98,14 +100,14 @@ func priorityRankRaceStateOf(t *testing.T, database *store.Store) priorityRankRa
 		if err := rows.Scan(&p.ID, &p.Rank, &p.Title, &p.Description, &p.Owner); err != nil {
 			t.Fatal(err)
 		}
-		if n := len(state.Priorities); n > 0 && state.Priorities[n-1].Rank >= p.Rank {
-			t.Errorf("priority ranks are not strictly increasing: %s then %s", state.Priorities[n-1].Rank, p.Rank)
-		}
 		state.Priorities = append(state.Priorities, p)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	checkStrictRanks(state.Priorities, func(p priorityRankRaceEntry) string { return p.Rank }, func(previous, next priorityRankRaceEntry) {
+		t.Errorf("priority ranks are not strictly increasing: %s then %s", previous.Rank, next.Rank)
+	})
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from events
 		where type = 'priority.updated' and payload->>'change' = 'updated' and payload->>'id' = 'moved'
@@ -140,43 +142,53 @@ func runRankRace(t *testing.T, h http.Handler, database *store.Store, trace *sto
 	defer cancel()
 	defer pause.Release()
 	first := holder.start(t, ctx, h)
-	var held storetest.TracedStatement
-	testwait.Eventually(t, holder.name+" to reach its statement-end pause", func() bool {
-		select {
-		case held = <-pause.Arrived():
-			return true
-		case answer := <-first:
-			t.Fatalf("%s answered before pausing: %d %s", holder.name, answer.Code, answer.Body)
-		case <-ctx.Done():
-			t.Fatalf("%s did not pause: %v", holder.name, ctx.Err())
-		default:
-			return false
-		}
-		return false
-	})
+	held := awaitRankRacePause(t, ctx, holder, first, pause.Arrived())
 	second := waiter.start(t, ctx, h)
-	testwait.Eventually(t, waiter.name+" to wait on a lock held by "+holder.name, func() bool {
+	awaitRankRaceWait(t, ctx, database, trace, waiter, second, held.PID)
+	pause.Release()
+	return testwait.Receive(t, holder.name+" to answer", first), testwait.Receive(t, waiter.name+" to answer", second)
+}
+
+func awaitRankRacePause(t *testing.T, ctx context.Context, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, arrived <-chan storetest.TracedStatement) storetest.TracedStatement {
+	t.Helper()
+	select {
+	case held := <-arrived:
+		return held
+	case early := <-answer:
+		t.Fatalf("%s answered before its lock pause: %d %s", call.name, early.Code, early.Body)
+	case <-ctx.Done():
+		t.Fatalf("%s did not reach its lock pause: %v", call.name, ctx.Err())
+	}
+	return storetest.TracedStatement{}
+}
+
+func awaitRankRaceWait(t *testing.T, ctx context.Context, database *store.Store, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, holders ...uint32) uint32 {
+	t.Helper()
+	var pid uint32
+	testwait.Eventually(t, call.name+" to wait behind its scheduled lock holder", func() bool {
 		select {
-		case answer := <-second:
-			t.Fatalf("%s answered before waiting: %d %s", waiter.name, answer.Code, answer.Body)
+		case early := <-answer:
+			t.Fatalf("%s answered before waiting: %d %s", call.name, early.Code, early.Body)
 		default:
 		}
 		if err := ctx.Err(); err != nil {
-			t.Fatalf("%s did not wait behind %s (backend %d): %v", waiter.name, holder.name, held.PID, err)
+			t.Fatalf("%s did not wait behind backends %v: %v", call.name, holders, err)
 		}
-		for _, tx := range trace.Transactions(waiter.name) {
-			waiting, err := storetest.BackendWaitsFor(ctx, database.Pool, tx[0].PID, held.PID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if waiting {
-				return true
+		for _, tx := range trace.Transactions(call.name) {
+			for _, holder := range holders {
+				waiting, err := storetest.BackendWaitsFor(ctx, database.Pool, tx[0].PID, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					pid = tx[0].PID
+					return true
+				}
 			}
 		}
 		return false
 	})
-	pause.Release()
-	return testwait.Receive(t, holder.name+" to answer", first), testwait.Receive(t, waiter.name+" to answer", second)
+	return pid
 }
 
 func assertRankRaceResults(t *testing.T, trace *storetest.StatementTrace, first, second rankRaceCall, a, b *httptest.ResponseRecorder, deadlockLogs string) {

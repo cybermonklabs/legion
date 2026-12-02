@@ -11,11 +11,7 @@ import (
 
 func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
-	ctx := t.Context()
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	database, owners := openOwnerLockStore(t)
 
 	t.Run("function definition", func(t *testing.T) {
 		var definition string
@@ -56,19 +52,12 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 	})
 	t.Run("held gate", func(t *testing.T) {
 		ctx := t.Context()
-		if _, err := database.Pool.Exec(ctx, `
-			insert into projects (key, name, default_assignee) values ('TEST', 'Test project', 'alice@example.com');
-			insert into issues (key, number, project_key, rank, title, created_by)
-			values ('TEST-1', 1, 'TEST', 'a', 'Issue', '{}')`); err != nil {
-			t.Fatalf("seed the issue to lock: %v", err)
-		}
 		gate, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the old gate holder: %v", err)
 		}
 		t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-		// The legacy SQL uses 1331121735 (0x4F574E47). Its shared try fails while this
-		// transaction holds the gate, so at the base LockOwner takes the issue row.
+		// Migration 20261115200014's owner_lock tried to take this gate in shared mode.
 		if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(1331121735, 0)`); err != nil {
 			t.Fatalf("hold the old gate exclusively: %v", err)
 		}
@@ -80,24 +69,18 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 		t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
 		lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		const issue = "TEST-1"
-		if err := LockOwner(lockCtx, writer, IssueOwner(issue)); err != nil {
+		if err := LockOwner(lockCtx, writer, owners.issueA); err != nil {
 			t.Fatalf("LockOwner did not return with the old gate held: %v", err)
 		}
-		var key string
-		if err := database.Pool.QueryRow(ctx, `select key from issues where key = $1 for no key update nowait`, issue).Scan(&key); err != nil {
-			t.Fatalf("a third session could not lock %s's row while LockOwner and the old gate were held: %v", issue, err)
+		if ownerRowHeld(t, database, owners.issueA) {
+			t.Fatalf("a third session could not lock %s's row while LockOwner and the old gate were held", owners.issueA.Key)
 		}
 	})
 }
 
 func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
-	ctx := t.Context()
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	database := migratedEmptyStore(t)
 
 	// The three statements as shipped by legion-envoy-v35.89.0 in store/ownerlock.go.
 	const (

@@ -104,10 +104,10 @@ async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }
 }
 
 /**
- * Whether a page of `pageProcess` may write a document on the server of `server`, read from the
- * registry the two servers write, so the row holds for any previous build CI picks.
+ * Whether a page of `pageProcess` may write a document on either server, using the live fleet's
+ * registered schema versions.
  *
- * A server of a build with the fleet columns admits a page by the whole fleet's numbers
+ * Each server admits a page by the whole fleet's numbers
  * (`packages/envoy/cmd/dispatch/README.md`, "Two builds at once"; `schemaFleet.admits`): the
  * page's R is at most every live process's V and at most the highest live R, and its V is at
  * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).

@@ -44,8 +44,7 @@ var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
 // ownerRowLockSites are the places allowed to lock an owner row, keyed by the file that declares
-// them, each named as a statement's locatedStatement names where it is: a function, or a
-// package-level value. They are the events' lockEventOwner, which takes the row `for no key
+// them, and named by function. They are the events' lockEventOwner, which takes the row `for no key
 // update` when the transaction appends, under the owner's advisory lock it takes first; and an
 // issue create's `for share` of its parent's row (createIssueFrom, the create both versions run).
 // That one runs only with the parent-status rule on, in the create's write phase, after the
@@ -176,14 +175,13 @@ func locksOwnerRow(statement string) bool {
 }
 
 // ownerRowLockSite reports whether the statement located, declared in the file at path, is in a
-// function or a package-level value the owner-row rule allows (ownerRowLockSites).
+// function the owner-row rule allows (ownerRowLockSites).
 func ownerRowLockSite(path string, located locatedStatement) bool {
 	for file, sites := range ownerRowLockSites {
 		if !strings.HasSuffix(path, "/"+file) {
 			continue
 		}
-		if located.function != "" && slices.Contains(sites, located.function) ||
-			located.value != "" && slices.Contains(sites, located.value) {
+		if located.function != "" && slices.Contains(sites, located.function) {
 			return true
 		}
 	}

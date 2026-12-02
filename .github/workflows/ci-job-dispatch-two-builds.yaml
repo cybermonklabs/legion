@@ -229,6 +229,7 @@ jobs:
       # Fail when the tag names another commit than the pin. The restore below and
       # ci-caches.yaml's dispatch-builds job both key the entry on that pin.
       - name: Resolve the first-rollout build's commit
+        if: inputs.dispatch_two_builds_go == 'true'
         id: first-rollout
         run: |
           resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v30.20.2 --resolve)
@@ -240,12 +241,14 @@ jobs:
       # Restored only, as the previous build is: ci-caches.yaml's dispatch-builds job fills it on main.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the first-rollout build
+        if: inputs.dispatch_two_builds_go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
       - name: Build the first-rollout build
+        if: inputs.dispatch_two_builds_go == 'true'
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"

@@ -88,9 +88,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 		return RenderStamp{}
 	}
 	if seed := rendered.seed; seed != nil {
-		if seed.stampErr != nil {
-			logStampError(l.logger(), artifactID, seed.stampErr)
-		}
+		logStampError(l.logger(), artifactID, seed.stampErr)
 		return seed.stamp
 	}
 	return renderStampOf(l.logger(), artifactID, rendered.tree)

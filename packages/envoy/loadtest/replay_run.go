@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -343,11 +342,7 @@ func readReplayMetrics(base string) (replayMetricsScrape, error) {
 
 func (b replayMetricsBracket) write(out string) error {
 	const name = "metrics-bracket.json"
-	data, err := json.MarshalIndent(b, "", "  ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(out, name), append(data, '\n'), 0o644)
-	}
-	if err != nil {
+	if err := saveJSONFile(filepath.Join(out, name), b, 0o644); err != nil {
 		return fmt.Errorf("replay: write %s: %w", name, err)
 	}
 	return nil

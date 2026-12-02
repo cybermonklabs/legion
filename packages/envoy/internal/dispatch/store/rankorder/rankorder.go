@@ -35,17 +35,20 @@ var (
 	prioritySource = newKeySource(keySource{
 		table: "priority_nodes", id: "id", key: PriorityRankKey,
 		rows: "kind = 'priority'", neighbours: "kind = 'priority' and state = 'live'",
+		refuseUnkeyed: true,
 	})
 )
 
 type keySource struct {
 	table, id, key, rows, neighbours string
 	next, previous, last, neighbour  string
+	scoped, refuseUnkeyed            bool
 }
 
 // Compile the statements once for each source. The project argument, if present, follows the
 // other arguments to each statement. No caller supplies SQL fragments.
 func newKeySource(s keySource) keySource {
+	s.scoped = strings.Contains(s.rows, "$n")
 	key, id := s.key, s.id
 	gap := `select ` + key + ` from ` + s.table + ` where ` + id + ` <> $1 and `
 	order := ` order by ` + key
@@ -68,17 +71,18 @@ func newKeySource(s keySource) keySource {
 type Collection struct {
 	source  *keySource
 	lockKey string
+	name    string
 	project string
 }
 
 // Board is one project's issue board.
 func Board(project string) Collection {
-	return Collection{source: &boardSource, lockKey: "issue-rank:" + project, project: project}
+	return Collection{source: &boardSource, lockKey: "issue-rank:" + project, name: "project", project: project}
 }
 
 // PriorityList is the single priority order, which is shared by all projects.
 func PriorityList() Collection {
-	return Collection{source: &prioritySource, lockKey: "priority-rank"}
+	return Collection{source: &prioritySource, lockKey: "priority-rank", name: "priority"}
 }
 
 // LockKey is the unhashed advisory lock key, for identifying it in statement traces.
@@ -96,7 +100,7 @@ func Lock(ctx context.Context, tx pgx.Tx, collection Collection) (Held, error) {
 		return Held{}, errors.New("rank allocation requires a collection")
 	}
 	if err := lockCollection(ctx, tx, collection.lockKey); err != nil {
-		return Held{}, err
+		return Held{}, fmt.Errorf("lock %s rank allocation: %w", collection.name, err)
 	}
 	return Held{collection: collection, tx: tx}, nil
 }
@@ -189,9 +193,9 @@ func bounds(ctx context.Context, q Queryer, c Collection, self string, place Pla
 	return previous, following, nil
 }
 
-// queryRow drops the project argument for the priority list.
+// queryRow drops the project argument when the collection is not scoped to a project.
 func (c Collection) queryRow(ctx context.Context, q Queryer, sql string, args ...any) pgx.Row {
-	if c.source == &prioritySource {
+	if !c.source.scoped {
 		args = args[:len(args)-1]
 	}
 	return q.QueryRow(ctx, sql, args...)
@@ -232,16 +236,16 @@ func neighbour(ctx context.Context, q Queryer, c Collection, self, id string) (s
 		return "", &NeighbourError{ID: id, Err: ErrNeighbourOutside}
 	case !inCollection:
 		return "", &NeighbourError{ID: id, Err: ErrNoNeighbour}
-	case key == "" && c.source == &prioritySource:
+	case key == "" && c.source.refuseUnkeyed:
 		return "", &NeighbourError{ID: id, Err: ErrNeighbourUnkeyed}
 	default:
 		return key, nil
 	}
 }
 
-// AllocateBelowParent puts a new issue below the parent's subtree on its board, or last if the
-// parent is on another board. Keep the rank read to one statement: it runs inside create's xid
-// window, which TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
+// AllocateBelowParent puts a new issue below the subtree of a parent on its board.
+// Keep the rank read to one statement: it runs inside create's xid window, which
+// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
 func AllocateBelowParent(ctx context.Context, q Queryer, held Held, parent string) (string, error) {
 	if held.tx == nil || q != held.tx || held.collection.source != &boardSource {
 		return "", errors.New("a child rank requires the transaction holding the board lock")
@@ -257,9 +261,7 @@ func AllocateBelowParent(ctx context.Context, q Queryer, held Held, parent strin
 			from issues p
 			where p.key = $1 and p.project_key = $2
 		)
-		select coalesce((select rank from anchor), (
-			select rank from issues where project_key = $2 order by rank desc limit 1
-		), ''), coalesce((
+		select coalesce((select rank from anchor), ''), coalesce((
 			select n.rank from issues n join anchor a on n.rank > a.rank
 			where n.project_key = $2
 			order by n.rank

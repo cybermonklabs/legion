@@ -460,41 +460,34 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 	var sum blockSumHex
 	for position, block := range nodes {
 		body := version.Markdown[block.From:block.To]
-		var hexSum string
-		if version.Prepared != nil {
-			hexSum = version.Prepared.texts[position].sum
-		} else {
-			blockTextSum(&sum, body)
-		}
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
 		if kept && !previous.named {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, joined: previous.joined, fits: fits[position]})
 		}
-		if kept {
-			same := previous.sum == hexSum
-			if version.Prepared == nil {
-				same = previous.sum == string(sum[:])
-			}
-			if same {
-				held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits[position]}
-				continue
+		var hexSum, excerpt string
+		var same bool
+		if version.Prepared != nil {
+			prepared := version.Prepared.texts[position]
+			hexSum, excerpt = prepared.sum, prepared.excerpt
+			same = kept && previous.sum == hexSum
+		} else {
+			blockTextSum(&sum, body)
+			same = kept && previous.sum == string(sum[:])
+			if !same {
+				hexSum = string(sum[:])
+				excerpt = BlockExcerpt(body, version.Origins)
 			}
 		}
-		if version.Prepared == nil {
-			hexSum = string(sum[:])
+		if same {
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits[position]}
+			continue
 		}
 		joined := now
 		if kept {
 			joined = previous.joined
 		}
 		held[block.ID] = storedBlock{sum: hexSum, joined: joined, named: fits[position]}
-		var excerpt string
-		if version.Prepared != nil {
-			excerpt = version.Prepared.texts[position].excerpt
-		} else {
-			excerpt = BlockExcerpt(body, version.Origins)
-		}
 		if storedAt, other := respellable[block.ID]; other {
 			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
 			delete(respellable, block.ID)
@@ -1457,28 +1450,6 @@ type DocumentAddress struct {
 	Project, Session string
 }
 
-// BlockTargets is where a write to document artifactID, which sits at address, lands and the
-// block each of targets names, by node id (text.TargetID), as the block index would hold it once
-// that write, leaving the blocks written (rendered, in document order, each parent before its
-// children), is indexed, read through q: a block of that document as written's node for its id
-// (uniqueBlocks: the first holder of a repeated id, and no id the index cannot key), any other as
-// its document's current blocks (document_blocks) hold it, with one query for every such target.
-// A target no block has is absent. The issue's ancestors are read only once a target turns out to
-// sit in another document (IssueAncestors, walked from DocumentAddress.PendingParent when the
-// address names one), since a pointer inside the writing document - a plan task's `needs`, the
-// common case - is held to nothing above it (pmdoc.CheckBlockPointers), and this runs inside the
-// write's transaction.
-func BlockTargets(
-	ctx context.Context,
-	q Queryer,
-	artifactID string,
-	address DocumentAddress,
-	written []model.ArtifactBlock,
-	targets []text.Ref,
-) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
-	return ResolveBlockTargets(ctx, q, artifactID, address, BlockTypes(written), targets)
-}
-
 // BlockTypes records the type of each block that can be indexed, before its address is known.
 func BlockTypes(written []model.ArtifactBlock) map[string]string {
 	nodes, _, _ := uniqueBlocks(written)
@@ -1489,7 +1460,11 @@ func BlockTypes(written []model.ArtifactBlock) map[string]string {
 	return types
 }
 
-// ResolveBlockTargets is BlockTargets with the writing document's block types already read.
+// ResolveBlockTargets reports where a write to artifactID lands and the indexed block each
+// target names, by node id (text.TargetID). A target in the writing document takes its type
+// from own (BlockTypes). Other targets are read from the current block index in one query.
+// A target no block has is absent. The issue's ancestors are read only if a target is in
+// another document, starting from PendingParent when the issue's row is still pending.
 func ResolveBlockTargets(
 	ctx context.Context,
 	q Queryer,

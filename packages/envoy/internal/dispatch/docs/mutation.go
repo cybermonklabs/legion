@@ -439,7 +439,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom), offsets); err != nil {
+	pointers := pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom)
+	if err := refuseBlockPointers(ctx, op.tx, artifactID, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -614,19 +615,14 @@ func joinedSchemaError(err error, start func() error) error {
 	return producedSchemaError(err)
 }
 
-// refuseBlockPointers refuses an introduced pointer of a write to artifactID (rendered as
-// offsets) that names a block the attribute may not name (pmdoc.CheckIntroducedBlockPointers).
-// Each target is read as the block index would hold it once the write is indexed, with the
-// writing document's issue and that issue's ancestors
-// (refs.BlockTargets), in the write's transaction. The refusal is pmdoc.ErrBlockPointer, which no
-// schema refusal path (joinedSchemaError) reclassifies. A browser's write (settlement) and the
-// reconciliation never come here: what a browser wrote is already stored, so it is never refused,
-// and a pointer of its at a block no document holds stays unresolved.
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) error {
-	return refuseBlockPointersWithTypes(ctx, tx, artifactID, introduced, offsets, nil)
-}
-
-func refuseBlockPointersWithTypes(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset, types map[string]string) error {
+// refuseBlockPointers refuses an introduced pointer of a write to artifactID that names a block
+// the attribute may not name (pmdoc.CheckIntroducedBlockPointers). Each target is read as the
+// block index would hold it once the write is indexed, with the writing document's issue and
+// that issue's ancestors (refs.ResolveBlockTargets), in the write's transaction.
+// The refusal is pmdoc.ErrBlockPointer; joinedSchemaError does not reclassify it.
+// Settlement and reconciliation never refuse a browser's already-stored write.
+// A pointer to a block no document holds stays unresolved.
+func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, types map[string]string) error {
 	return pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
@@ -634,21 +630,24 @@ func refuseBlockPointersWithTypes(ctx context.Context, tx pgx.Tx, artifactID str
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		if types == nil {
-			return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
-		}
 		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets)
 	})
+}
+
+func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {
+	if len(introduced) == 0 {
+		return nil
+	}
+	return refs.BlockTypes(offsetBlocks(offsets))
 }
 
 // addressOfDocument is where document artifactID sits (refs.DocumentAddress): the address this
 // transaction recorded for an artifacts row it is creating (Ledger.RegisterPendingArtifact),
 // else the stored row's, read from its ref_key, issue_key, project_key and session_id columns. A
 // stored address is left without the document's own dispatch:// reference (DocumentAddress.Ref):
-// its one reader - refs.BlockTargets, which keys the write by its reference key and issue - reads
-// none of it, and the one reader of that field reads it off a pending address alone
-// (Ledger.PendingArtifact). A stored row's address carries no pending parent either: a
-// transaction that is not creating the document creates no issue for it.
+// ResolveBlockTargets keys the write by reference key and issue. The only reader of Ref
+// reads a pending address (Ledger.PendingArtifact). A stored row's address carries no pending
+// parent: a transaction that is not creating the document creates no issue for it.
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		return address, nil
@@ -731,14 +730,6 @@ type PreparedSeed struct {
 // TaskProgress returns the count of task items in the seed's read-back.
 func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
 
-// ReadBackOf returns the seed's read-only tree when it was parsed from markdown.
-func (seed PreparedSeed) ReadBackOf(markdown string) *pmdoc.Node {
-	if seed.readBack.Markdown != markdown {
-		return nil
-	}
-	return seed.readBack.Tree
-}
-
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
 // the document's address.
 func PrepareSeed(markdown string) (PreparedSeed, error) {
@@ -778,10 +769,7 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	stamp, err := stampTree(read.Tree)
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
-	var blockTypes map[string]string
-	if len(introduced) != 0 {
-		blockTypes = refs.BlockTypes(offsetBlocks(rendered.offsets))
-	}
+	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
 	return PreparedSeed{
 		rendered:           rendered,
 		readBack:           read,
@@ -823,7 +811,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID string, prepared Prep
 	if !joined {
 		return "", errUnjoined
 	}
-	if err := refuseBlockPointersWithTypes(ctx, tx, artifactID, prepared.introducedPointers, nil, prepared.blockTypes); err != nil {
+	if err := refuseBlockPointers(ctx, tx, artifactID, prepared.introducedPointers, prepared.blockTypes); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {
