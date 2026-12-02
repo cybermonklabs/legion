@@ -9,13 +9,17 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -216,7 +220,7 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient().Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s %w", method, redact.RequestError(daemonServer, route, err))
 	}
@@ -231,6 +235,21 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 // daemonServer is how a request's refusal names the daemon when its address does not parse
 // (redact.RequestError).
 const daemonServer = "the daemon"
+
+// daemonClient is the client of every read and request of a daemon's API (get, operator.do):
+// http.DefaultClient's, with no bound of its own and redirects followed as Go follows them, over
+// http.DefaultTransport with a record of each TLS handshake timeout it meets, which hands the call
+// the transport's own error, since LEGION_DAEMON_URL can name an https daemon. The record writes
+// its line to stderr as legion, its curl started through procgroup.NoReaper: `legion` reaps no
+// child it did not start. The client is made at its first use, so the record takes the seams this
+// package's tests set (tlsTimeoutCurl, tlsTimeoutStampDir, tlsTimeoutBound), which are set once
+// the package's variables are made.
+var daemonClient = sync.OnceValue(func() *http.Client {
+	return &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, &tlstimeout.Recorder{
+		Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper,
+		Curl: tlsTimeoutCurl, StampDir: tlsTimeoutStampDir, Bound: tlsTimeoutBound,
+	})}
+})
 
 // daemonAddress is the API root of the daemon a command reaches: the one LEGION_DAEMON_URL names —
 // the daemon names it on every pane, and a pane has no legion.yaml — unless --config or --port
