@@ -670,16 +670,14 @@ func buildWindowRepo(
 		prNums[n] = true
 	}
 
-	lowerRepo := strings.ToLower(repoName)
-	prRunIndex := indexRuns(r.pullRequestRuns)
+	build := &repoBuild{
+		repoName: repoName, lowerRepo: strings.ToLower(repoName), project: project,
+		prRuns: indexRuns(r.pullRequestRuns), mgRuns: r.mergeGroupRuns,
+		issues: issues, prToIssue: prToIssue, removalReasons: removalReasons,
+		baseIndexBySHA: baseIndexBySHA, intern: intern, valReasons: &valReasons,
+	}
 	for _, num := range slices.Sorted(maps.Keys(prNums)) {
-		pr := buildWindowPR(
-			lowerRepo, repoName, num, project,
-			r.pulls[num], r.timelines[num], r.gitPulls[num],
-			prRunIndex, r.mergeGroupRuns,
-			issues, prToIssue, removalReasons,
-			baseIndexBySHA, intern, &valReasons,
-		)
+		pr := build.pullRequest(num, r.pulls[num], r.timelines[num], r.gitPulls[num])
 		wr.PullRequests = append(wr.PullRequests, pr)
 	}
 
@@ -848,25 +846,32 @@ func (x *runIndex) matching(num int, heads map[string]int) []int {
 	return slices.Compact(places)
 }
 
-func buildWindowPR(
-	lowerRepo, repoName string,
-	num int,
-	project string,
-	pull PullRequest,
-	timeline []TimelineEvent,
-	gitPull *GitPull,
-	prRuns *runIndex, mgRuns []Run,
-	issues map[string]*issueTrace,
-	prToIssue map[prKey]string,
-	removalReasons []RemovalReasonEntry,
-	baseIndexBySHA map[string]int,
-	intern *window.PathInterner,
-	valReasons *[]window.ValidationRemovalReason,
-) window.PullRequest {
-	issue := prToIssue[prKey{repo: lowerRepo, num: num}]
+// repoBuild is what the build of one repository's pull requests reads beside the facts of each
+// pull request of its own: the repository's name as GitHub writes it and in lower case, the
+// project the window is of, the runs of its pull requests and of its merge groups, the issues
+// the trace holds with the issue each pull request is of, GitHub's own removal reasons, the
+// place of each base commit, the window's paths, and the validation's removal reasons, which
+// the build adds each comparison to.
+type repoBuild struct {
+	repoName, lowerRepo string
+	project             string
+	prRuns              *runIndex
+	mgRuns              []Run
+	issues              map[string]*issueTrace
+	prToIssue           map[prKey]string
+	removalReasons      []RemovalReasonEntry
+	baseIndexBySHA      map[string]int
+	intern              *window.PathInterner
+	valReasons          *[]window.ValidationRemovalReason
+}
+
+// pullRequest is one pull request of the repository as the window holds it, from what GitHub
+// served of it, its timeline, and git's reading of its heads.
+func (b *repoBuild) pullRequest(num int, pull PullRequest, timeline []TimelineEvent, gitPull *GitPull) window.PullRequest {
+	issue := b.prToIssue[prKey{repo: b.lowerRepo, num: num}]
 	if issue == "" && strings.HasPrefix(pull.HeadRef, "legion/") {
 		candidate := strings.TrimPrefix(pull.HeadRef, "legion/")
-		if iss, ok := issues[candidate]; ok && iss.project == project {
+		if iss, ok := b.issues[candidate]; ok && iss.project == b.project {
 			issue = candidate
 		}
 	}
@@ -900,11 +905,11 @@ func buildWindowPR(
 		for _, gh := range gitPull.Heads {
 			pathSet := -1
 			if gh.Read() {
-				pathSet = intern.Intern(gh.Paths)
+				pathSet = b.intern.Intern(gh.Paths)
 			}
 			var verdicts []window.HeadVerdict
 			for _, v := range gh.Verdicts {
-				baseIdx, ok := baseIndexBySHA[v.Base]
+				baseIdx, ok := b.baseIndexBySHA[v.Base]
 				if !ok {
 					continue
 				}
@@ -982,27 +987,22 @@ func buildWindowPR(
 	slices.SortFunc(wpr.BaseChanges, time.Time.Compare)
 
 	// Checks from pull_request runs matching this PR number or any of its head SHAs.
-	for _, at := range prRuns.matching(num, headSeen) {
-		wpr.Checks = append(wpr.Checks, toCheckRun(prRuns.runs[at]))
+	for _, at := range b.prRuns.matching(num, headSeen) {
+		wpr.Checks = append(wpr.Checks, toCheckRun(b.prRuns.runs[at]))
 	}
 	slices.SortStableFunc(wpr.Checks, func(a, b window.CheckRun) int {
 		return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID))
 	})
 
 	// Queue stays from timeline added_to_merge_queue / removed_from_merge_queue events.
-	wpr.QueueStays = buildQueueStays(repoName, lowerRepo, num, wpr.MergeCommit, timeline, mgRuns, removalReasons, valReasons)
+	wpr.QueueStays = b.queueStays(num, wpr.MergeCommit, timeline)
 	return wpr
 }
 
-func buildQueueStays(
-	repoName, lowerRepo string,
-	pr int,
-	prMergeCommit string,
-	timeline []TimelineEvent,
-	mgRuns []Run,
-	removalReasons []RemovalReasonEntry,
-	valReasons *[]window.ValidationRemovalReason,
-) []window.QueueStay {
+// queueStays is each stay of the pull request in the repository's merge queue its timeline
+// shows, with the cause of each removal: GitHub's own reason where the window holds one, and
+// the classifier's otherwise, with the two kept apart for the window's validation.
+func (b *repoBuild) queueStays(pr int, prMergeCommit string, timeline []TimelineEvent) []window.QueueStay {
 	var stays []window.QueueStay
 	var open *window.QueueStay
 	for _, ev := range timeline {
@@ -1015,18 +1015,18 @@ func buildQueueStays(
 				stays = append(stays, window.QueueStay{})
 				open = &stays[len(stays)-1]
 			}
-			classifier := ClassifyRemoval(pr, ev, timeline, mgRuns, "")
-			ghReason := matchRemovalReason(removalReasons, lowerRepo, pr, ev.ID, ev.At)
+			classifier := ClassifyRemoval(pr, ev, timeline, b.mgRuns, "")
+			ghReason := matchRemovalReason(b.removalReasons, b.lowerRepo, pr, ev.ID, ev.At)
 
 			open.Exited = ev.At.UTC()
 			open.EventID = ev.ID
 			if ghReason != "" {
-				ghCause := ClassifyRemoval(pr, ev, timeline, mgRuns, ghReason)
+				ghCause := ClassifyRemoval(pr, ev, timeline, b.mgRuns, ghReason)
 				open.ExitCause = string(ghCause.Class)
 				open.ExitCauseSource = window.ExitCauseGitHub
 				open.GitHubReason = ghReason
-				*valReasons = append(*valReasons, window.ValidationRemovalReason{
-					Repo:            repoName,
+				*b.valReasons = append(*b.valReasons, window.ValidationRemovalReason{
+					Repo:            b.repoName,
 					PR:              pr,
 					EventID:         ev.ID,
 					At:              ev.At.UTC(),

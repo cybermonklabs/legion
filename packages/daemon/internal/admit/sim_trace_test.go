@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The simulator's admission rule is held to the daemon's own admission code on one fixed trace
@@ -106,8 +107,8 @@ func traceSteps() []traceStep {
 		name: "a root whose own design gate stands closed reaches todo, and the first two roots plan",
 		at:   traceAt(2),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Planning, "in_progress")
-			standsIn(t, pool, traceRootLink, phase.Planning, "in_progress")
+			standsIn(t, pool, traceRootPhases, phase.Planning)
+			standsIn(t, pool, traceRootLink, phase.Planning)
 			seedWaiting(t, pool, traceRootGated, "d")
 			seedMirror(t, pool, traceRootGated, "todo")
 			seedGate(t, pool, record.DesignGate{Issue: traceRootGated, ArtifactID: traceGatedSpec, LatestVersion: 1})
@@ -122,7 +123,7 @@ func traceSteps() []traceStep {
 			// The child the architect has filed and not released: Dispatch shows it in backlog
 			// under the root, and the daemon holds no record of it at all.
 			seedMirrorChild(t, pool, traceChildLate, "backlog", traceRootP0)
-			standsIn(t, pool, traceRootLink, phase.Implementing, "in_progress")
+			standsIn(t, pool, traceRootLink, phase.Implementing)
 			tick(t, pool, admission, "the-gate-and-the-filed-child")
 		},
 		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
@@ -151,7 +152,7 @@ func traceSteps() []traceStep {
 		at:   traceAt(6),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			seedMirror(t, pool, traceBlocker, "in_progress")
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-link",
+			applyMirrored(t, pool, admission, "the-link",
 				traceEvent(traceRootLink, "b", "issue.updated", "in_progress", 2, traceBlocker), engineStub{})
 		},
 		holds: []string{traceRootPhases, traceChildP0, traceChildP1},
@@ -166,7 +167,7 @@ func traceSteps() []traceStep {
 		name: "the P1 child's work ends and Dispatch closes it, and the first root implements",
 		at:   traceAt(8),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Implementing, "in_progress")
+			standsIn(t, pool, traceRootPhases, phase.Implementing)
 			moveChild(t, pool, admission, "the-p1-child-closes", traceChildP1, traceRootP0, "done", 2)
 		},
 		holds: []string{traceRootPhases, traceChildP3},
@@ -174,9 +175,8 @@ func traceSteps() []traceStep {
 		name: "the P3 child's work ends, the blocker's pull request merges and Dispatch closes both, and the first root tests",
 		at:   traceAt(9),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Testing, "testing")
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
-				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
+			standsIn(t, pool, traceRootPhases, phase.Testing)
+			dispatchEvent(t, pool, admission, "the-merge", traceBlocker, "done")
 			moveChild(t, pool, admission, "the-p3-child-closes", traceChildP3, traceRootP0, "done", 2)
 		},
 		// One slot comes free and two issues of the one band wait for it: the second root,
@@ -187,7 +187,7 @@ func traceSteps() []traceStep {
 		name: "the architect releases the child it filed in backlog, and the first root is reviewed",
 		at:   traceAt(10),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Reviewing, "needs_review")
+			standsIn(t, pool, traceRootPhases, phase.Reviewing)
 			releaseChild(t, pool, admission, "the-late-child", traceChildLate, traceRootP0, 2)
 		},
 		holds: []string{traceRootPhases, traceRootLink},
@@ -195,7 +195,7 @@ func traceSteps() []traceStep {
 		name: "the first root's reviewer approves and it moves into accepting",
 		at:   traceAt(11),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Accepting, "needs_review")
+			standsIn(t, pool, traceRootPhases, phase.Accepting)
 			tick(t, pool, admission, "the-acceptance")
 		},
 		holds: []string{traceRootLink, traceChildLate},
@@ -203,7 +203,7 @@ func traceSteps() []traceStep {
 		name: "the first root's acceptance ends and Dispatch closes it",
 		at:   traceAt(12),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-first-root-closes",
+			applyMirrored(t, pool, admission, "the-first-root-closes",
 				traceEvent(traceRootPhases, "a", "issue.closed", "done", 2), admission.engine)
 		},
 		holds: []string{traceRootLink, traceChildLate},
@@ -217,12 +217,14 @@ func traceSteps() []traceStep {
 	}}
 }
 
-// standsIn moves key into the phase at with the Dispatch status a worker of that phase shows,
-// as the engine's own transition leaves the record. The trace drives its phase moves itself, as
-// this package's reading of which phases hold a slot does (TestOnlyPhasesUpToReviewHoldASlot):
-// a phase move is a worker's doing, and what this test compares is the admission pass behind it.
-func standsIn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status string) {
+// standsIn moves key into the phase at with the Dispatch status a worker of that phase shows
+// (workflow.PhaseStatus), as the engine's own transition leaves the record. The trace drives
+// its phase moves itself, as this package's reading of which phases hold a slot does
+// (TestOnlyPhasesUpToReviewHoldASlot): a phase move is a worker's doing, and what this test
+// compares is the admission pass behind it.
+func standsIn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) {
 	t.Helper()
+	status := workflow.PhaseStatus(at)
 	stands := issue(t, pool, key)
 	stands.Phase, stands.Status, stands.DispatchStatus = at, status, status
 	putIssue(t, pool, stands)

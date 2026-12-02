@@ -13,8 +13,8 @@ import (
 // each rule and each seed the window's own file names, twice with the same seed and once with
 // another, and compares every measure of the spec's R4 with the value the window's author
 // worked out by hand (window.Expect). It also reads the window's scorecard from its record,
-// with no run, and compares that. The check k1 of the issue's verification is this comparison
-// over the windows of internal/sim/testdata/windows.
+// with no run, and compares that. The windows of internal/sim/testdata/windows are the ones
+// that comparison is run over.
 
 // expectTolerance is how far a run's measure may stand from the file's and still be the same
 // number: a hand-worked value such as a third of an hour is written as a decimal, which no
@@ -25,7 +25,7 @@ const expectTolerance = 1e-9
 // CheckExpected answers one line for each hand-worked value of w that a run does not give:
 // each measure of R4 whose value differs from the file's, under each rule and seed the file
 // names; each pair of runs of one seed that differ from each other, which no run of one
-// window, rule and seed may; each name of a run's output that step 9's list holds and the
+// window, rule and seed may; each name a run's output must hold (missingNames) that the
 // output does not; and each measure of the window's own record, read with no run, that differs
 // from the file's. No line is the answer that every hand-worked value of the window stands.
 //
@@ -142,7 +142,7 @@ func compareRuns(at string, first, again Scorecard) []string {
 	return lines
 }
 
-// missingNames is each name of the list step 9 gives a run's output that report does not hold:
+// missingNames is each name a run's output must hold that report does not:
 // its rules with their parameters, its seeds, its scenario, the assumptions of R3 it rests on,
 // the count of each kind of conflict decision, and the settings of each merge queue the window
 // holds.

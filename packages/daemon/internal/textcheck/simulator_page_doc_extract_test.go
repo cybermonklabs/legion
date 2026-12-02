@@ -8,7 +8,6 @@ package textcheck
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -46,11 +45,7 @@ const (
 func TestTheSimulatorPageExtractIsThePagesOwnLines(t *testing.T) {
 	page := strings.Split(shippedText(t, simulatorPage), "\n")
 	flat, lineOf := testdoc.FlattenKeepingLines(page)
-	regions := testdoc.ExtractRegions(t, simulatorPageExtract, readExtract(t, simulatorPageExtract))
-	if len(regions) == 0 {
-		t.Fatalf("%s holds no region: its copy of the page is gone, and the doc test beside it is held to "+
-			"nothing", simulatorPageExtract)
-	}
+	regions := extractRegions(t, simulatorPageExtract, "page")
 	for _, region := range regions {
 		first, last, _, err := testdoc.MarkedRun(flat, lineOf, region.Start, region.End)
 		if err != nil {
@@ -68,23 +63,6 @@ func TestTheSimulatorPageExtractIsThePagesOwnLines(t *testing.T) {
 			"reads the region and not the page, so the two answer for the page only while they are equal. "+
 			"Repaste the region from those lines, in the same commit as the edit that changed them:\n\n%s",
 			simulatorPageExtract, region.Start, region.End, simulatorPage, first+1, last+1,
-			simulatorFirstDifference(region.Lines, bounded), strings.Join(bounded, "\n"))
+			firstDifference(region.Lines, bounded, "page"), strings.Join(bounded, "\n"))
 	}
-}
-
-// simulatorFirstDifference names the first line a region and the page's run disagree on, so a
-// failing run points at the edit rather than at two blocks to compare by eye.
-func simulatorFirstDifference(region, page []string) string {
-	for at := range max(len(region), len(page)) {
-		switch {
-		case at >= len(region):
-			return "the copy ends where the page carries " + strconv.Quote(page[at])
-		case at >= len(page):
-			return "the page ends where the copy carries " + strconv.Quote(region[at])
-		case region[at] != page[at]:
-			return "the copy's line " + strconv.Itoa(at+1) + " is " + strconv.Quote(region[at]) +
-				" and the page's is " + strconv.Quote(page[at])
-		}
-	}
-	return "they differ in no line"
 }

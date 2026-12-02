@@ -96,11 +96,11 @@ type IssueState struct {
 	Due time.Time
 	// Returned says the issue has run work since it arrived: its work came back to the line.
 	Returned bool
-	// Waiting says the issue waits on something outside it: another issue, its children or a
-	// person.
+	// Waiting says the issue waits on something outside it: a hold, a design gate, another
+	// issue, its children or a person.
 	Waiting bool
-	// WaitKind is what it waits on ("link", "children" or "person"), "" where it waits on
-	// nothing.
+	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or
+	// WaitPerson), "" where it waits on nothing.
 	WaitKind string
 	// Ready says the merger has marked the work the issue runs in merging ready: its own work
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
@@ -159,10 +159,10 @@ type AdmissionRule interface {
 	// Pass answers the slots that come back and the issues that start at p. A key that stands
 	// in neither p.Holding nor p.Line is passed over: a rule starts an issue of the line alone.
 	Pass(p Pass) Decision
-	// WaitStopsPhase answers whether a wait of the kind wait — WaitLink, WaitChildren or
-	// WaitPerson, the words of IssueState.WaitKind — stops the work under way. Where it does
-	// not, the work goes on through the wait and only the next start waits; where it does,
-	// what is left of the work starts again from where it stopped when the issue comes back.
+	// WaitStopsPhase answers whether a wait of the kind wait — one of the words of
+	// IssueState.WaitKind — stops the work under way. Where it does not, the work goes on
+	// through the wait and only the next start waits; where it does, what is left of the work
+	// starts again from where it stopped when the issue comes back.
 	WaitStopsPhase(wait string) bool
 	// NextDeadline answers the next moment at which the rule wants a pass of kind deadline, the
 	// zero time for none: the next moment a signal it reads would cross its limit. The loop

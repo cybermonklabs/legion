@@ -326,7 +326,7 @@ func (t *traceResult) Issues(key string) (*issueTrace, bool) {
 	return iss, ok
 }
 
-func (b *traceBuilder) unplaced(kind, issue string, at time.Time, format string, args ...any) {
+func (b *traceBuilder) unplaced(kind, issue, format string, args ...any) {
 	b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{
 		Kind:    "unplaced-" + kind,
 		Subject: issue,
@@ -731,7 +731,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		if boot := &b.t.boots[len(b.t.boots)-1]; !boot.Holding.IsZero() && boot.CaughtUp.IsZero() {
 			boot.CaughtUp = at
 		} else {
-			b.unplaced("boot", "", at, "%s at %s releases a hold no boot holds", l.Msg, at.Format(time.RFC3339Nano))
+			b.unplaced("boot", "", "%s at %s releases a hold no boot holds", l.Msg, at.Format(time.RFC3339Nano))
 		}
 	case PauseBegan:
 		b.t.pauses = append(b.t.pauses, window.PauseSpan{Pause: l.Pause, Reason: l.Reason, From: at})
@@ -739,7 +739,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		if n := len(b.t.pauses); n > 0 && b.t.pauses[n-1].To.IsZero() && b.t.pauses[n-1].Pause == l.Pause {
 			b.t.pauses[n-1].To = at
 		} else {
-			b.unplaced("pause", "", at, "%s ends pause %d which is not open", l.Msg, l.Pause)
+			b.unplaced("pause", "", "%s ends pause %d which is not open", l.Msg, l.Pause)
 		}
 	case PhaseChanged:
 		b.moved(l)
@@ -809,7 +809,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		case l.Reason == operatorRetryReason:
 			b.freshRetried(iss, at, l.Phase)
 		default:
-			b.unplaced("hold", l.Issue, at, "%s releases a hold that is not standing", l.Msg)
+			b.unplaced("hold", l.Issue, "%s releases a hold that is not standing", l.Msg)
 		}
 	case ClaimFailed:
 		b.turnEnds(l.Claim, at, "claim_failed", false)
@@ -832,7 +832,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		if n := len(root.lingers); n > 0 && root.lingers[n-1].Closed.IsZero() {
 			root.lingers[n-1].Closed = at
 		} else {
-			b.unplaced("linger", l.Tree, at, "%s closes a linger that is not standing", l.Msg)
+			b.unplaced("linger", l.Tree, "%s closes a linger that is not standing", l.Msg)
 		}
 	case TurnStarted:
 		b.turnStarts(l)
@@ -901,7 +901,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 	b.holdWentOn(iss, at, "")
 	from, to := foldPhase(l.From), foldPhase(l.To)
 	if !isKnownTrigger(l.Trigger) {
-		b.unplaced("move", l.Issue, at, "unknown trigger %q on move from %s to %s", l.Trigger, l.From, l.To)
+		b.unplaced("move", l.Issue, "unknown trigger %q on move from %s to %s", l.Trigger, l.From, l.To)
 	}
 	v := iss.openVisit()
 	switch {
@@ -909,19 +909,19 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		enter, before := b.t.start, true
 		if len(iss.dispatch) > 0 && iss.dispatch[0].At.After(b.t.start) {
 			enter, before = iss.dispatch[0].At, false
-			b.unplaced("entry", l.Issue, at, "moved out of %s without an entry event", l.From)
+			b.unplaced("entry", l.Issue, "moved out of %s without an entry event", l.From)
 		}
 		iss.entries = append(iss.entries, window.Entry{At: enter, Tree: l.Tree, Generation: 1})
 		iss.visits = append(iss.visits, visit{phase: from, enter: enter, before: before})
 	case v == nil:
-		b.unplaced("move", l.Issue, at, "moved out of %s while standing in no phase", l.From)
+		b.unplaced("move", l.Issue, "moved out of %s while standing in no phase", l.From)
 		iss.entries = append(iss.entries, window.Entry{At: at, Tree: l.Tree, Generation: iss.generation() + 1, Reopen: true})
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
 	case v.phase != from && v.enter.Before(b.t.start):
 		v.exit = b.t.start
 		iss.visits = append(iss.visits, visit{phase: from, enter: b.t.start, before: true})
 	case v.phase != from:
-		b.unplaced("move", l.Issue, at, "moved out of %s while standing in %s", l.From, v.phase)
+		b.unplaced("move", l.Issue, "moved out of %s while standing in %s", l.From, v.phase)
 		v.exit = at
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
 	}
@@ -946,7 +946,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		if cause, ok := causeOf(l.Trigger, from, to, m.drop); ok {
 			m.cause = cause
 		} else {
-			b.unplaced("move", l.Issue, at, "move back from %s to %s by %s has no cause", from, to, l.Trigger)
+			b.unplaced("move", l.Issue, "move back from %s to %s by %s has no cause", from, to, l.Trigger)
 		}
 	}
 	out := m
@@ -965,7 +965,7 @@ func (b *traceBuilder) mergeWaits(l MergedCloseWaits) {
 	iss := b.issue(l.Issue)
 	v := iss.openVisit()
 	if v == nil || v.phase != PhaseMerging {
-		b.unplaced("move", l.Issue, at, "merged close waits while not in merging")
+		b.unplaced("move", l.Issue, "merged close waits while not in merging")
 		return
 	}
 	if v.merge == nil {
@@ -1113,7 +1113,7 @@ func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time) {
 
 func (b *traceBuilder) turnStarts(l TurnStarted) {
 	if _, open := b.turns[l.Claim.Token]; open {
-		b.unplaced("turn", l.Claim.Issue, l.Time, "%s starts a turn while one is open", l.Claim.Token)
+		b.unplaced("turn", l.Claim.Issue, "%s starts a turn while one is open", l.Claim.Token)
 		b.turnEnds(l.Claim, l.Time, "ended", false)
 	}
 	if l.Claim.Issue == "" {
@@ -1130,7 +1130,7 @@ func (b *traceBuilder) turnEnds(ref ClaimRef, at time.Time, by string, ownLine b
 	open, ok := b.turns[ref.Token]
 	if !ok {
 		if ownLine {
-			b.unplaced("turn", ref.Issue, at, "%s ends a turn with none open", ref.Token)
+			b.unplaced("turn", ref.Issue, "%s ends a turn with none open", ref.Token)
 		}
 		return
 	}
@@ -1156,7 +1156,7 @@ func (b *traceBuilder) finish() {
 	for _, key := range keys {
 		iss := b.t.issues[key]
 		if len(iss.visits) > 0 && len(iss.dispatch) == 0 {
-			b.unplaced("entry", key, iss.visits[0].enter, "%s runs in the workflow with no Dispatch events", key)
+			b.unplaced("entry", key, "%s runs in the workflow with no Dispatch events", key)
 		}
 		b.mergerConflicts(iss)
 		b.linkWaits(iss)
@@ -1209,7 +1209,7 @@ func (b *traceBuilder) spans() {
 		holding := n > 0 && iss.slots[n-1].End.IsZero()
 		switch {
 		case m.given && holding:
-			b.unplaced("slot", m.issue, m.at, "%s takes a slot while holding one", m.issue)
+			b.unplaced("slot", m.issue, "%s takes a slot while holding one", m.issue)
 			iss.slots[n-1].End = m.at
 			iss.slots = append(iss.slots, window.SlotSpan{Start: m.at, Kind: m.kind})
 		case m.given:

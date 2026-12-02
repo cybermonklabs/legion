@@ -12,10 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// day is a moment of the fixtures' first day, "10:00" or "10:15:30", and dayTwo and dayThree the
-// same clock on the two days after it: the windows of these tests run over three days, so that a
-// scorecard of more than a day gives its first day apart.
-func day(t *testing.T, clock string) time.Time    { return onDay(t, 5, clock) }
+// dayTwo is a moment of the day after the fixtures' own, "10:00" or "10:15:30", as at is one of
+// that day: the windows of these tests run over three days, so that a scorecard of more than a
+// day gives its first day apart.
 func dayTwo(t *testing.T, clock string) time.Time { return onDay(t, 6, clock) }
 
 // onDay is the clock of the day of March the fixtures stand on.
@@ -51,35 +50,35 @@ func scoredWindow(t *testing.T) window.Window {
 	w := window.Window{
 		Format:       window.Format,
 		Project:      "ACME",
-		From:         day(t, "08:00"),
-		To:           day(t, "20:00"),
-		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		From:         at(t, "08:00"),
+		To:           at(t, "20:00"),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
 		TickInterval: window.Duration(2 * time.Hour),
 		Issues:       map[string]*window.Issue{},
 		Repositories: map[string]*window.Repository{
 			"acme/repo-1": {
 				BaseBranch: "main",
 				QueueSettings: []window.QueueSettings{{
-					From:   day(t, "08:00"),
+					From:   at(t, "08:00"),
 					Source: "history",
 					Params: &window.QueueParams{MergeMethod: "squash", MaxEntriesToBuild: 5, MaxEntriesToMerge: 5},
 				}},
 				MergeGroups: []window.MergeGroup{
-					{PullRequest: 10, Start: day(t, "17:00"), End: day(t, "17:10"), Conclusion: "failure"},
-					{PullRequest: 10, Start: day(t, "17:10"), End: day(t, "17:25"), Conclusion: "success"},
+					{PullRequest: 10, Start: at(t, "17:00"), End: at(t, "17:10"), Conclusion: "failure"},
+					{PullRequest: 10, Start: at(t, "17:10"), End: at(t, "17:25"), Conclusion: "success"},
 				},
 				PullRequests: []window.PullRequest{
 					{
 						Number: 10, Issue: "ACME-3",
 						QueueStays: []window.QueueStay{{
-							Entered: day(t, "17:00"), Exited: day(t, "17:30"), Merged: true,
+							Entered: at(t, "17:00"), Exited: at(t, "17:30"), Merged: true,
 							ExitCause: "merged", ExitCauseSource: "github",
 						}},
 					},
 					{
 						Number: 11, OtherProject: true,
 						QueueStays: []window.QueueStay{{
-							Entered: day(t, "18:00"), Exited: day(t, "18:20"),
+							Entered: at(t, "18:00"), Exited: at(t, "18:20"),
 							ExitCause: "conflict", ExitCauseSource: "classifier",
 						}},
 					},
@@ -89,51 +88,51 @@ func scoredWindow(t *testing.T) window.Window {
 	}
 	one := scoredIssue(t, "ACME-1", "P0", "a", "09:00")
 	one.Timeline = window.IssueTimeline{
-		Entries:  []window.Entry{{At: day(t, "10:00"), Tree: "ACME-1", Generation: 1}},
-		Slots:    []window.SlotSpan{{Start: day(t, "10:00"), End: day(t, "13:00")}},
+		Entries:  []window.Entry{{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1}},
+		Slots:    []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "13:00")}},
 		Turns:    turns(t, "planner", "10:00", "11:00", "implementer", "11:30", "12:30"),
 		Segments: segments(t, phase.Planning, "10:00", "11:00", phase.Implementing, "11:30", "12:30"),
 		Moves: []window.PhaseMove{
-			{At: day(t, "11:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
-			{At: day(t, "13:00"), From: "implementing", To: "done", Trigger: "pull_request_merged"},
+			{At: at(t, "11:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+			{At: at(t, "13:00"), From: "implementing", To: "done", Trigger: "pull_request_merged"},
 		},
-		Pods:   []window.PodSpan{{Start: day(t, "10:00"), End: day(t, "13:00")}},
-		Leaves: []window.Leave{{At: day(t, "13:00"), Status: "done"}},
+		Pods:   []window.PodSpan{{Start: at(t, "10:00"), End: at(t, "13:00")}},
+		Leaves: []window.Leave{{At: at(t, "13:00"), Status: "done"}},
 	}
 
 	two := scoredIssue(t, "ACME-2", "P1", "b", "09:00")
-	two.BlockedBy = []window.BlockLink{{Blocker: "ACME-1", From: day(t, "09:00"), To: day(t, "13:00")}}
+	two.BlockedBy = []window.BlockLink{{Blocker: "ACME-1", From: at(t, "09:00"), To: at(t, "13:00")}}
 	two.Timeline = window.IssueTimeline{
-		Entries: []window.Entry{{At: day(t, "13:00"), Tree: "ACME-2", Generation: 1}},
-		Slots:   []window.SlotSpan{{Start: day(t, "13:00"), End: day(t, "16:00")}},
+		Entries: []window.Entry{{At: at(t, "13:00"), Tree: "ACME-2", Generation: 1}},
+		Slots:   []window.SlotSpan{{Start: at(t, "13:00"), End: at(t, "16:00")}},
 		Turns:   turns(t, "planner", "13:00", "14:00", "implementer", "15:00", "16:00"),
 		Waits: []window.Wait{{
-			Kind: "link", Start: day(t, "09:00"), End: day(t, "13:00"),
+			Kind: "link", Start: at(t, "09:00"), End: at(t, "13:00"),
 			EndedBy: "blocker_done", On: []string{"ACME-1"},
 		}},
 		Segments: segments(t, phase.Planning, "13:00", "14:00", phase.Implementing, "15:00", "16:00"),
 		Moves: []window.PhaseMove{
-			{At: day(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
-			{At: day(t, "16:00"), From: "implementing", To: "testing", Trigger: "implementation_ready"},
+			{At: at(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+			{At: at(t, "16:00"), From: "implementing", To: "testing", Trigger: "implementation_ready"},
 		},
-		Pods: []window.PodSpan{{Start: day(t, "13:00"), End: day(t, "17:00"), Released: true}},
+		Pods: []window.PodSpan{{Start: at(t, "13:00"), End: at(t, "17:00"), Released: true}},
 	}
 
 	three := scoredIssue(t, "ACME-3", "P1", "c", "10:00")
 	three.Repo = "acme/repo-1"
 	three.Timeline = window.IssueTimeline{
-		Entries: []window.Entry{{At: day(t, "10:00"), Tree: "ACME-3", Generation: 1}},
-		Slots:   []window.SlotSpan{{Start: day(t, "10:00"), End: day(t, "17:00")}},
+		Entries: []window.Entry{{At: at(t, "10:00"), Tree: "ACME-3", Generation: 1}},
+		Slots:   []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "17:00")}},
 		Turns: turns(t, "implementer", "10:00", "11:00", "reviewer", "12:00", "13:00",
 			"implementer", "14:00", "15:00", "reviewer", "16:00", "17:00"),
 		Segments: segments(t, phase.Implementing, "10:00", "11:00", phase.Reviewing, "12:00", "13:00",
 			phase.Implementing, "14:00", "15:00", phase.Reviewing, "16:00", "17:00"),
 		Moves: []window.PhaseMove{
-			{At: day(t, "11:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
-			{At: day(t, "13:00"), From: "reviewing", To: "implementing", Trigger: "review_rejected", Cause: "review_changes"},
-			{At: day(t, "15:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
+			{At: at(t, "11:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
+			{At: at(t, "13:00"), From: "reviewing", To: "implementing", Trigger: "review_rejected", Cause: "review_changes"},
+			{At: at(t, "15:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
 		},
-		Pods: []window.PodSpan{{Start: day(t, "10:00"), End: day(t, "17:00"), Released: true}},
+		Pods: []window.PodSpan{{Start: at(t, "10:00"), End: at(t, "17:00"), Released: true}},
 	}
 
 	for _, issue := range []*window.Issue{one, two, three, scoredIssue(t, "ACME-4", "P2", "d", "11:00")} {
@@ -149,10 +148,10 @@ func scoredIssue(t *testing.T, key, priority, rank, todo string) *window.Issue {
 	return &window.Issue{
 		Key:      key,
 		Project:  "ACME",
-		Priority: []window.PriorityAt{{At: day(t, "08:00"), Priority: priority}},
-		Rank:     []window.RankAt{{At: day(t, "08:00"), Rank: rank}},
-		Status:   []window.StatusAt{{At: day(t, todo), Status: "todo"}},
-		Labels:   []window.LabelsAt{{At: day(t, todo), Labels: []string{"legion"}}},
+		Priority: []window.PriorityAt{{At: at(t, "08:00"), Priority: priority}},
+		Rank:     []window.RankAt{{At: at(t, "08:00"), Rank: rank}},
+		Status:   []window.StatusAt{{At: at(t, todo), Status: "todo"}},
+		Labels:   []window.LabelsAt{{At: at(t, todo), Labels: []string{"legion"}}},
 	}
 }
 
@@ -162,7 +161,7 @@ func turns(t *testing.T, each ...string) []window.Turn {
 	var out []window.Turn
 	for i := 0; i+2 < len(each)+1; i += 3 {
 		out = append(out, window.Turn{
-			Role: each[i], Generation: 1, Start: day(t, each[i+1]), End: day(t, each[i+2]), EndedBy: "ended",
+			Role: each[i], Generation: 1, Start: at(t, each[i+1]), End: at(t, each[i+2]), EndedBy: "ended",
 		})
 	}
 	return out
@@ -174,8 +173,8 @@ func segments(t *testing.T, each ...any) []window.WorkSegment {
 	var out []window.WorkSegment
 	for i := 0; i+2 < len(each)+1; i += 3 {
 		out = append(out, window.WorkSegment{
-			Phase: string(each[i].(phase.Phase)), Start: day(t, each[i+1].(string)),
-			End: day(t, each[i+2].(string)), EndedBy: "move",
+			Phase: string(each[i].(phase.Phase)), Start: at(t, each[i+1].(string)),
+			End: at(t, each[i+2].(string)), EndedBy: "move",
 		})
 	}
 	return out
@@ -363,24 +362,24 @@ func TestTheRecordOfAReopenedIssueHoldsBothOfItsStretches(t *testing.T) {
 	issue := scoredIssue(t, "ACME-1", "P1", "a", "09:00")
 	issue.Timeline = window.IssueTimeline{
 		Entries: []window.Entry{
-			{At: day(t, "10:00"), Tree: "ACME-1", Generation: 1},
-			{At: day(t, "12:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
+			{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1},
+			{At: at(t, "12:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
 		},
 		Slots: []window.SlotSpan{
-			{Start: day(t, "10:00"), End: day(t, "11:00")},
-			{Start: day(t, "12:00"), End: day(t, "12:30")},
+			{Start: at(t, "10:00"), End: at(t, "11:00")},
+			{Start: at(t, "12:00"), End: at(t, "12:30")},
 		},
 		Turns:    turns(t, "implementer", "10:00", "11:00", "implementer", "12:00", "12:30"),
 		Segments: segments(t, phase.Implementing, "10:00", "11:00", phase.Implementing, "12:00", "12:30"),
 		Leaves: []window.Leave{
-			{At: day(t, "11:00"), Status: "done"},
-			{At: day(t, "12:30"), Status: "done"},
+			{At: at(t, "11:00"), Status: "done"},
+			{At: at(t, "12:30"), Status: "done"},
 		},
 	}
 	w := window.Window{
 		Format: window.Format, Project: "ACME",
-		From: day(t, "08:00"), To: day(t, "20:00"),
-		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		From: at(t, "08:00"), To: at(t, "20:00"),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
 		TickInterval: window.Duration(2 * time.Hour),
 		Issues:       map[string]*window.Issue{"ACME-1": issue},
 	}
@@ -426,25 +425,25 @@ func TestTheFirstDayTheWorkLeftAndTheWaitingPodsAreApart(t *testing.T) {
 	issue := &window.Issue{
 		Key:      "ACME-1",
 		Project:  "ACME",
-		Priority: []window.PriorityAt{{At: day(t, "08:00"), Priority: "P2"}},
-		Rank:     []window.RankAt{{At: day(t, "08:00"), Rank: "a"}},
-		Status:   []window.StatusAt{{At: day(t, "08:00"), Status: "todo"}},
-		Labels:   []window.LabelsAt{{At: day(t, "08:00"), Labels: []string{"legion"}}},
+		Priority: []window.PriorityAt{{At: at(t, "08:00"), Priority: "P2"}},
+		Rank:     []window.RankAt{{At: at(t, "08:00"), Rank: "a"}},
+		Status:   []window.StatusAt{{At: at(t, "08:00"), Status: "todo"}},
+		Labels:   []window.LabelsAt{{At: at(t, "08:00"), Labels: []string{"legion"}}},
 		Timeline: window.IssueTimeline{
-			Entries:  []window.Entry{{At: day(t, "08:00"), Tree: "ACME-1", Generation: 1}},
-			Slots:    []window.SlotSpan{{Start: day(t, "08:00"), End: dayTwo(t, "08:00")}},
+			Entries:  []window.Entry{{At: at(t, "08:00"), Tree: "ACME-1", Generation: 1}},
+			Slots:    []window.SlotSpan{{Start: at(t, "08:00"), End: dayTwo(t, "08:00")}},
 			Turns:    turns(t, "planner", "08:00", "14:00"),
 			Segments: segments(t, phase.Planning, "08:00", "14:00"),
 			Moves: []window.PhaseMove{
-				{At: day(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+				{At: at(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
 			},
-			Pods: []window.PodSpan{{Start: day(t, "08:00"), End: dayTwo(t, "20:00"), Released: true}},
+			Pods: []window.PodSpan{{Start: at(t, "08:00"), End: dayTwo(t, "20:00"), Released: true}},
 		},
 	}
 	w := window.Window{
 		Format: window.Format, Project: "ACME",
-		From: day(t, "08:00"), To: onDay(t, 7, "08:00"),
-		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		From: at(t, "08:00"), To: onDay(t, 7, "08:00"),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
 		TickInterval: window.Duration(2 * time.Hour),
 		Issues:       map[string]*window.Issue{"ACME-1": issue},
 	}
@@ -530,7 +529,7 @@ func TestASegmentTakesItsTimeTimesTheFactorToTheDifferenceInFlightOver42(t *test
 			w := inFlightWindow(t, row.others)
 			got := runFixture(t, w, Options{Admission: "main+cap=50", Merge: "recorded", Priority: "rank",
 				Seed: 1, Slowdown: row.slowdown})
-			if done := got.Issues["ACME-0"].Done; !done.Equal(day(t, row.want)) {
+			if done := got.Issues["ACME-0"].Done; !done.Equal(at(t, row.want)) {
 				t.Errorf("ACME-0 is done at %s; want %s", clock(done), row.want)
 			}
 		})
@@ -546,8 +545,8 @@ func inFlightWindow(t *testing.T, others string) window.Window {
 	t.Helper()
 	w := window.Window{
 		Format: window.Format, Project: "ACME",
-		From: day(t, "08:00"), To: day(t, "20:00"),
-		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 50}},
+		From: at(t, "08:00"), To: at(t, "20:00"),
+		Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 50}},
 		TickInterval: window.Duration(2 * time.Hour),
 		Issues:       map[string]*window.Issue{},
 	}

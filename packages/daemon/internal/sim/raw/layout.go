@@ -10,7 +10,7 @@ import (
 // RawFormat is the version of the raw window directory layout (raw.json's "format").
 const RawFormat = 1
 
-// Raw directory layout (written by step 10's collector and read by Build):
+// Raw directory layout (written by the collector and read by Build):
 //
 //	<raw>/
 //	  raw.json                                 manifest and config (RawManifest), including sha256 of every raw file below

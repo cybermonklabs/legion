@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 17 are the list of the spec's Design, in its
-	// order, and 18 to 26 the ones the plan of the simulator added.
+	// order, and 18 to 26 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -42,8 +42,8 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the seventeen of
-// the spec's Design in its order, then the nine the plan of the simulator added, each found
-// while planning. A run names the ones its own window and rules rest on (AssumptionsOf).
+// the spec's Design in its order, then the nine the simulator adds of its own. A run names the
+// ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
 		Number:   1,

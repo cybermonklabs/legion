@@ -188,8 +188,8 @@ type Measured struct {
 	Value float64 `json:"value"`
 }
 
-// MeasureGroups is every measure of the spec's R4 by the name of its group, in the order of the
-// plan's list: the name GroupOf gives each number of a scorecard, and the name an assumption
+// MeasureGroups is every measure of the spec's R4 by the name of its group, in the order R4
+// names them: the name GroupOf gives each number of a scorecard, and the name an assumption
 // gives a direction for (Direction.Measure).
 var MeasureGroups = []string{
 	"done", "waitOnlyForSlot", "startedWithoutSlot", "pastReview", "lineWait", "priorityTaken",

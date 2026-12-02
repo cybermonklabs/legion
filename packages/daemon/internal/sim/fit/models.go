@@ -1,9 +1,9 @@
 // Package fit fits the models of the spec's R5 on recorded windows and forecasts a held-out
 // window from them.
 //
-// A fit reads the events inside each window's own span alone (reading 10 of the plan) and
-// writes the models with a manifest: each window it read with its sha256, the simulator's
-// commit, and each model's parameters. A forecast runs the held-out window under the rule its
+// A fit reads the events inside each window's own span alone and writes the models with a
+// manifest: each window it read with its sha256, the simulator's commit, and each model's
+// parameters. A forecast runs the held-out window under the rule its
 // parts name and the settings of its queues in force, taking from that window only its
 // arrivals with their priorities and ranks, its dependencies and its queues' entries of other
 // projects, and every length and outcome from the models (internal/sim's Lengths). It refuses
@@ -131,7 +131,7 @@ type GroupRun struct {
 // for each hour of an issue in flight, each fitted on the windows the fit read.
 type Load struct {
 	// Tokens is the uncached input tokens for each minute of an issue in flight, and
-	// RecordedTokens and TokenHours what it was fitted on.
+	// RecordedTokens and IssueHours what it was fitted on.
 	Tokens         float64 `json:"tokens"`
 	RecordedTokens int64   `json:"recordedTokens"`
 	// Kills is the memory guard's kills for each hour of an issue in flight, and

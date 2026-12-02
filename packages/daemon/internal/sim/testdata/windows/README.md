@@ -79,7 +79,6 @@ It holds no slot from 10:30 to 11:30 and stands before its review, so `startedWi
 Its wait on another issue ran from 10:30 to 11:30 and the link's removal ended it, so `waits[link_removed]` is one wait of one hour.
 Its second start waited from the end of the planning work at 11:00 to 11:30, half an hour, so `lineWait.return` is 30 minutes.
 Under `main` the link wait gives the slot back and leaves the phase running too: no rule stops a phase for a link, since the daemon's own release leaves the issue working (admit's `releaseSlotsForWaits`), so `main` runs this window exactly as `legion-v20.42.5` does.
-These values were worked out again when that defect of the simulator's reading of `main` was fixed: before it, `main` cut the planning at 10:30, and the window gave three hours in flight, two slot-hours in a turn, an hour of waiting pods and a 90th percentile of 60 minutes for the returns.
 The record is the run of `legion-v20.42.5`, the rule the window's part names, so the record's scorecard is that run's.
 
 ## wait-stops-the-phase

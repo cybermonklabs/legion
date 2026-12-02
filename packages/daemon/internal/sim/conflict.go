@@ -113,8 +113,8 @@ type ConflictReport struct {
 // whether it ended in a conflict.
 //
 // It names no release part of a window and no day: a term of either carries to no other
-// window, and R5's forecast fits this same model on the other windows (the owner's answer that
-// the generator is fixed, not left broken).
+// window, and R5's forecast fits this same model on the other windows, so the model must hold
+// for a window it was not fitted on.
 type ConflictStretch struct {
 	Phase    phase.Phase `json:"phase"`
 	Merges   int         `json:"merges"`
@@ -852,14 +852,14 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	recorded, known := recordedOutcome(*read)
 	switch conflict, reason := gitVerdict(r.w, repo, pull, head, base); {
 	case r.lengths != nil:
-		r.drawnConflict(iss, &decision, name, pull, head)
+		r.drawnConflict(iss, &decision, pull)
 	case known && head == recordedHead && decision.Base == recordedBase:
 		decision.At, decision.Conflict, decision.Source = read.At, recorded, FromRecord
 	case reason == "":
 		decision.Conflict, decision.Source = conflict, FromGitBase
 	default:
 		decision.Reason = reason
-		r.drawnConflict(iss, &decision, name, pull, head)
+		r.drawnConflict(iss, &decision, pull)
 	}
 	r.conflicts.add(decision)
 	return r.conflictWork(iss, decision.Conflict)
@@ -867,8 +867,8 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 
 // drawnConflict answers the decision from the run's conflict model, read over the stretch of
 // work the issue stands in.
-func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, name string, pull *window.PullRequest, head string) {
-	merges, shares, boot := conflictFeatures(r.w, name, pull, head, iss.stretchFrom(r.now), r.now)
+func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, pull *window.PullRequest) {
+	merges, shares, boot := conflictFeatures(r.w, decision.Repo, pull, decision.Head, iss.stretchFrom(r.now), r.now)
 	decision.Source = r.conflicts.source
 	decision.Conflict = r.conflicts.drawn(decision.Phase, merges, shares, boot)
 }

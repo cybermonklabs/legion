@@ -32,15 +32,9 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 	var wants []Want
 	for _, repo := range c.repos {
 		pulls, commits := c.gitNeeds(repo)
-		asked := slices.Clone(commits)
-		for _, pull := range pulls {
-			for _, head := range pull.heads {
-				asked = append(asked, head.SHA)
-			}
-		}
 		held := map[string]bool{}
 		if dir, holds := c.gitDir(repo.name); holds {
-			held = c.clone(dir).present(ctx, slices.Compact(slices.Sorted(slices.Values(asked))))
+			held = c.clone(dir).present(ctx, askedCommits(commits, pulls))
 		}
 		for _, sha := range commits {
 			if !held[sha] {
@@ -56,6 +50,20 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 		}
 	}
 	return wants, nil
+}
+
+// askedCommits is every commit of a repository a collection asks its clone for, sorted and
+// each one once: the base branch's commits the window names and every head of its pull
+// requests.
+func askedCommits(commits []string, pulls []prGit) []string {
+	asked := slices.Clone(commits)
+	for _, pull := range pulls {
+		for _, head := range pull.heads {
+			asked = append(asked, head.SHA)
+		}
+	}
+	slices.Sort(asked)
+	return slices.Compact(asked)
 }
 
 // gitDir is the clone of the repository the caller gave: the one named by the name GitHub gives
@@ -186,14 +194,7 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 	git := &cloneReads{holds: map[string]bool{}, asked: map[string]bool{}}
 	if holdsClone {
 		git.clone = c.clone(dir)
-		asked := slices.Clone(commits)
-		for _, pull := range pulls {
-			for _, head := range pull.heads {
-				asked = append(asked, head.SHA)
-			}
-		}
-		slices.Sort(asked)
-		asked = slices.Compact(asked)
+		asked := askedCommits(commits, pulls)
 		git.holds = git.clone.present(ctx, asked)
 		for _, sha := range asked {
 			git.asked[sha] = true

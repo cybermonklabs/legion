@@ -45,7 +45,7 @@ func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
 	guide := strings.Split(shippedText(t, extractsGuide), "\n")
 	flat, lineOf := testdoc.FlattenKeepingLines(guide)
 	for _, extract := range []string{launcherTestPGDiskExtract} {
-		for _, region := range kubernetesExtractRegions(t, extract) {
+		for _, region := range extractRegions(t, extract, "guide") {
 			first, last, ok := kubernetesGuideRun(t, flat, lineOf, extract, region)
 			if !ok {
 				continue
@@ -69,27 +69,27 @@ func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
 				"while they are equal. Repaste the region from the guide's lines %d-%d, in the same commit as "+
 				"the edit that changed them:\n\n%s",
 				extractsGuide, extract, region.Start, region.End,
-				kubernetesFirstDifference(region.Lines, bounded), first+1, last+1, paste)
+				firstDifference(region.Lines, bounded, "guide"), first+1, last+1, paste)
 		}
 	}
 }
 
-// kubernetesExtractRegions reads a committed copy into its regions by the one parse the product
-// halves read it by (testdoc.ExtractRegions), which fails the test by name for a copy whose shape
+// extractRegions reads a committed copy into its regions by the one parse the product halves
+// read it by (testdoc.ExtractRegions), which fails the test by name for a copy whose shape
 // cannot be read. One parse for both halves lets no misreading pass: each region it answers is
-// held here to the guide's own lines, found by this file's own search of the guide
-// (kubernetesGuideRun), so a region the parse read wrong is one the guide does not carry between
-// its markers.
+// held here to the shipped document's own lines, found by this file's own search of it
+// (kubernetesGuideRun), so a region the parse read wrong is one the document does not carry
+// between its markers. doc is the word the failure names the document by ("guide", "page").
 //
 // A copy that holds no region is the one failure the parse leaves to its caller, and it stops
 // the test here by name: the file is still there, the parse matched nothing, and the product
 // halves would then be held to regions nobody is reading, which reads exactly like a pass.
-func kubernetesExtractRegions(t *testing.T, extract string) []testdoc.ExtractRegion {
+func extractRegions(t *testing.T, extract, doc string) []testdoc.ExtractRegion {
 	t.Helper()
 	regions := testdoc.ExtractRegions(t, extract, readExtract(t, extract))
 	if len(regions) == 0 {
-		t.Fatalf("%s holds no region: its copy of the guide is gone, and the doc test beside it is held to "+
-			"nothing", extract)
+		t.Fatalf("%s holds no region: its copy of the %s is gone, and the doc test beside it is held to "+
+			"nothing", extract, doc)
 	}
 	return regions
 }
@@ -136,18 +136,19 @@ func kubernetesGuideRunAt(guide, lines []string) int {
 	return -1
 }
 
-// kubernetesFirstDifference names the first line a region and the guide's run disagree on, so a
-// failing run points at the edit rather than at two blocks to compare by eye.
-func kubernetesFirstDifference(region, guide []string) string {
+// firstDifference names the first line a region and the shipped document's run disagree on, so
+// a failing run points at the edit rather than at two blocks to compare by eye. doc is the word
+// it names the document by ("guide", "page").
+func firstDifference(region, shipped []string, doc string) string {
 	line := func(lines []string, i int) string {
 		if i < len(lines) {
 			return fmt.Sprintf("%q", lines[i])
 		}
 		return "no line"
 	}
-	for i := range max(len(region), len(guide)) {
-		if i >= len(region) || i >= len(guide) || region[i] != guide[i] {
-			return fmt.Sprintf("its line %d is %s in the copy and %s in the guide", i+1, line(region, i), line(guide, i))
+	for i := range max(len(region), len(shipped)) {
+		if i >= len(region) || i >= len(shipped) || region[i] != shipped[i] {
+			return fmt.Sprintf("its line %d is %s in the copy and %s in the %s", i+1, line(region, i), line(shipped, i), doc)
 		}
 	}
 	return "the two are equal"

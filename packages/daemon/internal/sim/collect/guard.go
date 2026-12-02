@@ -36,8 +36,8 @@ const (
 // process group of its own, the summed resident memory of that group is read as it starts and
 // every gitPoll after (rss, groupRSS where nil), and the whole group is killed once that memory
 // passes limit or the command outlives its time. Peak is the most memory it read of any command
-// it ran. The collector runs its commands one at a time, as the plan says, so the lock a run
-// takes is the one place that holds.
+// it ran. The collector runs its commands one at a time, so the lock a run takes is the one
+// place that holds.
 type gitGuard struct {
 	limit int64
 	rss   func(pgid int) int64

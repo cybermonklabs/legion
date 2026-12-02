@@ -26,9 +26,10 @@ type Route struct {
 }
 
 // Routes is every route the collector reads and every log line kind the reader keeps, the one
-// table the collector reads its routes from. Each has a file under testdata/captured that holds
-// it, read once from the real system: a route GitHub refuses with every credential the collection
-// holds, the history of a ruleset, is held by its refusal (ParseRefusal).
+// table that names them: the collector's own reads are held to it, and so is the shape each
+// parser reads. Each has a file under testdata/captured that holds it, read once from the real
+// system: a route GitHub refuses with every credential the collection holds, the history of a
+// ruleset, is held by its refusal (ParseRefusal).
 var Routes = routes()
 
 // httpRoutes is the Dispatch and GitHub part of Routes.

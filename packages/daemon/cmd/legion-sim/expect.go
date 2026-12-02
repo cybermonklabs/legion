@@ -16,8 +16,8 @@ import (
 // newExpectCommand is `legion-sim expect <file>...`: it runs each hand-written fixture window
 // under every rule and seed the window's own file names, twice with the same seed and once
 // with another, and prints one line for each measure of the spec's R4 whose value differs from
-// the one the window's author worked out by hand. It is the check k1 of the issue's
-// verification, which the fixture windows of internal/sim/testdata/windows are read by.
+// the one the window's author worked out by hand. The fixture windows of
+// internal/sim/testdata/windows are read by it.
 func newExpectCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "expect <file>...",
