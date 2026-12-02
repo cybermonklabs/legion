@@ -50,8 +50,7 @@
 -- rolls back. The outbox and pending_task_deliveries hold the rows of every project that shares
 -- the database, and the tables and columns are the database's, so every daemon of one database
 -- moves to this release, and back, together. docs/kubernetes.md carries the same block under
--- "Rolling back the release that starts a fix beside the other steps", and internal/store's
--- TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack runs this one.
+-- "Rolling back the release that starts a fix beside the other steps".
 --
 -- The block runs once for each project: a later run drops nothing again, and deletes and strips
 -- that project's rows. The release before decodes a notice, a controller notice, a supervise row,

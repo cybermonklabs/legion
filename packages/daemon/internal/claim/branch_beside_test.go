@@ -74,7 +74,8 @@ func roomOf(issue string, generation uint64) int {
 // lowercase hex digits of the id's sha256; a role over 32 bytes is cut to 15, then `_` and 16 hex
 // digits. Every non-empty id gives a name git takes as a branch whose ref is at most 255 bytes,
 // with the longest fix and role too; each name matches back to its id among the ids it is given,
-// and its two prefixes start it. An empty id, and an issue's key long enough to leave the task no
+// its two prefixes start it, and it holds to the form CheckBesideBranch reads, which every name of
+// another form breaks. An empty id, and an issue's key long enough to leave the task no
 // room, are errors. The controls: BranchIssue takes an issue's own branch, git refuses the names
 // the raw ids would give, a name matches no id it was not made from, and the longest issue's key
 // that leaves room still gives a name, so no check here passes for want of the power to fail.
@@ -119,7 +120,8 @@ func TestABesideBranchIsNoIssueOrTaskBranch(t *testing.T) {
 		ids[i] = c.task
 	}
 	// wellFormed holds what every name must be: its ref at most 255 bytes, taken by git as a
-	// branch, read by IsBesideBranch as one, and no issue's branch.
+	// branch, read by IsBesideBranch as one and by CheckBesideBranch as of its form, and no issue's
+	// branch.
 	wellFormed := func(t *testing.T, name string) {
 		t.Helper()
 		if ref := "refs/heads/" + name; len(ref) > 255 {
@@ -130,6 +132,9 @@ func TestABesideBranchIsNoIssueOrTaskBranch(t *testing.T) {
 		}
 		if !IsBesideBranch(name) {
 			t.Errorf("IsBesideBranch(%q) = false, want true", name)
+		}
+		if err := CheckBesideBranch(name); err != nil {
+			t.Errorf("CheckBesideBranch(%q) = %v, want nil", name, err)
 		}
 		if issue, ok := BranchIssue(name); ok || strings.HasPrefix(name, issueBranchPrefix) {
 			t.Errorf("BranchIssue(%q) = %q, %t; want no issue's branch, and no name under %s", name, issue, ok, issueBranchPrefix)
@@ -262,7 +267,7 @@ func TestABesideBranchIsNoIssueOrTaskBranch(t *testing.T) {
 		wellFormed(t, name)
 	})
 
-	t.Run("a name of any other form matches no task", func(t *testing.T) {
+	t.Run("a name of any other form matches no task and breaks the form", func(t *testing.T) {
 		at := func(task string) string { return "legion-beside/INFRA-1/1/" + task + "/fix-1/tester" }
 		for _, branch := range []string{
 			"",
@@ -289,6 +294,9 @@ func TestABesideBranchIsNoIssueOrTaskBranch(t *testing.T) {
 		} {
 			if _, _, task, _, _, ok := MatchBesideBranch(branch, append([]string{"a", "", "A", "a b", "_", "a.b"}, ids...)); ok {
 				t.Errorf("MatchBesideBranch(%q) matched the task %q, want no beside branch", branch, task)
+			}
+			if err := CheckBesideBranch(branch); err == nil {
+				t.Errorf("CheckBesideBranch(%q) = nil, want the part that breaks the form", branch)
 			}
 		}
 		// IsBesideBranch reads the prefix alone.
