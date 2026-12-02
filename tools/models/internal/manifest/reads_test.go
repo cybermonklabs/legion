@@ -52,7 +52,7 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 	}
 	var declared []readPath
 	for _, item := range m.models {
-		paths, err := validationPaths(item.(object), f.root)
+		paths, err := validationPaths(t.Context(), item.(object), f.root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,9 +112,52 @@ func TestFamilyShardTemplateAddsNoCIRead(t *testing.T) {
 	}
 }
 
+// Validation reads a Go test module's go.mod through the walk, which reads a
+// linked pin at its target, so the target is a read too, and so is each link
+// on the way.
+func TestLinkedGoModIsReadAtItsTarget(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "."
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("pins/example.mod", "module example.com/example\ngo 1.23\n")
+	f.write("packages/example/example_test.go", "package example\n")
+	for link, target := range map[string]string{"packages/example/go.mod": "../../pins/mid.mod", "pins/mid.mod": "example.mod"} {
+		if err := os.Symlink(target, filepath.Join(f.root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.save()
+	reads := readGlobs(t, f.root)
+	for _, want := range []string{"packages/example/go.mod", "pins/mid.mod", "pins/example.mod"} {
+		if !slices.ContainsFunc(reads, func(r validationRead) bool { return r.glob == want }) {
+			t.Errorf("reads %v lack %s", reads, want)
+		}
+	}
+}
+
+// Validation walks every local replacement of the test's module, so where a
+// target does not exist, a change there can make it a module of the
+// workspace; like any missing read it is covered by its nearest existing
+// directory.
+func TestMissingReplacementTargetIsReadAtItsNearestDirectory(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "."
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("packages/example/go.mod", "module example.com/example\ngo 1.23\nreplace example.com/lib => ../targets/gone\n")
+	f.write("packages/example/example_test.go", "package example\n")
+	f.write("packages/targets/README.md", "")
+	f.save()
+	reads := readGlobs(t, f.root)
+	if !slices.Contains(reads, validationRead{"packages/targets/**", "fixture", "Go replacement target"}) {
+		t.Errorf("reads %v lack packages/targets/**, where the walk found gone missing", reads)
+	}
+}
+
 func readGlobs(t *testing.T, root string) []validationRead {
 	t.Helper()
-	found, err := manifestReads(root)
+	found, err := manifestReads(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +166,7 @@ func readGlobs(t *testing.T, root string) []validationRead {
 
 func assertNoReads(t *testing.T, root string) {
 	t.Helper()
-	found, err := manifestReads(root)
+	found, err := manifestReads(t.Context(), root)
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		t.Fatalf("expected a manifest refusal, got %v", err)
@@ -221,11 +264,11 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	}
 	f.model["code"] = paths
 	f.save()
-	got, err := DerivedReads(f.root)
+	got, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ".github/ci-tools.yaml\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
+	want := ".github/ci-tools.yaml\ngo.work\ngo.work.sum\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
 	if got != want {
 		t.Fatalf("reads:\n%s\nwant:\n%s", got, want)
 	}
@@ -289,7 +332,7 @@ func TestRepositoryReadsAreCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := DerivedReads(root)
+	want, err := DerivedReads(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

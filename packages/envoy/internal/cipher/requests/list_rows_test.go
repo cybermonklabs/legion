@@ -1,10 +1,9 @@
 // packages/envoy/internal/cipher/requests/list_rows_test.go
-// The review of cybermonklabs/legion#4779 at d7d72138db: a question a row asked before a project
-// hid it is still asked once for the list; a row waiting on another row's question holds none of
-// the list's question slots, and the list asks at most MaySeeAtOnce questions at once; a list reads
-// at most listRowsAtOnce rows at once; a read that panics fails its row closed while the list
-// goes on; and, from the review at 5c9c94ec02, once a list's clock has ended its memo asks Dispatch
-// nothing more.
+// A question a row asked before a project hid it is still asked once for the list; a row waiting
+// on another row's question holds none of the list's question slots, and the list asks at most
+// MaySeeAtOnce questions at once; a list reads at most listRowsAtOnce rows at once; a read that
+// panics fails its row closed while the list goes on; and once a list's clock has ended its memo
+// asks Dispatch nothing more.
 package requests
 
 import (
@@ -19,10 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The projects of these rows: HIDE is private and lists nobody they read as, SHARED is public,
@@ -129,14 +132,40 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	}
 }
 
-// listUnderTest is one of the two lists a reader's rows are read on: row makes one row on it from
-// a pod of its own (runtime) with reason, and answers its id; listed is the ids outsider's list
-// answers; key is the attribute a rowUnansweredMessage line names a row under.
+// listUnderTest is one of the two lists a reader's rows are read on: signed makes a pod of its own
+// (runtime) whose rows land on the list and signs it a request object with reason, and create
+// makes that object's row and answers its id, or why it made none (row does both); read answers
+// the ids outsider's list answers, or the list's error, and listed the same ids, failing t on an
+// error; key is the attribute a rowUnansweredMessage line names a row under. create and read call
+// no method of t, so they may run off the test goroutine.
 type listUnderTest struct {
 	name   string
-	row    func(t *testing.T, m *Machine, runtime, reason string) string
-	listed func(t *testing.T, m *Machine) []string
+	signed func(t *testing.T, m *Machine, runtime, reason string) (pod, object string)
+	create func(ctx context.Context, m *Machine, pod, object string) (string, error)
+	read   func(ctx context.Context, m *Machine) ([]string, error)
 	key    string
+}
+
+// row makes one row on l from a pod of its own (runtime) with reason, and answers its id.
+func (l listUnderTest) row(t *testing.T, m *Machine, runtime, reason string) string {
+	t.Helper()
+	pod, object := l.signed(t, m, runtime, reason)
+	id, err := l.create(t.Context(), m, pod, object)
+	if err != nil {
+		t.Fatalf("the row whose reason is %q: %v", reason, err)
+	}
+	return id
+}
+
+// listed is the ids outsider's list on l answers, read on t's context, and fails t when the list
+// answers an error.
+func (l listUnderTest) listed(t *testing.T, m *Machine) []string {
+	t.Helper()
+	ids, err := l.read(t.Context(), m)
+	if err != nil {
+		t.Fatalf("%s of %s: %v", l.name, outsider, err)
+	}
+	return ids
 }
 
 // listsUnderTest are the pending list, whose rows are requests of pods that name no person
@@ -144,70 +173,175 @@ type listUnderTest struct {
 var listsUnderTest = []listUnderTest{
 	{
 		name: "the pending list",
-		row: func(t *testing.T, m *Machine, runtime, reason string) string {
+		signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
 			t.Helper()
 			pod, key := everyonesPod(t, m, runtime, "")
-			req, err := m.Create(t.Context(), pod, signRequest(t, m, key, reason, "SHARED_KEY"), "")
-			if err != nil || req.RecordID == nil {
-				t.Fatalf("Create(SHARED_KEY, %q) = %+v, %v; want it pending", reason, req, err)
-			}
-			return *req.RecordID
+			return pod, signRequest(t, m, key, reason, "SHARED_KEY")
 		},
-		listed: func(t *testing.T, m *Machine) []string { return pendingRecords(t, m, outsider) },
-		key:    "record",
+		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
+			req, err := m.Create(ctx, pod, object, "")
+			if err != nil || req.RecordID == nil {
+				return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
+			}
+			return *req.RecordID, nil
+		},
+		read: func(ctx context.Context, m *Machine) ([]string, error) {
+			pending, err := m.PendingForApprover(ctx, outsider, PendingStates{})
+			ids := make([]string, 0, len(pending))
+			for _, p := range pending {
+				ids = append(ids, p.RecordID)
+			}
+			return ids, err
+		},
+		key: "record",
 	},
 	{
 		name: "the grant list",
-		row: func(t *testing.T, m *Machine, runtime, reason string) string {
+		signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
 			t.Helper()
 			pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
-			req, err := m.Create(t.Context(), pod, signRequest(t, m, key, reason, "SERVICE_KEY"), "")
-			if err != nil || req.GrantID == nil {
-				t.Fatalf("Create(SERVICE_KEY, %q) = %+v, %v; want it granted at once", reason, req, err)
-			}
-			return *req.GrantID
+			return pod, signRequest(t, m, key, reason, "SERVICE_KEY")
 		},
-		listed: func(t *testing.T, m *Machine) []string { return approverGrants(t, m, outsider) },
-		key:    "grant",
+		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
+			req, err := m.Create(ctx, pod, object, "")
+			if err != nil || req.GrantID == nil {
+				return "", fmt.Errorf("Create(SERVICE_KEY) = %+v, %v; want it granted at once", req, err)
+			}
+			return *req.GrantID, nil
+		},
+		read: func(ctx context.Context, m *Machine) ([]string, error) {
+			grants, err := m.GrantsForApprover(ctx, outsider)
+			ids := make([]string, 0, len(grants))
+			for _, g := range grants {
+				ids = append(ids, g.GrantID)
+			}
+			return ids, err
+		},
+		key: "grant",
 	},
 }
 
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
-// reasons name SLOW-1, newer and so read first. It points m at a fresh client of a Dispatch that
-// holds every question about SLOW for 6 s, past the 5 s Dispatch waits for a list, and answers
-// the stand-in, the TEAM row's id and the stalled rows' ids.
+// reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
+// made on the test goroutine, and their rows at most 8 at once. It points m at a fresh client of a
+// Dispatch that holds every question about SLOW until the question's context ends (stallFor with
+// no hold), and answers the stand-in, the TEAM row's id and the stalled rows' ids.
 func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int) (*stallFor, string, []string) {
 	t.Helper()
 	team := list.row(t, m, "rows-team", teamProject+"-1: rotate the deploy key")
-	var slow []string
+	pods, objects := make([]string, stalled), make([]string, stalled)
 	for i := range stalled {
-		slow = append(slow, list.row(t, m, fmt.Sprintf("rows-slow-%d", i), stalledProject+"-1: rotate the slow key"))
+		pods[i], objects[i] = list.signed(t, m, fmt.Sprintf("rows-slow-%d", i), stalledProject+"-1: rotate the slow key")
+	}
+	ctx := t.Context()
+	slow := make([]string, stalled)
+	var creating errgroup.Group
+	creating.SetLimit(8)
+	for i := range stalled {
+		creating.Go(func() (err error) {
+			slow[i], err = list.create(ctx, m, pods[i], objects[i])
+			return err
+		})
+	}
+	if err := creating.Wait(); err != nil {
+		t.Fatalf("a row whose reason names SLOW-1: %v", err)
 	}
 	answerFrom(t, m, dispatchRows(publicTeam))
-	stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 6 * time.Second}
+	stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 0, arrived: make(chan struct{}, 1)}
 	m.Projects = stall
 	return stall, team, slow
+}
+
+// rowEvent is one report of a list's row seams: row's read waited for one of the list's
+// listRowsAtOnce places (Machine.testRowWaits), or, where read is set, it ended, with listed and
+// err its verdict (Machine.testRowRead).
+type rowEvent struct {
+	row    string
+	read   bool
+	listed bool
+	err    error
+}
+
+// rowEvents sets m's row seams to add each of their reports to the stream it answers. The seams
+// run on the list's goroutines, and Add never waits on the test, so no report is lost.
+func rowEvents(m *Machine) *testwait.Stream[rowEvent] {
+	events := &testwait.Stream[rowEvent]{}
+	m.testRowWaits = func(_, row string) { events.Add(rowEvent{row: row}) }
+	m.testRowRead = func(_, row string, listed bool, err error) {
+		events.Add(rowEvent{row: row, read: true, listed: listed, err: err})
+	}
+	return events
+}
+
+// awaitReads waits through testwait.Next until each of rows has reported on events that its read
+// has ended, passing over every other report.
+func awaitReads(t *testing.T, events *testwait.Stream[rowEvent], rows ...string) {
+	t.Helper()
+	unread := map[string]bool{}
+	for _, row := range rows {
+		unread[row] = true
+	}
+	what := fmt.Sprintf("the read of each of %v to end", rows)
+	for len(unread) > 0 {
+		e := testwait.Next(t, what, events, func(e rowEvent) bool { return e.read && unread[e.row] })
+		delete(unread, e.row)
+	}
+}
+
+// readPastOwnRowsClock reads list on m, whose questions about SLOW stall holds, with the machine's
+// clock on a clocktest.Fake of its own and the rows' seams reporting on a stream (rowEvents). The
+// read runs on a goroutine of its own (onItsOwn); once SLOW's question has reached Dispatch
+// (stall.arrived) and until, given that stream, has returned, the test moves the fake past the
+// list's clock for its reader's own rows (listOwnRowsBound) as passBound does. It answers the ids
+// the list then answers, and fails t when the list answers an error. until runs on the test
+// goroutine, as every check does.
+func readPastOwnRowsClock(t *testing.T, m *Machine, list listUnderTest, stall *stallFor, until func(events *testwait.Stream[rowEvent])) []string {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	m.Clock = fake
+	events := rowEvents(m)
+	ctx := t.Context()
+	at := fake.Now().Add(listOwnRowsBound)
+	answered := onItsOwn(func() ([]string, error) { return list.read(ctx, m) })
+	testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
+	until(events)
+	got := passBound(t, fake, "the list's clock for its reader's own rows", at, answered)
+	if got.err != nil {
+		t.Fatalf("%s of %s: %v", list.name, outsider, got.err)
+	}
+	return got.value
+}
+
+// requireOwnRowsClockInsideListWindow fails t unless the list's clock for its reader's own rows
+// (listOwnRowsBound) ends at least 500 ms inside the time Dispatch gives a list
+// (dispatchListWindow).
+func requireOwnRowsClockInsideListWindow(t *testing.T) {
+	t.Helper()
+	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
+		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
+	}
 }
 
 // TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot: 20 rows whose reasons name SLOW, which
 // Dispatch does not answer, are read first, and after them one row whose reason names TEAM,
 // public. The list asks SLOW once, and the rows that wait on that question hold none of the
-// list's MaySeeAtOnce question slots, so the TEAM row's question takes one and is answered: the
-// TEAM row is listed, every SLOW row is left off, and the list answers inside the time Dispatch
-// gives it. The list reads its rows at once, so the order in which they reach the memo is not
-// fixed, and this row cannot tell on its own whether a waiting row holds a slot:
-// TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot does, on the memo itself.
+// list's MaySeeAtOnce question slots, so the TEAM row's question takes one and is answered while
+// SLOW's still waits: the TEAM row's read ends (the rows' seam, testRowRead) before the list's
+// clock for its reader's own rows, which runs on a clocktest.Fake, is moved past its end, and
+// that clock ends inside the time Dispatch gives a list, as the constants say. The TEAM row is
+// listed and every SLOW row is left off. The list reads its rows at once, so the order in which
+// they reach the memo is not fixed, and this row cannot tell on its own whether a waiting row holds
+// a slot: TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot does, on the memo itself.
 func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took >= dispatchListWindow-500*time.Millisecond`).
+	t.Parallel()
+	requireOwnRowsClockInsideListWindow(t)
 	for _, c := range listsUnderTest {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 			stall, team, slow := stalledRowsFirst(t, m, c, 20)
-
-			start := time.Now()
-			listed := c.listed(t, m)
-			took := time.Since(start)
-			t.Logf("the list took %s and answered %d rows", took.Round(time.Millisecond), len(listed))
+			listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) { awaitReads(t, events, team) })
+			t.Logf("the list answered %d rows", len(listed))
 
 			if n := stall.stalled.Load(); n != 1 {
 				t.Errorf("the list asked Dispatch about SLOW %d times; want once, however many rows name it", n)
@@ -219,9 +353,6 @@ func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
 				if slices.Contains(listed, id) {
 					t.Errorf("the list holds the row naming SLOW-1, %s; want it left off, since Dispatch never answered for it", id)
 				}
-			}
-			if took >= dispatchListWindow-500*time.Millisecond {
-				t.Errorf("the list took %s; want it inside the %s Dispatch gives it", took, dispatchListWindow)
 			}
 		})
 	}
@@ -395,12 +526,16 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 
 // TestAListReadsAtMostSixtyFourRowsAtOnce: a list reads at most listRowsAtOnce (64) rows at once,
 // and a row waiting on a project Dispatch does not answer keeps its place until the list's clock
-// runs out. With 63 rows naming SLOW read first, the row naming TEAM after them is read at once,
-// and listed. With 64, it starts only once the clock has run out, when its question can no longer
-// be asked, so it is left off and logged with the SLOW rows: the threshold listRowsAtOnce's doc
-// states. With no bound on the rows read at once, the TEAM row is listed after 64 too.
+// runs out. The list runs on a clocktest.Fake, and the rows' seams (testRowWaits, testRowRead) say
+// when the row naming TEAM waits for a place and when its read ends. With 63 rows naming SLOW read
+// first, the TEAM row after them is read before the clock runs out, and listed; in the pending
+// list it may wait first while the list's reads of the rows that name another person hold a
+// place. With 64, its first report is a wait, and it starts only once the test has moved the clock
+// past its end, when its question can no longer be asked, so it is left off and logged with the
+// SLOW rows: the threshold listRowsAtOnce's doc states. With no bound on the rows read at once,
+// the TEAM row is read beside the 64, and its first report is its read.
 func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range listsUnderTest {
 		for _, k := range []struct {
 			stalled int
@@ -412,10 +547,17 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d rows naming SLOW read first", c.name, k.stalled), func(t *testing.T) {
 				m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 				stall, team, slow := stalledRowsFirst(t, m, c, k.stalled)
-				capture := &logtest.Recorder{}
-				logtest.SetDefault(t, capture)
-
-				listed := c.listed(t, m)
+				capture := captureRecords(m)
+				listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) {
+					if k.listed {
+						awaitReads(t, events, team)
+						return
+					}
+					first := testwait.Next(t, "the TEAM row's first report: its wait for one of the list's places", events, func(e rowEvent) bool { return e.row == team })
+					if first.read {
+						t.Fatalf("the list read the TEAM row, %s, (listed %v, %v) beside %d rows waiting on SLOW; want it to wait for one of the list's %d places until the list's clock runs out", team, first.listed, first.err, k.stalled, listRowsAtOnce)
+					}
+				})
 
 				if stall.stalled.Load() == 0 {
 					t.Fatal("the list asked Dispatch nothing about SLOW, so nothing stalled: the test is blind")
@@ -532,15 +674,14 @@ func panicLogged(capture *logtest.Recorder) bool {
 // panics, asked outside any list, is ErrProjectAccessUnavailable. Each panic is logged at ERROR
 // with its stack. Unrecovered, each panic ends the test binary.
 func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range listsUnderTest {
 		t.Run("a question of "+c.name, func(t *testing.T) {
 			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 			team := c.row(t, m, "panic-team", teamProject+"-1: rotate the deploy key")
 			boom := c.row(t, m, "panic-boom", boomProject+"-1: rotate the boom key")
 			m.Projects = panicsAbout{inner: m.Projects, project: boomProject}
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(m)
 
 			listed := c.listed(t, m)
 
@@ -591,8 +732,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 			t.Fatalf("PendingForApprover(%s) before any panic = %v; want both of PRIV's pod's requests: the test is blind", insider, listed)
 		}
 		m.Projects = panicsAbout{inner: m.Projects, states: true}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		listed := pendingRecords(t, m, insider)
 
@@ -622,8 +762,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 			t.Fatalf("GrantsForApprover(%s) before any panic = %v; want both of PRIV's pod's grants: the test is blind", fixtureOperator, listed)
 		}
 		m.Projects = panicsAbout{inner: m.Projects, states: true}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		listed := approverGrants(t, m, fixtureOperator)
 
@@ -642,8 +781,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		boom := listsUnderTest[0].row(t, m, "panic-decision", boomProject+"-1: rotate the boom key")
 		m.Projects = panicsAbout{inner: m.Projects, project: boomProject}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		if err := m.HideUnseen(t.Context(), boom, outsider); !errors.Is(err, ErrProjectAccessUnavailable) {
 			t.Errorf("HideUnseen(the request naming BOOM-1, %s) = %v; want ErrProjectAccessUnavailable, failing closed", outsider, err)
