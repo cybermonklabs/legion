@@ -367,6 +367,9 @@ type keptDeliveryAttempts struct {
 	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
 	// settled.
 	deliver func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error)
+	// queuedMode is the delivery mode of an attempt of the post to the role that is queued under
+	// envelopeID with no session pinned and no reply, the newest, or "" where none is.
+	queuedMode func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error)
 }
 
 // settledAttempt is one attempt keptDeliveryAttempts.fail or .deliver settled: its number, when
@@ -445,6 +448,18 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				return settled, err
 			})
 		},
+		queuedMode: func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error) {
+			var mode string
+			err := tx.QueryRow(ctx, `
+				select delivery from comment_deliveries
+				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
+				order by attempt desc limit 1
+			`, post.ID, target, envelopeID).Scan(&mode)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return mode, err
+		},
 	}, true, nil
 }
 
@@ -505,6 +520,18 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				return settled, err
 			})
 		},
+		queuedMode: func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error) {
+			var mode string
+			err := tx.QueryRow(ctx, `
+				select delivery from message_deliveries
+				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
+				order by attempt desc limit 1
+			`, post.ID, envelopeID).Scan(&mode)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return mode, err
+		},
 	}, true, nil
 }
 
@@ -522,19 +549,19 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
 // recorded on it - a second attempt that repeated the first's key records the same copy's id - so
 // every attempt still queued under that envelope with no session pinned and no reply is settled:
-// failed, with the error that says whether the copy's forward may have reached the role's holder
-// (model.KeptDeliveryExpiredError, notice.ForwardUnconfirmed), and with its envelope cleared, since
-// a failed attempt that carries an envelope reads as one its session answered with an error, which
-// the dashboard offers no Retry for (rowAnsweredWithError in packages/dispatch/web/src/features/
-// conversation/delivery.ts). An attempt a holder answered (sent, or queued with a session pinned),
-// one already failed, and one under another envelope are left as they are, so a repeated notice
-// settles nothing twice. Each settled attempt gets the comment.delivery or message.delivery
-// receipt the API writes for a failed attempt, appended in tx and published by the caller once it
-// has committed. Its actor is the outbox's own system actor (graphWriter), as the
-// role.undelivered record's is (appendUndelivered): the settlement is this process's finding at
-// the copy's end, nobody's act, and a person's or a session's actor would read as their own
-// activity at that moment to every reader that dates activity by an event's actor. A receipt
-// notifies nobody whoever its actor (events.Quiet).
+// failed, with the error that says why the copy ended (model.KeptDeliveryFailure: whether the
+// copy's forward may have reached the role's holder, and the notice's cause), and with its
+// envelope cleared, since a failed attempt that carries an envelope reads as one its session
+// answered with an error, which the dashboard offers no Retry for (rowAnsweredWithError in
+// packages/dispatch/web/src/features/conversation/delivery.ts). An attempt a holder answered
+// (sent, or queued with a session pinned), one already failed, and one under another envelope are
+// left as they are, so a repeated notice settles nothing twice. Each settled attempt gets the
+// comment.delivery or message.delivery receipt the API writes for a failed attempt, appended in tx
+// and published by the caller once it has committed. Its actor is the outbox's own system actor
+// (graphWriter), as the role.undelivered record's is (appendUndelivered): the settlement is this
+// process's finding at the copy's end, nobody's act, and a person's or a session's actor would
+// read as their own activity at that moment to every reader that dates activity by an event's
+// actor. A receipt notifies nobody whoever its actor (events.Quiet).
 //
 // The end is recorded whether or not an attempt is queued under the envelope yet
 // (store.RecordKeptDeliveryExpiry): the API records an attempt queued when its send reports, in a
@@ -552,10 +579,20 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		return nil, false, err
 	}
 	end := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
+	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, store.KeptDeliveryEnd{
+		ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode,
+	}); err != nil {
 		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
+	// A delivery mode drop the listener could not read the mode of names none, so the sentence
+	// takes the attempts' own delivery mode: every attempt the copy carried was sent in it.
+	mode := notice.Mode
+	if notice.Cause == bus.KeptExpiryCauseDeliveryMode && mode == "" {
+		if mode, err = attempts.queuedMode(ctx, tx, notice.EventID); err != nil {
+			return nil, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
+		}
+	}
+	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, notice.ForwardUnconfirmed, notice.Cause, mode))
 	if err != nil {
 		return nil, false, err
 	}

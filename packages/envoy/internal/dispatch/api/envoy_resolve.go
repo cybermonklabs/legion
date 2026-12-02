@@ -822,15 +822,17 @@ type keptDeliveryEnd struct {
 //     internal/dispatch/outbox). A copy recorded as forwarded is answered so even where its end was
 //     recorded too, since the session has the message;
 //   - the copy ended with no session taking it (store.ReadKeptDeliveryExpiry,
-//     kept_delivery_expiries): failed, the failure that says whether the copy's forward may have
-//     reached the role's holder (model.KeptDeliveryExpiredError), and no envelope.
+//     kept_delivery_expiries): failed, with the failure that says why (model.KeptDeliveryFailure:
+//     whether the copy's forward may have reached the role's holder, and the cause the outbox
+//     recorded, with delivery, the attempt's own delivery mode, where a delivery mode drop
+//     recorded none), and no envelope.
 //
 // It reads, in tx, under the post's owner lock, which is what orders it against the outbox's record
 // of either notice, and answers any other attempt as reported without a read: one that is not
 // queued, names no envelope, or is not to a role. Each record names the role the attempt targets,
 // so a notice stored for another role's copy is never found for it.
 func keptDeliveryEnded(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, delivery, state string, failure, envelopeID *string,
 ) (keptDeliveryEnd, error) {
 	reported := keptDeliveryEnd{state: state, failure: failure, envelopeID: envelopeID}
 	role := routeRole(target)
@@ -845,13 +847,17 @@ func keptDeliveryEnded(
 	if forwarded {
 		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
 	}
-	forwardUnconfirmed, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
+	end, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
 	if err != nil {
 		return keptDeliveryEnd{}, err
 	}
 	if !expired {
 		return reported, nil
 	}
-	failed := model.KeptDeliveryExpiredError(forwardUnconfirmed)
+	mode := end.Mode
+	if mode == "" {
+		mode = delivery
+	}
+	failed := model.KeptDeliveryFailure(role, end.ForwardUnconfirmed, end.Cause, mode)
 	return keptDeliveryEnd{state: model.DeliveryStateFailed, failure: &failed}, nil
 }

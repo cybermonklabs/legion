@@ -2354,11 +2354,13 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 }
 
 // keptCopyExpiry is the expiry notice of the copy item, stored at stored on role's kept lane and
-// dropped at dropped: its event, the attempt its message id names (bus.KeptCopyAttempt), its key,
-// its stream sequence, when the stream stored it and the walk dropped it, and whether the copy's
-// forward may have reached the session that held the role (forwardUnconfirmed).
-func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, forwardUnconfirmed bool) bus.KeptCopyExpiry {
-	return bus.KeptCopyExpiry{
+// dropped at dropped for drop: its event, the attempt its message id names (bus.KeptCopyAttempt),
+// its key, its stream sequence, when the stream stored it and the walk dropped it, whether the
+// copy's forward may have reached the session that held the role (keptRoleDrop.forwarded), and
+// why the walk dropped it (keptRoleDrop.expiryCause), with the delivery mode the holder does not
+// advertise for a delivery mode drop that read it.
+func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) bus.KeptCopyExpiry {
+	notice := bus.KeptCopyExpiry{
 		EventID:            item.EventID,
 		SourceEventID:      item.SourceEventID,
 		Role:               role,
@@ -2367,8 +2369,27 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		Sequence:           stored.Sequence,
 		KeptAt:             stored.Time.UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
-		ForwardUnconfirmed: forwardUnconfirmed,
+		ForwardUnconfirmed: drop.forwarded,
+		Cause:              drop.expiryCause(),
 	}
+	if notice.Cause == bus.KeptExpiryCauseDeliveryMode {
+		notice.Mode = drop.mode
+	}
+	return notice
+}
+
+// expiryCause is the cause an expiry notice names for the drop (bus.KeptCopyExpiry.Cause): the
+// end of the copy's hour, a holder that does not advertise its delivery mode, or a key another
+// role's forward holds. A drop of any other reason, which a walk never ends with an expiry notice,
+// names the end of the hour, as a notice with no cause reads.
+func (d keptRoleDrop) expiryCause() string {
+	switch d.reason {
+	case deadLetterDeliveryMode:
+		return bus.KeptExpiryCauseDeliveryMode
+	case deadLetterKeyConflict:
+		return bus.KeptExpiryCauseKeyConflict
+	}
+	return bus.KeptExpiryCauseExpired
 }
 
 // tellDispatchForwarded stores the forward notice of item, the copy stored at stored on role's
@@ -2426,7 +2447,7 @@ func tellDispatchForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfi
 // where the notice says its forward may have. It reports what endKeptCopyWithPublish reports.
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role := lane.cfg, lane.role
-	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.forwarded)
+	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop)
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
 		claim:   judged.drop.claimReason(),
@@ -2443,6 +2464,7 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 				slog.Int("attempt", notice.Attempt),
 				slog.String("dedupe_key", notice.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence),
+				slog.String("cause", notice.Cause),
 			},
 		},
 	})

@@ -63,11 +63,18 @@ type roleAttempt struct {
 	failure  string
 }
 
-// expiredAttempt is attempt as settleKeptDelivery leaves it for a notice whose copy's forward may
-// not have reached a holder: failed with model.KeptDeliveryExpiredError(false) and its envelope
-// cleared, the rest as it stood.
-func expiredAttempt(attempt roleAttempt) roleAttempt {
-	return expiredAttemptWith(attempt, model.KeptDeliveryExpiredError(false))
+// hourEndedFailure is the error settleKeptDelivery settles an attempt to role with for a notice
+// that names the end of the copy's hour, or no cause, and whose forward may not have reached a
+// holder (model.KeptDeliveryFailure), spelled out here so a change of the words fails this test.
+func hourEndedFailure(role string) string {
+	return "The listener deferred the message for one hour, and no live session was the holder of role:" + role + " in that time."
+}
+
+// expiredAttempt is attempt to role as settleKeptDelivery leaves it for a notice of the end of the
+// copy's hour whose forward may not have reached a holder: failed with hourEndedFailure and its
+// envelope cleared, the rest as it stood.
+func expiredAttempt(attempt roleAttempt, role string) roleAttempt {
+	return expiredAttemptWith(attempt, hourEndedFailure(role))
 }
 
 // expiredAttemptWith is attempt as settleKeptDelivery leaves it: failed with failure and its
@@ -337,11 +344,11 @@ func publishedReceipts(subscription <-chan model.Event, receiptType string) []in
 
 // checkKeptDeliverySettled fails t unless post's attempts read want and its receipts are one for
 // each attempt of settled (checkExpiredReceipts), every one of them published to subscription,
-// and no other receipt of their type, for a notice whose copy's forward may not have reached a
-// holder.
+// and no other receipt of their type, for a notice of the end of the copy's hour whose forward may
+// not have reached a holder.
 func checkKeptDeliverySettled(t *testing.T, rig *roleRig, subscription <-chan model.Event, post listenerwire.DispatchPost, role string, want, settled []roleAttempt) {
 	t.Helper()
-	checkKeptDeliverySettledWith(t, rig, subscription, post, role, want, settled, model.KeptDeliveryExpiredError(false))
+	checkKeptDeliverySettledWith(t, rig, subscription, post, role, want, settled, hourEndedFailure(role))
 }
 
 // checkKeptDeliverySettledWith is checkKeptDeliverySettled for receipts that say failure.
@@ -389,13 +396,13 @@ func passExpiries(t *testing.T, outbox *Outbox) {
 // A copy the listener's publish route kept of Dispatch's delivery of a post for a role's first
 // holder, whose expiry notice says it ended with no session taking it, settles every attempt of
 // the post that copy carried - queued under the copy's envelope, naming no session - failed with
-// model.KeptDeliveryExpiredError and its envelope cleared, and appends for each the comment.delivery or
-// message.delivery receipt the API writes for a failed attempt, on the post's owner, published
-// once the record has committed. A second attempt that repeated the first's key rode the same
-// copy, and is settled with a receipt of its own. The cursor moves past the notice, nothing is
-// recorded in outbox_role_copy_expiries and nothing is kept again. With the delivery branch taken
-// away, the notice's source event id is no number, it is passed over, and the attempts stay
-// queued.
+// the error model.KeptDeliveryFailure words for the notice's cause and its envelope cleared, and
+// appends for each the comment.delivery or message.delivery receipt the API writes for a failed
+// attempt, on the post's owner, published once the record has committed. A second attempt that
+// repeated the first's key rode the same copy, and is settled with a receipt of its own. The
+// cursor moves past the notice, nothing is recorded in outbox_role_copy_expiries and nothing is
+// kept again. With the delivery branch taken away, the notice's source event id is no number, it
+// is passed over, and the attempts stay queued.
 func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -418,7 +425,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 						attempt: attempt, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
 						state: model.DeliveryStateQueued, failure: sqlNull,
 					}
-					carried, settled = append(carried, queued), append(settled, expiredAttempt(queued))
+					carried, settled = append(carried, queued), append(settled, expiredAttempt(queued, role))
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried...)
 				outbox := holding(t, rig.deps())
@@ -484,7 +491,7 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 			passExpiries(t, outbox)
 
 			checkKeptDeliverySettled(t, rig, subscription, post, role,
-				append([]roleAttempt{expiredAttempt(carried)}, untouched...), []roleAttempt{carried})
+				append([]roleAttempt{expiredAttempt(carried, role)}, untouched...), []roleAttempt{carried})
 			if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
 				t.Fatalf("the expiry cursor is %d, want it at the notice's sequence %d", cursor, notice)
 			}
@@ -544,7 +551,7 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			}
 			passExpiries(t, outbox)
 
-			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
+			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried, role)}, []roleAttempt{carried})
 			streamID, err := rig.client.StreamID(ctx)
 			if err != nil {
 				t.Fatalf("read the stream's identity: %v", err)
@@ -690,21 +697,24 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 }
 
 // keptDeliveryExpiryRow is one kept_delivery_expiries row as a test reads it: the copy's envelope
-// id, the role it was kept for, the post it delivers by its kind and id, and whether its forward
-// may have reached the role's holder.
+// id, the role it was kept for, the post it delivers by its kind and id, whether its forward may
+// have reached the role's holder, and the cause and delivery mode its notice named, "" for none.
 type keptDeliveryExpiryRow struct {
 	envelope string
 	role     string
 	kind     string
 	post     string
 	forward  bool
+	cause    string
+	mode     string
 }
 
 // keptDeliveryExpiryRows is every row the outbox recorded in kept_delivery_expiries.
 func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryExpiryRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select envelope_id, role, post_kind, post_id::text, forward_unconfirmed from kept_delivery_expiries
+		select envelope_id, role, post_kind, post_id::text, forward_unconfirmed, coalesce(cause, ''), coalesce(delivery_mode, '')
+		from kept_delivery_expiries
 		order by envelope_id, role, post_kind, post_id
 	`)
 	if err != nil {
@@ -714,7 +724,7 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	var found []keptDeliveryExpiryRow
 	for rows.Next() {
 		var row keptDeliveryExpiryRow
-		if err := rows.Scan(&row.envelope, &row.role, &row.kind, &row.post, &row.forward); err != nil {
+		if err := rows.Scan(&row.envelope, &row.role, &row.kind, &row.post, &row.forward, &row.cause, &row.mode); err != nil {
 			t.Fatalf("scan a recorded end of a kept delivery: %v", err)
 		}
 		found = append(found, row)
@@ -725,26 +735,37 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
-// A kept delivery's notice says whether its copy's forward may have reached the role's holder
-// (bus.KeptCopyExpiry.ForwardUnconfirmed), and the attempts it settles say so too, in their error
-// and in their receipts, so a person who presses Retry knows a second copy may follow; a notice
-// that says no such thing settles them with the plain error. Either way every attempt ends
-// settled, and the end of the copy is recorded with the qualifier. With the qualifier taken away,
-// the two rows' attempts read alike, and the first, whose forward may have reached the holder,
-// fails its error.
+// A kept delivery's notice says why its copy ended (bus.KeptCopyExpiry.Cause) and whether its
+// forward may have reached the role's holder (bus.KeptCopyExpiry.ForwardUnconfirmed), and the
+// attempts it settles say so too, in their error and in their receipts: a person who presses Retry
+// knows a second copy may follow, or that the role's holder does not advertise the mode, or that
+// the hub holds another role's message under the copy's id, or that the copy's hour ended. A
+// notice of an earlier listener, with no cause, reads as the end of the hour, and a delivery mode
+// notice that names no mode names the attempt's own (aside here). Either way every attempt ends
+// settled, and the end of the copy is recorded with the qualifier, the cause and the mode. With
+// the cause taken away, every row reads as the end of the hour, and the delivery mode and key
+// conflict rows fail their error.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
+		role := "kept-delivery-forward-" + kind.post
 		for _, tc := range []struct {
-			name    string
-			forward bool
-			failure string
+			name        string
+			forward     bool
+			cause, mode string
+			failure     string
 		}{
-			{"the forward may have reached the holder", true, contracts.KeptForwardUnconfirmedCause},
-			{"no forward was claimed", false, "The Envoy listener kept this message for the role, and no session took it before the listener dropped it."},
+			{"the forward may have reached the holder", true, "expired", "", contracts.KeptForwardUnconfirmedCause},
+			{"the copy's hour ended", false, "expired", "", hourEndedFailure(role)},
+			{"a notice of an earlier listener names no cause", false, "", "", hourEndedFailure(role)},
+			{"the holder does not advertise the mode", false, "delivery_mode", "steer",
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer."},
+			{"the holder does not advertise a mode the notice does not name", false, "delivery_mode", "",
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode aside."},
+			{"the hub holds another role's message under the copy's id", false, "key_conflict", "",
+				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
-				role := "kept-delivery-forward-" + kind.post
 				seedIssue(t, rig.database, "T-1", nil)
 				post := seedRolePost(t, rig.database, kind.post, role)
 				kept := keepDelivery(t, rig, role, post)
@@ -757,7 +778,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				notice := expiryNoticeOf(t, role, kept)
-				notice.ForwardUnconfirmed = tc.forward
+				notice.ForwardUnconfirmed, notice.Cause, notice.Mode = tc.forward, tc.cause, tc.mode
 				if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
 					t.Fatalf("store the expiry notice: %v", err)
 				}
@@ -766,7 +787,8 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 
 				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
 					[]roleAttempt{expiredAttemptWith(carried, tc.failure)}, []roleAttempt{carried}, tc.failure)
-				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward}}
+				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID,
+					forward: tc.forward, cause: tc.cause, mode: tc.mode}}
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
 				}
@@ -822,7 +844,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			if receipts := deliveryReceipts(t, rig.database, early); len(receipts) != 0 {
 				t.Fatalf("the attempt still pending has %d receipts %+v, want none", len(receipts), receipts)
 			}
-			checkKeptDeliverySettled(t, rig, subscription, later, role, []roleAttempt{expiredAttempt(queued)}, []roleAttempt{queued})
+			checkKeptDeliverySettled(t, rig, subscription, later, role, []roleAttempt{expiredAttempt(queued, role)}, []roleAttempt{queued})
 			if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
 				t.Fatalf("the expiry cursor is %d, want it at the last notice's sequence %d: the pending attempt held nothing back", cursor, last)
 			}
@@ -845,12 +867,12 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			}
 			defer tx.Rollback(ctx)
 			ended := store.KeptDeliveryCopy{EnvelopeID: earlyEnvelope, Role: role, PostKind: kind.post, PostID: early.ID}
-			if forward, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !forward {
-				t.Fatalf("the settle reads the early copy's end as forward %t, found %t, %v; want found, with its forward unconfirmed", forward, found, err)
+			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !end.ForwardUnconfirmed {
+				t.Fatalf("the settle reads the early copy's end as %+v, found %t, %v; want found, with its forward unconfirmed", end, found, err)
 			}
 			ended.Role = "kept-delivery-another-role"
-			if forward, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || found {
-				t.Fatalf("the settle of another role's attempt reads the early copy's end as forward %t, found %t, %v; want none", forward, found, err)
+			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || found {
+				t.Fatalf("the settle of another role's attempt reads the early copy's end as %+v, found %t, %v; want none", end, found, err)
 			}
 		})
 	}
@@ -942,7 +964,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				expire(t, rig.client, home, homeCopy)
 				passExpiries(t, outbox)
 
-				want := append([]roleAttempt{expiredAttempt(carried)}, standing[1:]...)
+				want := append([]roleAttempt{expiredAttempt(carried, home)}, standing[1:]...)
 				checkKeptDeliverySettled(t, rig, subscription, post, home, want, []roleAttempt{carried})
 				wantEnds := append([]keptDeliveryExpiryRow{{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}}, forgedEnds...)
 				if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, wantEnds) {

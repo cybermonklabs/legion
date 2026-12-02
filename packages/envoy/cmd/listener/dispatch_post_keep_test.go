@@ -377,14 +377,24 @@ func assertDeliveryNoticeOf(t *testing.T, notices []storedNotice, role string, h
 	}
 }
 
+// assertNoticeCause fails t unless the one expiry notice of notices names cause and mode.
+func assertNoticeCause(t *testing.T, notices []storedNotice, cause, mode string) {
+	t.Helper()
+	if len(notices) != 1 || notices[0].notice.Cause != cause || notices[0].notice.Mode != mode {
+		t.Fatalf("the expiry notices are %+v, want one naming cause %q and mode %q", notices, cause, mode)
+	}
+}
+
 // A copy of Dispatch's delivery of a post that the publish route kept names no source session, so
 // the walk that ends it sends no dead letter: it tells Dispatch with one expiry notice on the
 // role's expiry subject naming the copy and the post, under the copy's own message id, which
 // Dispatch settles the delivery's attempt by. It does so at the end of the copy's hour, for a copy
 // no walk reached for hours as for any, and inside the hour when the role's live holder does not
-// take the copy's delivery mode, so the attempt does not wait queued for good. The copy is the
-// listener's own (kept_by listener). At this change's base the route answers such a publish 404,
-// keeping nothing, and a walk tells nobody of a listener copy that names no session.
+// take the copy's delivery mode, so the attempt does not wait queued for good. Each notice names
+// its cause: the end of the hour, or the delivery mode the holder does not advertise, with the
+// mode. The copy is the listener's own (kept_by listener). Without the publish route's keep the
+// route answers such a publish 404, keeping nothing, and a walk tells nobody of a listener copy
+// that names no session.
 func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
@@ -406,6 +416,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -440,6 +451,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -463,6 +475,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseDeliveryMode, "steer")
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the copy's refusal for its delivery mode is logged %d times, want once: %v", len(lines), lines)
 		}
@@ -889,4 +902,54 @@ func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *t
 			t.Fatalf("after two walks over the copy the stream holds forward notices %+v, want the one naming %s and %d", notices, holder, held.sequence)
 		}
 	})
+}
+
+// Every expiry notice names why its copy ended, from the drop the walk judged: the end of the hour,
+// the delivery mode the holder does not advertise (with that mode, where the walk read it: a walk
+// that took over another's claim of the drop knows no mode), and a key the hub holds a message for
+// another role under. Dispatch words the attempt's failure by it (model.KeptDeliveryFailure). With
+// the cause taken away, every notice reads as the end of the hour, and the delivery mode and key
+// conflict rows fail.
+func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
+	t.Parallel()
+	body, err := json.Marshal(contracts.Envelope{EventID: "evt_cause", Topic: contracts.RoleTopicPrefix + "cause-role", DedupeKey: "cause-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := bus.StoredMessage{Sequence: 9, Data: body, Time: time.Unix(60, 0)}
+	var item contracts.Envelope
+	if err := json.Unmarshal(body, &item); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		drop        keptRoleDrop
+		cause, mode string
+	}{
+		{"the copy's hour ended", keptRoleDrop{reason: deadLetterExpired}, bus.KeptExpiryCauseExpired, ""},
+		{"the holder does not advertise the copy's mode", keptRoleDrop{reason: deadLetterDeliveryMode, holder: "ses_h", mode: "steer"},
+			bus.KeptExpiryCauseDeliveryMode, "steer"},
+		{"a walk took over the claim of a delivery mode drop", keptRoleDrop{reason: deadLetterDeliveryMode}, bus.KeptExpiryCauseDeliveryMode, ""},
+		{"the hub holds a message for another role under the copy's id", keptRoleDrop{reason: deadLetterKeyConflict, forwarded: true},
+			bus.KeptExpiryCauseKeyConflict, ""},
+	} {
+		notice := keptCopyExpiry("cause-role", stored, item, stored.Time.Add(time.Minute), tc.drop)
+		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.forwarded {
+			t.Errorf("%s: the notice is %+v, want cause %q, mode %q and forward_unconfirmed %t", tc.name, notice, tc.cause, tc.mode, tc.drop.forwarded)
+		}
+		encoded, err := json.Marshal(notice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded bus.KeptCopyExpiry
+		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded != notice {
+			t.Errorf("%s: the notice decodes as %+v (%v), want %+v", tc.name, decoded, err, notice)
+		}
+	}
+	// A notice of a listener of an earlier release carries neither key, and decodes with no cause,
+	// which Dispatch reads as the end of the hour.
+	var earlier bus.KeptCopyExpiry
+	if err := json.Unmarshal([]byte(`{"event_id":"evt_old","role":"cause-role","sequence":3}`), &earlier); err != nil || earlier.Cause != "" || earlier.Mode != "" {
+		t.Errorf("an earlier listener's notice decodes as %+v (%v), want no cause and no mode", earlier, err)
+	}
 }

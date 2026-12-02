@@ -37,40 +37,60 @@ type KeptDeliveryCopy struct {
 	PostID     string
 }
 
+// KeptDeliveryEnd is what the outbox records of the end of one copy (kept_delivery_expiries):
+// whether the listener began to forward it and never confirmed that forward (ForwardUnconfirmed),
+// so the role's holder may already have the message; why the listener dropped it (Cause, the
+// expiry notice's bus.KeptCopyExpiry.Cause, empty for a notice of an earlier listener or a row
+// from before the column); and the delivery mode the role's holder does not advertise, for a
+// delivery mode drop (Mode).
+type KeptDeliveryEnd struct {
+	ForwardUnconfirmed bool
+	Cause              string
+	Mode               string
+}
+
 // RecordKeptDeliveryExpiry records in tx that the copy expiry names ended with no session taking
-// it, and whether the listener began to forward it and never confirmed that forward
-// (forwardUnconfirmed): the role's holder may already have the message. It is the outbox's
-// (internal/dispatch/outbox, settleKeptDelivery), made under the lock on the post's owner that
-// ReadKeptDeliveryExpiry's caller holds too, so the two never interleave on one post. A copy
-// recorded already keeps a forward_unconfirmed that was true, whatever a later notice says.
-func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, forwardUnconfirmed bool) error {
+// it, as end says. It is the outbox's (internal/dispatch/outbox, settleKeptDelivery), made under
+// the lock on the post's owner that ReadKeptDeliveryExpiry's caller holds too, so the two never
+// interleave on one post. A copy recorded already keeps a forward_unconfirmed that was true, and
+// the cause and mode of its first record, whatever a later notice says.
+func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, end KeptDeliveryEnd) error {
 	_, err := tx.Exec(ctx, `
-		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
-		values ($1, $2, $3, $4, $5)
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, delivery_mode)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), nullif($7, ''))
 		on conflict (envelope_id, role, post_kind, post_id) do update
-		set forward_unconfirmed = kept_delivery_expiries.forward_unconfirmed or excluded.forward_unconfirmed
-	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID, forwardUnconfirmed)
+		set forward_unconfirmed = kept_delivery_expiries.forward_unconfirmed or excluded.forward_unconfirmed,
+			cause = coalesce(kept_delivery_expiries.cause, excluded.cause),
+			delivery_mode = coalesce(kept_delivery_expiries.delivery_mode, excluded.delivery_mode)
+	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode)
 	return err
 }
 
 // ReadKeptDeliveryExpiry reads in tx whether the copy expiry names was recorded as ended
-// (RecordKeptDeliveryExpiry), and, when it was, whether its forward may have reached the role's
-// holder. It is the API's, in the transaction that would record an attempt of the copy's post
-// queued under the copy's envelope (internal/dispatch/api, settleDeliveryAttempt), made under the
-// lock on the post's owner, which the outbox's record is made under as well: a record made before
-// the attempt settled is found here, and one made after it finds the attempt queued and settles it.
-func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (forwardUnconfirmed, found bool, err error) {
+// (RecordKeptDeliveryExpiry), and, when it was, what was recorded of its end. It is the API's, in
+// the transaction that would record an attempt of the copy's post queued under the copy's
+// envelope (internal/dispatch/api, settleDeliveryAttempt), made under the lock on the post's
+// owner, which the outbox's record is made under as well: a record made before the attempt
+// settled is found here, and one made after it finds the attempt queued and settles it.
+func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (end KeptDeliveryEnd, found bool, err error) {
+	var cause, mode *string
 	err = tx.QueryRow(ctx, `
-		select forward_unconfirmed from kept_delivery_expiries
+		select forward_unconfirmed, cause, delivery_mode from kept_delivery_expiries
 		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID).Scan(&forwardUnconfirmed)
+	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID).Scan(&end.ForwardUnconfirmed, &cause, &mode)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return KeptDeliveryEnd{}, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return KeptDeliveryEnd{}, false, err
 	}
-	return forwardUnconfirmed, true, nil
+	if cause != nil {
+		end.Cause = *cause
+	}
+	if mode != nil {
+		end.Mode = *mode
+	}
+	return end, true, nil
 }
 
 // PruneKeptDeliveryExpiries deletes every kept_delivery_expiries row the outbox recorded more than

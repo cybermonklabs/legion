@@ -374,22 +374,32 @@ off, the attempt reads `sent`, and the reply the daemon posts as that session an
 attempt. Every other role that no live session holds is kept for its next holder: a role the
 registry holds no entry for, whether or not its project answers, a role whose newest entry's
 project does not answer, a role whose registry read failed, and a project controller's role.
-Before it keeps a send, Dispatch reads the hold of the role's claim, which the daemon writes on
-its state lane: where an operator or the project's controller suspended the claim, the attempt
-reads `failed` at once with an error that names who holds the role, and Dispatch publishes
-nothing. Otherwise Dispatch publishes the message on the role's topic, on its own identity and
-naming the post it delivers (`dispatch_post`), the listener keeps it and wakes the role, and the
-attempt reads `queued` while the listener keeps the copy. When a listener forwards that copy to
-the session that holds the role, or finds that the session had it already, it stores a forward
-notice on `notifications.envoy.kept.forwarded.<role>`, and Dispatch records each attempt the
-copy carried that is still queued as `sent` to that session. When the listener's expiry notice
-of that copy reaches Dispatch, Dispatch records each attempt the copy carried that no session
-answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
-targeted message's card warns beside its Retry that sending it in a different mode delivers it
-again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
-Dispatch records the forward of the copy (`kept_delivery_forwards`) or its end
-(`kept_delivery_expiries`), and records the attempt `sent` or `failed` when its send reports. Any
+A token that is no Legion role Dispatch holds fails at once with the listener's no-holder
+answer, and Dispatch publishes nothing: a role of an issue Dispatch does not hold, a role that
+is neither one of Legion's six nor one the daemon recorded a claim of on that issue, and a
+controller of a project Dispatch does not hold. Before it keeps a send, Dispatch reads the hold
+of the role's claim, which the daemon writes on its state lane: where the daemon suspended the
+role's agent at a person's or the controller's request, the attempt reads `failed` at once with
+an error that names who asked and ends `The Dispatch server sent nothing.`, and Dispatch
+publishes nothing; the page shows its Retry, with no line about a second delivery. Otherwise
+Dispatch publishes the message on the role's topic, on its own identity and naming the post it
+delivers (`dispatch_post`), the listener keeps it and wakes the role, and the attempt reads
+`queued` while the listener keeps the copy. When a listener forwards that copy to the session
+that holds the role, or finds that the session had it already, it stores a forward notice on
+`notifications.envoy.kept.forwarded.<role>`, and Dispatch records each attempt the copy carried
+that is still queued as `sent` to that session. When the listener's expiry notice of that copy
+reaches Dispatch, Dispatch records each attempt the copy carried that no session answered as
+`failed`, with no envelope, so a person can retry it. The notice names its cause (`cause`):
+`expired`, the end of the copy's hour; `delivery_mode`, with the mode (`mode`), where the session
+that holds the role now does not advertise the copy's delivery mode; or `key_conflict`, where the
+hub already stores a message for another role under the copy's id. The attempt's error says
+which, and a notice with no cause, from a listener of an earlier release, reads as the end of the
+hour. When the notice says `forward_unconfirmed`, the attempt's error says the holder may already
+have the message, and the targeted message's card warns beside its Retry that sending it in a
+different mode delivers it again. A notice that reaches Dispatch before it has recorded the
+attempt settles it all the same: Dispatch records the forward of the copy
+(`kept_delivery_forwards`) or its end and its cause (`kept_delivery_expiries`), and records the
+attempt `sent` or `failed` when its send reports. Any
 other target, and a send the listener then refuses or only stores for the stopped session, keeps
 the answer the listener gave, as it did before Dispatch read the registry. No Legion daemon writes
 an answering record yet, so until one does Dispatch names no stopped session.

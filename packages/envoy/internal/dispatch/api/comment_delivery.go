@@ -794,7 +794,7 @@ func (s *server) completeCommentDelivery(
 	return settleDeliveryAttempt(ctx, s, sent,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-			ended, err := keptDeliveryEnded(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)
+			ended, err := keptDeliveryEnded(ctx, tx, post, sent.Target, sent.Delivery, sent.State, sent.Error, sent.EnvelopeID)
 			if err != nil {
 				return model.CommentDelivery{}, err
 			}

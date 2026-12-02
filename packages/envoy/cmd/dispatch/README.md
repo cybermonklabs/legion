@@ -3336,6 +3336,12 @@ The migration names no existing table and changes no row (its census answers `0`
 That release reads no forward notice: an attempt kept for a role stays `queued` after the listener forwarded it, as it did before this release, and the notices the listeners store meanwhile wait in the stream, which this release reads past its cursor once it serves again, as long as the stream still holds them.
 Nothing needs draining before a rollback past `20261202061008`: a row is only the record of a notice.
 
+Migration `20261202123931_kept_delivery_expiry_causes` adds two nullable columns with no default to `kept_delivery_expiries`: `cause`, the cause the listener's expiry notice named (`expired`, `delivery_mode` or `key_conflict`, `bus.KeptCopyExpiry.Cause`), and `delivery_mode`, the mode the role's holder does not advertise, for a delivery mode cause.
+The outbox writes both when it records the end of a copy, and keeps those of the first record on a repeat (`store.RecordKeptDeliveryExpiry`), and the API's late settle reads them, so an attempt whose send reported after the notice was read names the same cause (`keptDeliveryEnded` in `internal/dispatch/api`, `model.KeptDeliveryFailure`).
+A row stored before the migration, or from a notice of an earlier listener, holds neither, and its attempt's error names the end of the copy's hour.
+The statement writes the catalog alone and takes `kept_delivery_expiries` `ACCESS EXCLUSIVE` for that write, which holds the outbox's record and the API's settle of a kept delivery for that moment; it refuses and rewrites no row, and its census answers `0`.
+The release before it names neither column, so it runs over the new schema unchanged, and nothing needs draining before a rollback past `20261202123931`.
+
 Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to_types text[]`, the types a typed block's `block[]` pointer may point at (null:
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).
 The column is added with no default, so no row is rewritten, and the previous release, which neither reads nor writes it, keeps writing rows that hold null and so are listed as before.

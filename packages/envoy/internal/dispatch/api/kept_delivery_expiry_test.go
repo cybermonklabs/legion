@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -126,12 +127,13 @@ func keptReceipts(kind, state, failure string) string {
 // pending and the notice settles nothing. The outbox records the end of the copy under the post's
 // owner lock, and the API's settle, which takes the same lock, reads it before it writes queued
 // (settleDeliveryAttempt, keptDeliveryEnded) and settles the attempt failed instead, with the
-// error that says whether the copy's forward may have reached the role's holder, its envelope
-// cleared and its receipt saying the same, so the attempt ends settled in either order, for a
-// comment and for a message alike. A notice that names another role's copy, or another copy, is
-// no record of this attempt's, and the attempt is queued as ever. With the check taken away, every
-// row ends queued, and the two rows that expect the attempt failed - the notice that the copy
-// ended, and the notice that its forward may have reached the holder - fail.
+// error that says why the copy ended - its forward may have reached the role's holder, or the
+// cause the outbox recorded from the listener's notice, the end of the hour for a record with no
+// cause - its envelope cleared and its receipt saying the same, so the attempt ends settled in
+// either order, for a comment and for a message alike. A delivery mode drop that recorded no mode
+// names the attempt's own (steer here). A notice that names another role's copy, or another copy,
+// is no record of this attempt's, and the attempt is queued as ever. With the check taken away,
+// every row ends queued, and every row that expects the attempt failed fails.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -142,21 +144,36 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 		another  = "legion-kept-other"
 		envelope = "kept-copy-envelope"
 	)
+	hourEnded := "The listener deferred the message for one hour, and no live session was the holder of role:" + role + " in that time."
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, tc := range []struct {
 			name string
 			// recordRole and recordEnvelope name the end of a copy the outbox recorded before the
-			// settle, none where recordRole is empty; forward is its qualifier.
+			// settle, none where recordRole is empty; end is what was recorded of it.
 			recordRole, recordEnvelope string
-			forward                    bool
-			// failed is whether the settle ends the attempt failed.
-			failed bool
+			end                        store.KeptDeliveryEnd
+			// want is the error the settle ends the attempt failed with, empty where the attempt
+			// stays queued.
+			want string
 		}{
-			{"the outbox has read no notice", "", "", false, false},
-			{"the outbox read the notice that the copy ended", role, envelope, false, true},
-			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, true, true},
-			{"the notice is another role's", another, envelope, true, false},
-			{"the notice is another copy's", role, "another-envelope", true, false},
+			{"the outbox has read no notice", "", "", store.KeptDeliveryEnd{}, ""},
+			{"the outbox read the notice that the copy's hour ended", role, envelope,
+				store.KeptDeliveryEnd{Cause: "expired"}, hourEnded},
+			{"the outbox read a notice of an earlier listener, with no cause", role, envelope,
+				store.KeptDeliveryEnd{}, hourEnded},
+			{"the outbox read the notice that the holder does not advertise the mode", role, envelope,
+				store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside"},
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode aside."},
+			{"the outbox read a delivery mode notice that names no mode", role, envelope,
+				store.KeptDeliveryEnd{Cause: "delivery_mode"},
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer."},
+			{"the outbox read the notice of a key conflict", role, envelope,
+				store.KeptDeliveryEnd{Cause: "key_conflict"},
+				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
+			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope,
+				store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"}, contracts.KeptForwardUnconfirmedCause},
+			{"the notice is another role's", another, envelope, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
+			{"the notice is another copy's", role, "another-envelope", store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
 		} {
 			t.Run(kind+", "+tc.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -168,7 +185,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					}
 					defer tx.Rollback(ctx)
 					end := store.KeptDeliveryCopy{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: kind, PostID: attempt.post.ID}
-					if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.forward); err != nil {
+					if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.end); err != nil {
 						t.Fatalf("record the end of the copy: %v", err)
 					}
 					if err := tx.Commit(ctx); err != nil {
@@ -181,8 +198,8 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					t.Fatalf("settle the attempt: %v", err)
 				}
 				state, failure, kept, receipts := attempt.read()
-				if tc.failed {
-					want := model.KeptDeliveryExpiredError(tc.forward)
+				if tc.want != "" {
+					want := tc.want
 					if settledAs != model.DeliveryStateFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
 						kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
@@ -264,7 +281,7 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 					t.Fatalf("record the forward of the copy: %v", err)
 				}
 				if tc.ended {
-					if err := store.RecordKeptDeliveryExpiry(ctx, tx, forwarded, true); err != nil {
+					if err := store.RecordKeptDeliveryExpiry(ctx, tx, forwarded, store.KeptDeliveryEnd{ForwardUnconfirmed: true}); err != nil {
 						t.Fatalf("record the end of the copy: %v", err)
 					}
 				}

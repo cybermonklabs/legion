@@ -773,7 +773,7 @@ func (s *server) completeMessageDelivery(
 	return settleDeliveryAttempt(ctx, s, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
-			ended, err := keptDeliveryEnded(ctx, tx, post, messageTarget(message.Target),
+			ended, err := keptDeliveryEnded(ctx, tx, post, messageTarget(message.Target), reported.Delivery,
 				reported.State, reported.Error, reported.EnvelopeID)
 			if err != nil {
 				return model.MessageDelivery{}, err
