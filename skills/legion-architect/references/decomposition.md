@@ -63,7 +63,7 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 - Your `Production check` line says whether this project checks production after a merge.
   When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
-  Where `dispatch deploys --repo <the child's repository>` lists the program that check reads, give each child's check `subject="production"` and that `program`; otherwise, or where Dispatch refuses either attribute, give it neither.
+  Give that check `subject="production"` and its `program` where `skill://legion-worker/references/results.md#what-a-result-is` says, and neither elsewhere.
   Under `Production check: off`, write none.
 
 - A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
