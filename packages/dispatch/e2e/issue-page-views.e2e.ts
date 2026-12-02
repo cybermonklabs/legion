@@ -6,10 +6,12 @@
  * INFRA-6968's browser rows: A1 to A26 of the design's part 8 - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
- * with a mouse as each row names - and F1 to F6 of check `c-focus` (plan Task 11's state table,
- * spec R4), where the focus goes when what holds it leaves. Each row fails at this part's base on
- * `main` on its own rule, but A10, A15, A20, A16, F2, F4 and F6, which guard what the base
- * already does; A17 is one row for each line of the design's part 3.3.
+ * with a mouse as each row names - F1 to F6 of check `c-focus` (plan Task 11's state table,
+ * spec R4), where the focus goes when what holds it leaves, and B1 and B2 of check
+ * `c-contents-back` (plan v22, fault (d)), where the browser's Back goes after a press of a
+ * Contents entry. Each row fails at this part's base on `main` on its own rule, but A10, A15,
+ * A20, A16, F2, F4 and F6, which guard what the base already does; A17 is one row for each line
+ * of the design's part 3.3.
  *
  * What these rows read
  * ====================
@@ -89,6 +91,13 @@
  *   entry, a menu item, a Filter state, a chart row, a row of In short `[data-brief-row]`) is
  *   32 px with a mouse and 44 px by touch. With a layer open over the page - the Outline sheet,
  *   the view menu, the Filter menu - A1 and A2 read that layer's controls and lines alone.
+ * - The address a press of a Contents entry writes (B1 by touch from the Outline sheet at
+ *   390×844, B2 with a mouse from the pane at 1440×900; plan v22, check `c-contents-back`): one
+ *   history entry, pushed, whose address names the entry's node in a form the page reads
+ *   (`issue-address.ts`'s `issueAddress`; for a thread, the item its own id names, as
+ *   `?comment=<id>` does), so the browser's Back comes back to the issue's Conversation at the
+ *   address and the focused row of before the press, and Forward to the entry's. The base's
+ *   press focuses the node and writes no entry, so its Back leaves the issue.
  *
  * What these rows read that the base draws, which the build keeps: `[data-issue-page]`,
  * `[data-filter-row]`, `[data-node-row]` with `data-node-id`, `data-node-type`, `aria-level` and
@@ -105,7 +114,10 @@
  * chip `[data-approval-artifact]` (`approval-chip-box.ts`), a Decisions part
  * `[data-decisions-part]` (read beside the build's `[data-group]`) and its entries' Keep
  * `button[data-row-action="keep"]`, and a failed read's line `[data-failed-read]` with its Retry
- * inside Verification's `[data-verification-unreadable="<read>"]`.
+ * inside Verification's `[data-verification-unreadable="<read>"]`; for B1 and B2, the Outline
+ * control below 1024 px, the Outline sheet and the pane by the test ids above, which the base
+ * draws on Conversation too, a press on `[data-contents-entry]`, the row whose focus
+ * `?comment=<id>` lands on, and `history.length`.
  *
  * The inventory (A16). The recorder row, which runs only under `RECORD_VIEWS_INVENTORY=1`, reads
  * each state of `INVENTORY_STATES` at 390×844 and 1440×900 and prints one JSON document between
@@ -120,6 +132,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { issueAddress } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import {
   CONTROL_LABELS,
@@ -129,6 +142,7 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import { editArtifact, editAsk, getAsk, requestApproval, reviewArtifact } from "./api";
 import { blockId } from "./editor";
 import { asPlanner } from "./issue-layout-seed-support";
@@ -2592,5 +2606,141 @@ test("F6 a failed read's line the reader's Retry takes away hands the focus to t
       results,
       `the Retry that answered left the focus on ${(await focusNow(page)).at}, not on the next failed read's Retry`
     ).toBeFocused();
+  });
+});
+
+// Rows B1 and B2, check `c-contents-back` (plan v22, fault (d)): a press of a Contents entry
+// writes one history entry, whose address names the entry's node in a form the page reads, so the
+// browser's Back keeps the reader on the issue's Conversation, at the address and the row of
+// before the press, and Forward brings the entry's node back. The base's press focuses the node
+// and writes no entry, so its Back leaves the issue. Each row reaches the press at the base too,
+// through the base's own Outline control, sheet, pane and entries, and fails there on the
+// history's length.
+
+/** Whether `url` opens the seed's issue on Conversation at thread `id`, read as the page reads an
+ *  address (`issue-address.ts`'s `issueAddress`). A thread's node id is its first comment's own
+ *  id, so the one target that names it is that item: `?comment=<id>`, or the comment's own
+ *  route. */
+function namesThread(url: URL, seed: ViewsSeed, id: string): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const { preset, target } = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return preset === "conversation" && target?.kind === "item" && target.id === id;
+}
+
+/** Fails unless the focus is on the row of node `id` and the row stands on the screen. */
+async function expectRowHeld(page: Page, size: ViewSize, id: string, when: string): Promise<void> {
+  await expect
+    .poll(() => focusedNodeId(page), { message: `${when}, the focus is not on the row of ${id}` })
+    .toBe(id);
+  const top = await settledTop(rowOf(page, id));
+  expect(
+    top !== null && top >= 0 && top < size.height,
+    `${when}, the row of ${id} is not on the screen (its top: ${top})`
+  ).toBe(true);
+}
+
+/**
+ * Check `c-contents-back` around one press of the Contents entry of thread `entry`. Conversation
+ * is loaded on the reader's thread near the outline's start, whose row the address puts the focus
+ * on; `open` brings up the sheet or the pane the entry stands in and answers it, and `press`
+ * presses the entry as the size's pointer does. The press writes one history entry, whose address
+ * names the entry's node; Back comes back to the issue's Conversation, at the address and the row
+ * of before the press; Forward brings the entry's node back, its row the one the focus is on.
+ */
+async function expectBackAroundEntry(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  entry: string,
+  open: () => Promise<Locator>,
+  press: (target: Locator) => Promise<void>
+): Promise<void> {
+  const where = sizeName(size);
+  const from = seed.comments.early;
+  await openView(page, seed, "conversation", { search: `?comment=${from}` });
+  await expect
+    .poll(() => focusedNodeId(page), {
+      message: `at ${where}, the address of the reader's thread left the focus off its row`,
+    })
+    .toBe(from);
+  const scope = await open();
+  const historyLength = () => page.evaluate(() => window.history.length);
+  const before = { address: page.url(), history: await historyLength() };
+  await settleAfter(page, () => press(contentsEntry(scope, entry)));
+  await expect
+    .poll(historyLength, {
+      message: `at ${where}, the press of a Contents entry wrote no history entry, or more than one`,
+    })
+    .toBe(before.history + 1);
+  await expect(
+    page,
+    `at ${where}, the address the press wrote does not name the entry's node`
+  ).toHaveURL((url) => namesThread(url, seed, entry));
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  await expect(
+    page,
+    `at ${where}, Back did not keep the reader on the issue's Conversation at the address of before the press`
+  ).toHaveURL(before.address);
+  await expectRowHeld(page, size, from, `at ${where}, after Back`);
+  await settleAfter(page, async () => {
+    await page.goForward();
+  });
+  await expect(
+    page,
+    `at ${where}, Forward did not come back to the address of the entry's node`
+  ).toHaveURL((url) => namesThread(url, seed, entry));
+  await expectRowHeld(page, size, entry, `at ${where}, after Forward`);
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 390 px on a thread, the Outline sheet
+// tapped open and an entry tapped, and the browser's Back and Forward, each waited on until the
+// page's reads went quiet.
+test("B1 by touch, an entry tapped in the Outline sheet writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    // The reader's thread under an open question, a level down in the outline, as A17 presses.
+    await expectBackAroundEntry(
+      page,
+      seed,
+      PHONE,
+      seed.comments.nested,
+      async () => {
+        await expect(
+          outlineControl(page),
+          "the view row draws no Outline control at 390×844"
+        ).toBeVisible();
+        await settleAfter(page, () => outlineControl(page).tap());
+        await expect(sheet(page), "the Outline control opened no sheet at 390×844").toBeVisible();
+        return sheet(page);
+      },
+      (target) => target.tap()
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px on a thread, an entry of the
+// pane clicked, and the browser's Back and Forward, each waited on until the page's reads went
+// quiet.
+test("B2 with a mouse, an entry clicked in the pane writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    // The reader's last thread, at the outline's end, far below the row of before the press.
+    await expectBackAroundEntry(
+      page,
+      seed,
+      DESKTOP,
+      seed.comments.late,
+      async () => (await outlineScope(page, DESKTOP)).scope,
+      (target) => target.click()
+    );
   });
 });
