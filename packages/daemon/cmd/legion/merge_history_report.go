@@ -50,7 +50,7 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().BoolVar(&candidates.read, "read-candidates", false, "also read the merge candidates of each PARTIAL and NONE issue, as the daemon's merge read does, applying nothing")
 	cmd.Flags().StringVar(&candidates.progress, "progress", "", "the private file the candidate reads save their progress in, and resume from (required with --read-candidates)")
 	cmd.Flags().StringVar(&candidates.githubAPI, "github-api", "", "GitHub's REST root the candidate reads ask (default: https://api.github.com)")
-	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GETs this run's candidate reads send, at most one pass's eight (default: eight)")
+	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GET attempts this run's candidate reads make, at most one pass's eight (default: eight); a count is one attempt, and a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		return runMergeHistoryReport(ctx, *configPath, *project, *repos, candidates, stdout, stderr)
 	})
@@ -58,7 +58,8 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 // mergeCandidateFlags is the census's candidate mode: whether it reads candidates, the private
-// file their progress is saved in, GitHub's REST root, and the GETs this run may send.
+// file their progress is saved in, GitHub's REST root, and the GET attempts this run may make
+// (daemon.MergeReadPassGETs says what one attempt sends).
 type mergeCandidateFlags struct {
 	read      bool
 	progress  string
@@ -327,10 +328,10 @@ type mergeCandidateReport struct {
 // write prints the candidate reads, one fact a line: for PARTIAL, NONE and their total, the
 // candidates, those answering, those completed and unread, and those unfinished, split into those
 // whose automatic retries go on (unfinished_active) and those that stopped (unfinished_wait); and
-// what the reads cost: the GETs, the retries, the attempts whose answer was never saved
-// (uncertain), the passes observed and their lower bound (ceil(gets/8)), the token requests, and
-// Dispatch's downstream work, which the daemon cannot see (UNKNOWN). A run that could not read
-// prints each count UNKNOWN.
+// what the reads cost: the GET attempts (daemon.MergeReadPassGETs says what one attempt sends),
+// the retries, the attempts whose answer was never saved (uncertain), the passes observed and
+// their lower bound (ceil(gets/8)), the token requests, and Dispatch's downstream work, which the
+// daemon cannot see (UNKNOWN). A run that could not read prints each count UNKNOWN.
 func (r mergeCandidateReport) write(w io.Writer) {
 	type tally struct{ candidates, answering, unread, active, wait int }
 	tallies := map[record.MergeHistoryClass]*tally{record.MergeHistoryPartial: {}, record.MergeHistoryNone: {}}

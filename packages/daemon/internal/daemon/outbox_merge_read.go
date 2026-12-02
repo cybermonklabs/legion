@@ -19,13 +19,17 @@ import (
 // The bounds of the merge read: one bounded pass of GETs, resumed where it stopped.
 const (
 	// MergeReadPassGETs is the GET attempts one pass spends: a page, a deferred redirect's GET and
-	// a retry each spend one. The census's report divides its GETs by it for the lower bound of the
-	// passes they took (ceil(gets/MergeReadPassGETs)).
+	// a retry each spend one. A count is one attempt, saved before it is sent: a links read against
+	// a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt
+	// (dispatch.Client.IssueRow's fallback reads). The census's report divides its GETs by it for
+	// the lower bound of the passes they took (ceil(gets/MergeReadPassGETs)).
 	MergeReadPassGETs = 8
 	// MergeReadSlotWait is when a read that found the database-wide slot held tries again. The wait
 	// spends no GET and no attempt.
 	MergeReadSlotWait = time.Second
-	// mergeReadStageBound is each request's deadline, the Dispatch client's own bound.
+	// mergeReadStageBound is each stage's deadline, as long as the Dispatch client's bound of one
+	// request: the links stage's fallback reads (dispatch.Client.IssueRow) share it with its first
+	// read.
 	mergeReadStageBound = 10 * time.Second
 	// mergeReadAttempts is how many times a stage is tried: a third failure stays unread, with no
 	// automatic fourth attempt (record.MergeReadMaxFailures).
