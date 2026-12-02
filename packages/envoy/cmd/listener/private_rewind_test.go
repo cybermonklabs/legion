@@ -633,5 +633,11 @@ func lockAwaited(rig *privateRig, session string) bool {
 // rewindRestarts is how many lines of logs say a write of session's consumer filter restarted it at
 // rewindProject's key time.
 func rewindRestarts(logs, session string) int {
-	return countLines(logs, rewindRestartLine, `"session_id":"`+session+`"`, `"project":"`+rewindProject+`"`)
+	count := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		if strings.Contains(line, rewindRestartLine) && strings.Contains(line, `"session_id":"`+session+`"`) && strings.Contains(line, `"project":"`+rewindProject+`"`) {
+			count++
+		}
+	}
+	return count
 }
