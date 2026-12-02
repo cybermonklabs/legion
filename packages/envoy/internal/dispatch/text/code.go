@@ -7,11 +7,13 @@ import (
 
 // codeRange is a half-open byte range of a body, [start, end). block is true for a fenced or an
 // indented code block and false for a code span, set by codeRanges as it places the range, so
-// CodeRanges tells the two apart without working it out again.
+// CodeRanges tells the two apart without working it out again; fenced is true for a fenced code
+// block alone, set by codeBlocks, which reads the fence.
 type codeRange struct {
-	start int
-	end   int
-	block bool
+	start  int
+	end    int
+	block  bool
+	fenced bool
 }
 
 // container is one container open at the line being read - a block quote, a list item or a
@@ -86,7 +88,8 @@ const (
 //     character at least as long as the opener, and nothing after it but spaces and tabs; a
 //     fence nothing closes runs to the end of the body, and one whose containers a later line
 //     leaves ends with the line before that one. Both fence lines are part of the range, so an
-//     address written in an info string is in code too.
+//     address written in an info string is in code too. The two line tests are OpensFence and
+//     Fence.ClosedBy, which pmdoc.QuestionBlocks reads a fence by too.
 //   - An indented code block: a line carrying four columns past where its containers' content
 //     starts, where such a line may open one at all - the line before it is blank or there is
 //     none, four columns under a paragraph being that paragraph's own text. It runs through the
@@ -167,11 +170,14 @@ func codeRanges(body string) []codeRange {
 // CodeRange is one code context of a body, the half-open byte range [Start, End) codeRanges
 // reads (see there for what it reads and what it deliberately does not). Block is true for a
 // fenced or an indented code block, which runs from the first byte of its opening line,
-// containers' markers included, to the end of its last line, and false for a code span.
+// containers' markers included, to the end of its last line, and false for a code span. Fenced is
+// true for a fenced code block alone, whose first line is its opening fence (OpensFence), and
+// false for an indented block, whose first line is code, and for a span.
 type CodeRange struct {
-	Start int
-	End   int
-	Block bool
+	Start  int
+	End    int
+	Block  bool
+	Fenced bool
 }
 
 // CodeRanges is every code context of body, in order and never overlapping, each telling a block
@@ -183,7 +189,7 @@ func CodeRanges(body string) []CodeRange {
 	ranges := codeRanges(body)
 	exported := make([]CodeRange, len(ranges))
 	for index, candidate := range ranges {
-		exported[index] = CodeRange{Start: candidate.start, End: candidate.end, Block: candidate.block}
+		exported[index] = CodeRange{Start: candidate.start, End: candidate.end, Block: candidate.block, Fenced: candidate.fenced}
 	}
 	return exported
 }
@@ -217,8 +223,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
-	var fenceChar byte
-	fenceWidth := 0
+	var fence Fence
 
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
@@ -228,8 +233,8 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 		switch leaf {
 		case fencedLeaf:
 			if matched == len(stack) {
-				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
-					blocks = append(blocks, codeRange{start: start, end: next})
+				if fence.ClosedBy(column-col, body[indent:end]) {
+					blocks = append(blocks, codeRange{start: start, end: next, fenced: true})
 					leaf = noLeaf
 				}
 				at = next
@@ -238,7 +243,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			// The line left the containers the fence opened in, and no code block is carried on
 			// by a line that leaves them: the block ends with the line before this one, which is
 			// then read as any other.
-			blocks = append(blocks, codeRange{start: start, end: at})
+			blocks = append(blocks, codeRange{start: start, end: at, fenced: true})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -364,10 +369,10 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 		case column-col >= 4 && !paragraph:
 			leaf, start, last = indentedLeaf, at, next
 		case column-col <= 3:
-			char, width, ok := fenceOpener(body, indent, end)
+			opened, ok := OpensFence(column-col, body[indent:end])
 			switch {
 			case ok:
-				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, width
+				leaf, start, fence = fencedLeaf, at, opened
 			case isATXHeading(body, indent, end):
 				// An ATX heading is no paragraph's line and opens none: it ends the paragraph
 				// above it, and a break on the line under it leaves the heading's own text to
@@ -398,7 +403,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: len(body)})
+		blocks = append(blocks, codeRange{start: start, end: len(body), fenced: true})
 	case indentedLeaf:
 		blocks = append(blocks, codeRange{start: start, end: last})
 	}
@@ -712,33 +717,48 @@ func isBlank(body string, at, end int) bool {
 	return true
 }
 
-// fenceOpener reads the opening fence of a line's content at at, past its containers and its own
-// indentation, which its caller has read as under four columns: the fence's character and the
-// length of its run. A backtick fence whose info string holds a backtick is no fence at all, the
-// backtick being a code span's.
-func fenceOpener(body string, at, end int) (char byte, width int, ok bool) {
-	char = body[at]
-	if char != '`' && char != '~' {
-		return 0, 0, false
-	}
-	past := at
-	for past < end && body[past] == char {
-		past++
-	}
-	width = past - at
-	if width < 3 || (char == '`' && strings.IndexByte(body[past:end], '`') >= 0) {
-		return 0, 0, false
-	}
-	return char, width, true
+// Fence is the opening fence of a fenced code block, as OpensFence read it: its character and how
+// many of it its run holds, which is what a line closing it must match (ClosedBy).
+type Fence struct {
+	char byte
+	run  int
 }
 
-// closesFence reports whether a line's content at at, its own indentation read as under four
-// columns, closes a fence of char opened with width characters: a run of char at least as long,
-// and nothing after it but spaces and tabs.
-func closesFence(body string, at, end int, char byte, width int) bool {
-	past := at
-	for past < end && body[past] == char {
-		past++
+// OpensFence reports whether a line opens a fenced code block, and the fence it opens. rest is
+// what the line holds past the containers open at it and past its own indentation, which width
+// measures in columns, a tab reaching the next multiple of four. A fence opens within three
+// columns of those containers, as three or more backticks or tildes, and a backtick fence's info
+// string holds no backtick: there the backtick is a code span's, and the line is prose. It is the
+// one line rule of a fence, which codeBlocks reads code by and pmdoc.QuestionBlocks reads question
+// blocks by, each tracking the containers open at a line itself.
+func OpensFence(width int, rest string) (Fence, bool) {
+	if width > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
+		return Fence{}, false
 	}
-	return past-at >= width && isBlank(body, past, end)
+	fence := Fence{char: rest[0], run: fenceRun(rest, rest[0])}
+	if fence.run < 3 || (fence.char == '`' && strings.IndexByte(rest[fence.run:], '`') >= 0) {
+		return Fence{}, false
+	}
+	return fence, true
+}
+
+// ClosedBy reports whether a line closes the fence, rest and width read as OpensFence reads them,
+// on a line that holds the containers the fence opened in: within three columns of them, a run
+// of the fence's character at least as long as its own, and nothing after it but spaces and tabs.
+// A line that leaves those containers ends the fence whatever it holds, which its caller reads.
+func (fence Fence) ClosedBy(width int, rest string) bool {
+	if width > 3 {
+		return false
+	}
+	run := fenceRun(rest, fence.char)
+	return run >= fence.run && isBlank(rest, run, len(rest))
+}
+
+// fenceRun is how many of char stand in a row at the start of rest.
+func fenceRun(rest string, char byte) int {
+	run := 0
+	for run < len(rest) && rest[run] == char {
+		run++
+	}
+	return run
 }

@@ -5,6 +5,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // QuestionBlock is one question block a document's text declares: its id and, for a copy, the
@@ -44,6 +46,8 @@ type QuestionBlock struct {
 //   - A fence is three or more backticks or tildes, and a backtick fence's info string holds no
 //     backtick. A run of the same character at least as long closes it, within three columns of its
 //     containers and with only spaces and tabs after it. A container that ends ends the fence in it.
+//     The two line tests are text.OpensFence and Fence.ClosedBy, the one fence rule, which
+//     text.CodeRanges reads code by too, each reader tracking the containers open at a line itself.
 //   - A typed block's opening line is read by ParseTypedDirectiveOpen. The block closes at a
 //     line of as many colons or more, whatever block inside it the line would otherwise continue.
 //   - A line that a container does not continue, and that opens no block, continues the paragraph
@@ -153,12 +157,12 @@ type scanBlock struct {
 	// blankBefore is whether a blank line, or the document's start, stands before an indented code
 	// block.
 	blankBefore bool
-	// char is the character a list continues only with (its bullet, or its ordered delimiter), or
-	// a fence's character.
+	// char is the character a list continues only with (its bullet, or its ordered delimiter).
 	char byte
-	// run is how many colons a typed block opened with, or how many characters a fence's run holds:
-	// only a line of as many or more closes it.
+	// run is how many colons a typed block opened with: only a line of as many or more closes it.
 	run int
+	// fence is a fenced code block's opening fence, which only a line it is closed by closes.
+	fence text.Fence
 	// offset is the columns a list item's content stands past its container's, or a typed block's
 	// opening line, which it takes off its lines.
 	offset int
@@ -361,8 +365,8 @@ func (scan *blockScan) frontMatterHolds(parent *scanBlock) bool {
 	return scan.unclosedFrontMatter && parent.kind == scanDocument
 }
 
-// openBlock is the block line opens inside parent, its text at index at and width columns past
-// parent's, and children is whether that block holds the blocks the rest of the line opens. It
+// openBlock is the block line opens inside parent, its text rest at index at and width columns
+// past parent's, and children is whether that block holds the blocks the rest of the line opens. It
 // tries goldmark's block parsers and Dispatch's own in goldmark's order of priority: setext heading
 // (100), thematic break (200), list (300), list item (400), indented code (500), ATX heading (600),
 // fenced code (700), blockquote (800), Dispatch's refused directive (900) and typed block (950),
@@ -380,14 +384,14 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 		code.blankBefore = scan.index == 0 || blankText(scan.lines[scan.index-1])
 		return code, false
 	}
-	text := line.text[at:]
+	rest := line.text[at:]
 	last := scan.lastOpened()
-	switch char := text[0]; char {
+	switch char := rest[0]; char {
 	case '-', '=', '*', '_', '+', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		if (char == '-' || char == '=') && last != nil && last.kind == scanParagraph && last.parent == parent && isSetextUnderline(text) {
+		if (char == '-' || char == '=') && last != nil && last.kind == scanParagraph && last.parent == parent && isSetextUnderline(rest) {
 			return scan.leaf(parent, line), false
 		}
-		if (char == '-' || char == '*' || char == '_') && thematicBreak(text) {
+		if (char == '-' || char == '*' || char == '_') && thematicBreak(rest) {
 			return scan.leaf(parent, line), false
 		}
 		if char == '=' || char == '_' {
@@ -400,25 +404,25 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 			return item, children
 		}
 	case '#':
-		if run := runOf(text, '#'); run <= 6 && (run == len(text) || text[run] == ' ' || text[run] == '\t') {
+		if run := runOf(rest, '#'); run <= 6 && (run == len(rest) || rest[run] == ' ' || rest[run] == '\t') {
 			return scan.leaf(parent, line), false
 		}
 	case '`', '~':
-		run := runOf(text, char)
 		// A backtick fence's info string holds no backtick: such a line is inline code.
-		if run < 3 || char == '`' && strings.IndexByte(text[run:], '`') >= 0 {
+		opened, ok := text.OpensFence(width, rest)
+		if !ok {
 			break
 		}
 		line.takeAll()
-		fence := scan.block(scanFence, parent)
-		fence.char, fence.run = char, run
-		return fence, false
+		fenced := scan.block(scanFence, parent)
+		fenced.fence = opened
+		return fenced, false
 	case '>':
 		if !scan.frontMatterHolds(parent) && quoteMarker(line) {
 			return scan.block(scanQuote, parent), true
 		}
 	case ':':
-		if block, ok := scan.openDirective(parent, line, width, text); ok {
+		if block, ok := scan.openDirective(parent, line, width, rest); ok {
 			return block, block.kind == scanTyped
 		}
 	case '[':
@@ -625,11 +629,11 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 		return scanChildren
 	case scanFence:
 		width, at := line.indent()
-		if run := runOf(line.text[at:], block.char); width < 4 && run >= block.run && blankText(line.text[at+run:]) {
-			line.takeAll()
+		closed := block.fence.ClosedBy(width, line.text[at:])
+		line.takeAll()
+		if closed {
 			return scanClose
 		}
-		line.takeAll()
 		return scanContinue
 	case scanCode:
 		if line.blank() {

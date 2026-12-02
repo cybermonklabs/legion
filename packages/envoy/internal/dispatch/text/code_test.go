@@ -80,7 +80,7 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 		block := slices.ContainsFunc(blocks, func(block codeRange) bool {
 			return block.start == candidate.start && block.end == candidate.end
 		})
-		if want := (CodeRange{Start: candidate.start, End: candidate.end, Block: block}); exported[index] != want {
+		if want := (CodeRange{Start: candidate.start, End: candidate.end, Block: block, Fenced: candidate.fenced}); exported[index] != want {
 			t.Errorf("CodeRanges(%q)[%d] = %#v, want %#v", body, index, exported[index], want)
 		}
 	}

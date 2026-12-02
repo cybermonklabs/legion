@@ -68,8 +68,10 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // link it starts or ends strictly inside. A source of no more than SearchSnippetWords words is the
 // whole source, since ts_headline's window held it all and what it left out is the edge words it
 // trims. A headline that starts inside a fenced or indented code block is widened to whole lines,
-// with the fence's opening line in front of it when the cut left that line out, so it reads as
-// the code it is; the balancer never runs there, since it would take characters out of code.
+// with a fenced block's opening line in front of it when the cut left that line out, so it reads
+// as the code it is; whether the block is fenced is text.CodeRanges' answer (CodeRange.Fenced), so
+// an indented block whose first line looks like a fence carries no such line. The balancer never
+// runs there, since it would take characters out of code.
 // Anywhere else the result is balanced when it is a cut of the source, and answered as it is when
 // it is the whole of it.
 func SearchSnippet(headline, source, start, stop string) string {
@@ -95,8 +97,8 @@ func SearchSnippet(headline, source, start, stop string) string {
 	if block, ok := codeBlockHolding(code, at); ok {
 		from := strings.LastIndexByte(source[:at], '\n') + 1
 		fence := ""
-		if opener := source[block.Start:snippetLineEnd(source, block.Start)]; from > block.Start && opensFence(opener) {
-			fence = opener + "\n"
+		if block.Fenced && from > block.Start {
+			fence = source[block.Start:snippetLineEnd(source, block.Start)] + "\n"
 		}
 		return fence + source[from:at] + headline + source[end:snippetLineEnd(source, end)]
 	}
@@ -177,48 +179,6 @@ func snippetLineEnd(source string, offset int) int {
 		return offset + next
 	}
 	return len(source)
-}
-
-// opensFence reports whether line, a code block's first line, opens a fenced block: past its
-// indentation and its containers' markers - a block quote's `>`, a list item's bullet or number -
-// it starts with three or more backticks or tildes. An indented block's first line is code
-// itself and starts with neither.
-func opensFence(line string) bool {
-	for {
-		line = strings.TrimLeft(line, " \t")
-		marker := containerMarkerWidth(line)
-		if marker == 0 {
-			break
-		}
-		line = line[marker:]
-	}
-	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
-}
-
-// containerMarkerWidth is the width of the container marker line starts with - a block quote's
-// `>`, or a list item's `-`, `+`, `*`, or one to nine digits and a `.` or `)`, followed by a
-// space or a tab - or 0 when it starts with none.
-func containerMarkerWidth(line string) int {
-	if strings.HasPrefix(line, ">") {
-		return 1
-	}
-	width := 0
-	switch {
-	case line != "" && strings.IndexByte("-+*", line[0]) >= 0:
-		width = 1
-	default:
-		for width < len(line) && width < 9 && line[width] >= '0' && line[width] <= '9' {
-			width++
-		}
-		if width == 0 || width == len(line) || (line[width] != '.' && line[width] != ')') {
-			return 0
-		}
-		width++
-	}
-	if width < len(line) && (line[width] == ' ' || line[width] == '\t') {
-		return width
-	}
-	return 0
 }
 
 // countWords is how many whitespace-separated words text holds, which is what the browser's
