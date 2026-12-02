@@ -471,13 +471,12 @@ func toldBody(settled string) string {
 }
 
 // ciTold is what one settlement of pull request 42 tells each role, as the role message carries it
-// beside its sentence (workflow's settlementMessage): the head the settlement stands for, each
-// check as name=word in name order, and each commit status as context=state in context order. The
-// zero value is a settlement that tells nobody.
+// beside its sentence (workflow's settlementMessage): the head the settlement stands for, and each
+// check as name=word in name order, with no commit status. The zero value is a settlement that
+// tells nobody.
 type ciTold struct {
-	head     string
-	checks   []string
-	statuses []string
+	head   string
+	checks []string
 }
 
 // settledHead is a settlement of head that tells checks, each name=word, and no commit status.
@@ -485,16 +484,10 @@ func settledHead(head string, checks ...string) ciTold {
 	return ciTold{head: head, checks: checks}
 }
 
-// withStatuses is told naming statuses too, each context=state.
-func (c ciTold) withStatuses(statuses ...string) ciTold {
-	c.statuses = statuses
-	return c
-}
-
-// to is the role message the settlement sends token, with its body left out: no test reads a word
-// of it.
+// to is the role message the settlement sends token, with its body left out, as assertToldRows
+// compares a row.
 func (c ciTold) to(token string) record.RoleMessage {
-	return record.RoleMessage{Role: token, PullRequest: 42, Head: c.head, Checks: c.checks, Statuses: c.statuses}
+	return record.RoleMessage{Role: token, PullRequest: 42, Head: c.head, Checks: c.checks}
 }
 
 // assertToldRows holds the role messages the outbox has queued for issue, in order, to want: each
