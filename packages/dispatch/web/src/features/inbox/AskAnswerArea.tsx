@@ -89,8 +89,8 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   /** The refusal whose line the field's Ctrl/Cmd+Enter answers: the send the form submits. */
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;
-  /** Inside `NoTooltips`, the host refuses the draft while its own write is out: the field keeps
-   *  the focus, `readOnly` in place of `disabled`, and takes no paste, drop or Ctrl/Cmd+Enter. */
+  /** The host refuses the draft while its own write is out: the field keeps the focus,
+   *  `readOnly` in place of `disabled`, and takes no paste, drop or Ctrl/Cmd+Enter. */
   readonly readOnly?: boolean;
   /** The mark of the words each refusal's line holds, where the host divides its own words from
    *  an author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`). */

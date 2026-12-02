@@ -196,7 +196,7 @@ export function MentionField({
    *  on an issue needs none, the issue's key holding it. */
   readonly project?: string;
   /** Keeps its focus and text but takes no typing while a kept offer or change stands in for
-   *  the draft. The picker is shut with it. */
+   *  the draft or while the host's own write is out. The picker is shut with it. */
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;

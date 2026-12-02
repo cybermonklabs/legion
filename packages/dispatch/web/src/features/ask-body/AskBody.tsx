@@ -347,7 +347,7 @@ export function AskBody({
         </button>
         <RefusableButton
           busy={answerAnywayBusy}
-          held={answerAnywayBusy === undefined && refusing}
+          held={refusing}
           look="secondary"
           onPress={() => sendAnswer(answerText)}
           onRefusedPress={refusedPress.anyway}
@@ -363,7 +363,7 @@ export function AskBody({
         <RefusableButton
           busy={answerBusy}
           className="min-h-11"
-          held={answerBusy === undefined && refusing}
+          held={refusing}
           onRefusedPress={refusedPress.answer}
           refusal={answerRefusal}
           refusalShownBy={reasonId.answer}
@@ -388,7 +388,7 @@ export function AskBody({
         ) : (
           <RefusableButton
             busy={askBackBusy}
-            held={askBackBusy === undefined && refusing}
+            held={refusing}
             look="secondary"
             onPress={sendClarification}
             onRefusedPress={refusedPress.askBack}

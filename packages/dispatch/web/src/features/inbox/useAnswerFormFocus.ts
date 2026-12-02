@@ -63,10 +63,10 @@ export function useAnswerFormFocus({
   pending,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
-  // When a sent clarification clears the text, Ask back has nothing left to send and becomes
-  // natively disabled. Move focus before the browser drops it to the body. While the write is
-  // out the controls are held with `aria-disabled`, so they keep focus. Remember which control
-  // lost focus if it became disabled, so a form refusal can restore it below.
+  // When a focused control in the form becomes natively disabled (currently Ask back instead
+  // during an upload), move focus before the browser drops it to the body. Controls held with
+  // `aria-disabled` keep focus. Remember which control lost focus so a form refusal can restore
+  // it below.
   const [formRef, trackForm] = useFormRef();
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
