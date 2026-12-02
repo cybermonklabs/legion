@@ -1624,11 +1624,10 @@ COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
 # everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
 # xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
-# It reruns only when runtime-base, the toolchain's copies, the tar stages or the two checks
-# change. A build that changes a later layer (the module cache, the toolchain step, the plugins)
-# leaves it cached and does not rebuild the tar stage. BuildKit reads the bind mounts by content,
-# so a rerun of the tar stages that gives the same files leaves it cached too. A change to
-# either check reruns it and every layer after it. A rerun needs the tar stage's /out, which
+# It reruns when a layer above it or either check changes. A build that changes a later layer
+# (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
+# tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
+# the same files leaves it cached too. A rerun needs the tar stage's /out, which
 # worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
 # In CI that means building the whole tar stage again, its test suite included.
 USER 1000:1000

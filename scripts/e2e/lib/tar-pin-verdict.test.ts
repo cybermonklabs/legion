@@ -35,7 +35,7 @@ function call(fn: string, ...args: string[]): Run {
 type Pin = { version: string; orig: string; debian: string };
 
 const orig = "9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8";
-// The pin the fixtures were read against: worker.Dockerfile's.
+// The pin the fixtures were read against.
 const pinned: Pin = {
   version: "1.35+dfsg-4ubuntu0.4",
   orig,

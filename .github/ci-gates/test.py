@@ -4,9 +4,9 @@
 # (the test.<filter>.py files beside this one), whose reads this job's filter carries too, since
 # the job must be selected for the step to run in it (ci_filter_coverage.gate_read_sets adds
 # them) - and the Bun suites of scripts/, all but three harnesses queued through the harness pool.
-# One go command is left, the build a Bun test starts: the listener's. The natsfloor build
-# nats-image.test.ts starts is lint's, which runs that file on every run; this job's bun test of
-# scripts/e2e/lib leaves it out (E2E_LIB_TESTS).
+# One go command is left, the build a Bun test starts: the listener's. This job's bun test of
+# scripts/e2e/lib leaves out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint
+# runs both on every run, so the natsfloor build that nats-image.test.ts starts is lint's.
 GATE = gate("test", "test", runs=[
     script_run("scripts/e2e/lib/held-port.test.ts", 'const build = Bun.spawnSync(["go", "build", "-o", listener, "./cmd/listener"], {',
                at("test", E2E_LIB_TESTS), ENVOY, ["./cmd/listener"], mode="build"),
@@ -51,6 +51,8 @@ GATE = gate("test", "test", runs=[
      f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "
      "it, through `scripts/approval-eval/refusals.ts#refusalRun`, which `scripts/approval-eval/__tests__/refusals.test.ts#the refusal run` runs"),
     (f"{FIX}/daemon-api/**", "`scripts/e2e/lib/stage4b-boot-capabilities.test.ts#fixture`"),
+    (f"{DAEMON}/docker/worker.Dockerfile",
+     f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/tar-pin-verdict.test.ts#workerDockerfile` parses its three ARG TAR_ lines"),
     (f"{DAEMON}/internal/daemon/controller.go", "`scripts/e2e/lib/controller-liveness-verdict.test.ts#the texts the verdict counts are the daemon's own` reads it as text"),
     (f"{DAEMON}/internal/controller/liveness.go", "`scripts/e2e/lib/controller-liveness-verdict.test.ts#the texts the verdict counts are the daemon's own`"),
     (f"{DAEMON}/internal/supervise/machine.go", "`scripts/e2e/lib/controller-liveness-verdict.test.ts#the texts the verdict counts are the daemon's own`"),
