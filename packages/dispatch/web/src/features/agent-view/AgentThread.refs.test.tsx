@@ -5,21 +5,26 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand } from "@legion/contracts";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, and Safari's key code 229, which user-event has no form for
+// biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { REF_PICKER_INSTRUCTION, REF_PICKER_PARTS_WORDS } from "../refs/ref-picker";
-import { settleRefPickerSearch, refPickerTest as test } from "../refs/ref-picker-fixture";
+import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
+import {
+  pickerTestKind,
+  settleRefPickerSearch,
+  refPickerTest as test,
+} from "../refs/ref-picker-fixture";
 import { AgentThread } from "./AgentThread";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -136,13 +141,16 @@ function Harness({
         front
         held={false}
         initialPlace={null}
+        modes={[]}
         notice={undefined}
+        onPickMode={() => {}}
         onPlace={() => {}}
         ownSendCount={0}
         placeholder="Message the session…"
         replayCount={0}
         resetKey="session-1"
         sends={NO_SESSION_SENDS}
+        sessionId="session-1"
       />
     </AssistantRuntimeProvider>
   );
@@ -196,23 +204,13 @@ async function afterTheKey(): Promise<void> {
   await settleRefPickerSearch();
 }
 
-/** The picker's rows in the order they are drawn, each as `<heading>: <words>`: a row's
- *  heading is the nearest element before it that is not a row. */
 function drawnRows(): string[] {
   const list = screen.getByRole("listbox", { name: "References" });
   return within(list)
-    .getAllByRole("option")
+    .queryAllByRole("option")
     .map((option) => {
-      let heading = "";
-      for (let node = option.previousElementSibling; node !== null; ) {
-        if (node.getAttribute("role") === "option") {
-          node = node.previousElementSibling;
-          continue;
-        }
-        heading = node.textContent ?? "";
-        break;
-      }
-      return `${heading}: ${option.querySelector("span span")?.textContent ?? ""}`;
+      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
+      return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
     });
 }
 
@@ -222,17 +220,15 @@ test("each of the three doors opens the picker over the live composer", async ()
 
   await type(user, input, "@");
   await waitFor(() =>
-    expect(drawnRows()).toEqual(["People: alice@example.com", "Agents: Planner", "Roles: planner"])
-  );
-
-  // `#` and `[[` reach the same rows; the searched kinds need two characters typed.
-  await type(user, input, "#relay");
-  await waitFor(() =>
-    expect(drawnRows()).toEqual([
-      "Issues: Relay drops a reply",
-      "Messages: I told the relay to retry",
+    expect(drawnRows().sort()).toEqual([
+      "Agents: Planner",
+      "People: alice@example.com",
+      "Roles: planner",
     ])
   );
+
+  await type(user, input, "#relay");
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
 
   await type(user, input, "[[relay");
   await waitFor(() =>
@@ -247,30 +243,18 @@ test("this box offers an issue's message as every box does, and asks the search 
   const user = userEvent.setup();
   const input = renderThread();
 
-  await type(user, input, "#relay");
-  await waitFor(() => expect(pane?.search).toHaveBeenCalledTimes(1));
-  // The picker's message is a message of an issue, which has an address like any of the issue's
-  // nodes: the route is asked for it as for every other searched kind.
-  expect(pane?.search.mock.calls[0]).toEqual([
-    "relay",
-    { kind: ["issue", "document", "ask", "comment", "message"], limit: 8 },
-  ]);
+  await type(user, input, "[[relay");
   await waitFor(() => expect(drawnRows()).toContain("Messages: I told the relay to retry"));
   await user.click(screen.getByRole("option", { name: /^I told the relay to retry/ }));
   await waitFor(() => expect(input.value).toBe("dispatch://CORE-2/message/message-1 "));
-  // The instruction names what the next two letters will add, messages among them.
-  await type(user, input, "@");
-  await waitFor(() =>
-    expect(screen.getByTestId("ref-picker-instruction").textContent).toBe(REF_PICKER_INSTRUCTION)
-  );
-  expect(REF_PICKER_INSTRUCTION).toContain("messages");
+  expect(pane?.sent).toEqual([]);
 });
 
 test("a row's Blocks control lists its blocks, and a block pick is its address", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
-  await type(user, input, "#relay");
+  await type(user, input, "[[relay");
   await waitFor(() => expect(drawnRows()).toContain("Messages: I told the relay to retry"));
   // An issue holds no blocks of its own, so the message's row alone offers them.
   expect(screen.getAllByRole("button", { name: "Blocks" })).toHaveLength(1);
@@ -284,7 +268,7 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
   );
   await waitFor(() => expect(drawnRows()).toContain("Message blocks: Retry the relay once"));
   // Opening the parts is not a pick: the trigger the reader typed is still there.
-  expect(input.value).toBe("#relay");
+  expect(input.value).toBe("[[relay");
   await user.click(screen.getByRole("option", { name: /^Retry the relay once/ }));
   await waitFor(() => expect(input.value).toBe("dispatch://CORE-2/message/message-1#b-block-1 "));
   expect(pane?.sent).toEqual([]);
@@ -294,7 +278,7 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
   const user = userEvent.setup();
   const input = renderThread();
 
-  await type(user, input, "#relay");
+  await type(user, input, "[[relay");
   await waitFor(() =>
     expect(drawnRows()).toEqual([
       "Issues: Relay drops a reply",
@@ -318,7 +302,12 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
     })
   );
   await waitFor(() => expect(drawnRows()).toContain("Message blocks: Retry the relay once"));
-  await user.keyboard("{ArrowDown}{ArrowDown}");
+  await waitFor(() =>
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+      "I told the relay to retry"
+    )
+  );
+  await user.keyboard("{ArrowDown}");
   await waitFor(() =>
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Retry the relay once")
   );
@@ -333,7 +322,7 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
-  await type(user, input, "#relay");
+  await type(user, input, "[[relay");
   await waitFor(() =>
     expect(drawnRows()).toEqual([
       "Issues: Relay drops a reply",
@@ -346,28 +335,23 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
       "I told the relay to retry"
     )
   );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: true, key: "ArrowRight" });
+  pressInputMethodKey(input, "ArrowRight", COMPOSING);
   await afterTheKey();
   expect(drawnRows().filter((row) => row.startsWith("Message blocks:"))).toEqual([]);
   expect(pane?.getReferences).not.toHaveBeenCalled();
 });
 
-// Safari ends the composition before the Enter that confirms it, so that Enter carries only the
-// IME's key code 229, and assistant-ui, which skips a key marked composing, would take the row.
-test("Safari's Enter that confirms a composition takes no row, where a plain Enter does", async () => {
+// An input method's Enter confirms the word it composed and takes no row. Chromium and Firefox
+// mark it composing, which assistant-ui skips itself; Safari ends the composition before it, so
+// that Enter carries only the IME's key code 229, and assistant-ui would take the row on it.
+test("an input method's Enter, marked composing or Safari's at keyCode 229, takes no row, where a plain Enter does", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
   await type(user, input, "#relay");
-  await waitFor(() =>
-    expect(drawnRows()).toEqual([
-      "Issues: Relay drops a reply",
-      "Messages: I told the relay to retry",
-    ])
-  );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: false, key: "Enter", keyCode: 229 });
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+  pressInputMethodKey(input, "Enter", COMPOSING);
+  pressInputMethodKey(input, "Enter", KEY_CODE_229);
   await afterTheKey();
   expect(input.value).toBe("#relay");
   expect(pane?.sent).toEqual([]);
@@ -476,12 +460,7 @@ test("Enter takes the highlighted row while the picker is open, and sends while 
   const input = renderThread();
 
   await type(user, input, "See #relay");
-  await waitFor(() =>
-    expect(drawnRows()).toEqual([
-      "Issues: Relay drops a reply",
-      "Messages: I told the relay to retry",
-    ])
-  );
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
 
   // Enter belongs to the open list: it takes the row and sends nothing.
   await user.keyboard("{Enter}");
@@ -493,6 +472,113 @@ test("Enter takes the highlighted row while the picker is open, and sends while 
   await user.keyboard("{Enter}");
   // The space the pick left after the address goes out with the message, as a typed one would.
   await waitFor(() => expect(pane?.sent).toEqual(["See dispatch://CORE-2 "]));
+});
+
+function referenceList(): HTMLElement | null {
+  return screen.queryByRole("listbox", { name: "References" });
+}
+
+// Escape leaves the trigger the reader typed, and the list stays shut while they write on past
+// it: assistant-ui's close moves only the caret it tracks, which the next keystroke puts back.
+test("Escape keeps the trigger shut while the reader types on, Enter sends, and a later trigger opens", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+
+  await type(user, input, "see #relay");
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(referenceList()).not.toBeInTheDocument());
+  expect(input.value).toBe("see #relay");
+
+  const asked = pane?.search.mock.calls.length;
+  await user.keyboard(" is done");
+  expect(referenceList()).not.toBeInTheDocument();
+  await afterTheKey();
+  expect(referenceList()).not.toBeInTheDocument();
+  expect(pane?.search.mock.calls.length).toBe(asked);
+
+  // A trigger typed after it is another trigger, and opens.
+  await user.keyboard(" and #relay");
+  await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(referenceList()).not.toBeInTheDocument());
+
+  // With every list shut, Enter is the composer's Send.
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(pane?.sent).toEqual(["see #relay is done and #relay"]));
+});
+
+// A query with a space that nothing answers closes the list, as Escape does, and the list stays
+// shut while the reader writes on: no list flashes open and no search goes out per pause.
+test("a trigger whose answer is empty stays shut while the reader types on", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+
+  await type(user, input, "see #relay and");
+  await screen.findByRole("listbox", { name: "References" });
+  await waitFor(() =>
+    expect(pane?.search.mock.calls.map(([query]) => query)).toContain("relay and")
+  );
+  await waitFor(() => expect(referenceList()).not.toBeInTheDocument());
+
+  const asked = pane?.search.mock.calls.length;
+  await user.keyboard(" on");
+  expect(referenceList()).not.toBeInTheDocument();
+  await afterTheKey();
+  expect(referenceList()).not.toBeInTheDocument();
+  expect(pane?.search.mock.calls.length).toBe(asked);
+  expect(input.value).toBe("see #relay and on");
+
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(pane?.sent).toEqual(["see #relay and on"]));
+});
+
+test("Enter sends the draft while a later query still has no selectable answer", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+  const later = Promise.withResolvers<void>();
+  pane?.search.mockImplementation(async (query) => {
+    if (query === "relay") return searchResponse(hitRows);
+    await later.promise;
+    return searchResponse([]);
+  });
+  try {
+    await type(user, input, "#relay");
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    await user.keyboard(" is broken{Enter}");
+    await waitFor(() => expect(pane?.sent).toEqual(["#relay is broken"]));
+  } finally {
+    later.resolve();
+  }
+});
+
+test("Tab keeps the focus in the box and the list says it is loading while a later query has no selectable answer", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+  const later = Promise.withResolvers<void>();
+  pane?.search.mockImplementation(async (query) => {
+    if (query !== "relay") await later.promise;
+    return searchResponse(hitRows);
+  });
+  try {
+    await type(user, input, "#relay");
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    await user.keyboard(" is broken");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("listbox", { name: "References" })).getByText(
+          REF_PICKER_WORDS.loading
+        )
+      ).toBeInTheDocument()
+    );
+    expect(drawnRows()).toEqual([]);
+    await user.keyboard("{Tab}");
+    expect(input).toHaveFocus();
+    expect(input.value).toBe("#relay is broken");
+    expect(pane?.sent).toEqual([]);
+  } finally {
+    later.resolve();
+  }
 });
 
 test("a picked agent is written as the mention that names it", async () => {

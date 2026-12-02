@@ -271,9 +271,16 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force (givenRows): each task it leaves as
 // it was, and each running task whose text alone it changes, keeps its steps and where it stands,
 // each other task it changes takes the steps its block now names, and each task it removes is
-// deleted. It answers what it read of the version before.
+// deleted. Each step is named before the write from every plan_steps row of the issue
+// (record.NameAgents), so a step keeps the name its place had; while no plan names a key but the
+// owner's, each step is named for its role. It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.now())
+	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
+	if err != nil {
+		return writtenVersion{}, err
+	}
+	steps = record.NameAgents(earlier, steps, nil)
 	var removed []string
 	var written writtenVersion
 	if given.stored != nil {
@@ -394,9 +401,9 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 // runs, which a block naming them would differ from.
 func heldPlan(stored *record.StoredPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
-	for _, task := range stored.Tasks {
-		block := plan.Task{ID: task.Task, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.OwnerRole,
-			Merges: task.Merges, Text: task.BlockText}
+	for i := range stored.Tasks {
+		task := &stored.Tasks[i]
+		block := task.Block()
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
 		}
