@@ -309,7 +309,9 @@ test(
         `${bounds.stuckOnPurpose} ms, and never wrote "ready", from which its short bound counts: `
     );
   },
-  rowLimit("stuckOnPurpose")
+  // The bound before the line, then the one counted from it: the limit covers both, as
+  // row-limits.test.ts reads each bound the row's children name.
+  rowLimit("stuckOnPurpose", "short")
 );
 
 /** The pid, start and token of the child of every scripted kill below. A table lists its pid
