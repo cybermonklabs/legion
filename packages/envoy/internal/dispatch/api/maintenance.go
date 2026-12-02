@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -82,7 +83,7 @@ func maintenancePass(
 	ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error,
 	retainCheckResults func(context.Context, *slog.Logger) error,
 ) {
-	if err := sweepRequestKeys(ctx, pool); err != nil {
+	if err := sweepRequestKeys(ctx, pool, contracts.IdempotencyKeyTTL, slog.Default()); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
 	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {

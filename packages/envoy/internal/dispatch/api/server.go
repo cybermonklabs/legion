@@ -715,6 +715,11 @@ type server struct {
 	// deployment builds leaves it, runs nothing. Only a test sets it, to show that a pass whose
 	// transaction fails deletes, holds, moves and logs nothing.
 	retentionBeforeCommit func(context.Context, pgx.Tx) error
+	// requestKeyLogger is the logger a repeat that finds its key past its window logs that key's
+	// delete to (claimRequestKey, deleteExpiredRequestKeys); nil, which every server the deployment
+	// builds leaves it, logs to the default logger. Only a test sets it, to read that line with no
+	// swap of the default logger every test beside it shares.
+	requestKeyLogger *slog.Logger
 	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
 	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
 	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
@@ -2958,51 +2963,4 @@ func refuseClosed(open bool, write closedWrite) error {
 		return errIssueClosed
 	}
 	return nil
-}
-
-// namedVersionDiff is the diff a named version's event carries: from the version before it to it.
-// Either may be the version this transaction has just queued (ledger), which the table holds only
-// once Commit has run its insert, so each is taken from the ledger when it is that version, and
-// read from the table otherwise (transactionVersionMarkdown). A previous version that stores no
-// markdown - the file a document was before an upload made it one (storeArtifact), whose
-// converting upload names its version when it carries a summary - is read as the empty text, so
-// the diff is the whole of the named version.
-func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, version model.Version) (*string, error) {
-	if !version.Named || version.Number < 2 {
-		return nil, nil
-	}
-	previous, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number-1)
-	if err != nil {
-		return nil, fmt.Errorf("load previous artifact version: %w", err)
-	}
-	if !found {
-		return nil, nil
-	}
-	current, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number)
-	if err == nil && !found {
-		err = pgx.ErrNoRows
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load current artifact version: %w", err)
-	}
-	diff := text.UnifiedDiff(previous, current)
-	return &diff, nil
-}
-
-// transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
-// queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
-// version, which holds no markdown. False when neither holds it.
-func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
-	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
-		return markdown, true, nil
-	}
-	var markdown *string
-	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return deref(markdown), err == nil, err
 }

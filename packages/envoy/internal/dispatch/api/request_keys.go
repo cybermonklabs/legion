@@ -123,6 +123,14 @@ const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
 	// stored as its status alone, and its replay says so (IdempotencyAnswerNotKept).
 	keyedAnswerKept = 1 << 20
+	// keyedNoWriteAnswerKept is the largest answer the key of a route that writes nothing keeps
+	// (scopeNoWrite: the four markdown round trips): none, so the key keeps the status and the
+	// headers of its answer, and a repeat is answered as one whose answer was not kept, which a
+	// client asks once more under a new key, the request having written nothing
+	// (packages/envoy-client's #writingNothing). The round trips' answers held 85% of the bytes
+	// kept answers held on 2026-12-01 (dispatch://INFRA-7337), and a repeat of one gains nothing a
+	// second run does not give.
+	keyedNoWriteAnswerKept = 0
 	// keyedBodyInMemory is how much of a keyed request's body is held in memory while its digest is
 	// judged; the rest of an upload's body waits in a temporary file, as the multipart parser's own
 	// spill does, so a keyed 25 MiB upload costs no more memory than an unkeyed one.
@@ -199,6 +207,10 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// writesNothing is a route of write class scopeNoWrite, which keyedWrites sets: it writes
+	// nothing and reads no row, so its key keeps the status and the headers of its answer and no
+	// body (keyedNoWriteAnswerKept), and a repeat is answered as one whose answer was not kept.
+	writesNothing bool
 }
 
 // keyedReplays is every route whose write commits a recovery point, by method and pattern: the
@@ -418,6 +430,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
+	writesNothing := mounted.Scope == scopeNoWrite
+	kept := keyedAnswerKept
+	if writesNothing {
+		kept = keyedNoWriteAnswerKept
+	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
@@ -426,6 +443,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				route = selected
 			}
 		}
+		route.writesNothing = writesNothing
 		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
@@ -506,7 +524,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
-		answer := &keyedAnswer{w: w}
+		answer := &keyedAnswer{w: w, kept: kept}
 		// running bounds the commit step to the handler: a delivery the handler detached (a
 		// broadcast's recipients) commits after the answer, and is not the request's write.
 		var running atomic.Bool
@@ -1063,10 +1081,7 @@ func (s *server) claimRequestKey(
 			return claim, true
 		}
 		if state == keyExpired {
-			if _, err := pool.Exec(ctx, `
-				delete from request_keys
-				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
-			`, login, key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
+			if err := deleteExpiredRequestKeys(ctx, pool, s.requestKeyLog(), contracts.IdempotencyKeyTTL, &[2]string{login, key}); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
 			}
@@ -1359,6 +1374,9 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
+	if route.writesNothing {
+		cause = "the route writes nothing, so its key keeps the status of its answer alone"
+	}
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
@@ -1771,6 +1789,9 @@ type keyedAnswer struct {
 	status int
 	body   bytes.Buffer
 	passed bool
+	// kept is the largest answer the key keeps: keyedAnswerKept, or keyedNoWriteAnswerKept for a
+	// route that writes nothing.
+	kept int
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1793,7 +1814,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	if a.passed {
 		return a.w.Write(p)
 	}
-	if a.body.Len()+len(p) <= keyedAnswerKept {
+	if a.body.Len()+len(p) <= a.kept {
 		return a.body.Write(p)
 	}
 	a.passed = true
@@ -1828,11 +1849,70 @@ func (a *keyedAnswer) deliver() {
 	_, _ = a.w.Write(a.body.Bytes())
 }
 
-// sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,
-// and every row a process that died left in flight with it.
-func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from request_keys where created_at < now() - make_interval(secs => $1)
-	`, contracts.IdempotencyKeyTTL.Seconds())
-	return err
+// sweepRequestKeys deletes every key older than period, the window a key is kept for
+// (contracts.IdempotencyKeyTTL, which maintenancePass passes), and every row a process that died
+// left in flight with it, logging what it deleted to logger (deleteExpiredRequestKeys).
+func sweepRequestKeys(ctx context.Context, pool *store.Pool, period time.Duration, logger *slog.Logger) error {
+	return deleteExpiredRequestKeys(ctx, pool, logger, period, nil)
+}
+
+// requestKeyLog is the logger a repeat's delete of its expired key logs to: the server's
+// requestKeyLogger where a test set one, and the default logger otherwise.
+func (s *server) requestKeyLog() *slog.Logger {
+	if s.requestKeyLogger != nil {
+		return s.requestKeyLogger
+	}
+	return slog.Default()
+}
+
+// requestKeySweepLine is the line each delete of expired keys logs for each UTC minute of
+// creation among the keys it deleted, which the production check of dispatch://INFRA-7337 sums.
+const requestKeySweepLine = "dispatch: request key sweep"
+
+// noWriteKeyedRoutes is "<method> <path>" of each keyed route of write class scopeNoWrite: the
+// four markdown round trips, whose paths hold no wildcard, so a key's stored path is the route's
+// pattern. The keys of these routes are the ones whose kept answer bytes a sweep line counts
+// apart (no_write_answer_bytes).
+var noWriteKeyedRoutes = []string{
+	"POST /api/v1/markdown/round-trip", "POST /api/v1/markdown/file-round-trip",
+	"POST /api/v2/markdown-round-trips", "POST /api/v2/markdown-file-round-trips",
+}
+
+// deleteExpiredRequestKeys deletes every key older than period, or the one key of login named
+// key where only is not nil, and logs, for each UTC minute of `created_at` among the keys it
+// deleted, one requestKeySweepLine to logger: the minute, how many keys, the bytes of their kept
+// answers (`octet_length(response)`) and those of the round trips' keys among them. Both deletes of
+// an expired key come here, the sweep and a repeat that finds its key past its window
+// (claimRequestKey), so a key that leaves the table is in one line, and the round-trip bytes kept
+// for the keys created in any span of whole minutes are the sum of those lines' last field once
+// every key of the span has expired. A delete that deletes nothing logs nothing.
+func deleteExpiredRequestKeys(ctx context.Context, pool *store.Pool, logger *slog.Logger, period time.Duration, only *[2]string) error {
+	var login, key *string
+	if only != nil {
+		login, key = &only[0], &only[1]
+	}
+	rows, err := pool.Query(ctx, `
+		with deleted as (
+			delete from request_keys
+			 where created_at < now() - make_interval(secs => $1)
+			   and ($2::text is null or (login = $2 and idempotency_key = $3))
+			returning created_at, method, path, coalesce(octet_length(response), 0) as answer_bytes)
+		select date_trunc('minute', created_at at time zone 'UTC'), count(*), sum(answer_bytes)::bigint,
+		       coalesce(sum(answer_bytes) filter (where method || ' ' || path = any($4::text[])), 0)::bigint
+		  from deleted group by 1 order by 1`,
+		period.Seconds(), login, key, noWriteKeyedRoutes)
+	if err != nil {
+		return fmt.Errorf("delete the expired idempotency keys: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var minute time.Time
+		var keys, answerBytes, noWriteBytes int64
+		if err := rows.Scan(&minute, &keys, &answerBytes, &noWriteBytes); err != nil {
+			return fmt.Errorf("read the expired idempotency keys deleted: %w", err)
+		}
+		logger.Info(requestKeySweepLine, "created_minute", minute.UTC().Format(time.RFC3339),
+			"keys", keys, "answer_bytes", answerBytes, "no_write_answer_bytes", noWriteBytes)
+	}
+	return rows.Err()
 }

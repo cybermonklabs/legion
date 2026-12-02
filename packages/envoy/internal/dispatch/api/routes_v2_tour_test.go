@@ -359,12 +359,20 @@ func TestV2RouteTour(t *testing.T) {
 					sameAnswer = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret {
+				switch {
+				case route.AnswerHoldsSecret:
 					if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
 					}
-				} else if again.Code != first.Code || !replayed(again) || !sameAnswer {
+				case route.Scope == scopeNoWrite:
+					// A route that writes nothing keeps its answer's status alone (keyedNoWriteAnswerKept),
+					// and its repeat says the answer was not kept, the request having written nothing.
+					if code, _ := refusalOf(t, again); again.Code != first.Code || !replayed(again) || code != apicode.AnswerNotKept.Name() {
+						t.Fatalf("a repeat of a route that writes nothing answered %d %s (replayed %v), want %d %s, replayed",
+							again.Code, again.Body.String(), replayed(again), first.Code, apicode.AnswerNotKept.Name())
+					}
+				case again.Code != first.Code || !replayed(again) || !sameAnswer:
 					t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
 						again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
 				}

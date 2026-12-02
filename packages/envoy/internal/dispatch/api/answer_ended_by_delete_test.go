@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // acceptSuggestion posts, to target, a suggestion on the document slug whose body is body,
@@ -544,7 +545,9 @@ func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T)
 // anchored on that spec; the markdown round trip, whose answer is the caller's own text citing
 // the deleted comment; and a document's rename, whose answer is the document, after the delete of
 // a plain comment anchored on it, which made no version. Each first answer carries that uuid, and
-// the repeat after the delete answers it byte for byte.
+// the repeat after the delete answers it byte for byte, but the round trip's: a route that writes
+// nothing keeps its answer's status alone (keyedNoWriteAnswerKept), so its repeat is answered with
+// that status as an answer not kept, whatever was deleted.
 func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -590,6 +593,13 @@ func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 			deleteThreadComment(t, handler, comment, "alice")
 
 			again := send(key)
+			if strings.HasPrefix(row.route, "POST /api/v1/markdown/round-trip") {
+				if code, _ := refusalOf(t, again); again.Code != first.Code || !replayed(again) || code != apicode.AnswerNotKept.Name() {
+					t.Fatalf("the round trip's repeat: status=%d replayed=%t body=%s, want %d %s, replayed",
+						again.Code, replayed(again), again.Body.String(), first.Code, apicode.AnswerNotKept.Name())
+				}
+				return
+			}
 			if again.Code != first.Code || !replayed(again) || again.Body.String() != first.Body.String() {
 				t.Fatalf("the repeat after the delete: status=%d replayed=%t body=%s, want the kept answer, %d %s",
 					again.Code, replayed(again), again.Body.String(), first.Code, first.Body.String())
