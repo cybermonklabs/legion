@@ -22,21 +22,17 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. A string → its trimmed
 // issue key, which must be non-empty. Anything else → 400 PARENT_INPUT.
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var key string
-	if err := json.Unmarshal(raw, &key); err != nil {
-		return nil, true, errorf(apicode.ParentInput, "parent must be an issue key or null")
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, true, errorf(apicode.ParentInput, "parent must not be blank")
-	}
-	return &key, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var key string
+		if err := json.Unmarshal(raw, &key); err != nil {
+			return nil, errorf(apicode.ParentInput, "parent must be an issue key or null")
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, errorf(apicode.ParentInput, "parent must not be blank")
+		}
+		return &key, nil
+	})
 }
 
 // parentDepthCap is the most links an issue may sit below its root: a create or reparent that
