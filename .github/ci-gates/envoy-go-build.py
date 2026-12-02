@@ -51,15 +51,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
         for arch in targets(GO_TARGETS, "envoy")
     ]),
     # differential.sh builds a pmdoc test binary at each revision with the same command.
-    pinned_step("envoy-go-build", PMDOC_DIFF_STEP, PMDOC, "\n".join([
-        'if ! bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported; then',
-        '  report="$RUNNER_TEMP/pmdoc-differential/report.jsonl"',
-        '  if [ -f "$report" ]; then',
-        '    head -n 50 "$report"',
-        '  fi',
-        '  exit 1',
-        'fi',
-    ]), [
+    pinned_step("envoy-go-build", PMDOC_DIFF_STEP, PMDOC,
+        'bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported', [
         (PMDOC, ["."], "differential.sh's GOWORK=off go test -c . at the base and head",
          {"env": {"GOWORK": "off"}}),
     ]),
@@ -103,7 +96,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                                    f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)}: gen/engine.ts reads the block schema"),
     ("packages/proof-editor/src/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)}, "
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
-                                    "gen/engine.ts imports the @legion/proof-editor headless entry point"),
+                                    "gen/engine.ts imports the @legion/proof-editor headless entry point, "
+                                    "and gen/gen.ts imports @legion/proof-editor/reading"),
     ("packages/proof-editor/upstream/**", f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                          "gen/tsconfig.json maps proof-sdk-upstream imports to these declarations"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the

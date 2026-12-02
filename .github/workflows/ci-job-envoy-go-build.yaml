@@ -248,8 +248,9 @@ jobs:
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
-      # editor's read-only engine. A GATE count above 0 fails the step. It runs in this job because
-      # Bun is installed here and the step above fetches the base and passes it as an output.
+      # editor's read-only engine. A nonzero GATE count fails the step and prints up to 20 IDs
+      # of that gate's documents. It runs in this job because Bun is installed here and the
+      # step above fetches the base and passes it as an output.
       # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
       # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
       # 3 minutes leaves room for the two cold compiles on a slower runner.
@@ -258,13 +259,7 @@ jobs:
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
         run: |
-          if ! bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported; then
-            report="$RUNNER_TEMP/pmdoc-differential/report.jsonl"
-            if [ -f "$report" ]; then
-              head -n 50 "$report"
-            fi
-            exit 1
-          fi
+          bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
         working-directory: packages/envoy/internal/dispatch/pmdoc
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no

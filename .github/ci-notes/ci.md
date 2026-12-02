@@ -771,7 +771,7 @@ must start this job too (check-ci-filters.sh's rule 15).
 
 ## envoy_go: No job of envoy-go installs Bun
 
-No job of envoy-go installs Bun. pmdoc's Go tests read its answers from
+No job of envoy-go installs Bun. pmdoc's Go tests read the browser editor's answers from
 testdata/engine-answers.json, which envoy-go-build checks.
 
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
@@ -797,10 +797,12 @@ read-only engine. It takes the edited-migrations step's base output. Nine nonzer
 job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
 re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
 readings unlike the read-only engine's, and version readings unlike the editing engine's.
-Churn, engine-tree churn, and lost fixed points are reported without failing the job. A rendering
-change rewrites the bytes the base stored and raises `RendererVersion`, as
-`TestRendererVersionGoldenHoldsTheCorpus` requires. The filter includes the differential script,
-generator, Go test closure, corpus, editor and contracts sources, and Bun install inputs.
+Churn, engine-tree churn, and lost fixed points are reported without failing the job.
+`TestRendererVersionGoldenHoldsTheCorpus` fails when Go's rendering of a document in
+`testdata/corpus/*.md` changes, and its message asks for a `RendererVersion` increase. It hashes
+no other rendering: not Go's rendering of the engine's tree, and not `testdata/corpus-display`.
+The filter includes the differential script, generator, Go test closure, corpus, editor and
+contracts sources, and Bun install inputs.
 The job also typechecks every script under `packages/envoy/internal/dispatch/pmdoc/gen`
 against the proof editor's committed upstream declarations, which its filter includes.
 

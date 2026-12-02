@@ -126,8 +126,16 @@ func TestDifferentialCompare(t *testing.T) {
 	defer writer.Flush()
 
 	counts := map[string]int{}
-	flag := func(class string, sides [2]diffSide) {
+	const maxReportedIDs = 20
+	flaggedIDs := map[string][]string{}
+	record := func(class, id string) {
 		counts[class]++
+		if ids := flaggedIDs[class]; len(ids) < maxReportedIDs {
+			flaggedIDs[class] = append(ids, id)
+		}
+	}
+	flag := func(class string, sides [2]diffSide) {
+		record(class, sides[1].dump.ID)
 		line, _ := json.Marshal(map[string]any{
 			"class": class, "id": sides[1].dump.ID,
 			"base": sides[0].dump, "head": sides[1].dump,
@@ -158,7 +166,7 @@ func TestDifferentialCompare(t *testing.T) {
 		source, refused := diffRead(read.MD)
 		switch {
 		case refused:
-			counts["engine reading Go's schema refuses"]++
+			record("engine reading Go's schema refuses", read.ID)
 		case source == nil:
 			counts["engine cannot read"]++
 		}
@@ -275,29 +283,39 @@ func TestDifferentialCompare(t *testing.T) {
 	reportCount := func(label, key string) {
 		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", label, counts[key])
 	}
-	// These counts fail the test unless the caller asks to report rendering changes only.
-	gates := []struct{ label, key string }{
-		{"regressions (base stores correctly, head does not)", "regression"},
-		{"misreads (base refuses, head stores what reads back otherwise)", "misread"},
-		{"churn (base stores correctly, head's bytes differ)", "churn"},
-		{"engine-tree regressions (base renders the engine's tree correctly, head does not)", "engine-tree regression"},
-		{"engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", "engine-tree churn"},
-		{"head panics (recovered or not)", "head panic"},
-		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read"},
-		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point"},
-		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer"},
-		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses"},
-		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine"},
-		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine"},
+	// Each nonzero gate count fails the test. With PMDOC_DIFF_RENDERING_REPORTED=1,
+	// the three rendering counts are printed as REPORTED and do not fail the test.
+	gates := []struct {
+		label, key string
+		rendering  bool
+	}{
+		{"regressions (base stores correctly, head does not)", "regression", false},
+		{"misreads (base refuses, head stores what reads back otherwise)", "misread", false},
+		{"churn (base stores correctly, head's bytes differ)", "churn", true},
+		{"engine-tree regressions (base renders the engine's tree correctly, head does not)", "engine-tree regression", false},
+		{"engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", "engine-tree churn", true},
+		{"head panics (recovered or not)", "head panic", false},
+		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read", false},
+		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point", true},
+		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer", false},
+		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses", false},
+		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine", false},
+		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine", false},
 	}
 	for _, line := range gates {
-		if renderingReported && (line.key == "churn" || line.key == "engine-tree churn" || line.key == "lost fixed point") {
+		if renderingReported && line.rendering {
 			reportCount(line.label, line.key)
 			continue
 		}
-		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, counts[line.key])
-		if counts[line.key] > 0 {
-			t.Errorf("%d %s; see %s", counts[line.key], line.key, os.Getenv("PMDOC_DIFF_REPORT"))
+		count := counts[line.key]
+		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, count)
+		if count > 0 {
+			ids := flaggedIDs[line.key]
+			suffix := ""
+			if more := count - len(ids); more > 0 {
+				suffix = fmt.Sprintf(" and %d more", more)
+			}
+			t.Errorf("%d %s: document IDs %q%s; every flagged document is in %s", count, line.key, ids, suffix, os.Getenv("PMDOC_DIFF_REPORT"))
 		}
 	}
 	for _, line := range []struct{ label, key string }{
