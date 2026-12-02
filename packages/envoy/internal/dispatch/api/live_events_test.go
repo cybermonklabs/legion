@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -578,21 +581,6 @@ func (stream *gatedStream) next(t *testing.T, what string) any {
 	return testwait.Receive(t, what, stream.frames)
 }
 
-// handedStream is a gatedStream that notes the moment the subscription hands it its first frame,
-// on the subscription's own goroutine (SendWait), rather than the moment the test reads it.
-type handedStream struct {
-	*gatedStream
-	handed chan time.Time
-}
-
-func (stream handedStream) SendWait(ctx context.Context, frame any) error {
-	select {
-	case stream.handed <- time.Now():
-	default:
-	}
-	return stream.gatedStream.SendWait(ctx, frame)
-}
-
 // feedNext is the next frame an events subscription on database's server sent: a frame of the
 // event feed, which stands behind that server's event horizon, so the wait is the horizon's.
 func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what string) any {
@@ -726,15 +714,16 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 
 // A subscription whose read fails (here, a database that no longer answers) ends with an ended
 // frame (behind), so its page subscribes again, rather than going silent; and it waits the relay's
-// retry first, so a read that keeps failing is asked again at that pace rather than as fast as the
-// page can resubscribe. The retry is timed from the subscription's own two moments: its warning
-// that the read failed, which it logs before it waits (endEventsAfterFailure), and its hand of the
-// end frame to the stream. The test's setup and its read of the frame lie outside that span, so a
-// loaded machine lengthens neither end of it, and a subscription that skipped the retry fails
-// however long the rest took.
+// retry first (eventRelayRetry), so a read that keeps failing is asked again at that pace rather
+// than as fast as the page can resubscribe. That wait runs on the server's poll clock
+// (Deps.PollClock), a fake here: once the subscription has warned that its read failed, the fake
+// shows the retry armed and the stream has been handed no frame, which holds however long the
+// machine takes, since the subscription sends its end only once that wait has returned and only
+// the test moves the fake; once the test moves the fake to the retry, the stream is handed the end.
 func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	polls := clocktest.New(time.Now())
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{pollClock: polls})
 	database.Pool.Close()
 	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
 	if err != nil {
@@ -742,27 +731,27 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	stream := handedStream{gatedStream: newGatedStream(), handed: make(chan time.Time, 1)}
+	stream := newGatedStream()
 	close(stream.gate)
 	running := served.startEventsSubscription(ctx, stream, "feed", nil)
 	t.Cleanup(running.stop)
+
+	retry := polls.Now().Add(eventRelayRetry)
+	polls.AwaitArmedAt(t, "the relay's retry the subscription whose read failed waits before its end", retry)
+	if !slices.ContainsFunc(records.Records(), func(record slog.Record) bool {
+		return strings.HasPrefix(record.Message, "dispatch: an events subscription could not ")
+	}) {
+		t.Fatal("the subscription whose read failed logged no warning that it could not read before it waited")
+	}
+	select {
+	case frame := <-stream.frames:
+		t.Fatalf("the subscription whose read failed handed on %+v with the relay's retry armed and the fake standing short of it, want nothing until the fake reaches it", frame)
+	default:
+	}
+	polls.Set(retry)
 	ended, ok := stream.next(t, "feed's end").(LiveEnded)
 	if !ok || ended.Sub != "feed" || ended.Reason != "behind" {
 		t.Fatalf("the first frame of a subscription whose read failed = %+v, want its end, behind", ended)
-	}
-	handed := <-stream.handed
-	var warned time.Time
-	for _, record := range records.Records() {
-		if strings.HasPrefix(record.Message, "dispatch: an events subscription could not ") {
-			warned = record.Time
-			break
-		}
-	}
-	if warned.IsZero() {
-		t.Fatal("the subscription whose read failed logged no warning that it could not read")
-	}
-	if waited := handed.Sub(warned); waited < eventRelayRetry {
-		t.Fatalf("the subscription handed on its end %s after it warned that its read failed, before the relay's retry (%s)", waited, eventRelayRetry)
 	}
 }
 

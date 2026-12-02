@@ -247,6 +247,17 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// PollClock is what the server's polls and the retries of its background reads wait on: the
+	// event stream relay's coalescing window and its wait before it reads again after a read that
+	// failed (eventRelayRetry), an events subscription's wait before the ended frame of a read that
+	// failed (endEventsAfterFailure), the event feed head's waits and the bound they run to
+	// (eventFeedHead), the delivery hub's waits before it reads its change cursor or takes its feed
+	// again (intake, seedEvents), and a boot's wait for the parent status fix's record, with the
+	// moments its log line is throttled by (RunParentStatusFixAtBoot). Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another, a clocktest fake it moves to each wait armed
+	// on it. It is not Clock, so a test that holds the server's clock still, as many of this
+	// package's do, still has these waits end on the wall clock.
+	PollClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
@@ -2826,6 +2837,15 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
+	}
+	return clock.Real()
+}
+
+// pollClock is what the server's polls and the retries of its background reads wait on
+// (Deps.PollClock names each): Deps.PollClock, clock.Real() where that is nil.
+func (s *server) pollClock() clock.Clock {
+	if s.deps.PollClock != nil {
+		return s.deps.PollClock
 	}
 	return clock.Real()
 }

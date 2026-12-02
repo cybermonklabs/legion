@@ -403,10 +403,8 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			// between this reader's last read and its ending, and they belong to the stream
 			// before the frame that ends it.
 		default:
-			select {
-			case <-ctx.Done():
+			if polls.Sleep(ctx, goingStreamPoll) != nil {
 				return
-			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

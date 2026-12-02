@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,28 +35,23 @@ const mentionReleaseTimeout = 5 * time.Second
 // mentionOrderRetryFirst and mentionOrderRetryMax pace a lane whose head send waits for an earlier
 // event of its comment's owner (mentionHeldForOrder): the lane is parked, with no goroutine on
 // it, and ready again after mentionOrderRetryFirst, a wait that doubles at each park of the same
-// send up to mentionOrderRetryMax. The first is short because the outbox publishes an event some
-// milliseconds after it commits, so a comment written directly after another event of its issue
-// usually waits one retry. The longest is the outbox's own wait before it reads a copy it holds
-// for a mention again (mentionPendingDelay in internal/dispatch/outbox): a lane parked through an
-// outage reads once each two seconds. Nothing bounds the parks themselves: a bound would let the
-// send pass the earlier event, and the wait ends when the outbox sends that event, as the
-// outbox's own later sends of the owner wait for it.
+// send up to mentionOrderRetryMax (mentionOrderRetry). The first is short because the outbox
+// publishes an event some milliseconds after it commits, so a comment written directly after
+// another event of its issue usually waits one retry. The longest is the outbox's own wait before
+// it reads a copy it holds for a mention again (mentionPendingDelay in internal/dispatch/outbox):
+// a lane parked through an outage reads once each two seconds. Nothing bounds the parks
+// themselves: a bound would let the send pass the earlier event, and the wait ends when the outbox
+// sends that event, as the outbox's own later sends of the owner wait for it. The change that
+// moved the doubling onto retry.Backoff keeps both values.
 const (
 	mentionOrderRetryFirst = 50 * time.Millisecond
 	mentionOrderRetryMax   = 2 * time.Second
 )
 
 // mentionOrderRetry is how long a lane parks after its head send waited for an earlier event the
-// parks'th time: mentionOrderRetryFirst doubled for each park before it, at most
-// mentionOrderRetryMax.
-func mentionOrderRetry(parks int) time.Duration {
-	delay := mentionOrderRetryFirst
-	for park := 1; park < parks && delay < mentionOrderRetryMax; park++ {
-		delay *= 2
-	}
-	return min(delay, mentionOrderRetryMax)
-}
+// parks'th time, read by attempt (Ceiling(parks)): mentionOrderRetryFirst doubled for each park
+// before it, at most mentionOrderRetryMax.
+var mentionOrderRetry = retry.Backoff{Base: mentionOrderRetryFirst, Cap: mentionOrderRetryMax}
 
 // mentionSend is one comment mention for the mention sender to deliver.
 type mentionSend struct {
@@ -548,7 +544,7 @@ func (m *mentionSender) park(lane laneKey, item mentionSend, claimed, waited boo
 	if waited && item.heldSince.IsZero() {
 		item.heldSince = now
 	}
-	delay = mentionOrderRetry(item.parks)
+	delay = mentionOrderRetry.Ceiling(item.parks)
 	owner := item.owner()
 	held = heldLane(lane, owner)
 	m.mu.Lock()

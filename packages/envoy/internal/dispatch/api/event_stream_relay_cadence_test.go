@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,35 @@ func TestEventGapRereadCadence(t *testing.T) {
 		if now != want.now || fallback != want.fallback || gaps.eager != want.eager || (want.gap == events.GapNone && due != nil) {
 			t.Fatalf("step %d (safe %d, gap %d): now %v, fallback %s, eager %v; want %v, %s, %v",
 				step+1, want.safe, want.gap, now, fallback, gaps.eager, want.now, want.fallback, want.eager)
+		}
+	}
+}
+
+// A held gap whose horizon stands still is re-read on its fallback's schedule (eventGapBackoff),
+// read by the delay it last used, through its cap twice: 10, 20, 40, 80, 160, 250 and 250 ms. A
+// first delay above eventRelayGapMax, as a test sets one (eventGapReread.first), is the whole
+// schedule: 400 and 400 ms. Each delay is the one the generation's schedule armed (gaps.wait), so
+// a wrong base or cap at the relay fails it.
+func TestAHeldGapsRereadWaitDoublesToItsCapAndAFirstAboveTheCapHoldsIt(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for _, row := range []struct {
+		name  string
+		first time.Duration
+		waits []time.Duration
+	}{
+		{name: "the relay's own first delay", waits: []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms}},
+		{name: "a first delay of 400 ms", first: 400 * ms, waits: []time.Duration{400 * ms, 400 * ms}},
+	} {
+		gaps := eventGapReread{first: row.first}
+		var waits []time.Duration
+		for range row.waits {
+			gaps.schedule(5, events.GapHeld)
+			waits = append(waits, gaps.wait)
+		}
+		gaps.stop()
+		if !slices.Equal(waits, row.waits) {
+			t.Errorf("%s: a gap held %d times with the horizon standing still is re-read after %v, want %v", row.name, len(row.waits), waits, row.waits)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -38,11 +40,17 @@ const (
 	// eventRelayGapMin and eventRelayGapMax bound the fallback re-read a generation schedules
 	// while a gap stands open above the safe horizon held by an older transaction
 	// (events.GapHeld): it first waits eventRelayGapMin, doubles the wait up to eventRelayGapMax
-	// while the horizon stays where it was, and starts again from eventRelayGapMin each time the
-	// horizon moves. The transaction holding the gap is an event write whose commit notifies,
-	// and that notification reads at once; the fallback is for one that ends without notifying (an
-	// event write that rolls back, or one that only updated events), which nothing else would
-	// announce. It runs only while a gap is open.
+	// while the horizon stays where it was (eventGapBackoff), and starts again from
+	// eventRelayGapMin each time the horizon moves. The transaction holding the gap is an event
+	// write whose commit notifies, and that notification reads at once; the fallback is for one
+	// that ends without notifying (an event write that rolls back, or one that only updated
+	// events), which nothing else would announce. It runs only while a gap is open.
+	// eventRelayGapMin is how soon a generation re-reads a gap whose write ended without
+	// notifying just after the read that found it held, so such a write holds its events back
+	// about 10 ms; eventRelayGapMax bounds what a gap held open costs, one observation of the
+	// horizon every 250 ms for as long as its write stays open, and how late past such a write's
+	// end the generation publishes what it held back. The change that moved the doubling onto
+	// retry.Backoff keeps both values.
 	eventRelayGapMin = 10 * time.Millisecond
 	eventRelayGapMax = 250 * time.Millisecond
 )
@@ -96,30 +104,35 @@ var gapRereadNow = func() <-chan time.Time {
 // needs (see eventGapReread): none for no gap; at once for a gap only the read's own observation
 // holds, when the horizon moved or the gap is new; otherwise the fallback, from its first delay
 // when the horizon moved or the gap was not held before, else after the last delay doubled up to
-// eventRelayGapMax.
+// eventRelayGapMax (eventGapBackoff).
 func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 	g.stop()
 	if gap == events.GapNone {
 		g.wait, g.held, g.eager = 0, false, false
 		return
 	}
-	first := g.first
-	if first == 0 {
-		first = eventRelayGapMin
-	}
+	backoff := eventGapBackoff(g.first)
 	moved := g.wait == 0 || safe != g.safe
 	g.safe = safe
 	if gap == events.GapUnproven && moved {
-		g.now, g.wait, g.held, g.eager = true, first, false, true
+		g.now, g.wait, g.held, g.eager = true, backoff.Next(0), false, true
 		return
 	}
 	if moved || !g.held {
-		g.wait, g.eager = first, true
+		g.wait, g.eager = backoff.Next(0), true
 	} else {
-		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
+		g.wait, g.eager = backoff.Next(g.wait), false
 	}
 	g.held = true
 	g.timer = time.NewTimer(g.wait)
+}
+
+// eventGapBackoff is the schedule of a held gap's fallback re-read, read by the delay it last used
+// (Next): first, the fallback's first delay (eventGapReread.first, zero for eventRelayGapMin),
+// doubling up to eventRelayGapMax, or standing at first when first is the longer.
+func eventGapBackoff(first time.Duration) retry.Backoff {
+	first = cmp.Or(first, eventRelayGapMin)
+	return retry.Backoff{Base: first, Cap: max(eventRelayGapMax, first)}
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -427,7 +440,8 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // run publishes what each wake announced, until ctx ends. A wake waits the coalescing window
 // before its read, unless a gap is open and the read is the one that can close it (eager); a
 // notification arriving during a read leaves the one signal the channel holds, which becomes
-// exactly one more read after it.
+// exactly one more read after it. A read that fails is read again eventRelayRetry later. The
+// window and that retry wait on the server's poll clock (Deps.PollClock).
 //
 // A read that leaves a gap open above the horizon (an observed id the horizon does not yet cover)
 // schedules a re-read of its own on the horizon's cadence (eventGapReread): at once when its own
@@ -443,6 +457,7 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // page the check refuses publishes nothing, and the read's check of the cursor that follows ends
 // the generation.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
+	polls := r.server.pollClock()
 	gaps := eventGapReread{first: r.gapFallback}
 	defer gaps.stop()
 	for {
@@ -451,7 +466,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		case <-ctx.Done():
 			return
 		case <-g.wake:
-			if !gaps.eager && !waitFor(ctx, r.window()) {
+			if !gaps.eager && polls.Sleep(ctx, r.window()) != nil {
 				return
 			}
 		case <-gaps.due():
@@ -476,7 +491,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		}
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
-			if !waitFor(ctx, eventRelayRetry) {
+			if polls.Sleep(ctx, eventRelayRetry) != nil {
 				if ended != nil {
 					ended()
 				}
@@ -854,16 +869,4 @@ func lastEventThrough(ctx context.Context, q queryer, through int64) (int64, tim
 		return 0, time.Time{}, nil
 	}
 	return id, at, err
-}
-
-// waitFor waits for d, or until ctx ends; false means ctx ended.
-func waitFor(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

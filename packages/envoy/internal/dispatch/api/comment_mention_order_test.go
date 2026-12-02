@@ -170,6 +170,23 @@ func unpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 	return count
 }
 
+// TestAParkedLanesWaitKeepsItsSchedule holds the schedule a lane parks on after its head send
+// waited for an earlier event of its comment's owner (mentionOrderRetry, which park reads by the
+// send's parks), through its cap twice: 50 ms doubling to 1.6 s, then 2 s and 2 s. So a wrong base
+// or cap at the mention sender fails it.
+func TestAParkedLanesWaitKeepsItsSchedule(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	want := []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 2000 * ms, 2000 * ms}
+	waits := make([]time.Duration, 0, len(want))
+	for parks := 1; parks <= len(want); parks++ {
+		waits = append(waits, mentionOrderRetry.Ceiling(parks))
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("a lane parked 1 to %d times waits %v, want %v", len(want), waits, want)
+	}
+}
+
 // A session takes a mention's copy only after each earlier event of the same issue that targets
 // it, on both roads a mention's copy takes: the API's own send of the mention, and the outbox's
 // comment_fallback_copies row, which it publishes when that send does not settle. Session s1

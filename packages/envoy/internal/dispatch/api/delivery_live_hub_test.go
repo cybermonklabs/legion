@@ -2110,6 +2110,82 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
 }
 
+// TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock: a generation's read of where the delivery
+// change log stands, which alone closes its ready (intake), is read again after the listener's
+// redial backoff when it fails (pglisten.RedialBackoff), and that wait runs on the server's poll
+// clock (Deps.PollClock). The hub reads through a pool of its own that refuses every connection
+// from before the page's subscribe until the retry is armed (refusedAcquires), so the
+// generation's first read fails: the intake arms its retry on the fake, ready stays open while
+// the fake stands still, and closes once the test moves the fake to the retry and the second read
+// answers. An event write holds the event horizon throughout, so the feed's seed worker waits in
+// its relay subscribe (firstRelayCursor) and arms nothing on the fake beside the intake.
+func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	refused := newRefusedAcquires(t, database)
+	polls := clocktest.New(time.Now())
+	rig := hubOnStore(t, handler, database, deps, refused.store, newStillHubClock(), func(hub *deliveryHub) {
+		hub.server.deps.PollClock = polls
+	})
+	holdEventWrite(t, database)
+	refused.refusing.Store(true)
+	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.mu.Lock()
+	ready := rig.hub.generation.ready
+	rig.hub.mu.Unlock()
+
+	start := polls.Now()
+	armed := polls.AwaitArmed(t, "the intake's retry of the change cursor read its pool refused", 1)
+	refused.refusing.Store(false)
+	if retry := armed[0].Sub(start); len(armed) != 1 || retry < time.Second || retry > 1500*time.Millisecond {
+		t.Fatalf("the fake has %v armed from %v, want the one retry of the listener's first redial backoff, 1 s to 1.5 s on", armed, start)
+	}
+	select {
+	case <-ready:
+		t.Fatal("the generation was ready while its cursor read's retry was armed and the fake stood still, want ready only once the second read answers")
+	default:
+	}
+	polls.Set(armed[0])
+	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
+}
+
+// TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
+// relay subscribe fails, tries again after the listener's redial backoff
+// (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock). The
+// relay reads through a pool of its own that refuses every connection from before the page's
+// subscribe until the retry is armed (refusedAcquires), so the relay's start fails the worker's
+// first try; the hub reads through the test server's pool, so its intake reads its cursor and
+// arms nothing on the fake. The worker arms its retry on the fake, no "feed ready" note, which
+// only the worker makes, comes while the fake stands still, and one comes once the test moves the
+// fake to the retry and the second try answers.
+func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	refused := newRefusedAcquires(t, database)
+	relayDeps := deps
+	relayDeps.Store = refused.store
+	polls := clocktest.New(time.Now())
+	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+		hub.server.deps.PollClock = polls
+	})
+	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }
+	since := rig.mark()
+	refused.refusing.Store(true)
+	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+
+	start := polls.Now()
+	armed := polls.AwaitArmed(t, "the seed worker's retry of the relay subscribe its relay's pool refused", 1)
+	refused.refusing.Store(false)
+	if retry := armed[0].Sub(start); len(armed) != 1 || retry < time.Second || retry > 1500*time.Millisecond {
+		t.Fatalf("the fake has %v armed from %v, want the one retry of the listener's first redial backoff, 1 s to 1.5 s on", armed, start)
+	}
+	if notes := rig.count(since, feedReady); notes != 0 {
+		t.Fatalf("the hub noted the feed ready %d times while the seed worker's retry was armed and the fake stood still, want none", notes)
+	}
+	polls.Set(armed[0])
+	rig.waitForEvent(t, since, "the feed ready, once the fake reached the seed worker's retry", feedReady)
+}
+
 // listenerDials records the connections one listener dials, so a test reads pg_stat_activity for
 // those backends alone. A predicate on the test's database and a backend's last statement also
 // takes in any other backend of that database whose last statement reads as a listener's: a

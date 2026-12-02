@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,9 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -752,5 +755,179 @@ func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 		if !ok || string(value) == "null" {
 			t.Fatalf("live ask.opened payload = %s, want a read-time %s", liveFrame.Event, field)
 		}
+	}
+}
+
+// refusedAcquires is a store of a test's own on a test's database, whose every acquire of a
+// connection fails while refusing is set (pgxpool.Config.PrepareConn), the separate pools opened
+// from its configuration (the event horizon's, the listener's) included. A test that hands it to
+// the code under test, and sets refusing while only the read it means to fail can acquire, fails
+// that read through the database it reads, with no seam of the production build.
+type refusedAcquires struct {
+	store    *store.Store
+	refusing atomic.Bool
+}
+
+// errAcquireRefused is what each acquire of a refusedAcquires store answers while it refuses.
+var errAcquireRefused = errors.New("the test refuses every connection of this pool")
+
+// newRefusedAcquires is a refusedAcquires store on database's database, closed after t ends
+// (storetest.Reopened), that refuses nothing until the test sets refusing.
+func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
+	t.Helper()
+	refused := &refusedAcquires{}
+	refused.store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
+			if refused.refusing.Load() {
+				return true, errAcquireRefused
+			}
+			return true, nil
+		}
+	})
+	return refused
+}
+
+// TestARelayReadThatFailsIsReadAgainAfterItsRetryOnThePollClock: a generation's read that fails is
+// read again eventRelayRetry later, and that wait runs on the server's poll clock
+// (Deps.PollClock). The relay reads through a pool of its own that refuses every connection while
+// the test says (refusedAcquires), which it says only while the generation waits out the
+// coalescing window of the read its LISTEN woke, so that read is the one that fails. The relay
+// then arms its retry on the fake, begins no other read while the fake stands still, and reads
+// again once the test moves the fake to the retry. The relay's server holds its own clock
+// (Deps.Clock) still, with nothing armed on it, so no move of that clock is what ends the retry.
+func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnThePollClock(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	refused := newRefusedAcquires(t, database)
+	polls, held := clocktest.New(time.Now()), clocktest.Held()
+	deps.Store, deps.PollClock, deps.Clock = refused.store, polls, held
+	relay, _ := newCountedRelay(t, deps)
+	var begun atomic.Int32
+	ended := make(chan struct{}, 16)
+	relay.aroundRead = func() func() {
+		begun.Add(1)
+		return func() { ended <- struct{}{} }
+	}
+	subscribeRelay(t, relay)
+
+	window := polls.Now().Add(relay.window())
+	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's LISTEN woke", window)
+	refused.refusing.Store(true)
+	polls.Set(window)
+	retry := window.Add(eventRelayRetry)
+	polls.AwaitArmedAt(t, "the relay's retry of the read its pool refused", retry)
+	refused.refusing.Store(false)
+	if reads, done := begun.Load(), len(ended); reads != 1 || done != 0 {
+		t.Fatalf("with its retry armed the relay has begun %d reads and ended %d, want the one read that failed, still waiting for its retry", reads, done)
+	}
+	if armed := held.Armed(); len(armed) != 0 {
+		t.Fatalf("the relay's server's own clock has %v armed, want nothing: the relay's retry runs on its poll clock", armed)
+	}
+
+	polls.Set(retry)
+	testwait.Receive(t, "the end of the relay's read, read again once the fake reached its retry", ended)
+	if reads := begun.Load(); reads != 1 {
+		t.Fatalf("the relay began %d reads, want the one it read again after its retry", reads)
+	}
+}
+
+// TestTheRelaysCoalescingWindowRunsOnThePollClock: a wake has a generation wait the coalescing
+// window (eventRelayCoalesce) before it reads, and that wait runs on the server's poll clock
+// (Deps.PollClock). The wake its LISTEN gives arms the window on a fake, the generation begins no
+// read while the fake stands short of it, and begins its read once the test moves the fake there.
+func TestTheRelaysCoalescingWindowRunsOnThePollClock(t *testing.T) {
+	t.Parallel()
+	_, _, deps := newTestServer(t, testServerOptions{})
+	polls := clocktest.New(time.Now())
+	deps.PollClock = polls
+	relay, _ := newCountedRelay(t, deps)
+	// Production's window, eventRelayCoalesce.
+	relay.coalesce = 0
+	begun := make(chan struct{}, 16)
+	relay.aroundRead = func() func() {
+		begun <- struct{}{}
+		return nil
+	}
+	subscribeRelay(t, relay)
+
+	window := polls.Now().Add(eventRelayCoalesce)
+	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's LISTEN woke", window)
+	if reads := len(begun); reads != 0 {
+		t.Fatalf("the relay began %d reads with its coalescing window armed and the fake short of it, want none", reads)
+	}
+	polls.Set(window)
+	testwait.Receive(t, "the read the coalescing window held back, once the fake reached it", begun)
+}
+
+// TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound: a process that has proven no
+// horizon, on a database whose event insert, open since before its every mark, keeps each mark
+// from counting and no horizon is persisted, has no event_head to answer at once
+// (eventFeedHead). It marks again after each wait of its backoff (eventFeedHeadBackoff), 10 ms
+// doubling to 250 ms, on the server's poll clock (Deps.PollClock), a fake the test moves to each
+// wait as it is armed, and answers ErrEventHeadUnproven once eventFeedHeadWait has passed on that
+// clock: 10, 20, 40, 80 and 160 ms, then 250 ms seven times, the last of which ends past the two
+// seconds. So a wrong base, cap or bound fails it. A context that ends during a wait answers its
+// error.
+func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	holdEventWrite(t, database)
+	polls := clocktest.New(time.Now())
+	served := directServer(Deps{Store: database, PollClock: polls})
+	type answer struct {
+		head int64
+		err  error
+	}
+	head := func(ctx context.Context) <-chan answer {
+		answered := make(chan answer, 1)
+		go func() {
+			head, err := served.eventFeedHead(ctx)
+			answered <- answer{head: head, err: err}
+		}()
+		return answered
+	}
+
+	const ms = time.Millisecond
+	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms, 250 * ms, 250 * ms, 250 * ms, 250 * ms, 250 * ms}
+	// headStep is what the head did next: armed its next wait on the fake, or answered.
+	type headStep struct {
+		armed    []time.Time
+		answered *answer
+	}
+	answered := head(t.Context())
+	var waits []time.Duration
+	var got answer
+	for {
+		step := testwait.Until(t, "the event feed head's next wait on the fake, or its answer", func() (headStep, bool) {
+			select {
+			case got := <-answered:
+				return headStep{answered: &got}, true
+			default:
+			}
+			armed := polls.Armed()
+			return headStep{armed: armed}, len(armed) > 0
+		})
+		if step.answered != nil {
+			got = *step.answered
+			break
+		}
+		if waits = append(waits, step.armed[0].Sub(polls.Now())); len(waits) > len(want) {
+			t.Fatalf("the event feed head waited %v and armed another wait, want it to give up after %v", waits, want)
+		}
+		polls.Set(step.armed[0])
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("the event feed head waited %v before it gave up, want %v", waits, want)
+	}
+	if !errors.Is(got.err, ErrEventHeadUnproven) || got.head != 0 {
+		t.Errorf("the event feed head answered %d and %v past its bound, want 0 and ErrEventHeadUnproven", got.head, got.err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	answered = head(ctx)
+	polls.AwaitArmedAt(t, "the first wait of an event feed head whose context the test ends", polls.Now().Add(10*ms))
+	cancel()
+	if got := testwait.Receive(t, "the answer of the event feed head whose context ended", answered); !errors.Is(got.err, context.Canceled) || got.head != 0 {
+		t.Errorf("the event feed head whose context ended during its wait answered %d and %v, want 0 and context.Canceled", got.head, got.err)
 	}
 }

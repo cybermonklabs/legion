@@ -14,17 +14,18 @@ import (
 
 // intake moves g's change-log cursor and applies the relay's events, until g ends.
 //
-// ready closes once the change log's cursor is read. The relay subscription the events arrive on
-// waits for a safe horizon (firstRelayCursor), which an event write of Dispatch's own database
-// holds back for as long as it stays open, and neither the worker's answers nor the change log
-// depend on it, so it is taken on a goroutine of its own (seedEvents) and handed to
-// this one (applyFeed). Until it is, the hub acts on no event; the subscription's head, read
-// before the open P0 issues it arrives with, is what leaves no gap: every event at or below the
-// head was committed and is final before the reads that follow it (those P0 issues, each view's
-// recompute) run, and every event above it arrives on the feed. The listener's connection
-// (onConnected) catches the change log up after its LISTEN for the same reason, and marks every
-// Legion view, which a notification lost before that LISTEN would otherwise leave stale until
-// the next one came, with no bound (dirtyLegionViews).
+// ready closes once the change log's cursor is read; a read that fails is tried again after the
+// listener's redial backoff, on the server's poll clock (Deps.PollClock). The relay subscription
+// the events arrive on waits for a safe horizon (firstRelayCursor), which an event write of
+// Dispatch's own database holds back for as long as it stays open, and neither the worker's
+// answers nor the change log depend on it, so it is taken on a goroutine of its own (seedEvents)
+// and handed to this one (applyFeed). Until it is, the hub acts on no event; the subscription's
+// head, read before the open P0 issues it arrives with, is what leaves no gap: every event at or
+// below the head was committed and is final before the reads that follow it (those P0 issues,
+// each view's recompute) run, and every event above it arrives on the feed. The listener's
+// connection (onConnected) catches the change log up after its LISTEN for the same reason, and
+// marks every Legion view, which a notification lost before that LISTEN would otherwise leave
+// stale until the next one came, with no bound (dirtyLegionViews).
 func (h *deliveryHub) intake(g *hubGeneration) {
 	var feed relaySubscription
 	var held, open bool
@@ -33,8 +34,9 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			feed.cancel()
 		}
 	}()
+	polls := h.server.pollClock()
 	for attempt := 1; !h.readChangeCursor(g); attempt++ {
-		if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 			return
 		}
 	}
@@ -97,15 +99,16 @@ type hubEventFeed struct {
 // event horizon. The open P0 issues are read after the subscription stands, so they hold every
 // event at or below its head, none of which arrives on the feed.
 //
-// A subscribe or a read that fails is tried again after the listener's redial backoff. The hand
-// over waits for the intake to take the feed (g.feeds has no slot) and gives up when g ends,
-// cancelling the feed, so a feed the intake will never take leaves no goroutine behind for running
-// to wait on, and no subscription the relay would keep its generation running for. The "feed
-// ready" note is made as the hand-over begins.
+// A subscribe or a read that fails is tried again after the listener's redial backoff, on the
+// server's poll clock (Deps.PollClock). The hand over waits for the intake to take the feed
+// (g.feeds has no slot) and gives up when g ends, cancelling the feed, so a feed the intake will
+// never take leaves no goroutine behind for running to wait on, and no subscription the relay
+// would keep its generation running for. The "feed ready" note is made as the hand-over begins.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	h.running.Add(1)
 	go func() {
 		defer h.running.Done()
+		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
@@ -127,7 +130,7 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 				return
 			}
 			slog.Warn("dispatch: delivery live hub could not take the live event stream's feed; retrying", "error", err)
-			if !waitFor(g.ctx, pglisten.RedialBackoff(attempt)) {
+			if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 				return
 			}
 		}
@@ -169,11 +172,13 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	return true
 }
 
-// catchUp catches the change log up; a read that fails is tried again a second later.
+// catchUp catches the change log up; a read that fails is tried again eventRelayRetry later, the
+// event stream relay's own retry after a failed read, on a wake of the intake's own loop rather
+// than a wait of its own, so the intake goes on serving its feed meanwhile.
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(time.Second, func() { signal(g.wakeChanges) })
+		time.AfterFunc(eventRelayRetry, func() { signal(g.wakeChanges) })
 	}
 }
 

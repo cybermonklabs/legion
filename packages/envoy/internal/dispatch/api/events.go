@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -411,8 +412,24 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 
 // eventFeedHeadWait bounds how long eventFeedHead waits on a process that has proven no horizon
 // yet, while no mark it keeps counts (an event insert of this database open since before every
-// mark). It waits nowhere else.
-const eventFeedHeadWait = 2 * time.Second
+// mark), measured on the server's poll clock (Deps.PollClock). It waits nowhere else.
+//
+// While it waits it marks again after each wait of eventFeedHeadBackoff: eventFeedHeadFirstWait,
+// doubling up to eventFeedHeadLongestWait. eventFeedHeadFirstWait is how soon a whoami held by an
+// insert that ends at once marks again, so such a hold costs it about 10 ms;
+// eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
+// that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
+// past the insert's end it answers. The change that moved the doubling onto retry.Backoff named
+// both values and keeps them.
+const (
+	eventFeedHeadWait        = 2 * time.Second
+	eventFeedHeadFirstWait   = 10 * time.Millisecond
+	eventFeedHeadLongestWait = 250 * time.Millisecond
+)
+
+// eventFeedHeadBackoff is eventFeedHead's schedule of waits between its marks, read by the wait it
+// last used (Next).
+var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
 // ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
 // /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
@@ -433,17 +450,19 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 //
 // It never answers 0 for a log it cannot vouch for: a process with no mark counting and no horizon
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
-// one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
-// which is logged and which the page asks again for.
+// one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
+// past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
+// waits and their bound run on the server's poll clock (Deps.PollClock).
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
-	deadline := time.Now().Add(eventFeedHeadWait)
-	for wait := 10 * time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 250*time.Millisecond) {
-		if !waitFor(ctx, wait) {
-			return 0, ctx.Err()
+	polls := s.pollClock()
+	deadline := polls.Now().Add(eventFeedHeadWait)
+	for wait := eventFeedHeadBackoff.Next(0); polls.Now().Before(deadline); wait = eventFeedHeadBackoff.Next(wait) {
+		if err := polls.Sleep(ctx, wait); err != nil {
+			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
 			return floor, err
