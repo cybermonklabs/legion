@@ -814,6 +814,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:

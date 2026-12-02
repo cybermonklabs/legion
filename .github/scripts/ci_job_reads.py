@@ -2753,12 +2753,30 @@ HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
 # base and starts no go command.
-EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
+EDITED_MIGRATIONS_STEP = "Check the migrations a change edits and adds: replaces, owner and contract lines, and squawk"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
-    '"$RUNNER_TEMP/edited-migrations" --base "$base"',
+    'added="$RUNNER_TEMP/added-dispatch-migrations"',
+    '"$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added"',
+    'if [[ ! -s "$added" ]]; then',
+    '  echo "No added Dispatch migration to lint."',
+    '  exit 0',
+    'fi',
+    'config=internal/dispatch/store/.squawk.toml',
+    'status=0',
+    'while IFS= read -r migration; do',
+    '  file="$GITHUB_WORKSPACE/$migration"',
+    '  IFS= read -r first < "$file" || [[ -n "$first" ]]',
+    '  flags=()',
+    r"""  if [[ "${first%$'\r'}" == "-- pgmigrate:non-transactional" ]]; then""",
+    '    flags+=(--no-assume-in-transaction)',
+    '  fi',
+    '  echo "Squawk: $migration"',
+    '  squawk --config "$config" "${flags[@]}" "$file" || status=1',
+    'done < "$added"',
+    'exit "$status"',
 ])
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"

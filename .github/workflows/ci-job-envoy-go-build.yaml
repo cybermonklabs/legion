@@ -207,6 +207,8 @@ jobs:
       - name: Build envoy services
         run: go build ./cmd/dispatch ./cmd/listener
         working-directory: packages/envoy
+      - name: Install Squawk
+        uses: ./.github/actions/install-squawk
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the
       # base's replaces lines name, in `-- replaces:` lines that begin with the base's, in their
@@ -231,13 +233,31 @@ jobs:
       # base is a line of its own, so under bash -e the script's exit, 2 included, is the step's.
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
-      - name: Check that no migration a database may have run is edited without its replaces line
+      - name: "Check the migrations a change edits and adds: replaces, owner and contract lines, and squawk"
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(../../.github/scripts/edited-migrations-base.sh)
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-          "$RUNNER_TEMP/edited-migrations" --base "$base"
+          added="$RUNNER_TEMP/added-dispatch-migrations"
+          "$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added"
+          if [[ ! -s "$added" ]]; then
+            echo "No added Dispatch migration to lint."
+            exit 0
+          fi
+          config=internal/dispatch/store/.squawk.toml
+          status=0
+          while IFS= read -r migration; do
+            file="$GITHUB_WORKSPACE/$migration"
+            IFS= read -r first < "$file" || [[ -n "$first" ]]
+            flags=()
+            if [[ "${first%$'\r'}" == "-- pgmigrate:non-transactional" ]]; then
+              flags+=(--no-assume-in-transaction)
+            fi
+            echo "Squawk: $migration"
+            squawk --config "$config" "${flags[@]}" "$file" || status=1
+          done < "$added"
+          exit "$status"
         working-directory: packages/envoy
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no

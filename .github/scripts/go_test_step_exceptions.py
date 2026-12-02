@@ -37,6 +37,9 @@ ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the re
                    "kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers")
 
 
+CONTRACT_STEP = (".github/workflows/ci-job-dispatch-two-builds.yaml",
+                 "Two-build tests against each migration contract release")
+
 EXCEPTIONS = (
     Exception_(
         steps=frozenset({
@@ -130,16 +133,16 @@ EXCEPTIONS = (
         steps=frozenset({
             (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server"),
             (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server against its own build"),
+            CONTRACT_STEP,
         }),
         package="github.com/sjawhar/envoy/cmd/dispatch",
         functions=None,
         requirement=(
-            "R1 (dispatch://INFRA-4330/spec): in a merge-group run, the twobuild suite runs twice "
-            "on purpose, against the newest release's build (dispatch-two-builds) and against the "
-            "tree's own build (dispatch-two-builds-same), so a row whose assertion holds only "
-            "across a version boundary fails in the merge group of the change that breaks it. The "
-            "two runs answer different questions, and the second runs in no pull-request or "
-            "dispatched run."
+            "R1 (dispatch://INFRA-4330/spec): the twobuild suite runs against the newest release "
+            "and, in a merge group, against this tree's own build, so assertions that hold only "
+            "across a version boundary are detected. R4 (dispatch://INFRA-7373/spec#b-r-migration-rules) "
+            "also runs it once against each release an added migration's contract line names, to "
+            "prove that specific release still works on the new schema."
         ),
     ),
     Exception_(
