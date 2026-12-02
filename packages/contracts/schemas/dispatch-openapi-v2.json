@@ -7854,6 +7854,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "BROWSER_SIGN_IN_REQUIRED": 403,
           "CODE_MISMATCH": 403,
           "CODE_REQUIRED": 400,
           "CREDENTIAL_REQUEST_NOT_FOUND": 404,
@@ -14456,6 +14457,23 @@
               }
             }
           },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BrokerRefusalV2"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not Found",
             "content": {
@@ -14548,6 +14566,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "BROWSER_SIGN_IN_REQUIRED": 403,
           "CODE_REQUIRED": 400,
           "FEATURE_OFF": 404,
           "IDENTITY_ERROR": 500,
@@ -15417,6 +15436,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "BROWSER_SIGN_IN_REQUIRED": 403,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -15628,6 +15648,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "BROWSER_SIGN_IN_REQUIRED": 403,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -39987,6 +40008,9 @@
       "PersonSignInResp": {
         "additionalProperties": false,
         "properties": {
+          "approve": {
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -40010,7 +40034,8 @@
           "machine",
           "thumbprint",
           "created_at",
-          "last_used_at"
+          "last_used_at",
+          "approve"
         ],
         "type": "object"
       },
@@ -41128,6 +41153,12 @@
               "integer"
             ]
           },
+          "machine_account": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "reason": {
             "type": "string"
           },
@@ -41152,6 +41183,12 @@
           },
           "state": {
             "type": "string"
+          },
+          "thumbprint": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -41159,6 +41196,8 @@
           "kind",
           "state",
           "approver",
+          "machine_account",
+          "thumbprint",
           "enrollment",
           "session",
           "identifiers",
