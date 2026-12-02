@@ -568,8 +568,11 @@ type WorkspaceWorkReader interface {
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
-// process does, to make WorkspaceWorkReader's read of the issue workspace, with the same count
-// (R6 of #5285). The release of a pod no claim owns and the close of a left pod
+// process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
+// allHeads asks instead for the read of a disk a project's pause holds unused
+// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
+// an error.
+// The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
@@ -579,7 +582,7 @@ type WorkspaceWorkReader interface {
 // each an error, never an answer of no work. A runtime whose processes run in no pod implements
 // nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
 }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
@@ -847,7 +850,10 @@ func (k Known) Validate() error {
 // role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
 // it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
 // head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved).
+// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
+// model the harness runs, the `model` the settings give a role of the deployment
+// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
+// no model named to Claude Code.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -870,6 +876,31 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	Model             string
+}
+
+// OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
+// Oh My Pi launch names where its spec names none (SpawnSpec.OhMyPiModel).
+const OhMyPiDefaultModel = "@default"
+
+// OhMyPiModel is the model an Oh My Pi launch of s names with `--model`: Model where the spec names
+// one, else OhMyPiDefaultModel, the `default` model role, which the settings the launch runs under
+// set (a pane's profile, which the launch prefix picks: `omp_launch_prefix`,
+// `env OMP_PROFILE=… --`; a pod's operator overlay). Both runtimes name it on every launch, not the
+// resuming one alone: the operator's current role is resolved per launch, and a resumed session
+// without the flag runs the session file's recorded model. From Oh My Pi 18.18.6 of the fork
+// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
+// `model_change` for its resolved model, which later launches without the flag read; that
+// replacement is the role as it stood at the launch that wrote it, so it stands in for no later
+// launch's flag. A settings set with no `default` role is not refused here: Oh My Pi launches
+// silently on a built-in model instead, which is the deployment's to notice
+// (deploy/kubernetes/operator-route/README.md, "Changing a role's model"). Every other place that
+// names the model refers here for why.
+func (s SpawnSpec) OhMyPiModel() string {
+	if s.Model != "" {
+		return s.Model
+	}
+	return OhMyPiDefaultModel
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the
@@ -1054,6 +1085,81 @@ const (
 	StaleAddress ObservationKind = "stale_address"
 )
 
+// PodEndReading is what a runtime read about the cause of the end of the pod a process ran in:
+// that something outside the pod ended it, or that an act of the daemon's own did. A runtime that
+// read neither carries the empty value. No reading changes what an end is charged: the supervisor
+// reads none of them and relaunches and charges every end of a pod, of either reading or of none,
+// as it does any stop of a role's process.
+//
+// It is one value with three states rather than a pair of bools because an end is read in one
+// place, and each consumer of the reading chooses by this one value.
+type PodEndReading string
+
+const (
+	// PodEndNotOurs: something outside the pod ended it. The cluster evicted, preempted or shut
+	// down the pod (its DisruptionTarget condition, or one of the reasons the cluster gives such
+	// an end; the kubelet's `Evicted` counts only with the condition, and not when its message
+	// names a container of the pod over its request, the pod's own use: sandbox's
+	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
+	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
+	// already terminal is read from its status alone. The process did nothing the daemon can see
+	// wrong. The supervisor does not read the reading, so such an end is relaunched and charged as
+	// any other. It covers every claim the runtime observes, the project controller's included: the
+	// reading is of the cause of the end, not of the kind of pod.
+	PodEndNotOurs PodEndReading = "pod_end_not_ours"
+	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
+	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
+	// relaunch's. Such an end is charged exactly as it is without the reading: the daemon's own
+	// replacements already answer for themselves (Displaced), and a close or a cleanup has
+	// suspended or released the claim before its pod goes.
+	PodEndOurs PodEndReading = "pod_end_ours"
+)
+
+// DeathCauseKind is which cause of a death of the pod's own memory or disk use a runtime read of
+// the end of a process carries (DeathCause), each one the role's own work can cause and can stop
+// causing, so it is charged as every death is. The supervisor does not read the cause.
+type DeathCauseKind string
+
+const (
+	// DeathMemoryLimit: the issue pod's one container, `roles`, ended OOMKilled, so it used more
+	// than its memory limit. DeathCause.Limit is that limit, as the pod's spec holds it.
+	DeathMemoryLimit DeathCauseKind = "memory_limit"
+	// DeathMemoryRequest: the kubelet evicted the pod for node memory pressure, and its message
+	// named a container of the pod using more memory than the container requested: the pod's own
+	// memory use, though the pod was under its limit (sandbox's evictedOverRequest).
+	// DeathCause.Container, Use and Request are the container, its use and its request as that
+	// message gave them.
+	DeathMemoryRequest DeathCauseKind = "memory_request"
+	// DeathDiskLimit: the kubelet evicted the pod, with no DisruptionTarget condition, for passing
+	// a disk limit of its own: the pod's ephemeral-storage limit, a container's or an emptyDir's
+	// sizeLimit. DeathCause.Limit is that limit, from the kubelet's message or, where the message
+	// holds one of the kubelet's limit sentences and its limit does not parse, from the pod's spec.
+	DeathDiskLimit DeathCauseKind = "disk_limit"
+	// DeathDiskRequest: the kubelet evicted the pod for node disk pressure, and its message named
+	// a container of the pod using more ephemeral storage than the container requested. What the
+	// kubelet counts as a container's use there is its own disk, its writable layer and its logs,
+	// which holds nothing of $TMPDIR, on the issue's volume, and nothing of an emptyDir volume,
+	// whose use its message names no container for. That is the pod's own disk use, though the pod
+	// was under its limit (sandbox's evictedOverRequest). DeathCause.Container, Use and Request are
+	// the container, its use and its request as that message gave them.
+	DeathDiskRequest DeathCauseKind = "disk_request"
+)
+
+// DeathCause is what a runtime read of the cause of a process's end where it is one of the
+// DeathCauseKind causes, with the quantities that kind names, in bytes; the zero value, Kind "",
+// is every other end. The quantities are the runtime's parse of what the cluster wrote, never its
+// text.
+type DeathCause struct {
+	Kind DeathCauseKind
+	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
+	Limit int64
+	// Container, Use and Request are DeathMemoryRequest's and DeathDiskRequest's: the container
+	// the kubelet's message named, which is a container of the pod's spec, and what the message
+	// gave as its use and its request of the resource the node was short of.
+	Container    string
+	Use, Request int64
+}
+
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
 // verdict that needs one, the detail an operator reads.
 type Observation struct {
@@ -1080,6 +1186,23 @@ type Observation struct {
 	// pod is the only thing the kubelet ends this way. It is a field rather than a shape of Detail
 	// for the reason Displaced is: Detail is prose for an operator and nothing else.
 	OutOfMemory bool
+	// EndReading is what the runtime read about the cause of the end of the pod this process ran
+	// in, on a Gone or a NotRecordedProcess of a process that ran in one; "" on every other
+	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports
+	// it, since a pod is the only thing either reading is of. The words the reading was made from
+	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
+	// the runtime logs for the pod's end. The supervisor does not read this field: the reading
+	// reaches a role only as those words in Detail, and every end is relaunched and charged as any
+	// stop of a role's process, whatever its reading. It is a field rather than a shape of Detail
+	// for the reason Displaced is.
+	EndReading PodEndReading
+	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
+	// where that end is one of the DeathCauseKind causes (DeathCause), and the zero value on every
+	// other observation. Only the Sandbox runtime reports it, and the supervisor does not read it.
+	// It is read where the end is (the container's terminated state, and the pod's end as the
+	// informer delivered it), so it is carried when the pod has left the store before the claim is
+	// checked, and it is a field rather than a shape of Detail for the reason Displaced is.
+	Cause DeathCause
 	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
 	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod
 	// carries no reason: `Evicted: The node was low on resource: ephemeral-storage. ...` is the
@@ -1192,12 +1315,12 @@ func RoleIdentities(identities map[claim.Role]GitIdentity) string {
 // ReadRoleIdentities reads the table, value, as RoleIdentities writes it. It answers the table and
 // "", or why value cannot be used: empty, not one JSON object of identities (trailing data after
 // the object included), a key that is no role (claim.IsRole), or a name or an email that is empty
-// or holds a line break. A key of a role outside Legion's six is a key the reader takes: a daemon
-// of a later release may write one, though this daemon's launch writes Legion's six alone
-// (internal/daemon's specs.go). An identity may hold fields it does not know, which it passes
-// over: a role's image may run a `legion` of another release than the daemon's, and a field a
-// later daemon adds must not turn its step off. The reason names no value, so the line it goes
-// into stays one line.
+// or holds a line break. A key of a role outside Legion's six is a key the reader takes: this
+// daemon's launch writes one for each role of `roles` beside Legion's six (internal/daemon's
+// specs.roleIdentities), each with the identity of its App. An identity may hold fields it does
+// not know, which it passes over: a role's image may run a `legion` of another release than the
+// daemon's, and a field a later daemon adds must not turn its step off. The reason names no
+// value, so the line it goes into stays one line.
 func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	if value == "" {
 		return nil, "empty"

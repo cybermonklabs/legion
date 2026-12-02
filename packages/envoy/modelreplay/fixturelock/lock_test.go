@@ -4,18 +4,26 @@ package fixturelock_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
 	"github.com/sjawhar/envoy/modelreplay/fixturelock"
 )
 
+// clients matches CLIENTS in tests/models/fixture/fixture.qnt.
+var clients = []string{"a", "b"}
+
 func TestTheLockAgreesWithTheFixtureModel(t *testing.T) {
 	opts := modelreplay.RunOptions{
 		Main: "tests/models/fixture/fixture.qnt", Seed: "0x51a7", Traces: 4, Samples: 100, Steps: 12,
 	}
 	t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-	for _, trace := range modelreplay.Quint(t).Run(t, opts) {
+	traces := modelreplay.Quint(t).Run(t, opts)
+	if len(traces) != opts.Traces {
+		t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
+	}
+	for _, trace := range traces {
 		if !t.Run(trace.Name, func(t *testing.T) {
 			var lock fixturelock.Lock
 			modelreplay.Replay(t, trace, func(state modelreplay.State) error {
@@ -34,7 +42,7 @@ func compareStep(lock *fixturelock.Lock, state modelreplay.State) error {
 	case "acquire", "release":
 		pick, ok := state.NondetPicks["c"].(modelreplay.Variant)
 		client, stringPick := pick.Value.(string)
-		if !ok || pick.Tag != "Some" || !stringPick || (client != "a" && client != "b") {
+		if !ok || pick.Tag != "Some" || !stringPick || !slices.Contains(clients, client) {
 			return fmt.Errorf("expected a client in nondeterministic pick c, got %v", state.NondetPicks["c"])
 		}
 		if !call(lock, state.Action, client) {
@@ -55,7 +63,7 @@ func compareStep(lock *fixturelock.Lock, state modelreplay.State) error {
 
 	// The trace only takes enabled actions. Probe the refused actions on copies so a
 	// Go lock that accepts more actions than the model also disagrees.
-	for _, client := range []string{"a", "b"} {
+	for _, client := range clients {
 		for _, action := range []string{"acquire", "release"} {
 			if (action == "acquire" && len(want) == 0) || (action == "release" && len(want) == 1 && want[0] == client) {
 				continue

@@ -55,8 +55,6 @@ func (e *unknownElementError) Is(target error) bool { return target == ErrUnknow
 
 func (e *unknownElementError) Unwrap() error { return e.err }
 
-// unknownElement marks err as a refusal of an element this build does not know
-// (ErrUnknownElement), carrying names, the names of those elements, as data (UnknownElements).
 func unknownElement(err error, names ...string) error {
 	return &unknownElementError{err: err, elements: names}
 }
@@ -150,8 +148,6 @@ func yattrToMarkName(name string) string {
 	return name
 }
 
-// isMarkKeyDigestByte reports whether b may stand in a record mark key's digest: a standard base64
-// character.
 func isMarkKeyDigestByte(b byte) bool {
 	return isASCIIAlphaNumeric(b) || b == '+' || b == '/' || b == '='
 }
@@ -259,8 +255,6 @@ func validateNode(n *Node, depth int) error {
 	return nil
 }
 
-// undeclaredAttributes is the refusal for a typed block holding attributes its schema does not
-// declare, naming every one of them in sorted order, or nil when it declares them all.
 func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes) error {
 	var names []string
 	for name := range attrs {
@@ -282,9 +276,6 @@ func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes
 	return unknownElement(fmt.Errorf("%w: typed block %q does not declare attributes %s", ErrSchema, typeName, strings.Join(quoted, ", ")), names...)
 }
 
-// validateTypedBlock holds n, a block of typ, to its schema: what it holds and its attributes. A
-// block of a type the browser editor keeps in any order (keepsAnyOrder) is held to holding only
-// blocks it may hold, in any order; every other block to its content rule (typedContentError).
 func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	if keepsAnyOrder(n.Type) {
 		held := len(n.Children) > 0
@@ -485,8 +476,6 @@ func askWritesNoQuestion(children []*Node) bool {
 	return true
 }
 
-// askContentBreak names the first child that breaks the content rule paragraph+ bullet_list? -
-// one or more paragraphs, then at most one bullet list, last - or is "" when the children keep it.
 func askContentBreak(children []*Node) string {
 	if len(children) == 0 {
 		return "nothing"
@@ -525,8 +514,6 @@ func blockNoun(nodeType string) string {
 	return strings.ReplaceAll(nodeType, "_", " ")
 }
 
-// BlockNames names blocks in order as a reader names them, a run of one type counted: "a bullet
-// list", "two paragraphs", "a horizontal rule and a heading".
 func BlockNames(blocks []*Node) string {
 	var names []string
 	for start := 0; start < len(blocks); {
@@ -714,17 +701,14 @@ func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
 	return true
 }
 
-// attrsEqualButBlockID is attrsEqual over every attribute but the block id.
 func attrsEqualButBlockID(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(name string) bool { return name == BlockIDAttr })
 }
 
-// attrsEqual treats nil and empty as equal and compares values by JSON semantics.
 func attrsEqual(a, b Attrs) bool {
 	return attrsEqualBut(a, b, func(string) bool { return false })
 }
 
-// attrsEqualBut is attrsEqual over the attributes ignored does not name.
 func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
 	for key, av := range a {
 		if ignored(key) {
@@ -752,7 +736,6 @@ func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
 	return true
 }
 
-// normalizeJSON makes equivalent wire representations compare equal.
 func normalizeJSON(v any) any {
 	switch x := v.(type) {
 	case int:
