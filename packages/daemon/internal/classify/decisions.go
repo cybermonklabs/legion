@@ -1545,8 +1545,8 @@ func MergeStateReadOnce(issue record.Issue) bool {
 // is the contexts green on the head, sorted (GreenContexts). The first case that holds, in this
 // order, is the answer:
 //
-//   - Merging, or held from it (record.StandsIn): record.ConflictMergeNext. The merger merges the
-//     base forward.
+//   - Merging, or held from it but not for its children (record.StandsIn):
+//     record.ConflictMergeNext. The merger merges the base forward.
 //   - Reviewing, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
 //   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no

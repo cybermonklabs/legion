@@ -179,8 +179,10 @@ func StandsAt(issue Issue) phase.Phase {
 // A reader that compares or names the task's own place reads PlacedAt. A write that holds the
 // issue where it stands, or that puts back the phase a hold overlays, reads StandsAt, and moves
 // the task to that phase's place first where the two differ, so the hold, or the phase put back,
-// and the task's place agree. Every reader that decides from where the issue stands reads
-// StandsAt.
+// and the task's place agree. The release of a hold for children (workflow's StartHeldRetro) is
+// the one exception: it puts back the phase its task's place derives (PlacedAt), merging on the
+// line of the retro beside the merge, and moves no task. Every reader that decides from where the
+// issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
 	if issue.Phase == phase.Held && issue.Hold != nil {
 		return issue.Hold.From
