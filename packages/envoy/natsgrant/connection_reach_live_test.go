@@ -209,7 +209,7 @@ func startReachHub(t *testing.T) *reachHub {
 	startReachService(t, h.url, keys, reachServices(), natscallout.Deps{
 		Introspect:   introspectReachSession(h.session),
 		ServiceToken: verifyPlatformTokens(slices.Collect(maps.Values(h.tokens))...),
-		// As the broker's exchange list answers it (exchange.Set.MappedForAccount): the person the
+		// As the broker's exchange list answers it (identity.Registry.MappedForAccount): the person the
 		// account's entry acts for, whom the auth service asks Dispatch about, and its projects.
 		Exchange: func(account string) (string, []string, bool) {
 			if account == heldAccount {

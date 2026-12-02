@@ -225,12 +225,15 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 	return handled, err
 }
 
-// handlePushEnvelope hands a push of a branch to the importer (PushImports): the payload's repo,
-// and its ref without `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere,
-// and so is every push where no importer is wired (in.pushes is nil). It reads no setting and
-// writes nothing of the delivery timeline, and the importer's failure is its answer, which deliver
-// logs before it acknowledges the envelope: the importer's five-minute pass imports the source
-// all the same.
+// handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
+// merge the push says may never have reached Dispatch (Attributor.LeaveClosedHeadsUnread), and
+// hands the push to the importer (PushImports): the payload's repo, and its ref without
+// `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere, and the importer
+// is skipped where none is wired (in.pushes is nil). It reads no setting and writes nothing of the
+// delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
+// the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
+// failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
+// five-minute pass imports the source all the same.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
@@ -238,7 +241,18 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 // second connection (store.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
-	if !isBranch || in.pushes == nil {
+	if !isBranch {
+		return nil
+	}
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
+	switch {
+	case err != nil:
+		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", err)
+	case left > 0:
+		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
+			"repo", payload["repo"], "branch", branch, "heads", left)
+	}
+	if in.pushes == nil {
 		return nil
 	}
 	return in.pushes.Pushed(ctx, payload["repo"], branch)

@@ -8,7 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -20,8 +23,13 @@ type NATSServiceKind string
 
 // These kinds select the auth service's grant for a verified platform identity. The webhook
 // listener may publish GitHub events that the regular listener may not. The JetStream reader
-// reads stream and consumer metadata, not messages. The writer hold's phase selects the
-// operator's grant, and the hold probe receives only its probe subject.
+// reads stream and consumer metadata, not messages. The leader step-down service asks the leader
+// of the notification stream, or of one of its consumers, to step down, and reads nothing; a
+// deployment lists one stepdown entry for each account its step-down command runs under. A client
+// asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for an entry of every
+// other kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside
+// one entry of another kind. The writer hold's phase selects the operator's grant, and the hold
+// probe receives only its probe subject.
 // An edge listener entry configures the broker's HTTP route even when the auth service is off.
 // The auth service refuses the edge listener's NATS connection.
 const (
@@ -31,6 +39,7 @@ const (
 	NATSDaemon          NATSServiceKind = "daemon"
 	NATSMeasure         NATSServiceKind = "measure"
 	NATSJSRead          NATSServiceKind = "jsread"
+	NATSStepDown        NATSServiceKind = "stepdown"
 	NATSOperator        NATSServiceKind = "operator"
 	NATSProbe           NATSServiceKind = "probe"
 	NATSEdgeListener    NATSServiceKind = "edge-listener"
@@ -48,11 +57,9 @@ type NATSService struct {
 	// MachineID names the durable and queue group for Dispatch and the listeners. Edge listener
 	// entries still require it for their configuration. Other kinds cannot name it.
 	MachineID string
-	// Account is the platform account whose token the service presents: a ServiceAccount
-	// subject, or a Google account address.
-	Account string
-	// Google is whether Account is a Google service account.
-	Google bool
+	// Account is the platform account whose token the service presents, with its kind: a
+	// ServiceAccount subject, or a Google account address.
+	Account identity.Account
 	// AllProjects selects an unscoped grant. A held daemon takes its projects from the exchange
 	// entry for Account. An edge listener uses Projects for the broker's HTTP route, not NATS.
 	AllProjects bool
@@ -69,7 +76,17 @@ func (s NATSService) Name() string {
 	if s.MachineID != "" {
 		return string(s.Kind) + "/" + s.MachineID
 	}
-	return string(s.Kind) + "/" + s.Account
+	return string(s.Kind) + "/" + s.Account.Address
+}
+
+// User is the CONNECT user a client sends with its platform token to ask for this entry
+// (natscallout.decideService): natscred.StepDownUser for a stepdown entry, and
+// natscred.ServiceUser for an entry of every other kind.
+func (s NATSService) User() string {
+	if s.Kind == NATSStepDown {
+		return natscred.StepDownUser
+	}
+	return natscred.ServiceUser
 }
 
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
@@ -86,37 +103,44 @@ const (
 // (ParseAccount). An edge listener's entry writes, in place of * or -, the projects it serves:
 // edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. It refuses, naming the entry: an entry of
 // none of these forms or of an unknown kind; a dispatch, listener, webhook-listener or
-// edge-listener entry with no machine id, and a daemon, measure, jsread, operator or probe entry
-// with one; an empty machine id, one holding a wildcard, a space or a control character
+// edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, operator or
+// probe entry with one; an empty machine id, one holding a wildcard, a space or a control character
 // (natsgrant.ServiceMachineID), and one the listener refuses (bus.CheckListenerMachineID: one
 // holding the escape character '%', or whose durable name is too long), so the auth service takes
 // every machine id a listener starts with, a dotted one among them, whose names the grant escapes
 // as the listener does (bus.ListenerSpelling), an edge listener's inbox prefix among them; a
 // measure entry with -, since its grant holds a KV read no project scope can hold and it reads no
 // project's messages; a jsread entry with -, since its stream reads list every project's subjects
-// and cannot be held to projects; an operator or probe entry with -, since the writer hold and the
-// buckets command reach no project's messages and no project scope can hold a stream create; a
-// second operator or probe entry, since a deployment has one operator identity and one probe; an
-// edge listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
-// project keys named once each; an account ParseAccount refuses (a namespace's default account, a
-// Google default or service-agent account); and an account given twice, since one account connects
-// as one service. A deployment may list more than one jsread entry, each its own account.
+// and cannot be held to projects; a stepdown entry with -, since its grant holds the leader
+// step-down of the notification stream, which serves every project, and cannot be held to
+// projects; an operator or probe entry with -, since the writer hold and the buckets command reach
+// no project's messages and no project scope can hold a stream create; a second operator or probe
+// entry, since a deployment has one operator identity and one probe; an edge listener's entry with
+// * or -, or whose projects are no list of at most oauthwire.MaxProjects project keys named once
+// each; an account ParseAccount refuses (a namespace's default account, a Google default or
+// service-agent account); and an account given twice for one CONNECT user (User), since one
+// account connects as one service for each user: two stepdown entries of one account, or two of
+// one account of other kinds, naming both. An account may hold one stepdown entry beside one entry
+// of another kind, the user telling them apart. A deployment may list more than one jsread entry
+// and more than one stepdown entry, each its own account.
 func ParseNATSServices(raw string) ([]NATSService, error) {
 	var services []NATSService
-	seen := map[string]string{}
+	type asked struct{ user, account string }
+	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
 	for _, text := range strings.Fields(raw) {
 		entry, err := parseNATSService(text)
 		if err != nil {
 			return nil, err
 		}
-		if other, twice := seen[entry.Account]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service, so name it once", NATSServicesVariable, entry.Account, other, text)
+		key := asked{entry.User(), entry.Account.Address}
+		if other, twice := seen[key]; twice {
+			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[entry.Account] = text
+		seen[key] = text
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
@@ -125,7 +149,7 @@ func ParseNATSServices(raw string) ([]NATSService, error) {
 
 func parseNATSService(text string) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>…] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	head, account, ok := strings.Cut(text, "=")
 	if !ok {
@@ -149,7 +173,7 @@ func parseNATSService(text string) (NATSService, error) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSStepDown, NATSOperator, NATSProbe:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -171,6 +195,8 @@ func parseNATSService(text string) (NATSService, error) {
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the JetStream reader to its exchange projects, which its grant cannot be held to: its stream reads list every project's subjects, so write *", NATSServicesVariable, text)
+		case NATSStepDown:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the leader step-down service to its exchange projects, which its grant cannot be held to: it holds the leader step-down of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
@@ -178,13 +204,13 @@ func parseNATSService(text string) (NATSService, error) {
 		return NATSService{}, form()
 	}
 	parsed, err := ParseAccount(NATSServicesVariable, text, account)
-	if errors.Is(err, ErrAccountForm) {
+	if errors.Is(err, boot.ErrAccountForm) {
 		return NATSService{}, form()
 	}
 	if err != nil {
 		return NATSService{}, err
 	}
-	entry.Account, entry.Google = parsed.Address, parsed.Google
+	entry.Account = parsed
 	return entry, nil
 }
 
@@ -211,7 +237,7 @@ func (n NATSCallout) EdgeListeners() []api.EdgeListener {
 	var edges []api.EdgeListener
 	for _, entry := range n.Services {
 		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, api.EdgeListener{Account: entry.Account, Google: entry.Google, Projects: slices.Clone(entry.Projects)})
+			edges = append(edges, api.EdgeListener{Account: entry.Account, Projects: slices.Clone(entry.Projects)})
 		}
 	}
 	return edges

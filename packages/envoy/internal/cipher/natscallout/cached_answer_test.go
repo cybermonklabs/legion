@@ -129,7 +129,7 @@ func (d *standInDispatch) keepMemberKind(t *testing.T) {
 func heldOnStandIn(t *testing.T, d *standInDispatch) (Deps, func() error) {
 	t.Helper()
 	d.keepMemberKind(t)
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
@@ -275,7 +275,7 @@ func TestACachedNotFoundKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
 	d := newStandInDispatch(t)
 	d.keepMemberKind(t)
 	const thirdAccount = "system:serviceaccount:legion-third:legion-daemon"
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}, {Kind: config.NATSDaemon, Account: thirdAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(thirdAccount)}}
 	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"GONE"}, thirdAccount: {"THIRD"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)

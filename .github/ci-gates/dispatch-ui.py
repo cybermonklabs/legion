@@ -17,7 +17,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # why: .github/ci-notes/ci.md#dispatch_ui-the-script-whose-references-arm-lists-the-references-lanes-spec-files
     (".github/scripts/dispatch-browser-shard-suite.sh",
      f"`packages/dispatch/e2e/reference-lane.ts#laneArm` reads each lane's arm at `packages/dispatch/e2e/reference-lane.ts#LANE_SCRIPT` and `packages/dispatch/e2e/reference-lane.ts#laneValue` an arm's assignments; `packages/dispatch/e2e/reference-lane.ts#referencesLaneFiles` supplies the reference spec list to the reading walk test that {DISPATCH_UI_HARNESS} runs and the surface list test that {at('dispatch-ui', 'Test dispatch dashboard')} runs; "
-     f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs"),
+     f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs; "
+     f"`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript` reads it at a new URL and holds it to naming no bus project, and {DISPATCH_UI_HARNESS} runs that suite"),
     (".github/workflows/dispatch-browser.yaml",
      "`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardLegs` reads the shard job's matrix out of it at a new URL, the leg count "
      f"that file's listings prove the split over, and {DISPATCH_UI_HARNESS} runs it"),

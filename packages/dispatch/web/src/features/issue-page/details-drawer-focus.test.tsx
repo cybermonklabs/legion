@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { useMarginDrawer } from "./margin-slot";

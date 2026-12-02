@@ -352,7 +352,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	tokens := map[string]platformToken{}
 	for _, entry := range services {
-		tokens[entry.Account] = platformToken{account: entry.Account, issued: now, expiry: now.Add(time.Hour)}
+		tokens[entry.Account.Address] = platformToken{account: entry.Account.Address, issued: now, expiry: now.Add(time.Hour)}
 	}
 	exchange := exchangeWith(map[string]exchangeEntry{
 		heldAccount:              {person: entryPerson, projects: []string{"PRIV"}},
@@ -484,7 +484,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		require.NotEmpty(t, projectsBefore, "the refresh asked Dispatch about no project")
 		require.NotEmpty(t, kindsBefore, "the refresh asked Dispatch no member kind")
 		for _, entry := range services {
-			_, _ = decide(t, entry.Account)
+			_, _ = decide(t, entry.Account.Address)
 		}
 		projectsAfter, kindsAfter := dispatch.asks()
 		require.Equal(t, projectsBefore, projectsAfter, "a decision asked Dispatch about a project")
@@ -502,7 +502,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 // did not return.
 func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	release := make(chan struct{})
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, blockAfter: 1, release: release}
@@ -576,7 +576,7 @@ func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T) {
 	now := time.Now()
 	clock := &heldClock{at: now}
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := make(map[string]platformToken, 1)
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
 	deps := refreshedDeps(t, Deps{
@@ -667,7 +667,7 @@ func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T)
 // the outage; leave a refusal of the member-kind question uncounted, and the member-kind row admits.
 func TestDispatchRefusingTheBrokersTokenRefusesAHeldConnection(t *testing.T) {
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	dispatch := &dispatchAnswers{
 		projects: map[string]bool{"OPS": true, "PUB": true},
@@ -733,7 +733,7 @@ func TestDispatchRefusingTheBrokersTokenRefusesAHeldConnection(t *testing.T) {
 func TestTheServiceAsksDispatchAgainOnItsOwn(t *testing.T) {
 	withAccessRefresh(t, 100*time.Millisecond)
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
 	log := &logtest.Buffer{}

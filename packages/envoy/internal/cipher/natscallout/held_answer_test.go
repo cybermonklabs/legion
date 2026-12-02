@@ -32,7 +32,7 @@ const otherPerson = "grace@example.com"
 // PUB's daemon is refused on the first refresh, and the test fails naming PUB.
 func TestAProjectIsAdmittedOnItsOwnAnswerWhileAnotherFails(t *testing.T) {
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 	tokens := map[string]platformToken{
 		"pub-token":   {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"other-token": {account: otherDaemonAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -127,7 +127,7 @@ func TestARevocationBesideARefusalOfTheBrokersTokenIsKept(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now()
-			services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+			services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 			tokens := map[string]platformToken{"pub-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 			dispatch := &dispatchAnswers{
 				projects: map[string]bool{"PUB": true, "OTHER": true},

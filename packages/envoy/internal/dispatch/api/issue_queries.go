@@ -120,6 +120,11 @@ var (
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
+// The components terms the listing reads sort and group their issue keys in byte order, where every
+// other statement's sort them under the database's collation: the two forms answer the same, and
+// the byte order is cheaper over a list's many keys and dearer for one issue
+// (issueComponentsTermsWith).
+//
 // readAdvances false is the one listing text that answers no `advances` relation: it leaves out
 // the relation read (the reading of the log for every issue of the rows' chains) and the columns'
 // join, and keeps `subjects_chain`, which the components, repository and priority terms read too.
@@ -441,8 +446,8 @@ var issueAdvancesWalk = `advances_chain as (
 // is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
 // 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
 // when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), because Postgres compares no two texts of different implicit
-// collations.
+// (issueListAdvancesJoin), which Postgres would also take without the clause, since of two
+// implicit collations it takes the one that is not the database's default.
 func issueAdvancesChainOf(chain string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
@@ -1422,24 +1427,28 @@ type issuePullRequest struct {
 	URL string `json:"url"`
 }
 
-// issueReadParts are the parts of an issue's read beyond its row, its progress, its external
-// links and its artifacts: GET /api/v1/issues/{key} reads every one of them
-// (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
-// map's J3). pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
-// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// issueReadParts are the parts of an issue's read beyond its row, its progress and its external
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
+// its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
+// one batch of the row's statement and its external links', the two statements PATCH's answer
+// runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
+// getIssueV2 does not name it, since issueReadV2 carries no pull request
+// (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
-	blocks: true, openAsks: true, children: true, commentCount: true, designGates: true, referencedByCount: true,
-	pullRequest: true,
+	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
+	referencedByCount: true, pullRequest: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
-// progress, its artifacts with every version, review and approval request, and each part parts
-// named; a part it did not name is left at its zero value.
+// progress, and each part parts named, its artifacts with every version, review and approval
+// request among them; a part it did not name is left at its zero value, so a read that names no
+// artifacts holds none.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
@@ -1491,9 +1500,12 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	return read, nil
 }
 
-// readIssueParts is the database work of an issue's read, both versions': its two batches, the
-// first queuing the parts that name the issue's key alone, the second what only the first's
-// answers name, each read as who may see it. A key no issue carries answers pgx.ErrNoRows.
+// readIssueParts is the database work of an issue's read, both versions': its two batches, each
+// read as who may see it. The first queues the row, its external links and each part parts names
+// that the issue's key alone addresses; the second, what only the first's answers name. The
+// issue's artifacts are read only where parts names them, so a read that names neither the
+// artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
+// carries answers pgx.ErrNoRows.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1520,11 +1532,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.blocks)
 		})
 	}
-	first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := collectArtifacts(rows)
-		read.artifacts = scanned
-		return err
-	})
+	if parts.artifacts {
+		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+			scanned, err := collectArtifacts(rows)
+			read.artifacts = scanned
+			return err
+		})
+	}
 	if parts.openAsks {
 		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
@@ -1568,7 +1582,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
-		if err := refs.QueueBacklinkCounts(first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}

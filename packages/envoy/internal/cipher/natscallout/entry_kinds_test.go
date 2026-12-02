@@ -37,10 +37,10 @@ var (
 // answeredEntries is every row of the inventory: each kind config's source declares, as
 // declaredValues reads it for TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject,
 // with each machine id form and scope config.ParseNATSServices accepts for it, decided by Decide
-// under one services list, with an exchange list that gives every account entryPerson and PRIV, and
-// a Dispatch that answers entryPerson a full member who sees PRIV, read once as Start's first
-// refresh reads it; the operator's entry decided under each phase of the writer hold; and a
-// session's token.
+// under one services list, each entry asked for with its own CONNECT user (config.NATSService.User),
+// with an exchange list that gives every account entryPerson and PRIV, and a Dispatch that answers
+// entryPerson a full member who sees PRIV, read once as Start's first refresh reads it; the
+// operator's entry decided under each phase of the writer hold; and a session's token.
 func answeredEntries(t *testing.T) []answeredEntry {
 	t.Helper()
 	now := time.Now()
@@ -66,8 +66,8 @@ func answeredEntries(t *testing.T) []answeredEntry {
 	tokens := map[string]platformToken{}
 	exchange := map[string][]string{}
 	for _, entry := range services {
-		tokens[entry.Account] = platformToken{account: entry.Account, issued: now, expiry: now.Add(time.Hour)}
-		exchange[entry.Account] = []string{"PRIV"}
+		tokens[entry.Account.Address] = platformToken{account: entry.Account.Address, issued: now, expiry: now.Add(time.Hour)}
+		exchange[entry.Account.Address] = []string{"PRIV"}
 	}
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PRIV": true}, private: map[string]bool{"PRIV": true}}
 	a := newSession(t, "ses_a", 15*time.Minute)
@@ -76,8 +76,10 @@ func answeredEntries(t *testing.T) []answeredEntry {
 	signer := newHoldSigner(t)
 	var rows []answeredEntry
 	for i, entry := range services {
+		req := serviceRequest(entry.Account.Address)
+		req.User = entry.User()
 		if entry.Kind != config.NATSOperator {
-			decision, err := Decide(t.Context(), deps, services, serviceRequest(entry.Account))
+			decision, err := Decide(t.Context(), deps, services, req)
 			rows = append(rows, answeredEntry{head: heads[i], entry: entry, decision: decision, err: err})
 			continue
 		}
@@ -86,7 +88,7 @@ func answeredEntries(t *testing.T) []answeredEntry {
 			stub.set(rowOf(signer.reading(t, uint64(gen+1), phase, "hold-1")))
 			held := deps
 			held.Hold = NewHoldView(stub.read, signer.HoldKeys, nil, nil)
-			decision, err := Decide(t.Context(), held, services, serviceRequest(entry.Account))
+			decision, err := Decide(t.Context(), held, services, req)
 			rows = append(rows, answeredEntry{head: heads[i] + " (" + string(phase) + ")", entry: entry, decision: decision, err: err})
 		}
 	}
@@ -108,12 +110,12 @@ func admittedGrant(row answeredEntry) natsgrant.Permissions {
 // held to no project (Dispatch's, a listener's and the webhook listener's with every project's
 // private form, a daemon's natsgrant.DaemonAnswer of its account, the measurement job's, the
 // JetStream reader's and the operator's with the private projects bucket's stream denied, the
-// operator's of each phase of the writer hold, the probe's natsgrant.HoldProbe); a daemon entry
-// written with - with the daemon's grant held to its exchange projects (natsgrant.WithinProjects);
-// an edge listener's entry refused edge_listener; and a dispatch, listener or webhook-listener
-// entry written with - refused held_to_projects. The kinds are read from config's source
-// (declaredValues), so a kind added there with no row here fails this test, and so does a row
-// config no longer accepts.
+// leader step-down service's natsgrant.StepDown, the operator's of each phase of the writer hold,
+// the probe's natsgrant.HoldProbe); a daemon entry written with - with the daemon's grant held to
+// its exchange projects (natsgrant.WithinProjects); an edge listener's entry refused
+// edge_listener; and a dispatch, listener or webhook-listener entry written with - refused
+// held_to_projects. The kinds are read from config's source (declaredValues), so a kind added
+// there with no row here fails this test, and so does a row config no longer accepts.
 func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 	session := must(natsgrant.Session("ses_a"))
 	admitted := func(grant func(config.NATSService) natsgrant.Permissions) func(config.NATSService) (natsgrant.Permissions, string, string) {
@@ -136,12 +138,13 @@ func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 		"edge-listener/example-machine/PRIV": func(e config.NATSService) (natsgrant.Permissions, string, string) {
 			return natsgrant.Permissions{}, labelEdgeListener, "edge listener refused: no grant serves an edge listener: service " + e.Name()
 		},
-		"daemon/-/*": admitted(func(e config.NATSService) natsgrant.Permissions { return natsgrant.DaemonAnswer(e.Account) }),
+		"daemon/-/*": admitted(func(e config.NATSService) natsgrant.Permissions { return natsgrant.DaemonAnswer(e.Account.Address) }),
 		"daemon/-/-": admitted(func(e config.NATSService) natsgrant.Permissions {
-			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account))
+			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account.Address))
 		}),
 		"measure/-/*":             admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.MeasureAnswer() }),
 		"jsread/-/*":              admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.JSReadAnswer() }),
+		"stepdown/-/*":            admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.StepDown() }),
 		"operator/-/* (released)": operator(natsgrant.OperatorPhaseReleased),
 		"operator/-/* (prepare)":  operator(natsgrant.OperatorPhasePrepare),
 		"operator/-/* (held)":     operator(natsgrant.OperatorPhaseHeld),
@@ -284,15 +287,15 @@ func reachOf(grant natsgrant.Permissions) bucketReach {
 // Only Dispatch and the listeners reach the private projects bucket (c-private-projects-bucket),
 // over the inventory of entry kinds TestEveryEntryKindGetsItsAnswer reads (the session, the held
 // daemon, the * daemon, Dispatch, the listener, the webhook listener, the measurement job, the
-// JetStream reader, the operator in each of the three phases, the probe, and the refused entries):
-// each entry of each answer is asked whether it reaches a key of the bucket, a JetStream call on
-// its stream, or the replies of a listener's watch of it, with each deny counted (bucketReach).
-// Dispatch writes and deletes keys and watches them; the listener and the webhook listener read
-// and watch them and write none; every other answer reaches none of the three, the measurement
-// job's, the JetStream reader's and the operator's by their deny of the bucket's stream. A control
-// subtest holds the check to the faults it must find. The negative controls, each run by hand:
-// give the session's or a daemon's answer $KV.envoy_private_projects.>, a call on
-// KV_envoy_private_projects, or _INBOX.>, and its row fails.
+// JetStream reader, the leader step-down service, the operator in each of the three phases, the
+// probe, and the refused entries): each entry of each answer is asked whether it reaches a key of
+// the bucket, a JetStream call on its stream, or the replies of a listener's watch of it, with
+// each deny counted (bucketReach). Dispatch writes and deletes keys and watches them; the listener
+// and the webhook listener read and watch them and write none; every other answer reaches none of
+// the three, the measurement job's, the JetStream reader's and the operator's by their deny of the
+// bucket's stream. A control subtest holds the check to the faults it must find. The negative
+// controls, each run by hand: give the session's or a daemon's answer $KV.envoy_private_projects.>,
+// a call on KV_envoy_private_projects, or _INBOX.>, and its row fails.
 func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) {
 	writers := []string{"dispatch/example-machine/*"}
 	readers := []string{"listener/example-machine/*", "webhook-listener/example-machine/*"}
