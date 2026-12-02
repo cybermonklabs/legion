@@ -36,20 +36,13 @@ type suggestionMarkInput struct {
 // document's live tree with a proofSuggestion mark of kind insert by the caller, in a transaction
 // joined to the document service that commits it before the answer, as a browser's mark is stored
 // before the comment that anchors on it (mark_id) verifies it. The words stay as the document holds
-// them: the mark is all it writes.
+// them: the mark is all it writes. The document is resolved before the body is read, so an id
+// nothing carries answers 404 ARTIFACT_NOT_FOUND whatever the body holds, as every route that
+// resolves an id does.
 func (s *server) writeInsertSuggestionMark(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	var input suggestionMarkInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if strings.TrimSpace(input.MarkID) == "" || input.Quote == "" {
-		writeError(w, r, apicode.InvalidJSON, "mark_id and quote are required")
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
@@ -59,6 +52,15 @@ func (s *server) writeInsertSuggestionMark(w http.ResponseWriter, r *http.Reques
 	}
 	if artifact.Kind != "doc" {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		return
+	}
+	var input suggestionMarkInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(input.MarkID) == "" || input.Quote == "" {
+		writeError(w, r, apicode.InvalidJSON, "mark_id and quote are required")
 		return
 	}
 	tx, err := s.begin(r.Context())
