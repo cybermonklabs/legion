@@ -73,6 +73,9 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			holder := startIntakeProcessWith(t, pool, testnats.URL(t), nil, tries.on)
 			watchers := func() int { return lossWatchers(&holder.intake.heldDurable) }
 			if !tc.refuse {
+				if !tries.first(t, "the holder's try for the durable as it starts") {
+					t.Fatal("control: the holder's first try did not leave it delivering")
+				}
 				awaitBoundDurable(t, publisher)
 				waitFor(t, func() bool { return watchers() == 1 }, func() string {
 					return fmt.Sprintf("control: %d loss watchers run for the one bound delivery, want 1", watchers())

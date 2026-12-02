@@ -761,6 +761,9 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			return d.failedStep(doing, err, attributes)
 		}
 		d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
+		if hook := d.tuning.retrying.Load(); hook != nil {
+			(*hook)(wait)
+		}
 		if d.holdClock.Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)
 		}

@@ -96,6 +96,9 @@ type intakeTuning struct {
 	// moves the hold clock on it moves it past an armed tick (heldDurable.run says why). Nil outside
 	// tests.
 	attempted atomic.Pointer[func()]
+	// retrying, when set, reports a take-over step's retry wait just before it sleeps
+	// (heldDurable.retryHeld), so a test can advance the hold clock to wake it. Nil outside tests.
+	retrying atomic.Pointer[func(wait time.Duration)]
 	// checked, when set, runs after each of the intake's checks of its durable (heldDurable.run's
 	// check arm, heldDurable.check), once the check has ended and the run loop has armed its next
 	// check, so a test waits for the checks it asserts about rather than for a span of the clock, and

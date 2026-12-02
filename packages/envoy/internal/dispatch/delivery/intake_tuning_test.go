@@ -55,6 +55,7 @@ func TestProductionsIntakeTuningIsTheShippedTimersAndNoHook(t *testing.T) {
 		"stopArmed":        tuning.stopArmed.Load() != nil,
 		"beforeRelease":    tuning.beforeRelease.Load() != nil,
 		"attempted":        tuning.attempted.Load() != nil,
+		"retrying":         tuning.retrying.Load() != nil,
 		"checked":          tuning.checked.Load() != nil,
 		"awaitingSettings": tuning.awaitingSettings.Load() != nil,
 		"settingsWaiting":  tuning.settingsWaiting.Load() != nil,
@@ -84,6 +85,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 		return nil, nil
 	}
 	stopArmed, beforeRelease, attempted, checked, awaitingSettings := func() {}, func() {}, func() {}, func() {}, func() {}
+	retrying := func(time.Duration) {}
 	settingsWaiting := func(bool) {}
 	fake, callClock := fakeIntakeClock(), fakeIntakeClock()
 	parent.messageTimeout = 7 * time.Second
@@ -101,6 +103,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 	parent.stopArmed.Store(&stopArmed)
 	parent.beforeRelease.Store(&beforeRelease)
 	parent.attempted.Store(&attempted)
+	parent.retrying.Store(&retrying)
 	parent.checked.Store(&checked)
 	parent.awaitingSettings.Store(&awaitingSettings)
 	parent.settingsWaiting.Store(&settingsWaiting)
@@ -126,6 +129,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 			{"stopArmed", got.stopArmed.Load(), &stopArmed},
 			{"beforeRelease", got.beforeRelease.Load(), &beforeRelease},
 			{"attempted", got.attempted.Load(), &attempted},
+			{"retrying", got.retrying.Load(), &retrying},
 			{"checked", got.checked.Load(), &checked},
 			{"awaitingSettings", got.awaitingSettings.Load(), &awaitingSettings},
 			{"settingsWaiting", got.settingsWaiting.Load(), &settingsWaiting},

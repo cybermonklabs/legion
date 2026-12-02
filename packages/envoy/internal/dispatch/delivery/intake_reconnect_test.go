@@ -730,11 +730,11 @@ func heldFetches(held *heldPullRequests, number string) int64 {
 // deliver subject. The keeper installs its local subscription before it sends the create
 // (finishTakeOver); the server reads initial interest during create (nats-server v2.15.1,
 // server/consumer.go:1862-1867). A local handle alone can be live before the durable exists.
-// moveTicks drives tries on the keeper's fake hold clock when the next try is armed, with no
-// wait of its own.
+// holdTries drives the keeper's tries and any waits to retry their take-over steps.
 func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *bus.Client, tries *holdTries) {
 	t.Helper()
-	moveTicks(t, tries.clock, durableBindInterval, func() bool {
+	tries.untilDelivering(t, "the keeper to finish taking the durable over")
+	waitFor(t, func() bool {
 		subject := intakeSubscriptionSubject(keeper)
 		if subject == "" {
 			return false

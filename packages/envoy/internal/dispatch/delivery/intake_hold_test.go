@@ -378,24 +378,43 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 // intake delivers from the durable then (intakeDelivers). So a row that moves the fake as a try is
 // added (next) moves it past an armed tick: a move that landed between the loop's read of the clock
 // and its arm (clock.Ticker.Next) would arm the tick an interval past the move, and no try would
-// come. The hook is the tuning's, which every intake a test builds shares (tuningFor), so a row
-// starts the intake whose tries it reads once no other intake of the row's tries any more: a run
-// loop tries only while it delivers nothing.
+// come. A try can wait for a failed take-over step to retry: the retrying hook reports its wait,
+// and ended advances the fake by that wait once it is armed, before waiting for the outcome again.
+// The hooks are on the tuning every intake a test builds shares (tuningFor), so the row starts the
+// intake whose tries it reads once no other intake of the row's tries any more.
 type holdTries struct {
-	clock    *clocktest.Fake
-	outcomes testwait.Stream[bool]
+	clock   *clocktest.Fake
+	events  testwait.Stream[holdTryEvent]
+	reports atomic.Uint64
+}
+
+// A holdTryEvent is either the outcome of a try or a positive wait for a step to retry.
+type holdTryEvent struct {
+	number      uint64
+	delivering  bool
+	retryWait   time.Duration
+	retryFrom   time.Time
+	armedBefore []time.Time
 }
 
 // newHoldTries is a holdTries whose clock stands at fakeIntakeClock's moment until the row moves it.
 func newHoldTries() *holdTries { return &holdTries{clock: fakeIntakeClock()} }
 
-// on gives intake, before its Run, the fake as its hold clock, and has its tuning's attempted hook
-// add each of its tries: a before of startIntakeProcessWith or startHeadWriteProcess, or a call on
-// an intake a row builds itself (newIntake).
+// on gives intake, before its Run, the fake as its hold clock, and sets the hooks that report
+// outcomes and retry waits. It runs as a before of startIntakeProcessWith or startHeadWriteProcess,
+// or on an intake a row builds itself (newIntake).
 func (h *holdTries) on(intake *Intake) {
 	intake.holdClock = h.clock
-	tried := func() { h.outcomes.Add(intakeDelivers(intake)) }
+	report := func(event holdTryEvent) {
+		event.number = h.reports.Add(1)
+		h.events.Add(event)
+	}
+	tried := func() { report(holdTryEvent{delivering: intakeDelivers(intake)}) }
 	intake.tuning.attempted.Store(&tried)
+	retrying := func(wait time.Duration) {
+		report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
+	}
+	intake.tuning.retrying.Store(&retrying)
 }
 
 // firstTryEnded has the attempted hook of intake's tuning close the channel it returns once intake's
@@ -413,11 +432,53 @@ func firstTryEnded(intake *Intake) <-chan struct{} {
 	return ended
 }
 
-// ended waits for the intake's next try for the hold to end, and reports whether that try left it
-// delivering.
+// ended waits for the intake's next try for the hold to end, moving the hold clock past each retry
+// wait the try reports once its timer is armed. It reports whether the try left the intake delivering.
 func (h *holdTries) ended(t *testing.T, what string) bool {
 	t.Helper()
-	return testwait.Next(t, what, &h.outcomes, func(bool) bool { return true })
+	ended := testwait.Next(t, what, &h.events, func(event holdTryEvent) bool {
+		if event.retryWait == 0 {
+			return true
+		}
+		h.passRetry(t, what+": the take-over step's retry", event)
+		return false
+	})
+	return ended.delivering
+}
+
+// passRetry waits for the reported wait to arm, or for a later report to show it already ended.
+// A bind tick can start the try before the move that fired it returns, so the retry may arm
+// anywhere from the clock's moment at the report to its moment after that move.
+func (h *holdTries) passRetry(t *testing.T, what string, event holdTryEvent) {
+	t.Helper()
+	earliest := event.retryFrom.Add(event.retryWait)
+	latest := h.clock.Now().Add(event.retryWait)
+	testwait.Until(t, what, func() ([]time.Time, bool) {
+		armed := h.clock.Armed()
+		if h.reports.Load() != event.number {
+			return armed, true
+		}
+		// Both lists are sorted. Ignore timers already armed when the hook ran, including
+		// another timer due at the same moment as the retry.
+		before := event.armedBefore
+		for _, at := range armed {
+			if at.Before(earliest) {
+				continue
+			}
+			if at.After(latest) {
+				break
+			}
+			for len(before) != 0 && before[0].Before(at) {
+				before = before[1:]
+			}
+			if len(before) == 0 || !before[0].Equal(at) {
+				h.clock.Advance(event.retryWait)
+				return armed, true
+			}
+			before = before[1:]
+		}
+		return armed, false
+	})
 }
 
 // first waits for the try the intake makes as its run starts, before the row has moved its clock,

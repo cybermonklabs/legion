@@ -85,8 +85,7 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 // handler holds the first message of one pull request, acknowledged once the row releases it, and
 // its stop hands back the second, queued behind it on its key. The standby tries for the hold on a
 // fake hold clock the row moves (holdTries): one durableBindInterval to the try that takes the
-// durable over, then each takeOverFirstRetry the create step's retry waits once it is armed
-// (retryHeld, moveTicks), until the standby has handled the message. The row requires that message
+// durable over, then the retry wait the create step reports. The row requires that message
 // handled and acknowledged, once (requireDeliveredOnceAfterTakeOver), and the standby's create
 // tried twice: the resumed answer, then the real create, the control that the first answer was the
 // resumed one. Taking the check out of finishTakeOver keeps the resumed durable, and the message
@@ -128,17 +127,13 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 
 	stopHolderPastItsHandler(t, holder, publisher, sequences[0])
 
-	// The move fires the standby's armed try, which takes the hold and the durable over; its first
-	// create answers the resumed durable, and the step waits takeOverFirstRetry on the hold clock
-	// before it creates the durable again, which moveTicks passes once that wait is armed.
-	tries.clock.Advance(durableBindInterval)
-	moveTicks(t, tries.clock, takeOverFirstRetry, func() bool { return standby.fetches(inFlight) > 0 }, func() string {
-		return fmt.Sprintf("the message the holder handed back, pull request %d at stream sequence %d, never reached the standby that took the durable over: creates %d; the standby's hold clock stands at %s, with %v armed; %s",
-			inFlight, sequences[len(sequences)-1], creates.Load(), tries.clock.Now(), tries.clock.Armed(), consumerState(publisher))
-	})
-	if !tries.ended(t, "the standby's try that took the durable over to end") {
-		t.Fatalf("the standby handled the message, but its try did not leave it delivering: %s", consumerState(publisher))
+	if !tries.next(t, "the standby's first try after the holder's stop released its hold") {
+		t.Fatalf("the standby's try did not leave it delivering: %s", consumerState(publisher))
 	}
+	waitFor(t, func() bool { return standby.fetches(inFlight) > 0 }, func() string {
+		return fmt.Sprintf("the message the holder handed back, pull request %d at stream sequence %d, never reached the standby that took the durable over: creates %d; %s",
+			inFlight, sequences[len(sequences)-1], creates.Load(), consumerState(publisher))
+	})
 	info := requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
 	if got, want := info.Config.OptStartSeq, sequences[1]; got != want {
 		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, the message the holder handed back", got, want)
