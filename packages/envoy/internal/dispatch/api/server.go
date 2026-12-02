@@ -1389,6 +1389,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// body the decoder read within its bound, as the authority gate always judged it
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
+		handler = s.gateCredentialCreationStates(route, handler)
 		// After the project, session and login checks and before the state check, the authority
 		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
@@ -2297,6 +2298,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
+		if route.CreatesCredential && signInApproveRequest(r) {
+			writeCredentialNeedsBrowser(w, r)
+			return
+		}
 		credential := readOnlyCredential(r.Context())
 		if credential == nil {
 			next(w, r)
@@ -2312,6 +2317,18 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		next(w, r)
 	}
+}
+
+// signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
+func signInApproveRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.SignInApprove
+}
+
+// writeCredentialNeedsBrowser is the refusal shared by the whole-route and state gates.
+func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.BrowserSignInRequired,
+		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route")
 }
 
 // resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results
