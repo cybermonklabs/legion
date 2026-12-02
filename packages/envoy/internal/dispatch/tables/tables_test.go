@@ -1,5 +1,7 @@
 package tables
 
+//ci:reads .dispatch/architecture/** The embedded-record tests load the architecture notes through Load.
+
 import (
 	"os"
 	"slices"
