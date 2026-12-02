@@ -419,7 +419,7 @@ export function settled(): Promise<void> {
  * server's own heartbeat performs, which no fake clock can advance. The
  * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
  *
- * The package's `test` script gives each test 190 s (`--timeout=190000`), above the longest chain of
+ * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
  * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
  * only once every wait before it has had its time. The longest is eleven, counting the waits of
  * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is

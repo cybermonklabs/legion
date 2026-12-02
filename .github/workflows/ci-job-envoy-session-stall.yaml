@@ -253,11 +253,11 @@ jobs:
       # `--timeout` of its command line. The file's freeze row keeps its own limit of 120 s, so this
       # guard bounds the describe's hooks. Six times the worst reading of what it runs, a run's 51.5 s
       # outside its row (Bun's start and the describe's hooks), is 309.0 s, rounded up to 310 s; the
-      # row's own worst, 42 726 ms, is less. The room is 1 200 s less 300.3 s from the job's start
-      # to this suite's at its slowest (its step's start, 192 s, and 108.3 s waiting for a slot, in
-      # job 141089490204 of pull-request run 46178353077), less the link step's 2 s, less 7 s:
-      # 890.7 s, more than the guard. The hooks, at their worst reading, end before the guard less
-      # 15.5 s: 294.5 s; the `-t` runs the freeze row alone.
+      # row's own worst, 42 726 ms, is less. The room is 1 200 s less 308.1 s from the job's start
+      # to this suite's at its slowest (its step's start, 175.8 s, and 132.3 s waiting for a slot,
+      # in job 142852885786 of pull-request run 46704839280, which ran no link step), less the link
+      # step's 2 s, less 7 s: 882.9 s, more than the guard. The hooks, at their worst reading, end
+      # before the guard less 15.5 s: 294.5 s; the `-t` runs the freeze row alone.
       # Readings: the freeze row, 20 of 20, 37 195 ms at its slowest (infra-1580-r31fza-gtvqp,
       # -r31fzb-g2kvs, 140 busy loops each, row A 31.8 s and 35.2 s, at 0cda68aa) and 42 726 ms at
       # ad82f821 (-r33fza, -r33fzb); main's form at 29f87883, 20 of 20, 40 300 ms
