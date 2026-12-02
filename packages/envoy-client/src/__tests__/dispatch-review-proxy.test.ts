@@ -1,10 +1,11 @@
 // packages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts
 //
-// A review sent through Cipher's proxy: where the credential is a person's sign-in on this
-// machine, it has an approve route (`RequestCredential.approveRoute`), and `reviewArtifact` sends
-// the review there - to the Dispatch URL's own host, through the proxy the route names, with the
-// placeholder as the proxy's password and as `Authorization: DPoP <placeholder>`, trusting the
-// route's authority, and with no proof of any key of this process. A credential with no approve
+// A review sent through Cipher's proxy: when a box sign-in's token lacks approve and the broker
+// serves the approve capability, the credential has an approve route
+// (`RequestCredential.approveRoute`). `reviewArtifact` sends the review there - to the Dispatch
+// URL's own host, through the proxy the route names, with the placeholder as the proxy's password
+// and as `Authorization: DPoP <placeholder>`, trusting the route's authority, and with no proof
+// of any key of this process. A credential with no approve
 // route sends the review as before, and a Dispatch URL the route does not reach sends nothing.
 // Either way the review is a keyed write: each stand-in of Dispatch answers through its keyed
 // layer (`keyedLayer`), which names the write's key back on each 2xx, and the 2xx is the route's

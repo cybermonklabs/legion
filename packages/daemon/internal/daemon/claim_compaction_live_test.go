@@ -1511,7 +1511,7 @@ func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 		}
 		var entry compactionEntry
 		if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
-			continue // Not an entry of this shape; every line of the transcript is read here.
+			continue
 		}
 		if entry.Type == "compaction" {
 			entries = append(entries, entry)
