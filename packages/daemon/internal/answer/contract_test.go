@@ -26,10 +26,11 @@ var (
 // TestAnswerContractOnEachAPI runs the pinned Oh My Pi against a stand-in of each API INFRA's agents
 // use. The engine resumes the agent's files-store session and sends one prompt holding the system
 // prompt, the note of what changed on the issue and the question; it runs the gh call the stand-in
-// asks for and returns its output, which the stand-in's next request holds; of the two replies the
-// stand-in's next turn makes, it takes the first as the answer and never runs the second; and the
-// process has ended. A new Oh My Pi process then reads the session through RPC, which holds the
-// question, the gh call with its result, and the reply.
+// asks for, handing the tool the id the session holds for the call, and returns its output, which
+// the stand-in's next request holds; of the two replies the stand-in's next turn makes, it takes
+// the first as the answer and never runs the second; and the process has ended. A new Oh My Pi
+// process then reads the session through RPC, which holds the question, the gh call with its
+// result, and the reply.
 func TestAnswerContractOnEachAPI(t *testing.T) {
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
@@ -59,8 +60,10 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 			if !holds(second, r.gh.output) {
 				t.Errorf("the request after the gh call does not hold its output %q:\n%.3000s", r.gh.output, second)
 			}
-			if got := r.gh.made(); len(got) != 1 || got[0].Seq != 1 || got[0].N != 1 || got[0].Args != `["pr","view","7","--repo","acme/widgets"]` {
-				t.Errorf("gh calls = %+v; want the one call, seq 1, number 1, with the stand-in's arguments", got)
+			messages := r.readSession()
+			if got := r.gh.made(); len(got) != 1 || got[0].Seq != 1 || callID(got[0].ID) != ghView.id || got[0].ID != sessionCallID(messages, ghView.id) ||
+				got[0].N != 1 || got[0].Args != `["pr","view","7","--repo","acme/widgets"]` {
+				t.Errorf("gh calls = %+v; want the one call, seq 1, the id the session holds for %s, number 1, with the stand-in's arguments", got, ghView.id)
 			}
 			for _, request := range requests {
 				if got := request.header.Get("Authorization"); got != "Bearer "+agentKey {
@@ -70,7 +73,7 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 					t.Errorf("a request's X-Api-Key = %q; want the engine's key in place of the agents' own", request.header.Get("X-Api-Key"))
 				}
 			}
-			assertSessionHoldsTheAnswer(t, r.readSession(), r.request().Question.Text, r.gh.output)
+			assertSessionHoldsTheAnswer(t, messages, r.request().Question.Text, r.gh.output)
 		})
 	}
 }
@@ -368,6 +371,18 @@ func processesResuming(t *testing.T, session string) []int {
 		}
 	}
 	return found
+}
+
+// sessionCallID is the id messages hold for the tool call the stand-in gave as id, "" for none.
+func sessionCallID(messages []omprpc.Message, id string) string {
+	for _, message := range messages {
+		for _, block := range message.Blocks() {
+			if block.Type == omprpc.BlockToolCall && callID(block.ID) == id {
+				return block.ID
+			}
+		}
+	}
+	return ""
 }
 
 // callID is a tool call's id as the stand-in gave it: Oh My Pi keeps an OpenAI Responses call as

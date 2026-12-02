@@ -21,15 +21,16 @@ const replyTool = "reply"
 // tool is one of the loop's tools: its name, what the model reads of it and the JSON schema of
 // its input, each built for the request, whether the request offers it (nil: every request does),
 // whether a call writes, by its tool's own reading of the call's arguments (nil: no call of the
-// tool writes), and what a call runs, given its seq among the answer's calls of every tool and its
-// number among the answer's calls of this tool.
+// tool writes), and what a call runs, given its seq among the answer's calls of every tool, Oh My
+// Pi's id of it (host_tool_call's toolCallId), which its record carries, and its number among the
+// answer's calls of this tool.
 type tool struct {
 	name        string
 	description func(req Request) string
 	schema      func(req Request) json.RawMessage
 	offered     func(req Request) bool
 	writes      func(args string) bool
-	run         func(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput
+	run         func(ctx context.Context, req Request, seq int, id string, n int, input json.RawMessage) toolOutput
 }
 
 // toolOutput is what one tool call answers: what the model is told, whether that is an error
@@ -253,18 +254,18 @@ const lastCallRefusal = store.RefusedPrefix + "this answer's last model call has
 	"Reply with what you already know."
 
 // runGH runs one gh call through the request's GH. What the model reads is gh's (commandOutput).
-func runGH(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput {
-	return commandOutput("gh", req.GH.Run(ctx, GHCall{Seq: seq, N: n, Args: argsOf(input)}))
+func runGH(ctx context.Context, req Request, seq int, id string, n int, input json.RawMessage) toolOutput {
+	return commandOutput("gh", req.GH.Run(ctx, GHCall{Seq: seq, ID: id, N: n, Args: argsOf(input)}))
 }
 
 // runDispatch runs one dispatch call through the request's Dispatch, with the input's arguments
 // and stdin. What the model reads is dispatch's, as for a gh call (commandOutput).
-func runDispatch(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput {
+func runDispatch(ctx context.Context, req Request, seq int, id string, n int, input json.RawMessage) toolOutput {
 	var in struct {
 		Stdin string `json:"stdin"`
 	}
 	_ = json.Unmarshal(input, &in)
-	return commandOutput("dispatch", req.Dispatch.Run(ctx, dispatchtool.Call{Seq: seq, N: n, Args: argsOf(input), Stdin: in.Stdin}))
+	return commandOutput("dispatch", req.Dispatch.Run(ctx, dispatchtool.Call{Seq: seq, ID: id, N: n, Args: argsOf(input), Stdin: in.Stdin}))
 }
 
 // commandOutput is what the model reads of a call of program, gh or dispatch, that answered
@@ -283,8 +284,8 @@ func commandOutput(program string, result ghtool.Result) toolOutput {
 
 // runWebSearch runs one web_search call through the request's WebSearch, with the model's input as
 // it gave it, which the tool reads its query from.
-func runWebSearch(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput {
-	result := req.WebSearch.Run(ctx, websearch.Call{Seq: seq, N: n, Input: string(input)})
+func runWebSearch(ctx context.Context, req Request, seq int, id string, n int, input json.RawMessage) toolOutput {
+	result := req.WebSearch.Run(ctx, websearch.Call{Seq: seq, ID: id, N: n, Input: string(input)})
 	return toolOutput{text: result.Output, isError: result.IsError, searches: result.Searches, usd: result.CostUSD}
 }
 

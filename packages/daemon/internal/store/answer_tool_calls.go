@@ -12,15 +12,17 @@ import (
 )
 
 // AnswerToolCall is one call of a tool the answer loop ran for a stopped agent (answer_tool_calls):
-// the question it answered and the call's place among that answer's calls of every tool, the tool
-// that ran it (ToolGH, ToolDispatch or ToolWebSearch), its arguments as run, for a gh call the App
-// role whose token ran it and the owner whose gh directory it ran with (empty for any other tool),
-// and when it started. Result, Exit and FinishedAt are what FinishAnswerToolCall wrote: Result nil
-// is a call whose outcome is unknown, since the daemon stopped while it ran; Exit nil a call whose
-// program never started.
+// the question it answered and the call's place among that answer's calls of every tool, CallID
+// the id of the tool call Oh My Pi handed over (host_tool_call's tool call id), which the session
+// writes for the call, the tool that ran it (ToolGH, ToolDispatch or ToolWebSearch), its arguments
+// as run, for a gh call the App role whose token ran it and the owner whose gh directory it ran
+// with (empty for any other tool), and when it started. Result, Exit and FinishedAt are what
+// FinishAnswerToolCall wrote: Result nil is a call whose outcome is unknown, since the daemon
+// stopped while it ran; Exit nil a call whose program never started.
 type AnswerToolCall struct {
 	Question   string
 	Seq        int
+	CallID     string
 	Tool       string
 	Args       []string
 	App        string
@@ -61,9 +63,11 @@ func (s *Store) StartAnswerToolCall(ctx context.Context, call AnswerToolCall) er
 	}
 	var recorded bool
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into answer_tool_calls (question, seq, tool, args, app, owner, started_at)
-			values ($1, $2, $3, $4, $5, $6, $7) on conflict (question, seq) do nothing`,
-			call.Question, call.Seq, call.Tool, args, call.App, call.Owner, call.StartedAt)
+		// call_id is named last, so a table older than its tool column is refused naming tool
+		// (the negative control of 20261202073004's test), the first column it lacks.
+		tag, err := tx.Exec(ctx, `insert into answer_tool_calls (question, seq, tool, args, app, owner, started_at, call_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (question, seq) do nothing`,
+			call.Question, call.Seq, call.Tool, args, call.App, call.Owner, call.StartedAt, call.CallID)
 		recorded = tag.RowsAffected() != 0
 		return err
 	})
@@ -101,9 +105,9 @@ func (s *Store) AnswerToolCall(ctx context.Context, question string, seq int) (A
 	call := AnswerToolCall{Question: question, Seq: seq}
 	var args []byte
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select tool, args, app, owner, started_at, result, exit, finished_at
+		return tx.QueryRow(ctx, `select call_id, tool, args, app, owner, started_at, result, exit, finished_at
 			from answer_tool_calls where question = $1 and seq = $2`, question, seq).
-			Scan(&call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt)
+			Scan(&call.CallID, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AnswerToolCall{}, false, nil

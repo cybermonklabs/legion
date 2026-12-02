@@ -293,13 +293,15 @@ func RemoveAnswerDir(dir string) error {
 
 // Call is one gh call the model makes in an answer: the answer it runs in (which names the agent
 // and the question), its seq among the answer's calls of every tool, from 1, which its record is
-// kept under, its number among the answer's gh calls alone, from 1, an earlier run's counted,
+// kept under, its ID, Oh My Pi's id of the tool call (host_tool_call's toolCallId), which its
+// record carries, its number among the answer's gh calls alone, from 1, an earlier run's counted,
 // which the gh_calls bound is read against, so the answer's calls of another tool spend none of
 // it, its arguments as the model gave them (a JSON array of strings, gh's arguments without `gh`;
 // no shell reads them) and the answer's bounds.
 type Call struct {
 	Answer *Answer
 	Seq    int
+	ID     string
 	N      int
 	Args   string
 	Bounds config.AnswerBounds
@@ -401,7 +403,7 @@ func Run(ctx context.Context, call Call) Result {
 	if err := a.leakGuard(ctx, check, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
-	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {
+	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call, run, owner, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, owner, result)
 		return result
@@ -460,7 +462,7 @@ func DecodeArgs(raw, name string) ([]string, error) {
 // refuse records and logs call, refused with argv before gh ran it, and answers its refusal, cut
 // at the call's gh_output_chars (RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, call Call, argv []string, started time.Time, why string) Result {
-	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call.Seq, argv, "", started), why, call.Bounds.GHOutputChars), Exit: -1}
+	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call, argv, "", started), why, call.Bounds.GHOutputChars), Exit: -1}
 	a.log(call.Seq, argv, "", result)
 	return result
 }
@@ -504,9 +506,9 @@ func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, star
 	return a.refuse(ctx, call, run, started, err.Error())
 }
 
-// record is the row a call starts with, the gh tool's.
-func (a *Answer) record(seq int, argv []string, owner string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
+// record is the row call starts with, the gh tool's.
+func (a *Answer) record(call Call, argv []string, owner string, started time.Time) store.AnswerToolCall {
+	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the App (its role and configured id) and the

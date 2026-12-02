@@ -147,11 +147,13 @@ type GH interface {
 }
 
 // GHCall is one gh call the model makes in an answer: its seq among the answer's calls of every
-// tool, from 1, which its record is kept under; its number among the answer's gh calls alone, from
-// 1, an earlier run's counted; and its arguments, a JSON array of strings, gh's arguments without
-// `gh`.
+// tool, from 1, which its record is kept under; its ID, Oh My Pi's id of the tool call
+// (host_tool_call's toolCallId), which its record carries; its number among the answer's gh calls
+// alone, from 1, an earlier run's counted; and its arguments, a JSON array of strings, gh's
+// arguments without `gh`.
 type GHCall struct {
 	Seq  int
+	ID   string
 	N    int
 	Args string
 }
@@ -165,7 +167,7 @@ type GHTool struct {
 
 // Run runs call with ghtool.Run.
 func (t GHTool) Run(ctx context.Context, call GHCall) ghtool.Result {
-	return ghtool.Run(ctx, ghtool.Call{Answer: t.Answer, Seq: call.Seq, N: call.N, Args: call.Args, Bounds: t.Bounds})
+	return ghtool.Run(ctx, ghtool.Call{Answer: t.Answer, Seq: call.Seq, ID: call.ID, N: call.N, Args: call.Args, Bounds: t.Bounds})
 }
 
 // Dispatch runs one dispatch call the model makes (dispatchtool.Call). The daemon's is the

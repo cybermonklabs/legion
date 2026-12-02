@@ -234,11 +234,15 @@ func plumReply(u usage) string {
 	)
 }
 
-// call is a call of the tool with query, its seq and its number among the answer's searches n.
+// call is a call of the tool with query, its seq, its id toolCallID(seq) and its number among the
+// answer's searches n.
 func call(seq, n int, query string) Call {
 	input, _ := json.Marshal(map[string]string{"query": query})
-	return Call{Seq: seq, N: n, Input: string(input)}
+	return Call{Seq: seq, ID: toolCallID(seq), N: n, Input: string(input)}
 }
+
+// toolCallID is the id Oh My Pi gives the call seq in these tests, which its record carries.
+func toolCallID(seq int) string { return fmt.Sprintf("toolu_%d", seq) }
 
 // A search is one Messages call to answers.providers.anthropic's base URL, POST /v1/messages, as
 // the loop's own Anthropic calls go: the key file's key in X-Api-Key, read again for each call, and
@@ -435,8 +439,8 @@ func TestASearchThatRanIsKeptBesideTheLimitsErrorForASecond(t *testing.T) {
 }
 
 // An answer makes at most MaxSearches searches, an earlier run's counted: the fourth is refused
-// as the tool's result, naming the bound, before any request is made, and recorded with its
-// refusal and no exit. So is an input that names no query.
+// as the tool's result, naming the bound, before any request is made, and recorded with its id,
+// its refusal and no exit. So is an input that names no query.
 func TestTheFourthSearchIsRefusedWithNoRequestMade(t *testing.T) {
 	if MaxSearches != 3 {
 		t.Fatalf("MaxSearches = %d, want 3", MaxSearches)
@@ -450,8 +454,8 @@ func TestTheFourthSearchIsRefusedWithNoRequestMade(t *testing.T) {
 		t.Fatalf("the refused search made %d requests, want none", n)
 	}
 	row, ok := f.calls.row(7)
-	if !ok || row.Tool != store.ToolWebSearch || !reflect.DeepEqual(row.Args, []string{"plum"}) || row.Result == nil || *row.Result != result.Output || row.Exit != nil {
-		t.Errorf("the refused search's record %+v, want web_search [plum] with its refusal and no exit", row)
+	if !ok || row.CallID != toolCallID(7) || row.Tool != store.ToolWebSearch || !reflect.DeepEqual(row.Args, []string{"plum"}) || row.Result == nil || *row.Result != result.Output || row.Exit != nil {
+		t.Errorf("the refused search's record %+v, want web_search [plum] with its id %s, its refusal and no exit", row, toolCallID(7))
 	}
 	for _, input := range []string{`{"query":""}`, `{"q":"plum"}`, `["plum"]`} {
 		if result := f.answer.Run(context.Background(), Call{Seq: 8, N: 1, Input: input}); !result.IsError || !strings.HasPrefix(result.Output, "refused: ") {
@@ -466,8 +470,8 @@ func TestTheFourthSearchIsRefusedWithNoRequestMade(t *testing.T) {
 	}
 }
 
-// Each search is recorded before its request is made and finished after: tool web_search, its
-// query its one argument, no App and no owner, and what the model reads of it as its result,
+// Each search is recorded before its request is made and finished after: its id, tool web_search,
+// its query its one argument, no App and no owner, and what the model reads of it as its result,
 // with exit 0 for a search the provider answered. One `answers: web_search` line logs it.
 func TestEachSearchIsRecordedAsAWebSearchBeforeItRuns(t *testing.T) {
 	f := newFixture(t, bounds, reply{body: plumReply(usage{Input: 10, Output: 5})})
@@ -477,9 +481,9 @@ func TestEachSearchIsRecordedAsAWebSearchBeforeItRuns(t *testing.T) {
 		t.Fatalf("requests %+v, want one, made once its record was started", got)
 	}
 	row, ok := f.calls.row(3)
-	if !ok || row.Question != question || row.Tool != store.ToolWebSearch || !reflect.DeepEqual(row.Args, []string{"when do plums ripen"}) ||
+	if !ok || row.Question != question || row.CallID != toolCallID(3) || row.Tool != store.ToolWebSearch || !reflect.DeepEqual(row.Args, []string{"when do plums ripen"}) ||
 		row.App != "" || row.Owner != "" || row.Result == nil || *row.Result != result.Output || row.Exit == nil || *row.Exit != 0 || row.FinishedAt == nil {
-		t.Fatalf("the search's record %+v, want web_search [when do plums ripen], no App or owner, its result and exit 0", row)
+		t.Fatalf("the search's record %+v, want web_search [when do plums ripen] with its id %s, no App or owner, its result and exit 0", row, toolCallID(3))
 	}
 	var line map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(f.logs.Bytes()), &line); err != nil || line["msg"] != "answers: web_search" ||

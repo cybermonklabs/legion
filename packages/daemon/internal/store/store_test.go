@@ -1119,9 +1119,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261112215432, 20261118073048 and 20261122212816): none writes outbox_kind_check, and each
 // changes only tables and columns that versions outside the list create (issues, claims,
 // pending_task_deliveries, parked_decisions, phases.entry_verbatim and readmitted_approvals).
-// Nor are the answer loop's other seven, 20261202073000 through 20261202073005 and 20261202073007:
-// none writes outbox_kind_check, and each creates or changes only the answer loop's own tables
-// (answer_tool_calls, agent_conversations, answer_questions and answer_spend), which no version
+// Nor are the answer loop's other eight, 20261202073000 through 20261202073005, 20261202073007 and
+// 20261202200309: none writes outbox_kind_check, and each creates or changes only the answer loop's
+// own tables (answer_tool_calls, agent_conversations, answer_questions and answer_spend), which no version
 // of the list touches. The project pause's 20261115194357 is in it as well, though it rewrites
 // no kind list: a database migrated before the pause takes it in the upgrade, over a row of
 // every kind the schema admits, and its held_by_pause column on the outbox must take them all.

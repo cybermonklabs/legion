@@ -727,7 +727,8 @@ func (r *run) result(result omprpc.PromptResult) ending {
 
 // startTool starts one call of a loop tool. Every call takes the next seq, counted on from the
 // earlier run's (Request.Earlier); one the engine runs takes its tool's next number too, which that
-// tool's bound reads. A call of no offered tool, one made on the last allowed model call, and,
+// tool's bound reads, and is handed to its tool with Oh My Pi's id of it (ToolCallID), which its
+// record carries. A call of no offered tool, one made on the last allowed model call, and,
 // while the project is paused, a gh or dispatch call that writes, are answered with their refusal
 // and never handed to their tool. A call the engine runs runs on a goroutine of its own, on a hold
 // mark of its own (store.ForConcurrentWorker): Oh My Pi hands the engine every call of one turn at
@@ -761,7 +762,7 @@ func (r *run) startTool(call omprpc.HostToolCall) {
 	r.running[call.ID] = &toolRun{cancel: cancel}
 	input := call.Arguments
 	go func() {
-		r.done <- toolDone{id: call.ID, out: t.run(ctx, r.req, seq, n, input)}
+		r.done <- toolDone{id: call.ID, out: t.run(ctx, r.req, seq, call.ToolCallID, n, input)}
 	}()
 }
 
