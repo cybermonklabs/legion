@@ -84,6 +84,7 @@ func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[stri
 // and TestAPendingListWhoseRequestEndedIsNoFailure hold the other ending, a caller that went away
 // (context.Canceled), to no line and cancelled.
 func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
+	// Not parallel: each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, row := range []struct {
 		name string
 		// line is a word of the failure line the row must write once.

@@ -151,6 +151,7 @@ const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_s
 // The named revert: answer a release's error as before, whatever the request's context, and the
 // value read writes "broker: read grant values failed" and the mint "broker: mint failed".
 func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
+	// Not parallel: each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, row := range []struct {
 		name, secret string
 		// stored puts the row's secret in ts's store, where the fixture does not hold it.

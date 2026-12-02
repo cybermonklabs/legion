@@ -7557,6 +7557,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
+          "REQUEST_ENDED": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "STATE_INPUT": 400,
