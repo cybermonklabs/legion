@@ -288,14 +288,16 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches both from Launchpad's +sourcefiles address, which serves every version Ubuntu
-# published, a superseded one too, where the archive's pool drops it, and checks each against its
-# SHA-256 here before anything reads it. The three lines move together, in one commit, pasting
-# the three that scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed
-# Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
-# holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
-# script=tar-pin` prints them at any time. A commit that moves one line without the others fails
-# the tar stage's `sha256sum --check --strict`.
+# The stage fetches both files from Launchpad's +sourcefiles address, which serves every version
+# Ubuntu published, a superseded one too, where the archive's pool drops it, and, where that fails,
+# from the archive's pool (https://archive.ubuntu.com/ubuntu/pool/main/t/tar/), which holds only the
+# versions the archive still serves, so Launchpad stays first. It checks each against its SHA-256
+# here, from either address, before anything reads it. The three lines move together, in one
+# commit, pasting the three that scripts/e2e/tar-pin.sh prints, which it reads through the
+# archive's signed Sources index: its proof in e2e.yaml's nightly fails and prints them once
+# resolute-security holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion
+# --ref main -f script=tar-pin` prints them at any time. A commit that moves one line without the
+# others fails the tar stage's `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
@@ -306,8 +308,10 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # https://musl.libc.org/releases/ is taken only after its detached signature,
 # musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
-# https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
-# commit.
+# https://musl.libc.org/musl.pub). The stage fetches the release from musl.libc.org and, where
+# that fails, Alpine's copy of the same file (https://distfiles.alpinelinux.org/distfiles/edge/),
+# and either passes only the same SHA-256 check. A bump repeats that signature check and moves
+# both lines in one commit.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -983,8 +987,14 @@ RUN set -eu; \
     : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
     [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
     scratch="$(mktemp -d)"; \
-    url="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"; \
-    curl -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
+    got=; \
+    for url in "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
+               "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz"; do \
+      curl -fsSL --connect-timeout 30 --max-time 300 -o "$scratch/musl.tar.gz" "$url" && { got=$url; break; }; \
+      echo "tar: musl's release did not download from $url (curl exit $?)" >&2; \
+    done; \
+    [ -n "$got" ] || { echo "tar: musl's release downloaded from neither address" >&2; exit 1; }; \
+    echo "tar: $got"; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
@@ -1002,9 +1012,14 @@ RUN set -eu; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
     for file in "$orig" "$debian"; do \
-      url="https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}"; \
-      curl -fsSL --max-time 300 -o "/src/$file" "$url" || { echo "tar: $file did not download from $url (curl exit $?)" >&2; exit 1; }; \
-      echo "tar: $url"; \
+      got=; \
+      for url in "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
+                 "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}"; do \
+        curl -fsSL --connect-timeout 30 --max-time 300 -o "/src/$file" "$url" && { got=$url; break; }; \
+        echo "tar: $file did not download from $url (curl exit $?)" >&2; \
+      done; \
+      [ -n "$got" ] || { echo "tar: $file downloaded from neither address" >&2; exit 1; }; \
+      echo "tar: $got"; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
     sha256sum --check --strict /src/SHA256SUMS
