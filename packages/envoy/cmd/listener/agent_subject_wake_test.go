@@ -800,12 +800,20 @@ func unmovedClock() *clocktest.Fake {
 
 // heldToTheGiveUp is a clock nothing moves before the shared give-up (testwait.GiveUpAt), for a
 // clock of the test's own process whose bounds no verdict of the row reads: none of them ends a
-// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). At the
-// give-up it moves past every bound armed on it since it was made, on a goroutine of its own
+// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). Once the give-up
+// has come, a function on the real clock runs: it reads what is armed on the fake, a reading that
+// moves nothing, first fails the test, naming the move and those deadlines, and only then moves
+// the fake past every bound armed on it since it was made, on a goroutine of its own
 // (clocktest.Fake.StartMove, which nobody joins), so a call that is never answered still ends
-// there and the row's own wait fails naming it: a start whose server never answers ends at its
-// hang guard (startGuardAtGiveUp), a route held open at its budget. A run that reaches no
-// give-up never moves it, and under -timeout 0 there is no give-up to move it.
+// there: a start whose server never answers ends at its hang guard (startGuardAtGiveUp), a route
+// held open at its budget. The row has failed before anything moves, so nothing the move makes
+// happen can turn into a pass: a row's own waits (testwait) give up at the same moment and read
+// their condition once more, and a bound that the move fires must not be read as the answer the
+// row waited for. The moment is read once, here, and a cleanup stops the function, so a row that
+// ends before it is neither failed nor moved by it: the function runs under a lock it shares with
+// the cleanup and does nothing once the cleanup has run, so it never calls t after the row has
+// ended, and it fails the test with Errorf, since it runs off the test goroutine. A run that
+// reaches no give-up never moves it, and under -timeout 0 there is no give-up to move it.
 func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
 	fake := unmovedClock()
 	end, bounded := testwait.GiveUpAt(t)
@@ -818,14 +826,33 @@ func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
 	// timer, a report's five-minute budget under a short -timeout) ends there too.
 	left := end.Sub(testwait.Now())
 	span := left + time.Minute
+	// mu orders the function against the cleanup, and done is whether the cleanup has run.
+	var mu sync.Mutex
+	done := false
 	move := time.AfterFunc(left, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return
+		}
+		armed := fake.Armed()
+		past := "none is armed on it now"
+		if len(armed) > 0 {
+			past = fmt.Sprintf("the deadlines armed on it now: %v", armed)
+		}
+		t.Errorf("the test's give-up passed with a clock held to the give-up still held: heldToTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; %s", past)
 		target := fake.Now().Add(span)
-		if armed := fake.Armed(); len(armed) > 0 && armed[len(armed)-1].After(target) {
+		if len(armed) > 0 && armed[len(armed)-1].After(target) {
 			target = armed[len(armed)-1]
 		}
 		fake.StartMove("the move of a clock held to the give-up past every bound armed on it", target)
 	})
-	t.Cleanup(func() { move.Stop() })
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+		move.Stop()
+	})
 	return fake
 }
 
