@@ -16,6 +16,7 @@ import (
 )
 
 func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
 	p1 := rig.issue(t, key, "Earlier starting issue", map[string]any{"priority": 1})
@@ -71,6 +72,7 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 }
 
 func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
 	path := "/api/v2/projects/" + key + "/delivery-rank"
@@ -105,6 +107,7 @@ func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
 }
 
 func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
 	issue := rig.issue(t, key, "A candidate", nil)

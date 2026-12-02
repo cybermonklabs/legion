@@ -12,6 +12,7 @@ import (
 )
 
 func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedLegionProjects(t, rig.handler, "EMPTY", "UNSET")
 	nameLegionDaemon(t, rig.handler, "EMPTY", "https://no-read.internal.example")

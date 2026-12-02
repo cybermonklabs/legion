@@ -21,6 +21,7 @@ import (
 // TestDeliveryRankReaderRetriesTheBootAsk starts the loop with no wake, as if the
 // boot's wake had already passed. The next attempt waits out the real reader's backoff.
 func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	const project, key = "RANK", "RANK-1"

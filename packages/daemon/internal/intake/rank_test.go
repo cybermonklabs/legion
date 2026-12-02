@@ -13,6 +13,7 @@ import (
 )
 
 func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		typ     string
@@ -40,6 +41,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 }
 
 func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
+	t.Parallel()
 	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
 	data := envelopeJSON(t, "dispatch-301", "dispatch", payload)
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
@@ -76,6 +78,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 // make it a duplicate for the next. Control: with Dispatch's own id kept, the second decode below
 // names the same id as the first.
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
+	t.Parallel()
 	update := envelopeJSON(t, "dispatch-406", "dispatch", `{"id":406,"project":"SHARED","seq":9,"type":"project.updated","payload":{"key":"SHARED"}}`)
 	issue := envelopeJSON(t, "dispatch-407", "dispatch",
 		`{"id":407,"issue_key":"SHARED-2","project":"SHARED","seq":12,"type":"issue.updated","payload":{"key":"SHARED-2","status":"todo","blocked_by":[]}}`)
@@ -100,6 +103,7 @@ func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 }
 
 func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	ctx := testwait.Context(t)
