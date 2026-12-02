@@ -80,8 +80,6 @@ import (
 )
 
 const (
-	// Interval is the longest the running sweep waits after a sweep before it lists failures
-	// again: each wait is more than 0.9 of it and at most it (duty.JitteredWithin).
 	Interval = 2 * time.Minute
 	// Lookback is how far back every continuous sweep with a cursor lists. Failures older than
 	// it are decided from their records, which the index brings back when they are due (openDue).
@@ -122,7 +120,6 @@ const (
 	redeliveryScope = "redelivery"
 )
 
-// GitHub is the App webhook delivery API the sweep reads and asks.
 type GitHub interface {
 	// Deliveries calls before ahead of each page's request and stops at its error.
 	Deliveries(ctx context.Context, since time.Time, before func() error) ([]githubapp.Delivery, error)
@@ -140,11 +137,9 @@ func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, r
 	return kv, nil
 }
 
-// Outcome is what a sweep did, or in a dry run would do, with one delivery.
 type Outcome string
 
 const (
-	// Redelivered: GitHub accepted a redelivery request.
 	Redelivered Outcome = "redelivered"
 	// WouldRedeliver: a dry run would have requested a redelivery.
 	WouldRedeliver Outcome = "would-redeliver"
@@ -176,10 +171,8 @@ var Outcomes = []Outcome{
 	ClaimedElsewhere,
 }
 
-// logKey is the outcome's name as a log attribute key: request-refused is request_refused.
 func (o Outcome) logKey() string { return strings.ReplaceAll(string(o), "-", "_") }
 
-// Decision is one delivery the sweep listed and what became of it.
 type Decision struct {
 	GUID         string
 	DeliveryID   int64
@@ -212,7 +205,6 @@ type Report struct {
 	RateLimitedUntil time.Time
 }
 
-// Count returns how many decisions had outcome.
 func (r Report) Count(outcome Outcome) int {
 	n := 0
 	for _, decision := range r.Decisions {
@@ -223,7 +215,6 @@ func (r Report) Count(outcome Outcome) int {
 	return n
 }
 
-// Options select a sweep's window and whether it acts.
 type Options struct {
 	// Since lists failures delivered at or after it. Zero is the running sweep's window: the last
 	// Lookback, reaching back to the stored cursor after a gap, or the last 72 hours with no
@@ -234,7 +225,6 @@ type Options struct {
 	DryRun bool
 }
 
-// Sweeper lists the App webhook's failed deliveries and redelivers them.
 type Sweeper struct {
 	GitHub GitHub
 	// Open opens the sweep's state bucket (OpenState) under the sweep's context. A sweep calls it
@@ -256,10 +246,6 @@ type Sweeper struct {
 	Pace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
-	// GitHubReads records each sweep of the running loop (sweepAndReport) as the newest attempt
-	// of githubreads.WebhookRedelivery, which GET /healthz answers: whether it failed on GitHub,
-	// and the first failure. A sweep the operator command runs (Sweep alone) records nothing.
-	// Nil records nothing.
 	GitHubReads githubreads.Recorder
 
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
@@ -359,13 +345,6 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	s.Logger.Info("webhook redelivery sweep", attrs...)
 }
 
-// Sweep lists the failed deliveries in its window, adds the open deliveries the listing no longer
-// returns -- the ones the index says are due in the running sweep (openDue), every one there is in
-// a sweep given a window of its own (scanOpenRecords) -- and decides each: redeliver it, wait until
-// its next request is due or another sweeper's claim ends, or expire it. A delivery whose GUID the
-// bucket cannot key is left out with a line, and the sweep goes on without it (keyRefusal). A
-// rate-limited answer from GitHub ends the sweep there. It opens the state first unless an earlier
-// sweep has (openState).
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
@@ -416,8 +395,6 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	if err != nil {
 		err = fmt.Errorf("list webhook deliveries since %s: %w", since.Format(time.RFC3339), err)
-		// A failure of the read itself, which the running sweep's attempt records (githubreads); a
-		// sweep with no attempt on its context, the operator command's, notes nothing.
 		githubreads.NoteFailure(ctx, err)
 		return Report{}, err
 	}
@@ -522,9 +499,6 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	return report, nil
 }
 
-// stoppedAtLimit reports whether err ends the sweep at a rate limit, and marks the report so:
-// GitHub's own rate-limited answer, which strikes the sweep's backoff (rateLimited), or a limit
-// already recorded, found right before a request.
 func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error, dryRun bool) bool {
 	var held *heldLimit
 	limited, isLimit := githubapp.AsRateLimit(err)
@@ -820,8 +794,6 @@ func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevis
 	s.Logger.Error("webhook redelivery claim not undone after a rate limit; the delivery is decided again once its claim expires", attrs...)
 }
 
-// heldLimit is a limit already recorded in the shared GitHub rate limits, found right before a
-// request: the sweep's own backoff or the App's limit, whichever ends last.
 type heldLimit struct{ until time.Time }
 
 func (e *heldLimit) Error() string {
@@ -846,8 +818,6 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 	return nil
 }
 
-// readBackoff returns the sweep's backoff row as it stands, in force or passed; recorded is false
-// when there is none.
 func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, recorded bool, err error) {
 	if s.Limits == nil {
 		return ratelimit.Limit{}, false, nil

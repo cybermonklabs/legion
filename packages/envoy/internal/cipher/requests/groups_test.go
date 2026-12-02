@@ -308,10 +308,10 @@ func TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy(t *testi
 	}
 }
 
-// TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoChainAlarm: a grant a member approved is a
+// TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoBrokenChainLine: a grant a member approved is a
 // lapsed grant once the group is stale: refused as no longer live, the group's refusal beneath,
 // and no broken-chain line written.
-func TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoChainAlarm(t *testing.T) {
+func TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoBrokenChainLine(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
 	f := newGroupFixture(t)

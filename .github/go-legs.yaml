@@ -86,6 +86,8 @@ packages/daemon:
       - internal/bootprobe
       - internal/testtmp
       - internal/redact
+      - internal/fleetalert
+      - internal/timewords
       - internal/runtime
       - internal/registry
       - internal/store/storetext
@@ -349,6 +351,7 @@ packages/envoy:
       - internal/dispatch/model
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
+      - internal/dispatch/searchorigin
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime
@@ -372,6 +375,7 @@ packages/envoy:
     5:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
+      - internal/dispatch/legionfacts           # ~70 s
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
@@ -476,9 +480,9 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
-      - lockwaittest
-      - programfile
       - testexec
+      - programfile
+      - lockwaittest
       - fileerr
       - githubrate
       - httpoutage
@@ -487,6 +491,9 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
+      - internal/dispatch/legionfacts/independent/cmd
+      - internal/dispatch/legion/legionbench
+      - internal/dispatch/legion/legionbench/cmd
       - modelreplay
       - modelreplay/fixturelock
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
