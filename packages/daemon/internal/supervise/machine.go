@@ -564,10 +564,12 @@ type Claim struct {
 	MessageMarkAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
-	// (runtime.AwaitingPodRound), and the claim records no process (Locator is nil) until a later
-	// try starts one. It is memory only, as ProcessGone is: Machine.Claim and View report it, the
-	// daemon's pod-update sweep reads it off the machine of each claim that records no process
-	// (Machine.AwaitsPod), and the store never writes or reads it. A daemon restart forgets it.
+	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
+	// deployment defined the claim's role, runtime.AwaitsPodUpdate), and the claim records no
+	// process (Locator is nil) until a later try starts one. It is memory only, as ProcessGone is:
+	// Machine.Claim and View report it, the daemon's pod-update sweep reads it off the machine of
+	// each claim that records no process (Machine.AwaitsPod), and the store never writes or reads
+	// it. A daemon restart forgets it.
 	// The claim's next refusal records it again (startWaitsForPodRound), but only when the
 	// restarted daemon starts that launch again: after the boot's orphan reconciliation, and at the
 	// turn the wake pacing gives it (internal/daemon's relaunchUnfinished). In a restart of many
@@ -576,9 +578,17 @@ type Claim struct {
 	// It is what the daemon's update round has of such a claim, which may be the issue's only
 	// one: the round opens over this pod as over a pod a process runs in, waits on no answer and
 	// no turn of the claim, and replaces the pod through this locator where no claim records a
-	// process there. Three functions of internal/daemon read it: podLocator, awaitsRoundPod and
-	// podProcess. The doc of awaitsRoundPod says what the round does with such a claim.
+	// process there. internal/daemon's podUpdateGroups sets it on each claim it groups that
+	// records no process (Machine.AwaitsPod), and two functions there read it: podLocator (which
+	// groupPod, groupDrift and podKnown read the claim's pod through) and awaitsRoundPod (which
+	// podProcess reads). The doc of awaitsRoundPod says what the round does with such a claim.
 	AwaitsPod *runtime.Locator
+	// AwaitsPodSince is when the wait AwaitsPod names began, by the machine's clock: the refusal
+	// that first named that pod, which each later refusal naming the same pod keeps. It is zero
+	// where AwaitsPod is nil, and memory only, as AwaitsPod is, so a restart begins the wait again
+	// at the restarted daemon's first refusal. internal/daemon's podUpdateGroups sets it beside
+	// AwaitsPod.
+	AwaitsPodSince time.Time
 	// RegisteredPods is the set of pods, by uid, in which an agent of this claim registered a
 	// session, as its machine knows it: each registration adds the pod of the process that
 	// registered (register), and a process in no pod (a tmux pane, a locator with no pod) adds
@@ -2175,14 +2185,15 @@ type Machine struct {
 	// retirement — makes the next such refusal a new wait that logs again. Memory only, as
 	// relaunch is: a restarted daemon's first refusal logs.
 	podRoundWaiting bool
-	// awaitsPod is the live pod that wait is for, as the runtime's refusal named it
-	// (runtime.AwaitingPodRound), and nil for none or for a refusal that named no pod. It is what
-	// Claim.AwaitsPod reports (current), which the daemon's update round reads. It is set where
-	// the wait begins and at each refusal of its retries (startWaitsForPodRound). letGo clears it
-	// with podRoundWaiting, except that every launch keeps it through its own try, whatever raised
-	// the launch, so a sweep that reads the claim while that try runs still finds the pod; that
-	// try's outcome then settles it (launchTries). Memory only, as podRoundWaiting is.
-	awaitsPod *runtime.Locator
+	// awaitsPod is the wait that podRoundWaiting logs, as the runtime's refusal named it: the live
+	// pod it is for (runtime.AwaitingPodRound) and when it began, and nil for no wait or for a
+	// refusal that named no pod. current unpacks it into Claim.AwaitsPod and Claim.AwaitsPodSince,
+	// which the daemon's update round reads. It is set where the wait begins and at each refusal of
+	// its retries (startWaitsForPodRound). letGo clears it with podRoundWaiting, except that every
+	// launch keeps it through its own try, whatever raised the launch, so a sweep that reads the
+	// claim while that try runs still finds the pod; that try's outcome then settles it
+	// (launchTries). Memory only, as podRoundWaiting is.
+	awaitsPod *podRoundWait
 	// registeredPods is the set of pods an agent of the claim registered a session in: what
 	// Claim.RegisteredPods reports (current). NewMachine reads it off the claim it is built over
 	// (bootRegisteredPods), and register adds to it; nothing else writes it, so neither letGo nor a
@@ -3358,12 +3369,15 @@ func (m *Machine) WaitingWake() *WaitingWake {
 }
 
 // AwaitsPod is the live pod the claim's launch waits on as the machine last published it
-// (Claim.AwaitsPod), nil for none. It never waits on the decision in flight, as View does not, and
-// it copies the locator alone rather than the whole claim, since the daemon's pod-update sweep
-// reads it of every claim it groups that records no process (internal/daemon's
-// reconcilePodUpdates): publish stores a view built fresh and mutates no stored one.
-func (m *Machine) AwaitsPod() *runtime.Locator {
-	return cloneLocator(m.view.Load().AwaitsPod)
+// (Claim.AwaitsPod), nil for none, and when that wait began (Claim.AwaitsPodSince), zero for none.
+// Both are read from one load of the view, so a publish between two reads cannot pair a pod with
+// the date of no wait. It never waits on the decision in flight, as View does not, and it copies
+// the locator alone rather than the whole claim, since the daemon's pod-update sweep reads it of
+// every claim it groups that records no process (internal/daemon's podUpdateGroups): publish
+// stores a view built fresh and mutates no stored one.
+func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
+	view := m.view.Load()
+	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
 // RegisteredPods is the set of pods an agent of the claim registered a session in
@@ -3409,7 +3423,10 @@ func (m *Machine) current() Claim {
 	}
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
-	c.AwaitsPod = cloneLocator(m.awaitsPod)
+	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
+	if awaited := m.awaitsPod; awaited != nil {
+		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
+	}
 	c.RegisteredPods = m.registeredPods.clone()
 	return c
 }
@@ -3418,7 +3435,8 @@ func (m *Machine) current() Claim {
 // its own, and the store holds none of the fields current overlays on the claim the machine
 // reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy), a compaction in
 // flight (Compacting), a process the runtime reported gone (ProcessGone), the pod a launch waits
-// on (AwaitsPod) and the pods an agent of the claim registered in (RegisteredPods). Only the
+// on and since when (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in
+// (RegisteredPods). Only the
 // machine holds them, in memory, and internal/store writes none of them, so the one statement
 // below clears every one, and no stored claim, nor a claim compared with one, carries any of
 // them. A field that current comes to overlay belongs in that statement too.
@@ -3429,8 +3447,8 @@ func (m *Machine) current() Claim {
 // hands it the claim one of those writes built (internal/daemon's projectPause.stopTx). Call
 // NormalizeClaim before this when c will also construct a machine.
 func StoredClaim(c Claim) Claim {
-	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.Compacting, c.ProcessGone, c.AwaitsPod, c.RegisteredPods =
-		nil, false, "", false, false, nil, RegisteredPods{}
+	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
+		nil, false, "", false, false, nil, time.Time{}, RegisteredPods{}
 	return c
 }
 
@@ -4541,23 +4559,26 @@ const podRoundRetry = time.Minute
 // that begins the wait (startWaitsForPodRound).
 const podRoundWaitLine = "supervise: this start waits for its pod's update round; trying it again every minute, charging nothing"
 
-// startWaitsForPodRound is a start the runtime refused because the live pod it would keep carries
-// no exchange identity, under dispatch_token_broker, and the deployment names no transition token
-// for such a pod (runtime.ErrAwaitingPodRound). That is the pod's state, not the claim's failing:
-// charging it would fail a claim whose agent is fine for a pod that only its round replaces, so
-// the same launch is started again every minute (relaunchLater) until the pod it finds carries the
-// identity. A round can take hours, so the wait logs one line, with the runtime's refusal, which
-// names the pod, at the refusal that begins it; waiting is whether this refusal is a retry of a
-// wait already logged (podRoundWaiting). The process the launch let go is let go already, so the
-// retry lets none go (noEnd). The retry is an ordinary launch's, WakeLaunch, as a session store's
-// is (startWaitsForStore), so a launch of the stale-plugin lane that meets this gives its refresh
-// credit back as the decision ends.
+// startWaitsForPodRound is a start the runtime refused because the live pod it would keep waits
+// for its update round (runtime.ErrAwaitingPodRound): the pod carries no exchange identity, under
+// dispatch_token_broker, and the deployment names no transition token for such a pod; or the pod
+// was built before the deployment defined the claim's role, so it has no launcher, Secret or
+// volume of that role (runtime.AwaitsPodUpdate), which is how a resume or a retry of such a
+// claim, launched with no start row, meets that pod. That is the pod's state, not
+// the claim's failing: charging it would fail a claim whose agent is fine for a pod that only its
+// round replaces, so the same launch is started again every minute (relaunchLater) until the pod
+// it finds can run it. A round can take hours, so the wait logs one line, with the runtime's
+// refusal, which names the pod, at the refusal that begins it; waiting is whether this refusal is
+// a retry of a wait already logged (podRoundWaiting). The process the launch let go is let go
+// already, so the retry lets none go (noEnd). The retry is an ordinary launch's, WakeLaunch, as a
+// session store's is (startWaitsForStore), so a launch of the stale-plugin lane that meets this
+// gives its refresh credit back as the decision ends.
 //
 // The claim records no process while it waits, and it may be its issue's only claim, so it keeps
-// the pod the refusal names (awaitsPod, Claim.AwaitsPod): that is what the daemon's update round
-// opens over and replaces the pod through, where no claim records a process in it. Without it no
-// round would come, and this wait would never end. The write below publishes it, before the
-// retry is due.
+// the pod the refusal names and when the wait for that pod began (awaitsPod, which Claim.AwaitsPod
+// and Claim.AwaitsPodSince report): that is what the daemon's update round opens over and
+// replaces the pod through, where no claim records a process in it. Without it no round would
+// come, and this wait would never end. The write below publishes it, before the retry is due.
 func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
 	if !waiting {
@@ -4567,13 +4588,27 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
+	prior := m.awaitsPod
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
 	if errors.As(cause, &refusal) {
-		pod := refusal.Pod
-		m.awaitsPod = &pod
+		// The wait began at the refusal that first named this pod: a retry refused for the same
+		// pod keeps that moment, and a refusal naming another pod begins a new wait.
+		since := m.deps.Clock.Now()
+		if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
+			since = prior.since
+		}
+		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
 	}
 	return errors.Join(err, m.persist(ctx))
+}
+
+// podRoundWait is a claim's wait for a pod's update round (startWaitsForPodRound): pod is the
+// live pod the runtime's refusal named (runtime.AwaitingPodRound), and since is when the wait for
+// that pod began, by the machine's clock.
+type podRoundWait struct {
+	pod   runtime.Locator
+	since time.Time
 }
 
 // RegisteredPods is the set of pods in which an agent of a claim registered a session, as its
