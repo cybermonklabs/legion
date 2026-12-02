@@ -108,9 +108,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
-			if _, err := conn.run(t, wayBackOf(t, queueTimelineReadAgainVersion, "the release that reads each pull request's merge-queue timeline, its list after main's newer lists"), ""); err != nil {
-				t.Fatalf("run the way back of %d, which stands above %s: %v", queueTimelineReadAgainVersion, mergedNewWorkRelease, err)
-			}
+			conn.runQueueTimelineReadAgain(t)
 			notices, err := conn.run(t, block, "")
 			if err != nil {
 				t.Fatalf("run the way back: %v", err)
@@ -152,9 +150,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	if _, err := conn.run(t, wayBackOf(t, queueTimelineReadAgainVersion, "the release that reads each pull request's merge-queue timeline, its list after main's newer lists"), ""); err != nil {
-		t.Fatalf("run the way back of %d, which stands above %s: %v", queueTimelineReadAgainVersion, mergedNewWorkRelease, err)
-	}
+	conn.runQueueTimelineReadAgain(t)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
 	}

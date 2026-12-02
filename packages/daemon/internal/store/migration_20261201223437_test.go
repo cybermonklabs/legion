@@ -83,6 +83,16 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 	return slices.Clone(w.notices), err
 }
 
+// runQueueTimelineReadAgain runs the way back of queueTimelineReadAgainVersion, which stands above
+// mergedNewWorkVersion and so runs before the way back of either merged-new-work or done-by-checks,
+// and stops the test if it fails.
+func (w *wayBackConn) runQueueTimelineReadAgain(t *testing.T) {
+	t.Helper()
+	if _, err := w.run(t, wayBackOf(t, queueTimelineReadAgainVersion, queueTimelineReadAgainRelease), ""); err != nil {
+		t.Fatalf("run the way back of %d, which stands above %s: %v", queueTimelineReadAgainVersion, mergedNewWorkRelease, err)
+	}
+}
+
 // schemaShape is what a daemon reads of a schema: each column with its type, nullability and
 // default, each constraint, each function with its definition, each index, and the versions
 // recorded, each as one line, sorted.
@@ -351,9 +361,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	if _, err := conn.run(t, wayBackOf(t, queueTimelineReadAgainVersion, "the release that reads each pull request's merge-queue timeline, its list after main's newer lists"), ""); err != nil {
-		t.Fatalf("run the way back of %d, which stands above %s: %v", queueTimelineReadAgainVersion, mergedNewWorkRelease, err)
-	}
+	conn.runQueueTimelineReadAgain(t)
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}

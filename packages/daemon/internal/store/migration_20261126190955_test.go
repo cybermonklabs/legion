@@ -14,6 +14,10 @@ import (
 // migrate through everything before it whatever lands beside it.
 const queueTimelineReadVersion = 20261126190955
 
+// queueTimelineReadRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const queueTimelineReadRelease = "the release that reads each pull request's merge-queue timeline"
+
 // A queue timeline read is the row that reads one pull request's merge-queue timeline for the
 // queue signal (record.QueueTimelineRead). The outbox refuses a kind its constraint does not name,
 // so the row could not be queued before this migration: the negative control is that refusal,
@@ -79,6 +83,10 @@ const messageWakePacingVersion = 20261125163328
 // (20261202091500_outbox_kinds_with_the_queue_timeline_read_again), whose way back the rollback of
 // the release that admits by signals runs first.
 const queueTimelineReadAgainVersion = 20261202091500
+
+// queueTimelineReadAgainRelease names the release whose way back the header of
+// queueTimelineReadAgainVersion carries, as a failure to read that block names it.
+const queueTimelineReadAgainRelease = "the release that reads each pull request's merge-queue timeline, its list after main's newer lists"
 
 // A rollback of a store that the release that admits by signals migrated stops after one of the
 // chains docs/kubernetes.md gives, and Migrate then rolls it forward. After each of them the
@@ -150,8 +158,8 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 	)
 	order := []wayBack{
 		// "Rolling back the release that admits by signals", steps 1 to 8, newest first.
-		{queueTimelineReadAgainVersion, "the release that reads each pull request's merge-queue timeline, its list after main's newer lists"},
-		{queueTimelineReadVersion, "the release that reads each pull request's merge-queue timeline"},
+		{queueTimelineReadAgainVersion, queueTimelineReadAgainRelease},
+		{queueTimelineReadVersion, queueTimelineReadRelease},
 		{signalSettingsVersion, signalSettingsRelease},
 		{signalDeadlinesVersion, signalDeadlinesRelease},
 		{modelRequestsVersion, modelRequestsRelease},
