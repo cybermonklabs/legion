@@ -492,12 +492,18 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	// The delete above is the whole of the publication that names no holder, so the insert runs
-	// only when there is a pair to write.
+	// only when there is a pair to write. Each new pair's recorded_at is the clock read in this
+	// statement, under the owner lock, and not the column's default, the transaction's start: the
+	// transaction begins before it waits for the lock, so two writes of one issue that overlap
+	// would otherwise record their pairs out of the order they stored them, and a pair this write
+	// replaces could read as taken after the pair that replaced it. One read serves every pair of
+	// the write.
 	if len(holders) > 0 {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holders (issue_key, role, session, daemon_proven)
-			select $1::text, published.role, published.session, $4::boolean
-			from unnest($2::text[], $3::text[]) as published(role, session)
+			with written as materialized (select clock_timestamp() as at)
+			insert into issue_role_holders (issue_key, role, session, daemon_proven, recorded_at)
+			select $1::text, published.role, published.session, $4::boolean, written.at
+			from unnest($2::text[], $3::text[]) as published(role, session), written
 			on conflict (issue_key, role) do nothing
 		`, issue, roles, sessions, daemonProven); err != nil {
 			s.writeHandlerError(w, r, err)

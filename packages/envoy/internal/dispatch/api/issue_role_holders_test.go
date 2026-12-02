@@ -227,11 +227,6 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 			t.Errorf("event %d is seq %d at %s, after seq %d at %s", i, change.Seq, change.CreatedAt, changes[max(i-1, 0)].Seq, changes[max(i-1, 0)].CreatedAt)
 		}
 	}
-	// A new pair is stored in the transaction of the event that names it, so its recorded time is
-	// no later than the event's.
-	if holder := changes[1].Payload.Holders[0]; holder.RecordedAt.After(changes[1].CreatedAt) {
-		t.Errorf("the architect ses-b was recorded at %s, after its event at %s", holder.RecordedAt, changes[1].CreatedAt)
-	}
 }
 
 // A refused publication stores nothing and so appends no event.

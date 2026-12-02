@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // collaboratorsAnswer is GET /api/v1/issues/{key}/collaborators as a reader decodes it.
@@ -393,7 +395,7 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 // moves from one role to another is one row carrying its current role.
 func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	key := createInteractionIssue(t, handler, "TEST", "Login case", "spec").Key
 	wantStatus(t, "assign bob", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
 	early := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
@@ -544,11 +546,10 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 	})
 
-	// Two publications of one issue that overlap: each pair's recorded_at is the start of its
-	// write's transaction, and the write that began first can take the issue's lock last. So the
-	// stored set names B, recorded at t1, while the change that stored it names A, recorded at the
-	// later t2, as the set it replaced. The session the stored set names is the role's current one,
-	// whatever the times.
+	// Rows whose recorded_at is each write's transaction start (the column's default) rather than
+	// the clock under the issue's lock: two such writes that overlap can store B, recorded at t1,
+	// through a change that names A, recorded at the later t2, as the set it replaced. The session
+	// the stored set names is the role's current one, whatever the times.
 	t.Run("the stored holder is current when an overlapping write recorded it earlier", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "LAPS", "Overlapping writes", "spec").Key
@@ -576,6 +577,79 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 		if replaced := answer.Agents[1].Legion; replaced == nil || replaced.ReplacedBy == nil || *replaced.ReplacedBy != "ses-b" {
 			t.Fatalf("ses-a legion = %+v, want replaced by ses-b", replaced)
+		}
+	})
+
+	// A write records its pairs at the clock it reads under the issue's lock, not at its
+	// transaction's start: B's write begins while another transaction holds that lock and waits
+	// for it, so B's pair is recorded at or after the lock's release. Then the times follow the
+	// order the writes stored their sets in, and the chain the view answers is the one the writes
+	// made: B replaced A, C replaced B, each replaced_at at or after the started_at it ends. B's
+	// write runs on a store of one connection (oneConnectionHandler), so the wait watches its
+	// backend and not the issue's document settlement, which takes the same lock.
+	t.Run("a write that waits for the issue's lock records its pairs after it takes the lock", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		key := createInteractionIssue(t, handler, "LOCK", "A write that waits", "spec").Key
+		atA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
+
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the lock's holder: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
+			t.Fatalf("hold %s's owner lock: %v", key, err)
+		}
+		callHandler, callPID := oneConnectionHandler(t, deps)
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answers <- putRoleHoldersAs(t, callHandler, key, map[string]any{
+				"holders": []issueRoleHolder{{Role: "architect", Session: "ses-b"}}, "actor": daemonSessionOf(legionProjectOf(key)),
+			})
+		}()
+		if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answers); early {
+			t.Fatalf("the write answered %d before it queued behind %s's owner lock: %s", response.Code, key, response.Body.String())
+		}
+		var released time.Time
+		if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&released); err != nil {
+			t.Fatalf("read the clock before the release: %v", err)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("release %s's owner lock: %v", key, err)
+		}
+		response := testwait.Receive(t, "ses-b's write once the lock it waited for was released", answers)
+		if response.Code != http.StatusOK {
+			t.Fatalf("publish architect ses-b on %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		atB := roleRecordedAt(t, decodeBody[issueRoleHolders](t, response), "architect")
+		if atB.Before(released) {
+			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
+				timestampValue(atB), timestampValue(released))
+		}
+		awaitDatabasePast(t, database, atB)
+		atC := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-c"}}), "architect")
+
+		answer := readCollaborators(t, handler, key)
+		if got, want := answer.sessionIDs(), []string{"ses-c", "ses-b", "ses-a"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %v, want %v (C replaced B, which replaced A)", got, want)
+		}
+		c, b, a := answer.Agents[0].Legion, answer.Agents[1].Legion, answer.Agents[2].Legion
+		if c == nil || c.StartedAt != timestampValue(atC) || c.ReplacedBy != nil || c.ReplacedAt != nil {
+			t.Fatalf("ses-c legion = %+v, want started at %s and replaced by none", c, timestampValue(atC))
+		}
+		if b == nil || b.StartedAt != timestampValue(atB) || b.ReplacedBy == nil || *b.ReplacedBy != "ses-c" ||
+			b.ReplacedAt == nil || *b.ReplacedAt != timestampValue(atC) {
+			t.Fatalf("ses-b legion = %+v, want started at %s, replaced by ses-c at %s", b, timestampValue(atB), timestampValue(atC))
+		}
+		if a == nil || a.StartedAt != timestampValue(atA) || a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
+			a.ReplacedAt == nil || *a.ReplacedAt != timestampValue(atB) {
+			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, timestampValue(atA), timestampValue(atB))
+		}
+		// ses-a ends at atB and ses-b at atC, the started_at of the session after each.
+		if atB.Before(atA) || atC.Before(atB) {
+			t.Fatalf("the pairs are recorded at %s (ses-a), %s (ses-b) and %s (ses-c): a replaced_at falls before the started_at it ends",
+				timestampValue(atA), timestampValue(atB), timestampValue(atC))
 		}
 	})
 }
