@@ -26,8 +26,13 @@ const ciRepositoryShared = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 // ciRepositoryRead is c1 as the results read answers it, with only the members these tests read.
 // Each CI read is a map, so a test sees a member the answer leaves out as absent.
 type ciRepositoryRead struct {
-	CI         map[string]any       `json:"ci"`
-	Results    []ciRepositoryResult `json:"results"`
+	CI      map[string]any       `json:"ci"`
+	Results []ciRepositoryResult `json:"results"`
+	// ComparedWith is c1's compared_with: the bases its results are compared with.
+	ComparedWith []struct {
+		Commit string `json:"commit"`
+		Repo   string `json:"repo"`
+	} `json:"compared_with"`
 	PassStands struct {
 		Answer   string `json:"answer"`
 		Reason   string `json:"reason"`
@@ -583,6 +588,87 @@ func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciRepoWidgetsNewest})
 	if read.PassStands.Answer != "yes" {
 		t.Errorf("c1 reads %q (reason %q), want yes: go-checks passed at the final head of #69 of acme/widgets, which merged last there",
+			read.PassStands.Answer, read.PassStands.Reason)
+	}
+}
+
+// TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdered: R3, the mirror of
+// TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges. No pull request of the
+// issue is open. acme/infra, which c1 does not name, holds #9 and #10, each with the time of its
+// merge, so its merges can be ordered; acme/widgets, which c1 names, holds #69 and #70, and #70
+// holds no time of its merge though the rule this build judges by has offered it, so no read gives
+// it one and acme/widgets' merges cannot be ordered. go-checks passed at each of the four final
+// heads. c1 reads read_failed, as an issue reads that case: its `ci` is unread and names no head,
+// its detail names the issue in acme/widgets, no pass of it is known to stand (read_failed), and
+// GitHub is asked nothing at any of the four heads. c1 is compared with the final heads of #69 and
+// #70 of acme/widgets alone, and with no basis of acme/infra (R3): a check that names acme/widgets
+// is compared with that repository's pull request heads alone. c1 naming no repository, over the
+// same rows, reads them as the issue's: their merges, across both repositories, cannot be ordered,
+// so it reads read_failed too, and its detail names the issue alone.
+func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdered(t *testing.T) {
+	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
+	// every test of the package reads.
+	write := func(rig ciRepositoryRig) {
+		t.Helper()
+		writeWidgetsMergedLastAtTheLowerNumber(t, rig)
+		writeHead(t, rig.database, "acme/infra", 9, ciRepoInfraTimed, "merged", rig.issue)
+		writeHead(t, rig.database, "acme/infra", 10, ciRepoInfraUntimed, "merged", rig.issue)
+		// writeHead stores a merged row with a time of merge and this build's rule; #70 keeps the rule
+		// and loses the time, as a row the reconcile offered and GitHub gave no time for.
+		if _, err := rig.database.Pool.Exec(t.Context(),
+			`update pull_request_heads set merged_at = null where repo = 'acme/widgets' and number = 70`); err != nil {
+			t.Fatalf("leave acme/widgets#70 with no time of merge: %v", err)
+		}
+		rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(104, "go-checks", "success"))
+		rig.github.set("acme/widgets", ciRepoWidgetsOlder, completedRun(105, "go-checks", "success"))
+		rig.github.set("acme/infra", ciRepoInfraTimed, completedRun(106, "go-checks", "success"))
+		rig.github.set("acme/infra", ciRepoInfraUntimed, completedRun(107, "go-checks", "success"))
+	}
+
+	rig := newCIRepositoryRigOf(t, "acme/widgets")
+	write(rig)
+	read := rig.read(t)
+
+	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "unread", "case": "read_failed", "commit": nil, "repo": nil})
+	if detail, _ := read.CI["detail"].(string); !strings.Contains(detail, " in acme/widgets") {
+		t.Errorf("c1's read says %q, want it to name the issue in acme/widgets: the merges c1 cannot order are those of the repository it names", detail)
+	}
+	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
+		t.Errorf("c1 reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which merge of acme/widgets, the repository c1 names, is the newest",
+			read.PassStands.Answer, read.PassStands.Reason)
+	}
+	for _, head := range []struct{ repo, sha string }{
+		{"acme/widgets", ciRepoWidgetsNewest}, {"acme/widgets", ciRepoWidgetsOlder},
+		{"acme/infra", ciRepoInfraTimed}, {"acme/infra", ciRepoInfraUntimed},
+	} {
+		if asked := rig.github.requests(head.repo, head.sha); asked != 0 {
+			t.Errorf("GitHub was asked %d times for the check runs of %s at %s, want never: c1 reads no head where it cannot order the merges of acme/widgets",
+				asked, head.repo, head.sha)
+		}
+	}
+	commits := make([]string, 0, len(read.ComparedWith))
+	for _, basis := range read.ComparedWith {
+		commits = append(commits, basis.Commit)
+		if basis.Commit == ciRepoInfraTimed || basis.Commit == ciRepoInfraUntimed || basis.Repo == "acme/infra" {
+			t.Errorf("c1 is compared with %+v, want no basis of acme/infra: R3, a check that names acme/widgets is compared with that repository's pull request heads alone", basis)
+		}
+	}
+	slices.Sort(commits)
+	if want := []string{ciRepoWidgetsNewest, ciRepoWidgetsOlder}; !slices.Equal(commits, want) {
+		t.Errorf("c1 is compared with the commits %v, want exactly %v, the final heads of #69 and #70 of acme/widgets: R3, a check that names acme/widgets is compared with that repository's pull request heads alone",
+			commits, want)
+	}
+
+	plain := newCIRepositoryRig(t)
+	write(plain)
+	read = plain.read(t)
+
+	ciReadWants(t, "c1 naming no repository", read.CI, map[string]any{"state": "unread", "case": "read_failed", "commit": nil, "repo": nil})
+	if detail, _ := read.CI["detail"].(string); strings.Contains(detail, " in acme/") {
+		t.Errorf("c1 naming no repository says %q, want it to name the issue alone: it reads the merges of every repository", detail)
+	}
+	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
+		t.Errorf("c1 naming no repository reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which of the issue's merges is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)
 	}
 }
