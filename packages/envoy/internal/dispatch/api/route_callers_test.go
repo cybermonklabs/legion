@@ -1,0 +1,792 @@
+//go:build !race
+
+// The test's owner-operation edges are static: they read the module's source through the
+// copy-lock guard's call graph (copyLockGraph), whose files carry this tag, so this file carries it
+// too, and the race detector would add nothing to a read of the source.
+
+package api
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"maps"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// storePackagePath and asOfPackagePath are the packages of the owner operations' helpers
+// (store.AsOwner, store.AsOwnerIn, store.QueueAsOwner, store.OwnerRule) and of asof.Bind.
+const (
+	storePackagePath = "github.com/sjawhar/envoy/internal/dispatch/store"
+	asOfPackagePath  = "github.com/sjawhar/envoy/internal/dispatch/asof"
+)
+
+// TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to its declaration (R1 of
+// dispatch://INFRA-7328/spec), each read from the code: every row of the route table, with the
+// test hooks off ((&server{}).routes()) and on, at each version it mounts at, and every socket of
+// socketMounts.
+//
+// The subtest callers prints each declaration's method, whole pattern, caller rule and owner
+// rules, and the counts of each version. It checks the declarations against what register mounts
+// on a recordingMux, by method and whole pattern, with the test hooks off and on and a document
+// service that serves HTTP, so that GET /ws/doc/{room} is mounted too. It fails for a mount no
+// declaration names, for a declaration nothing mounts, and for a declaration that states no caller
+// rule (callerUndeclared).
+//
+// The subtest owner operations walks, for each declaration, what its handler runs, through the
+// copy-lock guard's call graph (ownerEdgeWalk), to each owner operation it reaches: each call of
+// store.AsOwner, store.AsOwnerIn and store.QueueAsOwner, with the rule the call names, and each
+// statement that calls a lookup of store.OwnerLookups, dispatch_<name>(...), whose rule is the
+// lookup's name. A row of as_of kind asOfAnswers reaches the as-of shadows besides, which
+// asof.Bind puts in front of each statement it sends under the request's cut. It fails for an
+// operation reached whose rule the declaration does not name, or whose rule the walk cannot read,
+// and for a rule the declaration names that nothing reached runs. Each declaration is walked on its
+// own, so two routes whose handlers share one helper are told apart: a rule taken off one of them
+// fails that route alone. It prints each call of the three helpers in the module with the routes
+// that reach it, and its counts.
+func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
+	t.Parallel()
+	mounts := routeCallerMounts(t)
+	t.Run("callers", func(t *testing.T) {
+		for _, mount := range mounts {
+			t.Logf("%s %s (%s): caller %s, owner rules %v", mount.method, mount.pattern, mount.where(),
+				mount.caller.Kind, mount.ownerRules)
+		}
+		for _, hooks := range []bool{false, true} {
+			mux := newRecordingMux()
+			register(mux, t.Context(), Deps{TestHooksEnabled: hooks, Docs: sweepDocumentSocket{}})
+			declared := map[string]bool{}
+			for _, mount := range mounts {
+				if hooks || !mount.hookOnly {
+					declared[mount.name()] = true
+				}
+			}
+			mounted := map[string]bool{}
+			for _, name := range mux.mounted() {
+				mounted[name] = true
+				if !declared[name] {
+					t.Errorf("with the test hooks %s, register mounts %s, which no declaration names: it is no row of the "+
+						"route table and no socket of socketMounts", callerSetting(hooks), name)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(declared)) {
+				if !mounted[name] {
+					t.Errorf("with the test hooks %s, %s is declared and register mounts nothing at it", callerSetting(hooks), name)
+				}
+			}
+			t.Logf("with the test hooks %s: %s; %d sockets declared, %d mounts register makes",
+				callerSetting(hooks), routeCallerCounts(mounts, hooks), len(socketMounts), len(mounted))
+		}
+		var undeclared []string
+		for _, mount := range mounts {
+			if mount.caller.Kind == callerUndeclared {
+				undeclared = append(undeclared, mount.name()+" ("+mount.where()+")")
+			}
+		}
+		if len(undeclared) > 0 {
+			t.Errorf("%d of the %d declarations state no caller rule (callerUndeclared):\n\t%s\n"+
+				"State the rule of each in its declaration's Caller (routeDecl.Caller, routeRow.Caller, socketMounts).",
+				len(undeclared), len(mounts), strings.Join(undeclared, "\n\t"))
+		}
+	})
+	t.Run("owner operations", func(t *testing.T) {
+		graph := copyLockGraph(t)
+		for _, name := range slices.Sorted(maps.Keys(ownerEdgeStops)) {
+			if graph.named[name] == nil {
+				t.Errorf("%s, which ownerEdgeStops lists as a function the walk does not follow, is gone: point the list at its replacement", name)
+			}
+		}
+		walk := newOwnerEdgeWalk(graph)
+		handlers := routeTableHandlers(t, graph, func(string) bool { return true })
+		maps.Copy(handlers, socketHandlersInSource(t, graph))
+		walked, reaching, edges := 0, 0, 0
+		routesAt := map[string][]string{}
+		for _, mount := range mounts {
+			bodies := handlers[mount.name()]
+			if len(bodies) == 0 {
+				t.Errorf("%s: the walk resolves no handler for it, so it cannot read the owner operations it makes", mount.name())
+				continue
+			}
+			walked++
+			reached := walk.reach(bodies)
+			if mount.answersAsOf {
+				reached = append(reached, asOfShadowsEdge)
+			}
+			if len(reached) > 0 {
+				reaching++
+			}
+			edges += len(reached)
+			for _, edge := range reached {
+				routesAt[edge.site()] = append(routesAt[edge.site()], mount.name())
+			}
+			if problems := ownerEdgeProblems(mount, reached); len(problems) > 0 {
+				t.Errorf("%s (%s), whose owner rules are %v:\n\t%s", mount.name(), mount.where(), mount.ownerRules,
+					strings.Join(problems, "\n\t"))
+			}
+		}
+		sites := walk.helperSites()
+		var unreached []string
+		for _, site := range sites {
+			if routes := routesAt[site]; len(routes) > 0 {
+				t.Logf("%s is reached by %d routes: %s", site, len(routes), strings.Join(routes, ", "))
+			} else {
+				unreached = append(unreached, site)
+			}
+		}
+		for _, site := range slices.Sorted(maps.Keys(routesAt)) {
+			if !slices.Contains(sites, site) {
+				t.Logf("%s is reached by %d routes: %s", site, len(routesAt[site]), strings.Join(routesAt[site], ", "))
+			}
+		}
+		t.Logf("no route's handler reaches %d of the module's calls of the three helpers (a layer's, or the server's own work):\n\t%s",
+			len(unreached), strings.Join(unreached, "\n\t"))
+		t.Logf("walked %d of %d declarations (%d sockets declared); %d reach an owner operation, %d route-operation edges in all; "+
+			"the module makes %d calls of store.AsOwner, store.AsOwnerIn and store.QueueAsOwner, %d of them reached; "+
+			"%d operation sites reached in all; store.OwnerLookups holds %d lookups",
+			walked, len(mounts), len(socketMounts), reaching, edges, len(sites), len(sites)-len(unreached), len(routesAt), len(store.OwnerLookups))
+	})
+}
+
+// routeCallerMount is one declaration TestEveryRouteDeclaresWhoMayCallIt reads: a row of the route
+// table at one version it mounts at, or a socket of socketMounts.
+type routeCallerMount struct {
+	method, pattern string
+	// version is the version a row mounts at; socket marks a socket of socketMounts, which
+	// mounts at no version.
+	version apiVersion
+	socket  bool
+	// hookOnly is a row the table holds only with the test hooks on.
+	hookOnly   bool
+	caller     callerRule
+	ownerRules []store.OwnerRule
+	// answersAsOf is a row of as_of kind asOfAnswers, whose statements asof.Bind binds under the
+	// request's cut.
+	answersAsOf bool
+}
+
+func (mount routeCallerMount) name() string { return mount.method + " " + mount.pattern }
+
+// where is what the mount is: a socket, a test hook, or a row at its version.
+func (mount routeCallerMount) where() string {
+	switch {
+	case mount.socket:
+		return "a socket"
+	case mount.hookOnly:
+		return "a test hook at " + versionPrefix(mount.version)
+	}
+	return "a row at " + versionPrefix(mount.version)
+}
+
+// routeCallerMounts is every declaration of the API: each row of the route table with the test
+// hooks on, which holds every row of the table with them off and the hooks besides, in the table's
+// order, and each socket of socketMounts after them.
+func routeCallerMounts(t *testing.T) []routeCallerMount {
+	t.Helper()
+	hooksOff := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		hooksOff[route.Method+" "+route.Pattern] = true
+	}
+	var mounts []routeCallerMount
+	seen := map[string]bool{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		mount := routeCallerMount{
+			method: route.Method, pattern: route.Pattern, version: route.Version, hookOnly: !hooksOff[route.Method+" "+route.Pattern],
+			caller: route.Caller, ownerRules: route.OwnerRules, answersAsOf: route.Read.AsOf == asOfAnswers,
+		}
+		if seen[mount.name()] {
+			t.Errorf("the route table declares %s twice", mount.name())
+			continue
+		}
+		seen[mount.name()] = true
+		mounts = append(mounts, mount)
+	}
+	for name := range hooksOff {
+		if !seen[name] {
+			t.Errorf("the route table holds %s with the test hooks off and not with them on", name)
+		}
+	}
+	for _, socket := range socketMounts {
+		mount := routeCallerMount{
+			method: socket.Method, pattern: socket.Pattern, socket: true, caller: socket.Caller, ownerRules: socket.OwnerRules,
+		}
+		if seen[mount.name()] {
+			t.Errorf("%s is declared twice: in the route table or socketMounts, and in socketMounts", mount.name())
+			continue
+		}
+		seen[mount.name()] = true
+		mounts = append(mounts, mount)
+	}
+	return mounts
+}
+
+// routeCallerCounts is how many rows of the table mount at each version with the test hooks on or
+// off, by GET and other methods.
+func routeCallerCounts(mounts []routeCallerMount, hooks bool) string {
+	var counts []string
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		reads, writes := 0, 0
+		for _, mount := range mounts {
+			if mount.socket || mount.version != version || (mount.hookOnly && !hooks) {
+				continue
+			}
+			if mount.method == http.MethodGet {
+				reads++
+			} else {
+				writes++
+			}
+		}
+		counts = append(counts, fmt.Sprintf("%s %d rows (%d GET, %d writes)", versionPrefix(version), reads+writes, reads, writes))
+	}
+	return strings.Join(counts, ", ")
+}
+
+// socketHandlersInSource is the handler bodies each socket of socketMounts names, by "<method>
+// <pattern>", read from the source of the table as tableRowsInSource reads a route's: its Method
+// an http.Method constant, its Pattern a string the constants spell, its Handler a method
+// expression of the server. A socket whose handler the graph does not resolve has none, which the
+// walk reports.
+func socketHandlersInSource(t *testing.T, graph *lockGraph) map[string][]*lockFunction {
+	t.Helper()
+	handlers := map[string][]*lockFunction{}
+	for _, source := range graph.sources {
+		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
+			continue
+		}
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			spec, ok := node.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for index, name := range spec.Names {
+				if name.Name != "socketMounts" || index >= len(spec.Values) {
+					continue
+				}
+				table, ok := spec.Values[index].(*ast.CompositeLit)
+				if !ok {
+					t.Errorf("%s declares socketMounts with a value the walk cannot read: write it as a []routeDecl literal", source.path)
+					continue
+				}
+				for _, element := range table.Elts {
+					columns := map[string]ast.Expr{}
+					if literal, ok := element.(*ast.CompositeLit); ok {
+						for _, field := range literal.Elts {
+							if pair, ok := field.(*ast.KeyValueExpr); ok {
+								if key, ok := pair.Key.(*ast.Ident); ok {
+									columns[key.Name] = pair.Value
+								}
+							}
+						}
+					}
+					method, isMethod := ast.Unparen(columns["Method"]).(*ast.SelectorExpr)
+					pattern, readable := literalText(columns["Pattern"], "api", graph.constants)
+					if !isMethod || !strings.HasPrefix(method.Sel.Name, "Method") || !readable {
+						t.Errorf("%s holds a socket of socketMounts whose method or pattern the walk cannot read: name an "+
+							"http.Method constant and a pattern the constants spell", graph.line(source, element))
+						continue
+					}
+					mount := strings.ToUpper(strings.TrimPrefix(method.Sel.Name, "Method")) + " " + pattern
+					if columns["Handler"] != nil {
+						handlers[mount] = graph.functionValue(columns["Handler"])
+					}
+				}
+			}
+			return false
+		})
+	}
+	return handlers
+}
+
+// ownerRuleSource is how an owner operation names its rule: a store.OwnerRule constant (value), a
+// parameter or variable of type store.OwnerRule its caller binds (param), or, where the walk reads
+// no rule, why.
+type ownerRuleSource struct {
+	value store.OwnerRule
+	param *types.Var
+	why   string
+}
+
+// ownerEdge is one owner operation a route's handler reaches: what it is (the helper called, or
+// the lookup a statement calls), where its call or statement is and in which function, and its rule
+// as the walk read it there, every parameter bound.
+type ownerEdge struct {
+	what, at, in string
+	rule         ownerRuleSource
+}
+
+// site is where the operation is, without its rule: a helper's call, or a lookup's statement.
+func (edge ownerEdge) site() string { return edge.what + " at " + edge.at + " in " + edge.in }
+
+// asOfShadowsEdge is the owner operation a row of as_of kind asOfAnswers makes beside its
+// handler's own: asof.Bind puts the shadows (asof.Shadows) in front of each statement it sends under
+// the request's cut, and they read an item's history through the lookups of migration
+// 20261129182417_owner_lookups. No store.OwnerRule names the shadows, so the walk reads no rule for
+// them.
+var asOfShadowsEdge = ownerEdge{
+	what: "the as-of shadows", at: "asof.Bind",
+	in:   "the statements it binds under the request's cut (as_of kind asOfAnswers)",
+	rule: ownerRuleSource{why: "no store.OwnerRule names the as-of shadows"},
+}
+
+// ownerEdgeProblems is each owner operation mount reaches whose rule its declaration does not
+// name, or whose rule the walk cannot read, and each rule it names that nothing it reaches runs.
+func ownerEdgeProblems(mount routeCallerMount, reached []ownerEdge) []string {
+	declared := map[store.OwnerRule]bool{}
+	for _, rule := range mount.ownerRules {
+		declared[rule] = true
+	}
+	ran := map[store.OwnerRule]bool{}
+	var problems []string
+	for _, edge := range reached {
+		switch {
+		case edge.rule.why != "":
+			problems = append(problems, "reaches "+edge.site()+", and reads no rule there: "+edge.rule.why)
+		case !declared[edge.rule.value]:
+			problems = append(problems, "reaches "+edge.site()+" under the rule "+strconv.Quote(string(edge.rule.value))+
+				", which its declaration does not name")
+		default:
+			ran[edge.rule.value] = true
+		}
+	}
+	for _, rule := range mount.ownerRules {
+		if !ran[rule] {
+			problems = append(problems, "names the rule "+strconv.Quote(string(rule))+", which nothing it reaches runs")
+		}
+	}
+	return problems
+}
+
+// ownerLookupCall is a statement's call of a SQL function whose name starts dispatch_, which names
+// an owner operation where the name is one of store.OwnerLookups.
+var ownerLookupCall = regexp.MustCompile(`(?i)\bdispatch_[a-z0-9_]+\s*\(`)
+
+// ownerEdgeStops are the functions the walk does not follow, each with the reason what it runs is
+// no operation of the handler's.
+var ownerEdgeStops = map[string]string{
+	// decideBrokerToken, outside every route's handler and both sockets', decides a presented
+	// broker token and hands the handler its decision (resolvedCallerKey), which optionalActor
+	// answers before it would call this, so the session tie the decision writes
+	// (access.TieSession) is that layer's operation and never the handler's.
+	"api.server.brokerTokenActor": "decideBrokerToken resolves a broker token before the handler runs",
+}
+
+// ownerEdgeWalk follows a route's handler through the copy-lock guard's call graph to the owner
+// operations it reaches. A call is followed as the keyed-write guard follows one: to what it names
+// and to every function it is handed, whatever it does with it, a go statement's included, since
+// work a request starts keeps the request's context, and its rules with it. Three kinds of call
+// are not followed into: a call of store.AsOwner, store.AsOwnerIn or store.QueueAsOwner is the
+// operation itself, so only the function it is handed is followed; asof.Bind, whose shadows are
+// the operation of a row of kind asOfAnswers (asOfShadowsEdge), so its statements belong to no
+// other route; and a call of a function of ownerEdgeStops, which runs in a layer outside the
+// handler however often the handler names it.
+//
+// A function that names a package-level variable reaches what the variable's initializer calls,
+// and what the initializer of each variable that initializer names calls: a statement assembled
+// at initialization (var issueMovedJoin = backlogMoveLateral(...)) sends the text those calls
+// built, which the constants the walk reads a statement through hold no part of.
+//
+// A rule a function takes as a parameter of type store.OwnerRule is read where its caller binds
+// it: the walk carries, into each function a call names, the rule each such parameter is bound to
+// there, and into a function literal the bindings of the function it is in.
+type ownerEdgeWalk struct {
+	graph *lockGraph
+	// objects is the declared function of each body, which a literal has none of.
+	objects map[*lockFunction]*types.Func
+	// lookups is store.OwnerLookups by name.
+	lookups map[string]bool
+	// bodies is what each body the walk has read makes and calls, read once.
+	bodies map[*lockFunction]*ownerBody
+	// initializers is the initializer of each package-level variable of the module, and
+	// initialized what each runs (initializerCalls), read once.
+	initializers map[*types.Var]ast.Expr
+	initialized  map[*types.Var][]*lockFunction
+	// reached is what each set of handlers reaches, walked once: a row's /api/v1 and /api/v2
+	// mounts share their handler.
+	reached map[string][]ownerEdge
+}
+
+// ownerBody is what one function's own body makes and calls, as the walk reads it.
+type ownerBody struct {
+	operations []ownerEdge
+	calls      []ownerCall
+}
+
+// ownerCall is one call a body makes: the bodies of the function it names, whose parameters its
+// arguments bind (targets), and the bodies it is handed or runs through a value (passed).
+type ownerCall struct {
+	call            *ast.CallExpr
+	targets, passed []*lockFunction
+}
+
+// ownerBindings is the rule each parameter of type store.OwnerRule of the function the walk is in
+// is bound to.
+type ownerBindings map[*types.Var]ownerRuleSource
+
+func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
+	walk := &ownerEdgeWalk{
+		graph: graph, objects: map[*lockFunction]*types.Func{}, lookups: map[string]bool{},
+		bodies: map[*lockFunction]*ownerBody{}, initializers: map[*types.Var]ast.Expr{},
+		initialized: map[*types.Var][]*lockFunction{}, reached: map[string][]ownerEdge{},
+	}
+	for object, fn := range graph.declared {
+		walk.objects[fn] = object
+	}
+	for _, name := range store.OwnerLookups {
+		walk.lookups[strings.ToLower(name)] = true
+	}
+	for _, source := range graph.sources {
+		for _, declared := range source.file.Decls {
+			declaration, ok := declared.(*ast.GenDecl)
+			if !ok || declaration.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range declaration.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Values) == 0 {
+					continue
+				}
+				for index, name := range value.Names {
+					variable, ok := graph.info.Defs[name].(*types.Var)
+					if !ok {
+						continue
+					}
+					// A declaration of several names from one call (a, b = f()) runs the call for each.
+					initializer := value.Values[0]
+					if len(value.Values) == len(value.Names) {
+						initializer = value.Values[index]
+					}
+					walk.initializers[variable] = initializer
+				}
+			}
+		}
+	}
+	return walk
+}
+
+// initializerCalls is what the initializer of the package-level variable runs, the initializer of
+// each package-level variable it names included; nothing for any other variable. A function
+// literal in an initializer runs where the initializer hands it on or calls it, which the call
+// graph reads (lockGraph.calleesAndPassed).
+func (w *ownerEdgeWalk) initializerCalls(variable *types.Var) []*lockFunction {
+	initializer := w.initializers[variable]
+	if initializer == nil {
+		return nil
+	}
+	if calls, ok := w.initialized[variable]; ok {
+		return calls
+	}
+	// An initializer that names its own variable again, through another, adds nothing further.
+	w.initialized[variable] = nil
+	var calls []*lockFunction
+	ast.Inspect(initializer, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			calls = append(calls, w.graph.calleesAndPassed(node)...)
+		case *ast.Ident:
+			if named, ok := w.graph.info.Uses[node].(*types.Var); ok {
+				calls = append(calls, w.initializerCalls(named)...)
+			}
+		}
+		return true
+	})
+	w.initialized[variable] = calls
+	return calls
+}
+
+// reach is every owner operation running handlers reaches, each with its rule bound, by site and
+// then rule.
+func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
+	key := fmt.Sprint(handlers)
+	if reached, ok := w.reached[key]; ok {
+		return slices.Clone(reached)
+	}
+	type visit struct {
+		fn    *lockFunction
+		bound string
+	}
+	visited := map[visit]bool{}
+	found := map[string]ownerEdge{}
+	var step func(fn *lockFunction, bound ownerBindings)
+	step = func(fn *lockFunction, bound ownerBindings) {
+		at := visit{fn, bound.key()}
+		if fn == nil || visited[at] {
+			return
+		}
+		visited[at] = true
+		read := w.body(fn)
+		for _, operation := range read.operations {
+			operation.rule = bound.resolve(operation.rule)
+			found[operation.site()+"\x00"+string(operation.rule.value)+"\x00"+operation.rule.why] = operation
+		}
+		for _, call := range read.calls {
+			for _, target := range call.targets {
+				step(target, w.bind(target, call.call, bound))
+			}
+			for _, passed := range call.passed {
+				if w.objects[passed] == nil {
+					step(passed, bound)
+				} else {
+					step(passed, nil)
+				}
+			}
+		}
+	}
+	for _, handler := range handlers {
+		step(handler, nil)
+	}
+	reached := slices.Collect(maps.Values(found))
+	slices.SortFunc(reached, func(left, right ownerEdge) int {
+		return strings.Compare(left.site()+"\x00"+string(left.rule.value)+left.rule.why, right.site()+"\x00"+string(right.rule.value)+right.rule.why)
+	})
+	w.reached[key] = reached
+	return slices.Clone(reached)
+}
+
+// body reads what fn's own body makes and calls, once: each call of the three helpers, with the
+// rule it names, and each statement that calls a lookup of store.OwnerLookups, with the lookup's
+// name as its rule; each call, but a helper's own body and asof.Bind's, which are not followed;
+// and what the initializer of each package-level variable it names runs (initializerCalls).
+func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
+	if read, ok := w.bodies[fn]; ok {
+		return read
+	}
+	read := &ownerBody{}
+	w.bodies[fn] = read
+	if _, stop := ownerEdgeStops[fn.name]; stop {
+		return read
+	}
+	for _, call := range ownCalls(fn) {
+		named := calledFunction(w.graph, call)
+		switch {
+		case ownerHelper(named):
+			read.operations = append(read.operations, ownerEdge{
+				what: functionName(named), at: w.graph.line(fn.source, call), in: fn.name, rule: w.ruleArgument(named, call),
+			})
+			var passed []*lockFunction
+			for _, argument := range call.Args {
+				passed = append(passed, w.graph.functionValue(argument)...)
+			}
+			read.calls = append(read.calls, ownerCall{call: call, passed: passed})
+		case named != nil && named.Pkg() != nil && named.Pkg().Path() == asOfPackagePath && named.Name() == "Bind":
+		default:
+			var targets []*lockFunction
+			if named != nil {
+				targets = w.graph.funcTargets(named)
+			}
+			passed := slices.DeleteFunc(w.graph.calleesAndPassed(call), func(callee *lockFunction) bool {
+				return slices.Contains(targets, callee)
+			})
+			read.calls = append(read.calls, ownerCall{call: call, targets: targets, passed: passed})
+		}
+	}
+	// What a package-level variable's initializer runs, for each such variable the body names.
+	ast.Inspect(fn.body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.Ident:
+			if variable, ok := w.graph.info.Uses[node].(*types.Var); ok {
+				if calls := w.initializerCalls(variable); len(calls) > 0 {
+					read.calls = append(read.calls, ownerCall{passed: calls})
+				}
+			}
+		}
+		return true
+	})
+	ast.Inspect(fn.body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		expression, ok := node.(ast.Expr)
+		if !ok {
+			return true
+		}
+		text, ok := literalText(expression, fn.pkg, w.graph.constants)
+		if !ok {
+			return true
+		}
+		for _, match := range ownerLookupCall.FindAllString(text, -1) {
+			name := strings.ToLower(strings.TrimRight(strings.TrimSuffix(match, "("), " \t\r\n"))
+			if w.lookups[name] {
+				read.operations = append(read.operations, ownerEdge{
+					what: "the lookup " + name, at: w.graph.line(fn.source, expression), in: fn.name,
+					rule: ownerRuleSource{value: store.OwnerRule(name)},
+				})
+			}
+		}
+		return false
+	})
+	return read
+}
+
+// helperSites is the site of every call of the three helpers in the module, but their own calls
+// of each other inside package store, by site.
+func (w *ownerEdgeWalk) helperSites() []string {
+	var sites []string
+	for _, fn := range w.graph.functions {
+		if inOwnerHelper(fn.name) {
+			continue
+		}
+		for _, call := range ownCalls(fn) {
+			if named := calledFunction(w.graph, call); ownerHelper(named) {
+				sites = append(sites, ownerEdge{what: functionName(named), at: w.graph.line(fn.source, call), in: fn.name}.site())
+			}
+		}
+	}
+	slices.Sort(sites)
+	return slices.Compact(sites)
+}
+
+// ruleArgument is the rule a call of helper names: the argument at the helper's parameter of type
+// store.OwnerRule, or, where the helper has none, why no rule is read.
+func (w *ownerEdgeWalk) ruleArgument(helper *types.Func, call *ast.CallExpr) ownerRuleSource {
+	parameters := helper.Signature().Params()
+	for index := range parameters.Len() {
+		if !isOwnerRule(parameters.At(index).Type()) {
+			continue
+		}
+		if index >= len(call.Args) {
+			return ownerRuleSource{why: "the call passes no argument at " + functionName(helper) + "'s rule"}
+		}
+		return w.ruleOf(call.Args[index])
+	}
+	return ownerRuleSource{why: functionName(helper) + " takes no rule"}
+}
+
+// ruleOf is the rule argument names: a store.OwnerRule constant's value, or a parameter or
+// variable of that type, which the caller's binding resolves (ownerBindings.resolve).
+func (w *ownerEdgeWalk) ruleOf(argument ast.Expr) ownerRuleSource {
+	var object types.Object
+	switch named := ast.Unparen(argument).(type) {
+	case *ast.Ident:
+		object = w.graph.info.Uses[named]
+	case *ast.SelectorExpr:
+		object = w.graph.info.Uses[named.Sel]
+	}
+	switch object := object.(type) {
+	case *types.Const:
+		if isOwnerRule(object.Type()) && object.Val().Kind() == constant.String {
+			return ownerRuleSource{value: store.OwnerRule(constant.StringVal(object.Val()))}
+		}
+	case *types.Var:
+		if isOwnerRule(object.Type()) {
+			return ownerRuleSource{param: object}
+		}
+	}
+	return ownerRuleSource{why: "the walk reads no rule from " + types.ExprString(argument) +
+		": name a store.OwnerRule constant, or pass one through a parameter of type store.OwnerRule"}
+}
+
+// bind is the rule each parameter of type store.OwnerRule of target is bound to by call, made in
+// a function whose own parameters bound binds; nil for a target that takes none.
+func (w *ownerEdgeWalk) bind(target *lockFunction, call *ast.CallExpr, bound ownerBindings) ownerBindings {
+	object := w.objects[target]
+	if object == nil {
+		return nil
+	}
+	var bindings ownerBindings
+	parameters := object.Signature().Params()
+	for index := range parameters.Len() {
+		if !isOwnerRule(parameters.At(index).Type()) {
+			continue
+		}
+		if bindings == nil {
+			bindings = ownerBindings{}
+		}
+		if index < len(call.Args) {
+			bindings[parameters.At(index)] = bound.resolve(w.ruleOf(call.Args[index]))
+		} else {
+			bindings[parameters.At(index)] = ownerRuleSource{why: "the call at " + types.ExprString(call.Fun) + " passes no rule"}
+		}
+	}
+	return bindings
+}
+
+// resolve is source with its parameter bound: the rule bound names, or why none is read where
+// nothing the walk followed binds it.
+func (bound ownerBindings) resolve(source ownerRuleSource) ownerRuleSource {
+	if source.param == nil {
+		return source
+	}
+	if rule, ok := bound[source.param]; ok {
+		return rule
+	}
+	return ownerRuleSource{why: "its rule is " + source.param.Name() + ", which no call the walk followed binds"}
+}
+
+// key is bound as a visit of the walk tells two bindings apart: empty for none.
+func (bound ownerBindings) key() string {
+	if len(bound) == 0 {
+		return ""
+	}
+	var parts []string
+	for parameter, rule := range bound {
+		parts = append(parts, fmt.Sprintf("%d=%s\x00%s", parameter.Pos(), rule.value, rule.why))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, "\x01")
+}
+
+// calledFunction is the function or method call names, or nil for a call through a value, a
+// conversion or anything else the type information does not resolve to a function.
+func calledFunction(graph *lockGraph, call *ast.CallExpr) *types.Func {
+	fun := ast.Unparen(call.Fun)
+	switch generic := fun.(type) {
+	case *ast.IndexExpr:
+		fun = generic.X
+	case *ast.IndexListExpr:
+		fun = generic.X
+	}
+	var object types.Object
+	switch fun := fun.(type) {
+	case *ast.Ident:
+		object = graph.info.Uses[fun]
+	case *ast.SelectorExpr:
+		if selection, ok := graph.info.Selections[fun]; ok {
+			object = selection.Obj()
+		} else {
+			object = graph.info.Uses[fun.Sel]
+		}
+	}
+	fn, ok := object.(*types.Func)
+	if !ok || fn.Pkg() == nil {
+		return nil
+	}
+	return fn.Origin()
+}
+
+// ownerHelpers are the three functions of package store that run an owner operation.
+var ownerHelpers = []string{"AsOwner", "AsOwnerIn", "QueueAsOwner"}
+
+// ownerHelper reports whether fn is one of ownerHelpers.
+func ownerHelper(fn *types.Func) bool {
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == storePackagePath && fn.Signature().Recv() == nil &&
+		slices.Contains(ownerHelpers, fn.Name())
+}
+
+// inOwnerHelper reports whether the graph's function name is one of ownerHelpers or a literal in
+// one: AsOwnerIn runs the rule it is handed through AsOwner, which is no call of its own.
+func inOwnerHelper(name string) bool {
+	for _, helper := range ownerHelpers {
+		if name == "store."+helper || strings.HasSuffix(name, " in store."+helper) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOwnerRule reports whether t is store.OwnerRule.
+func isOwnerRule(t types.Type) bool {
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == storePackagePath && named.Obj().Name() == "OwnerRule"
+}

@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // routeVersions is which versions of the API serve a routeRow. Its zero value is both. A route
@@ -372,6 +373,13 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// Caller is who may call the route (callerRule, route_callers.go): the kind of caller it
+	// admits, and the code a refused caller gets where that code is the route's own. The apiRoute
+	// it mounts as carries it, at each version (mountRow).
+	Caller callerRule
+	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule), which
+	// the apiRoute it mounts as carries too.
+	OwnerRules []store.OwnerRule
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
@@ -571,6 +579,7 @@ func (route apiRoute) shape() routeShape {
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
+		Caller: declaration.Caller, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read,

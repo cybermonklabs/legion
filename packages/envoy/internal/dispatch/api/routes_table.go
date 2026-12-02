@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
@@ -222,6 +223,16 @@ type routeDecl struct {
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+
+	// Caller is who may call the route: the kind of caller it admits, and the code a refused
+	// caller gets where that code is the route's own (callerRule, route_callers.go). v1Route copies
+	// it onto the mounted route, a test hook's two routes included (testHookRoutes).
+	Caller callerRule
+	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule): the
+	// rule of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner it reaches, and each
+	// lookup of store.OwnerLookups a statement of it calls. v1Route copies them onto the mounted
+	// route as it copies Caller.
+	OwnerRules []store.OwnerRule
 
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
