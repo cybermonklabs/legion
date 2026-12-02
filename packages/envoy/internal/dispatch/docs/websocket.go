@@ -1180,7 +1180,7 @@ func (s *Service) removeConnection(room string, id uint64) {
 }
 
 // settleLastPeer runs the settlement a room's last browser leaving owes now rather than when its
-// timer fires. It takes over the timer's settleWG count, so Shutdown joins it as it would the
+// timer fires. It takes over the timer's settles count, so Shutdown joins it as it would the
 // timer's settlement: Shutdown reports which documents settled, and stops ygo, only once it has
 // returned. It counts itself as running (settling) from the moment it takes the timer, as the timer
 // it replaces counted as armed: a write that opens before the settlement reaches its own count
@@ -1203,7 +1203,7 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	defer s.settleWG.Done()
+	defer s.settles.Done()
 	defer func() {
 		state.mu.Lock()
 		state.settling--

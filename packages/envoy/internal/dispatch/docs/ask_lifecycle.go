@@ -887,12 +887,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
 				break
 			}
-			pause := s.clock.NewTimer(min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
-			select {
-			case <-ctx.Done():
-				pause.Stop()
-			case <-pause.C():
-			}
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
 		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", err)
@@ -910,7 +905,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 // the debt to the pending-settlement row - that the row still stands. Its caller decides whether to
 // run it again (SettleIssueDocuments). It waits for the room's durable appends to land first, but
 // not past deadline, so no attempt hangs past its caller's budget waiting for them; the settlement
-// itself runs under ctx alone. It takes the settleWG count of the timer it runs in place of, or one
+// itself runs under ctx alone. It takes the settles count of the timer it runs in place of, or one
 // of its own, so Shutdown joins it as it would the timer's settlement, and holds the room's state
 // across it, so the state the settlement looks up is the one whose generation it runs at.
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
@@ -925,9 +920,14 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	state := s.lockState(room)
-	if !s.takeSettleTimer(state.settle) && !s.addUnlessStopping(&s.settleWG) {
-		s.unlockState(room, state)
-		return ErrServiceUnavailable
+	if !s.takeSettleTimer(state.settle) {
+		s.gateMu.Lock()
+		admitted := s.settles.Begin(1)
+		s.gateMu.Unlock()
+		if !admitted {
+			s.unlockState(room, state)
+			return ErrServiceUnavailable
+		}
 	}
 	generation := state.roomGeneration
 	state.settling++
@@ -937,7 +937,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	state.settling--
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
-	s.settleWG.Done()
+	s.settles.Done()
 	if outcome.err != nil {
 		return outcome.err
 	}

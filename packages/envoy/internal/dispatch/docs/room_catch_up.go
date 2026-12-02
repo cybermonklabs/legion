@@ -13,6 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // Room catch-up is what a process does with the durable change another process announces
@@ -261,26 +263,21 @@ func storedHistoryReplaced(through, low, high int64) bool {
 
 // catchUpRetryInterval is the first wait before a room whose catch-up reached no verdict - a read
 // that failed, a close of a replaced history that failed or that something of this process held
-// off - is tried again, doubling for each such attempt in a row up to catchUpRetryBackoffMax.
-// Nothing else comes back for such a room: the notification that brought it here is spent, and a
-// document nobody writes again notifies nobody again. At the ceiling a room that keeps getting no
-// answer costs one wake a minute rather than one every interval for the life of the process. It
-// adds no jitter, for it is one process re-reading one of its own rooms, which nothing else is in
-// step with.
+// off - is tried again, doubling for each such attempt in a row up to catchUpRetryBackoffMax
+// (catchUpRetryBackoff). Nothing else comes back for such a room: the notification that brought
+// it here is spent, and a document nobody writes again notifies nobody again. At the ceiling a
+// room that keeps getting no answer costs one wake a minute rather than one every interval for
+// the life of the process. It adds no jitter, for it is one process re-reading one of its own
+// rooms, which nothing else is in step with. The change that moved this doubling onto
+// retry.Backoff keeps both values.
 const (
 	catchUpRetryInterval   = 2 * time.Second
 	catchUpRetryBackoffMax = time.Minute
 )
 
 // catchUpRetryBackoff is the wait before the attempt-th try in a row (from 1) of a room whose
-// catch-ups reach no verdict.
-func catchUpRetryBackoff(attempt int) time.Duration {
-	wait := catchUpRetryInterval
-	for n := 1; n < attempt && wait < catchUpRetryBackoffMax; n++ {
-		wait *= 2
-	}
-	return min(wait, catchUpRetryBackoffMax)
-}
+// catch-ups reach no verdict, read by attempt (Ceiling(attempt)).
+var catchUpRetryBackoff = retry.Backoff{Base: catchUpRetryInterval, Cap: catchUpRetryBackoffMax}
 
 // catchUpLoadingWait is how often, and catchUpLoadingTimeout for how long, a catch-up scheduled for
 // a room still loading (keepInstance) looks again for ygo to publish it.
@@ -642,7 +639,7 @@ func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[room]++
-	c.deferred[room] = now.Add(catchUpRetryBackoff(c.attempts[room]))
+	c.deferred[room] = now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room]))
 	c.service.hooks.carryCatchUpCause(room, cause)
 }
 

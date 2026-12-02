@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -554,19 +555,26 @@ type Service struct {
 	markTimer func(time.Duration) (<-chan time.Time, func() bool)
 	// now is the clock the unrecorded-mark sweep ages marks by (sweepUnrecordedMarks), and the
 	// block-index tick times its object pass by (objectPassInterval).
-	now      func() time.Time
-	settleWG sync.WaitGroup
-	// evictWG counts the forced evictions failRoomLocked spawns. They flush the room through
-	// the store, so shutdown joins them before it closes.
-	evictWG sync.WaitGroup
-	// gateMu makes "is the service stopping?" and the Add that follows it one step, against
-	// Shutdown's store. sync.WaitGroup panics if an Add from zero lands while a Wait is
-	// registered, and without this the check and the Add straddle the store.
+	now func() time.Time
+	// settles counts the settlements Shutdown joins: each armed settlement timer holds one unit
+	// from its arming until its callback returns or a stop releases it (scheduleSettleAfterLocked,
+	// stopSettleTimer), and a settlement run in a timer's place takes that timer's unit over
+	// (takeSettleTimer), or one of its own when it took none (settleOwedNow).
+	settles duty.Work
+	// evictions counts the evictions Shutdown joins: a failed room's (failRoomLocked) and the
+	// closes the append gate's refusals and a replaced history start (refuseClosedIssueAppend,
+	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
+	// before it closes.
+	evictions duty.Work
+	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
+	// settles and evictions under it, and every new admission of either takes its Begin under it,
+	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
+	// groups, and no admission succeeds once a reader of stopping can see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
-	// holding this one. Shutdown therefore holds it around the stopping store alone, never
-	// across the rooms.Range that locks each room.
+	// holding this one. Shutdown therefore holds it around the stop alone, never across the
+	// rooms.Range that locks each room.
 	gateMu          sync.Mutex
 	nextSettleTimer atomic.Uint64
 	// roomGenerations is where every roomState.roomGeneration is drawn from (nextRoomGeneration),
@@ -1494,12 +1502,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		// drainErr is a durable append the budget did not see through, which Shutdown cannot
 		// leave to a later load; a settlement it cuts short it can.
 		drainErr error
-		workers  sync.WaitGroup
+		// workers counts the rooms' workers below. Nothing stops it: Shutdown starts every one
+		// of them before its one wait for them.
+		workers duty.Work
 	)
 	for _, room := range loaded {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			settles := false
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
@@ -1526,12 +1534,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 					s.log().Warn("dispatch: close document peers before shutdown", "room", room.name, "error", err)
 				}
 			}
-		}()
+		})
 	}
 	// The budget ending does not end this wait: a cancelled settlement may still be rendering,
 	// which no context interrupts, and the store has to outlast it, and its room's editors are
 	// closed once it has returned, so their updates reach the store.
-	waitGroup(ctx, &workers)
+	_ = workers.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		s.stopAccepting()
 		// A worker may still be running, so its outcome is read under its lock.
@@ -1542,7 +1550,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A settlement that a timer, or a room's last browser leaving, started before the timers
 	// stopped runs under no budget of its own; it gets what is left of this one before the gate
 	// closes and abandons it.
-	waitGroup(drainCtx, &s.settleWG)
+	s.waitSettles(drainCtx)
 	s.stopAccepting()
 	s.waitSettles(ctx)
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
@@ -1710,9 +1718,12 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		state.settleDeferred = true
 		return
 	}
-	// The advisory read above skips the work; this one registers the timer against Shutdown's
-	// store, so the Add cannot land after waitSettles has begun.
-	if !s.addUnlessStopping(&s.settleWG) {
+	// The advisory read above skips the work; this admission is counted against Shutdown's stop
+	// (gateMu), so a timer armed after that stop is refused and none escapes waitSettles.
+	s.gateMu.Lock()
+	admitted := s.settles.Begin(1)
+	s.gateMu.Unlock()
+	if !admitted {
 		return
 	}
 	state.roomGeneration = s.nextRoomGeneration()
@@ -1737,7 +1748,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		if s == nil {
 			return
 		}
-		defer s.settleWG.Done()
+		defer s.settles.Done()
 		// An armed timer holds its state (unusedLocked), so the state can go only once the timer
 		// has left the register, and so can a room a late departure's settlement loaded, which
 		// this settlement may be a retry of (retireSettlementRoom).
@@ -1777,12 +1788,12 @@ func (s *Service) unregisterSettleTimer(timerID uint64) {
 	s.timerMu.Unlock()
 }
 
-// stopSettleTimer stops an armed settlement timer and releases the settleWG count it held.
+// stopSettleTimer stops an armed settlement timer and releases the settles count it held.
 func (s *Service) stopSettleTimer(timer clock.Timer) bool {
 	if !s.takeSettleTimer(timer) {
 		return false
 	}
-	s.settleWG.Done()
+	s.settles.Done()
 	return true
 }
 
@@ -1798,7 +1809,7 @@ func (s *Service) takeOverSettlementLocked(state *roomState) bool {
 	return stopped || s.isSettleTimerArmed(state.settle) || state.settling > 0
 }
 
-// takeSettleTimer stops an armed settlement timer and hands its caller the settleWG count the timer
+// takeSettleTimer stops an armed settlement timer and hands its caller the settles count the timer
 // held, for a settlement the caller runs in the timer's place, so Shutdown joins it as it would the
 // timer's own. The caller releases the count once that settlement has returned.
 func (s *Service) takeSettleTimer(timer clock.Timer) bool {
@@ -2766,48 +2777,28 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// addUnlessStopping registers one worker with group unless Shutdown has already begun, and
-// reports whether it did. The check and the Add are one step against Shutdown's stopping store
-// (gateMu), so an Add can never follow the Wait that store precedes.
-func (s *Service) addUnlessStopping(group *sync.WaitGroup) bool {
-	s.gateMu.Lock()
-	defer s.gateMu.Unlock()
-	if s.stopping.Load() {
-		return false
-	}
-	group.Add(1)
-	return true
-}
-
-// stopAccepting closes the gate: after it returns, no addUnlessStopping registers a worker, so a
-// Wait that follows cannot race an Add. It holds gateMu around the store alone - never across
-// work that locks a room, which would invert the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles and evictions in one hold of
+// gateMu, so after it returns every new admission of a settle or an eviction is refused, the two
+// groups having stopped at one moment, and a wait that follows waits only for what was admitted
+// before. It holds gateMu around the stop alone - never across work that locks a room, which
+// would invert the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
+	s.settles.Stop()
+	s.evictions.Stop()
 }
 
+// waitSettles waits until no settlement it counts runs, or until ctx ends, so a bounded shutdown
+// never waits forever on work it cannot cancel; it leaves nothing behind when ctx ends first.
 func (s *Service) waitSettles(ctx context.Context) {
-	waitGroup(ctx, &s.settleWG)
+	_ = s.settles.WaitContext(ctx)
 }
 
+// waitEvictions is waitSettles for the evictions Shutdown joins.
 func (s *Service) waitEvictions(ctx context.Context) {
-	waitGroup(ctx, &s.evictWG)
-}
-
-// waitGroup blocks until wg drains or ctx ends, so a bounded shutdown never waits forever on
-// work it cannot cancel.
-func waitGroup(ctx context.Context, wg *sync.WaitGroup) {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
+	_ = s.evictions.WaitContext(ctx)
 }
 
 // roomIssueState is one document and whether its issue is open, as issueOpenChanged and
@@ -3056,10 +3047,12 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	}
 	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
 	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
-	tracked := s.addUnlessStopping(&s.evictWG)
+	s.gateMu.Lock()
+	tracked := s.evictions.Begin(1)
+	s.gateMu.Unlock()
 	go func() {
 		if tracked {
-			defer s.evictWG.Done()
+			defer s.evictions.Done()
 		}
 		if s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
@@ -3188,11 +3181,14 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 // its own, which Shutdown joins: the caller is ygo's persistence worker, which a close waits for. A
 // shutdown already under way closes every room itself.
 func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance) {
-	if !s.addUnlessStopping(&s.evictWG) {
+	s.gateMu.Lock()
+	admitted := s.evictions.Begin(1)
+	s.gateMu.Unlock()
+	if !admitted {
 		return
 	}
 	go func() {
-		defer s.evictWG.Done()
+		defer s.evictions.Done()
 		live := s.srv.GetDoc(room)
 		if live == nil || s.instanceOf(live) != instance {
 			return
@@ -3635,14 +3631,16 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	// the generation moved (retrySettleLocked). The document's pending-settlement row, which
 	// only a committed settlement deletes, makes the replacement's load settle it once
 	// (onLoadDocument).
-	// Shutdown joins the evictions it did not cause. The consequence differs from settleWG's
-	// gate, which skips the work as well as the waiting: this eviction runs either way, because
-	// awaitRoomRecovery blocks every reader of a failed room on the close(done) below, and a
-	// gated eviction that never ran would strand them. Only the joining is skipped.
-	tracked := s.addUnlessStopping(&s.evictWG)
+	// Shutdown joins the evictions it did not cause. The consequence differs from a settle's
+	// admission, which skips the work as well as the waiting: this eviction runs either way,
+	// because awaitRoomRecovery blocks every reader of a failed room on the close(done) below,
+	// and a gated eviction that never ran would strand them. Only the joining is skipped.
+	s.gateMu.Lock()
+	tracked := s.evictions.Begin(1)
+	s.gateMu.Unlock()
 	go func() {
 		if tracked {
-			defer s.evictWG.Done()
+			defer s.evictions.Done()
 		}
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)

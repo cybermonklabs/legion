@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -79,12 +80,22 @@ const taskProgressBatch = 50
 // The boot retries: taskProgressBootRetries is how many more passes RunTaskProgressReconciliation
 // runs after the boot pass while drift it could not lock remains, the first
 // taskProgressBootRetryFirst after the boot pass, each later one waiting twice as long as the one
-// before, never more than taskProgressBootRetryCeiling.
+// before, never more than taskProgressBootRetryCeiling (taskProgressBootBackoff). Six retries from
+// one second wait 63 s in all, so a writer that holds an issue for up to about a minute after the
+// boot still sees it counted in this process's life; the ceiling bounds a retry's wait should the
+// count or the first wait grow, and is never reached by the six. The change that moved this
+// doubling onto retry.Backoff keeps all three values.
 const (
 	taskProgressBootRetries      = 6
 	taskProgressBootRetryFirst   = time.Second
 	taskProgressBootRetryCeiling = time.Minute
 )
+
+// taskProgressBootBackoff is the boot retries' schedule from a first wait of first, read by the
+// wait the last retry used (Next): first doubling up to taskProgressBootRetryCeiling.
+func taskProgressBootBackoff(first time.Duration) retry.Backoff {
+	return retry.Backoff{Base: first, Cap: taskProgressBootRetryCeiling}
+}
 
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
 // stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
@@ -99,7 +110,8 @@ const (
 // so a spec the Proof schema refuses elsewhere - a table row wider than its header - is still
 // counted; an issue whose spec the reader cannot read at all is logged and counted as holding
 // none, so one broken document does not hold the rest back. It returns once no drift is left, the
-// retries are spent, or ctx ends.
+// retries are spent, or ctx ends. Its waits, and those of each pass, run on the service's clock
+// (Deps.Clock).
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
 }
@@ -108,28 +120,37 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry 
 	if !s.ReconcileTaskProgress(ctx) {
 		return
 	}
-	wait := firstRetry
+	backoff := taskProgressBootBackoff(firstRetry)
+	var wait time.Duration
 	for range taskProgressBootRetries {
-		select {
-		case <-ctx.Done():
+		wait = backoff.Next(wait)
+		if s.clock.Sleep(ctx, wait) != nil {
 			return
-		case <-time.After(wait):
 		}
 		if !s.ReconcileTaskProgress(ctx) {
 			return
 		}
-		wait = min(2*wait, taskProgressBootRetryCeiling)
 	}
 	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock to the next start")
 }
 
 // taskProgressPassRetries is how many failed or short batches one reconciliation pass retries
-// before it gives up, and taskProgressRetryBackoffStep the wait before the first retry,
-// multiplied by the retry's number.
+// before it gives up, the attempt'th retry waiting taskProgressPassBackoff's Ceiling(attempt):
+// taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
+// retry follows a batch that failed or that left rows another writer held, and the five wait
+// 3.4 s in all before the pass leaves what is left to the boot retries
+// (runTaskProgressReconciliation). Since this change the wait doubles to a 1 s cap; it grew by
+// 200 ms at each retry before, so the first wait and the last, 200 ms and 1 s, are the ones it
+// had, and the five waited 3.0 s in all.
 const (
 	taskProgressPassRetries      = 5
-	taskProgressRetryBackoffStep = 200 * time.Millisecond
+	taskProgressPassRetryFirst   = 200 * time.Millisecond
+	taskProgressPassRetryCeiling = time.Second
 )
+
+// taskProgressPassBackoff is how long a reconciliation pass waits before its attempt'th retry of a
+// failed or short batch, read by attempt (Ceiling(attempt)).
+var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
 // ReconcileTaskProgress runs one reconciliation pass: batches until no drift it can lock remains.
 // A full batch with drift left goes straight to the next batch, as a backfill of more than one
@@ -161,10 +182,8 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 			driftLeft = true
 			break
 		}
-		select {
-		case <-ctx.Done():
+		if s.clock.Sleep(ctx, taskProgressPassBackoff.Ceiling(retries)) != nil {
 			return false
-		case <-time.After(time.Duration(retries) * taskProgressRetryBackoffStep):
 		}
 	}
 	if counted > 0 {

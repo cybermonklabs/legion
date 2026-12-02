@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,13 +33,24 @@ type compactionTiming struct {
 	// is due before they have left the tail, and a room that was due already waits at most this.
 	firstCheck time.Duration
 	// backoff is the wait before the first retry of a compaction that did not finish (dropped,
-	// busy or failed), doubling at each retry up to backoffCap. It is also the shortest wait for a
-	// re-check, so rows the database's clock puts at the boundary cannot spin the worker.
+	// busy or failed), doubling at each retry up to backoffCap (retryBackoff). It is also the
+	// shortest wait for a re-check, so rows the database's clock puts at the boundary cannot spin
+	// the worker.
 	backoff    time.Duration
 	backoffCap time.Duration
 }
 
+// defaultCompactionTiming is production's: a noted room is first checked once its rows can have
+// left compactTail, and a compaction that did not finish is retried a second later, doubling to a
+// minute, so a room that keeps failing costs one check and fold on the compaction pool a minute.
+// The change that moved the retry's doubling onto retry.Backoff keeps both of its values.
 var defaultCompactionTiming = compactionTiming{firstCheck: compactTail, backoff: time.Second, backoffCap: time.Minute}
+
+// retryBackoff is the queue's schedule of retries of a room's compaction under t, read by the
+// wait the room's last retry used (Next), zero for the first: backoff doubling up to backoffCap.
+func (t compactionTiming) retryBackoff() retry.Backoff {
+	return retry.Backoff{Base: t.backoff, Cap: t.backoffCap}
+}
 
 // noteStoredUpdates tells the document's compaction queue that the room's rows through head are
 // stored. Every committed append and every load of a document notes its room here, and these are
@@ -427,11 +439,7 @@ func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 		entry.retry = 0
 		after = max(next.after, timing.backoff)
 	case compactionRetry:
-		if entry.retry == 0 {
-			entry.retry = timing.backoff
-		} else {
-			entry.retry = min(2*entry.retry, timing.backoffCap)
-		}
+		entry.retry = timing.retryBackoff().Next(entry.retry)
 		after = entry.retry
 	}
 	if renoted {

@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // Awareness - each reader's cursor and presence - crosses processes through Postgres, as every
@@ -323,10 +324,10 @@ type awarenessRelay struct {
 	// state is what the other processes are to hold, and the list is what the client's next
 	// departure builds its removal from (resolve, touched).
 	local map[string]map[uint64]uint64
-	// closed refuses every later send; Close sets it.
-	closed bool
 	// sends counts the batches and queries on their way to the sender, which Close waits for.
-	sends sync.WaitGroup
+	// Close stops it under mu: no record changes a pending batch after that (record reads
+	// Stopped), and no batch or query is armed or started.
+	sends duty.Work
 	// oversized counts the client states dropped for being too large for a notification.
 	oversized atomic.Uint64
 }
@@ -387,14 +388,14 @@ func (r *awarenessRelay) RoomDeactivated(room string) {
 
 // Close sends every batch still pending and waits for every send under way, then refuses any
 // more. Service.Shutdown calls it after ygo's server has shut down, and before it closes the
-// sender these sends go through.
+// sender these sends go through. A Close after the first returns at once.
 func (r *awarenessRelay) Close() error {
 	r.mu.Lock()
-	if r.closed {
+	if r.sends.Stopped() {
 		r.mu.Unlock()
 		return nil
 	}
-	r.closed = true
+	r.sends.Stop()
 	rooms := slices.Collect(maps.Keys(r.pending))
 	r.mu.Unlock()
 	for _, room := range rooms {
@@ -485,7 +486,7 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.sends.Stopped() {
 		return
 	}
 	batch, armed := r.pending[room]
@@ -527,11 +528,10 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	if len(clients) == 0 {
 		delete(r.local, room)
 	}
-	if len(batch) == 0 || armed {
+	if len(batch) == 0 || armed || !r.sends.Begin(1) {
 		return
 	}
 	r.pending[room] = batch
-	r.sends.Add(1)
 	r.host.coalesceAwareness(func() {
 		defer r.sends.Done()
 		r.flush(room)
@@ -829,27 +829,21 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 }
 
 // query asks every other process holding room for its local clients' awareness states, on a
-// goroutine of its own: its callers run inside ygo's room load and a socket's admission.
+// goroutine of its own: its callers run inside ygo's room load and a socket's admission. Once
+// Close has stopped the relay it starts none (sends).
 func (r *awarenessRelay) query(room string) {
 	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return
-	}
-	r.sends.Add(1)
-	go func() {
-		defer r.sends.Done()
+	r.sends.Go(func() {
 		ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 		defer cancel()
 		if err := r.host.notifyAwareness(ctx, string(payload)); err != nil {
 			r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 		}
-	}()
+	})
 }
 
 // localClients is which of room's local clients aw, the room's awareness, holds a state of now,

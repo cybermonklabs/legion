@@ -8,6 +8,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // roomServer is the service's ygo server. Its CloseRoom shadows ygo's, so every close of a room
@@ -77,27 +80,35 @@ func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) err
 }
 
 // roomInUseFirstWait and roomInUseLongestWait bound how long a close waits before it tries again
-// a room a caller is inside (closeWhenFree): the wait doubles from the first to the longest. A
-// caller inside a room is a write's publish, a read that loads the room, a settlement's repair or
-// a browser's join, each of which leaves within milliseconds.
+// a room a caller is inside (closeWhenFree): the wait doubles from the first to the longest
+// (roomInUseBackoff). A caller inside a room is a write's publish, a read that loads the room, a
+// settlement's repair or a browser's join, each of which leaves within milliseconds, so the first
+// try again costs a millisecond and a room held longer is tried at most twenty times a second.
+// The change that moved this doubling onto retry.Backoff keeps both values.
 const (
 	roomInUseFirstWait   = time.Millisecond
 	roomInUseLongestWait = 50 * time.Millisecond
 )
+
+// roomInUseBackoff is closeWhenFree's schedule of waits between its tries of a room still in use,
+// read by the wait it last used (Next): roomInUseFirstWait doubling up to roomInUseLongestWait.
+var roomInUseBackoff = retry.Backoff{Base: roomInUseFirstWait, Cap: roomInUseLongestWait}
 
 // closeWhenFree runs try, a close of room, holding room's gate exclusively, until try answers
 // anything but websocket.ErrRoomInUse or ctx ends between attempts. It checks ctx after taking
 // the gate, but cannot cancel the gate lock or try itself. It lets go of the gate between tries,
 // so the callers it waits for are not held behind it: a close of the service's own made from
 // inside an Apply on the room (closeInstance) waits for that gate, and a repair refuses to start
-// while a close holds it.
+// while a close holds it. Its waits between tries run on the wall clock, not the service's
+// (Deps.Clock): a test that holds the service's clock still would otherwise stall a busy room's
+// close.
 func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	wait := roomInUseFirstWait
+	var wait time.Duration
 	for {
 		gate.Lock()
 		if err := ctx.Err(); err != nil {
@@ -109,14 +120,10 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 		if !errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		wait = roomInUseBackoff.Next(wait)
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return err
 		}
-		wait = min(2*wait, roomInUseLongestWait)
 	}
 }
 
