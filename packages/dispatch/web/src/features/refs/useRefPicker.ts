@@ -1,5 +1,6 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -48,6 +49,7 @@ import {
   shortForm,
 } from "./routes";
 import { textSourceKind, textSourceOf } from "./text-references";
+import { bodyWordsOf } from "./tree-fragment";
 
 /** The draft's reference pills share the picker's keystroke debounce. */
 export { KEYSTROKE_DEBOUNCE_MS as SEARCH_DEBOUNCE_MS } from "../search/useTieredSearch";
@@ -119,17 +121,26 @@ function oneLine(text: string): string {
  *  and all a hit is named by when its owner answered no title or name at all. The server marks
  *  the matched words in a snippet; a row draws the text under those marks, as its plain words
  *  where the server sent the snippet's tree (`RefPickerRow.prose`): the snippet is the record's
- *  own text, cut, so the row names the record it is, as the search palette does. */
+ *  own text, cut, so the row names the record it is, as the search palette does.
+ *
+ *  `label` is what the row draws until the reader's engine answers, and where the server sent no
+ *  tree. A comment or a message is a body, whose HTML comments, Legion's footer among them, draw
+ *  as nothing while any other raw HTML reads as written. The server reads a body's snippet in the
+ *  body mode, which tells a comment from a `<!--` in code, so such a hit's label is the words of
+ *  that tree (`bodyWordsOf`); a hit with no tree, which only a client that asked for none gets,
+ *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`). */
 function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
     .join("");
-  const label = oneLine(markdown);
+  const tree = hit.snippet_tree;
+  const body = hit.kind === "comment" || hit.kind === "message";
+  const label = oneLine(
+    !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
+  );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
-  return hit.snippet_tree === undefined
-    ? { label }
-    : { label, prose: { markdown, source, tree: hit.snippet_tree } };
+  return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
 }
 
 /** What a hit's node row is called: the thing's own name where it has one - an issue's title, a
@@ -238,6 +249,7 @@ function partyRow(
       kind: "role",
       label: party.role,
       reference: buildDispatchReference({ kind: "role", role: party.role }),
+      ...(option.lastSeen === undefined ? {} : { seen: option.lastSeen }),
     };
   }
   const reference = buildDispatchReference({ kind: "agent-session", session: option.sessionId });
@@ -249,6 +261,7 @@ function partyRow(
     label: option.title,
     parts: { kind: "documents", session: option.sessionId },
     reference,
+    ...(option.lastSeen === undefined ? {} : { seen: option.lastSeen }),
   };
 }
 

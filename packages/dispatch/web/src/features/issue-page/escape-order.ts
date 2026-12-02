@@ -119,6 +119,7 @@ export function useEscapeOrder({
   };
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "document-close",
       keys: "Escape",
       label: CONTROL_LABELS.close_opened_document,
@@ -131,6 +132,7 @@ export function useEscapeOrder({
       when: () => opened !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "documents-leave",
       // The list's filter takes the press where it holds no words; every other box that takes
       // typing keeps its own Escape.
@@ -147,6 +149,7 @@ export function useEscapeOrder({
       },
     },
     {
+      effect: "moves the reader",
       id: "words-leave",
       inEditable: true,
       keys: "Escape",
@@ -179,6 +182,7 @@ export function useEscapeOrder({
       when: () => document.activeElement?.matches(WORDS_BOX) === true,
     },
     {
+      effect: "moves nothing",
       id: "words-clear",
       keys: "Escape",
       label: "Clear the filter by words",
@@ -187,6 +191,7 @@ export function useEscapeOrder({
       when: () => filter !== "" && pageEscapes(),
     },
     {
+      effect: "moves the reader",
       id: "filters-off",
       keys: "Escape",
       label: "Turn every view off",

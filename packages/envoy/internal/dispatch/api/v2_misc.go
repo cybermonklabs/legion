@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
@@ -286,7 +287,8 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them.
+// results the envelope's items, and what describes the page beside them, the id of the search's
+// record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
 	page[model.SearchResult]
 	Reachable int                      `json:"reachable"`
@@ -294,16 +296,23 @@ type searchResultsV2 struct {
 	Degraded  string                   `json:"degraded,omitempty"`
 	Query     model.SearchQueryReading `json:"query"`
 	Filters   searchFiltersV2          `json:"filters"`
+	SearchID  string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is.
+// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
+	record := s.startSearchRecord(w, r)
+	defer record.finish()
+	w, r = &record.writer, record.request
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	// Once the caller is resolved, since the origin names the caller the authentication layer
+	// noted on the request's line (accesslog.Caller).
+	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	query := v2Query[searchResultsV2Query](r)
 	parameters, problem := searchParametersV2(r, query)
 	if problem != nil {
@@ -312,7 +321,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	parameters.who = who
 	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, parameters)
+	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -333,7 +342,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
 		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 

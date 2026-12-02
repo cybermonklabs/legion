@@ -783,11 +783,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
+  // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
+  // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
+  // redraw the page around what the reader is reading, which the page's keepers hold them
+  // through, and move nothing.
   useKeymap("global", [
     {
       // Opens only: while the bar is open the `dialog` scope is the only one consulted, and
       // the bar's own `$mod+k` binding closes it. It fires while the reader is writing, so
       // the key reaches the bar from inside a document's editor too.
+      effect: "moves the reader",
       id: "search",
       inEditable: true,
       keys: "$mod+k",
@@ -798,6 +805,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // The same bar. No row: chosen from the bar it would only reopen the bar. Not
       // `inEditable`, so a slash typed into a document stays a slash, and the Agents page
       // shadows it with its own filter box.
+      effect: "moves the reader",
       id: "search-only",
       keys: "/",
       label: "Search",
@@ -805,16 +813,42 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
-    { id: "create", keys: "c", label: "Create issue", run: () => setCreateOpen(true) },
-    { id: "go-inbox", keys: "g i", label: "Go to Inbox", run: () => navigate("/") },
-    { id: "go-agents", keys: "g a", label: "Go to Agents", run: () => navigate("/agents") },
-    { id: "go-settings", keys: "g s", label: "Go to Settings", run: () => navigate("/settings") },
     {
+      effect: "moves the reader",
+      id: "create",
+      keys: "c",
+      label: "Create issue",
+      run: () => setCreateOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-inbox",
+      keys: "g i",
+      label: "Go to Inbox",
+      run: () => navigate("/"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-agents",
+      keys: "g a",
+      label: "Go to Agents",
+      run: () => navigate("/agents"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-settings",
+      keys: "g s",
+      label: "Go to Settings",
+      run: () => navigate("/settings"),
+    },
+    {
+      effect: "moves the reader",
       id: "go-documents",
       keys: "g d",
       label: "Go to Documents",
@@ -828,6 +862,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     {
       // The same bar again, where a reader after a project types its name: its projects are
       // rows of the one list. No row, for `/`'s reason.
+      effect: "moves the reader",
       id: "go-project",
       keys: "g p",
       label: "Go to project…",
@@ -835,6 +870,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
@@ -844,6 +880,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       when: () => !routeIsInbox(location.pathname),
     },
     {
+      effect: "moves nothing",
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
@@ -852,21 +889,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
     },
-    {
-      // In the new issue page's frame the margin is Details, which this key opens and closes at
-      // every width. Its id follows the gate, so that crossing it registers the binding again
-      // and the list of keys reads the label of the shell it is in.
-      id: detailsDrawer === undefined ? "toggle-margin" : "toggle-details",
-      keys: "Shift+M",
-      label: detailsDrawer === undefined ? "Toggle margin" : "Open or close Details",
-      run: () =>
-        detailsDrawer === undefined
-          ? setMarginHidden(!marginHidden)
-          : detailsDrawer.setOpen(!detailsDrawer.open),
-      // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the preference
-      // only from `xl`, so a toggle there would change nothing on screen and flip it for later.
-      when: () => detailsDrawer !== undefined || (!isCompactViewport && hasMargin),
-    },
+    // In the new issue page's frame the margin is Details, which `Shift+M` opens and closes at
+    // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
+    // follows the gate, so that crossing it registers the binding again and the list of keys
+    // reads the label of the shell it is in.
+    detailsDrawer === undefined
+      ? {
+          effect: "moves nothing",
+          id: "toggle-margin",
+          keys: "Shift+M",
+          label: "Toggle margin",
+          run: () => setMarginHidden(!marginHidden),
+          // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
+          // preference only from `xl`, so a toggle there would change nothing on screen and flip
+          // it for later.
+          when: () => !isCompactViewport && hasMargin,
+        }
+      : {
+          // Opening Details puts the focus on its Close, and closing it gives the focus back.
+          effect: "moves the reader",
+          id: "toggle-details",
+          keys: "Shift+M",
+          label: "Open or close Details",
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+        },
   ]);
   const login = user.login;
   // Each press signs out the person signed in when it was made, and carries their login: the
@@ -1038,9 +1084,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </p>
           ) : null}
         </div>
+        {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
+            column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display
+            from an `xl:` class, the clock the shell's own `xl:flex` runs on. The browser applies
+            those in the frame a window crosses the breakpoint, while `isCompactViewport` follows
+            a task or two later, so a box this state placed would draw a frame or two of the other
+            layout. So the state chooses what a box holds, and never where the box goes. */}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
-            className={`flex items-center justify-between border-b px-3 ${railBorder} ${railBg} ${railText}`}
+            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Link className="shrink-0 text-lg font-semibold" to="/">
@@ -1111,10 +1163,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             project={routeProject}
             user={user}
           />
-        ) : isCompactViewport || issueFrame ? null : sidebarHidden ? (
+        ) : issueFrame ? null : isCompactViewport ? (
+          // Below `xl` the navigation is the drawer's, and this column holds none of it. It is
+          // drawn all the same, hidden until `xl`, so that the frame which already lays the
+          // desktop shell out while this render is still the compact one holds the sidebar's
+          // width, and `<main>` is laid out at the width it keeps rather than across the
+          // sidebar's column. A collapsed sidebar's gutter is `<main>`'s own padding.
+          sidebarHidden ? null : (
+            <div aria-hidden="true" className="hidden order-1 w-80 xl:block" />
+          )
+        ) : sidebarHidden ? (
           <aside
             aria-label="Collapsed sidebar"
-            className={`fixed inset-y-0 left-0 z-10 flex w-14 justify-center border-r p-2 ${railBorder} ${railBg} ${railText}`}
+            className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
           >
             <button
@@ -1134,7 +1195,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
-            className={`relative order-1 w-80 max-w-none border-r [overflow-anchor:none] ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${railBorder} ${railBg} ${railText}`}
           >
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the

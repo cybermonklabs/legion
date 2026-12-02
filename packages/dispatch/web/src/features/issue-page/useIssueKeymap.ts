@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { placeInView } from "../doc/readers-place";
 import { buildIssuePath, type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
@@ -63,7 +64,7 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   if (wholeOnScreen(takes)) return takes;
   const whole = found.getBoundingClientRect().height <= window.innerHeight;
   const shown = whole ? found : takes;
-  shown.scrollIntoView({ block: whole ? "start" : "center" });
+  placeInView(shown, { block: whole ? "start" : "center" });
   bringOnScreen(shown);
   return shown;
 }
@@ -226,6 +227,8 @@ export function useIssueKeymap(issueKey: string): void {
   useKeymap(
     "issue",
     CHORDS.map(({ keys, label, part, path, tab }) => ({
+      // A chord opens an address and leaves the focus in what it drew.
+      effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
@@ -249,6 +252,7 @@ export function useIssueKeymap(issueKey: string): void {
   // where the list was opened from.
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "tab-artifacts",
       keys: "t a",
       label: CONTROL_LABELS.open_documents,
@@ -266,6 +270,7 @@ export function useIssueKeymap(issueKey: string): void {
   // its own: what it types is `?q=`, which the box itself writes (part N's R4).
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "tab-filter",
       keys: "t f",
       label: "Filter by words",
@@ -295,6 +300,7 @@ export function useIssueKeymap(issueKey: string): void {
   // arrival at it, so it opens them again after the reader closed Details (part N's R6).
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "tab-steps",
       keys: "t e",
       label: CONTROL_LABELS.open_steps,
