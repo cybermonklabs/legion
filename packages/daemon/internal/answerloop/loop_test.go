@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -16,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -246,6 +249,105 @@ func answersAtTheBound(t *testing.T, bound int) {
 		t.Fatalf("bound %d: %d answers in flight and %s; want %d in flight and a conversation left waiting", bound, seen, waiting, bound)
 	}
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
+}
+
+// Two conversations answered at once each reach the store on a hold mark of their own. The store's
+// pool refuses a second connection to a caller whose mark says it holds one (store.ErrNestedAcquire),
+// so workers sharing the mark of Run's context would refuse each other. Run's context is marked as
+// the daemon marks it (store.ForConcurrentWorker), and each stand-in answer reaches the store, on
+// the context the loop gives it, inside a transaction of its own while the other answer reads the
+// store: once both answers run, ses_a's holds its transaction until ses_b's has read, and then
+// ses_b's holds its own until ses_a's has read. Every transaction and read succeeds, and both
+// questions are posted.
+func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
+	r := newRig(t)
+	first, second := "ses_a", "ses_b"
+	for _, session := range []string{first, second} {
+		r.conversation(session, testerToken, 0)
+		r.receive(messageHandoff(session, "m-"+session, 1, "Q?"))
+	}
+	// Each session's steps, each closed once: entered as its answer starts, holding once its
+	// transaction is open or has failed to open, read once its read of the store has returned.
+	type steps struct{ entered, holding, read chan struct{} }
+	step := map[string]steps{}
+	for _, session := range []string{first, second} {
+		step[session] = steps{entered: make(chan struct{}), holding: make(chan struct{}), read: make(chan struct{})}
+	}
+	hold := func(ctx context.Context, own, other steps, reader string) error {
+		opened := false
+		err := store.Transact(ctx, r.st.Pool(), func(context.Context, pgx.Tx) error {
+			opened = true
+			close(own.holding)
+			<-other.read
+			return nil
+		})
+		if !opened {
+			close(own.holding)
+		}
+		if err != nil {
+			return fmt.Errorf("hold a transaction while %s reads the store: %w", reader, err)
+		}
+		return nil
+	}
+	read := func(ctx context.Context, own, other steps, holder, question string) error {
+		<-other.holding
+		defer close(own.read)
+		if _, _, err := r.st.Question(ctx, question); err != nil {
+			return fmt.Errorf("read the store while %s holds a transaction: %w", holder, err)
+		}
+		return nil
+	}
+	ended := make(chan error, 2)
+	r.cfg.Answers.Bounds.Concurrent = 2
+	r.cfg.Answer = func(ctx context.Context, req answer.Request) (answer.Reply, error) {
+		session, other := req.Agent.Session, first
+		if session == first {
+			other = second
+		}
+		own, others := step[session], step[other]
+		close(own.entered)
+		<-others.entered
+		var held, readErr error
+		if session == first {
+			held = hold(ctx, own, others, other)
+			readErr = read(ctx, own, others, other, req.Question.ID)
+		} else {
+			readErr = read(ctx, own, others, other, req.Question.ID)
+			held = hold(ctx, own, others, other)
+		}
+		err := errors.Join(held, readErr)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", session, err)
+		}
+		ended <- err
+		return answered(req, "A."), nil
+	}
+	r.restart()
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() { r.loop.Run(store.ForConcurrentWorker(ctx)); close(done) }()
+	defer func() { cancel(); <-done }()
+	for range 2 {
+		if err := testwait.Receive(t, "an answer's transaction and read of the store", ended); err != nil {
+			t.Errorf("%v; want each answer's store calls on a hold mark of its own, none refused", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	testwait.Eventually(t, "both questions posted", func() bool {
+		all := r.questions()
+		posted := 0
+		for _, q := range all {
+			if q.State == store.QuestionPosted {
+				posted++
+			}
+		}
+		return len(all) == 2 && posted == 2
+	})
+	if posts := r.dispatch.posts(); len(posts) != 2 {
+		t.Fatalf("Dispatch posts = %s; want one per question", describe(posts))
+	}
 }
 
 // Each kind of question is answered where it was asked, in the agent's name: a message and a

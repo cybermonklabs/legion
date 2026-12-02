@@ -442,7 +442,11 @@ func New(cfg Config) (*Loop, error) {
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }
 
-// Run works the questions until ctx ends, then waits for the answers in flight to end.
+// Run works the questions until ctx ends, then waits for the answers in flight to end. The sweep
+// reads the open questions on ctx itself, one read after another on Run's goroutine, and each
+// worker takes a hold mark of its own from ctx (schedule), so the caller gives a context outside
+// any transaction or connection of the store, as the daemon's loops run off, since a fresh mark
+// cannot see a connection the caller holds (store.ForConcurrentWorker).
 func (l *Loop) Run(ctx context.Context) {
 	ticker := time.NewTicker(l.cfg.Sweep)
 	defer ticker.Stop()
@@ -475,7 +479,10 @@ func (l *Loop) paused() bool { return l.cfg.Paused != nil && l.cfg.Paused() }
 // question first, while fewer than the bound run. A conversation the bound leaves waiting is
 // scheduled as soon as a worker ends. While the project is paused it starts none for a
 // conversation whose question a provider fault kept for the resume (kept), and once the project
-// runs it forgets every such conversation, which it schedules as any other.
+// runs it forgets every such conversation, which it schedules as any other. Each worker runs on a
+// hold mark of its own (store.ForConcurrentWorker): the workers run beside each other and beside
+// the sweep, and on ctx's one mark a worker inside a store transaction, or holding a cursor, would
+// have the pool refuse every other worker's store call and the sweep's (store.ErrNestedAcquire).
 func (l *Loop) schedule(ctx context.Context) {
 	open, err := l.cfg.Store.OpenQuestions(ctx, l.cfg.Project)
 	if err != nil {
@@ -512,7 +519,7 @@ func (l *Loop) schedule(ctx context.Context) {
 					l.Poke()
 				}
 			}()
-			l.work(ctx, q.Session)
+			l.work(store.ForConcurrentWorker(ctx), q.Session)
 		})
 	}
 }
