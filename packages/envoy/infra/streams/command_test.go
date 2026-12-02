@@ -62,17 +62,14 @@ func run(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// The command's one word, check: a usage it cannot run is exit 2 naming what is missing, and
-// update and census, the writer hold's held commands, and ensure, whose work update does, are words
-// this command does not take; check, as the measurement job's identity, fails naming a missing
-// stream and is clean once every declared stream is made.
+// `streams check`'s flags (Command, which writerhold.StreamsCommand hands the words after check): a
+// usage it cannot run is exit 2 naming what is missing, and check, as the measurement job's
+// identity, fails naming a missing stream and is clean once every declared stream is made.
 func TestTheStreamsCommandWords(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no word":                   {},
-		"an unknown word":           {"remove", "--nats-url", "nats://127.0.0.1:1", "--token-file", "x"},
-		"no NATS URL":               {"check", "--token-file", "x"},
-		"no credential":             {"check", "--nats-url", "nats://127.0.0.1:1"},
-		"a replica count past five": {"check", "--nats-url", "nats://127.0.0.1:1", "--token-file", "x", "--replicas", "6"},
+		"no NATS URL":               {"--token-file", "x"},
+		"no credential":             {"--nats-url", "nats://127.0.0.1:1"},
+		"a replica count past five": {"--nats-url", "nats://127.0.0.1:1", "--token-file", "x", "--replicas", "6"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, _, stderr := run(t, args...)
@@ -80,16 +77,11 @@ func TestTheStreamsCommandWords(t *testing.T) {
 			require.Contains(t, stderr, "usage:")
 		})
 	}
-	for _, word := range []string{"update", "census", "ensure"} {
-		code, _, stderr := run(t, word, "--nats-url", "nats://127.0.0.1:1", "--token-file", "x")
-		require.Equal(t, 2, code, "streams %s: %s", word, stderr)
-		require.Contains(t, stderr, "streams update and streams census are the writer hold's held commands", "streams %s", word)
-	}
 
 	t.Run("check", func(t *testing.T) {
 		url, js := serviceHub(t, "measure-token", natsgrant.ForCallout(natsgrant.Measure()))
 		token := writeFile(t, "token", "measure-token\n")
-		code, stdout, stderr := run(t, "check", "--nats-url", url, "--token-file", token)
+		code, stdout, stderr := run(t, "--nats-url", url, "--token-file", token)
 		require.Equal(t, 1, code, "%s%s", stdout, stderr)
 		require.Contains(t, stdout, "FAIL "+bus.Stream+": missing")
 		admin, err := natsgo.Connect(url)
@@ -99,18 +91,18 @@ func TestTheStreamsCommandWords(t *testing.T) {
 		measure, _ := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
 		_, err = js.AddStream(&measure.Config)
 		require.NoError(t, err)
-		code, stdout, stderr = run(t, "check", "--nats-url", url, "--token-file", token)
+		code, stdout, stderr = run(t, "--nats-url", url, "--token-file", token)
 		require.Equal(t, 0, code, "%s%s", stdout, stderr)
 		require.Equal(t, "CLEAN\n", stdout)
 	})
 }
 
 // A word `streams check` cannot read as its own is never echoed, since an nkey seed may have been
-// pasted there, as `envoy-infra buckets` and `hold` refuse one (internal/flagerr): the word itself
-// is refused in fixed text, a stray word by its position, an unknown flag not at all, and a flag
-// value that holds a seed by the flag. Each is a usage error, 2, before anything connects. The seed
-// is a real one (testnats.User). Control: the flag package's own parse, which printed an unknown
-// flag whole, a word that was not check after the command's name, and a stray word not at all.
+// pasted there, as `envoy-infra buckets` and `hold` refuse one (internal/flagerr): a stray word is
+// refused by its position, an unknown flag not at all, and a flag value that holds a seed by the
+// flag. Each is a usage error, 2, before anything connects. The seed is a real one (testnats.User).
+// Control: the flag package's own parse, which printed an unknown flag whole and a stray word not
+// at all.
 func TestNoWordTheStreamsCheckCannotReadIsEchoed(t *testing.T) {
 	seed, _ := testnats.User(t)
 	const nowhere = "nats://127.0.0.1:1"
@@ -119,12 +111,11 @@ func TestNoWordTheStreamsCheckCannotReadIsEchoed(t *testing.T) {
 		args []string
 		says string
 	}{
-		{"the word", []string{seed, "--nats-url", nowhere, "--token-file", "x"}, "the word is check (not echoed"},
-		{"an unknown flag", []string{"check", "--nats-url", nowhere, "--" + seed}, "a flag this command does not take, or a malformed one"},
-		{"an unknown flag with a value", []string{"check", "--nats-url", nowhere, "--x=" + seed}, "a flag this command does not take, or a malformed one"},
-		{"a stray word", []string{"check", "--nats-url", nowhere, "--token-file", "x", seed}, `word 6 after "streams" is no flag and no flag's value`},
-		{"a seed as --nats-url", []string{"check", "--nats-url", seed, "--token-file", "x"}, "--nats-url: an nkey seed, which is never an argument"},
-		{"a seed inside --token-file", []string{"check", "--nats-url", nowhere, "--token-file", "/x/" + seed}, "--token-file: an nkey seed, which is never an argument"},
+		{"an unknown flag", []string{"--nats-url", nowhere, "--" + seed}, "a flag this command does not take, or a malformed one"},
+		{"an unknown flag with a value", []string{"--nats-url", nowhere, "--x=" + seed}, "a flag this command does not take, or a malformed one"},
+		{"a stray word", []string{"--nats-url", nowhere, "--token-file", "x", seed}, `word 6 after "streams" is no flag and no flag's value`},
+		{"a seed as --nats-url", []string{"--nats-url", seed, "--token-file", "x"}, "--nats-url: an nkey seed, which is never an argument"},
+		{"a seed inside --token-file", []string{"--nats-url", nowhere, "--token-file", "/x/" + seed}, "--token-file: an nkey seed, which is never an argument"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, stdout, stderr := run(t, c.args...)
@@ -147,7 +138,7 @@ func TestStreamsCheckNamesACredentialFileByItsFlagAlone(t *testing.T) {
 		"--token-file":     "--token-file names a service token file that could not be read",
 		"--nkey-seed-file": "--nkey-seed-file names a seed file that could not be read",
 	} {
-		code, stdout, stderr := run(t, "check", "--nats-url", "nats://127.0.0.1:1", flag, missing)
+		code, stdout, stderr := run(t, "--nats-url", "nats://127.0.0.1:1", flag, missing)
 		require.Equal(t, 2, code, "%s %s", flag, stderr)
 		require.Contains(t, stderr, says, "%s", flag)
 		require.NotContains(t, stdout+stderr, "SECRETDIR", "%s printed the file's path", flag)

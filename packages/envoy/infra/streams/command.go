@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// commandUsage is `envoy-infra streams`' usage.
-const commandUsage = `usage:
+// CheckUsage is `envoy-infra streams check`'s usage, which Command prints with a usage error and
+// writerhold.StreamsCommand prints before the held words' usage.
+const CheckUsage = `usage:
   envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
 
 check runs as the measurement job: the token file holds the platform token the hub's auth service
@@ -32,27 +33,14 @@ copies. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
 settings: --replicas (ENVOY_NATS_REPLICAS, default 1), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE)`
 
-// Command runs `envoy-infra streams check` with args, the words after streams, and returns its exit
-// code: the report's (Report.ExitCode), and 2 for a usage error. `streams update` and `streams
-// census` are the writer hold's held commands, which run Update and Census inside a hold of their
-// own workflow and write its journal's intent, done and stop entries; this command does not take
-// them. No word it cannot read as its own is echoed, since a seed may have been pasted there
-// (internal/flagerr): a word other than check is refused in fixed text, and its flags are parsed by
+// Command runs `envoy-infra streams check` with args, the words after check, and returns its exit
+// code: the report's (Report.ExitCode), and 2 for a usage error. writerhold.StreamsCommand routes
+// the words of `envoy-infra streams` and hands it check's alone. No word it cannot read as its own
+// is echoed, since a seed may have been pasted there (internal/flagerr): its flags are parsed by
 // flagerr.Parse, which names a stray word by its position, a flag value that holds a seed by its
 // flag and an unknown flag not at all.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "-help" {
-		fmt.Fprintln(stderr, commandUsage)
-		if len(args) == 0 {
-			return 2
-		}
-		return 0
-	}
 	const program = "envoy-infra streams check"
-	if args[0] != "check" {
-		fmt.Fprintf(stderr, "envoy-infra streams: the word is check (not echoed: a seed may have been pasted there); streams update and streams census are the writer hold's held commands\n%s\n", commandUsage)
-		return 2
-	}
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	natsURLs := flags.String("nats-url", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the platform token the hub's auth service admits the measurement job by")
@@ -60,12 +48,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	replicas := flags.String("replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
 	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
 	maxAge := flags.String("session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
-	if code := flagerr.Parse(flags, args[1:], "streams", commandUsage+"\n", stderr); code >= 0 {
+	if code := flagerr.Parse(flags, args, "streams", CheckUsage+"\n", stderr); code >= 0 {
 		return code
 	}
 	usage := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, program+": "+format+"\n", a...)
-		fmt.Fprintln(stderr, commandUsage)
+		fmt.Fprintln(stderr, CheckUsage)
 		return 2
 	}
 	settings, err := ReadSettings(*replicas, *maxBytes, *maxAge)

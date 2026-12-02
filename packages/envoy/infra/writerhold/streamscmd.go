@@ -309,23 +309,23 @@ type CensusReaders struct {
 }
 
 // StreamsCommand runs `envoy-infra streams` with args, the words after "streams", on d, and
-// returns its exit code. check is the measurement job's read (streams.Command), which takes no
-// Deps; update and census are the writer hold's held commands, which run inside a hold on d: a real
-// run's is RealDeps(), and d.Readers are the census's readers and writer. The census is the final
-// command of every workflow that can recreate ENVOY_NOTIFICATIONS (the cutover, hub-restore,
-// streams-update's own and streams-census), so its stream-id reconcile covers each. With no word,
-// -h, --help or a word it does not take, it prints every word's usage; it does not echo the word,
-// since a seed may have been pasted there.
+// returns its exit code. check is the measurement job's read (streams.Command, handed the words
+// after check), which takes no Deps; update and census are the writer hold's held commands, which
+// run inside a hold on d: a real run's is RealDeps(), and d.Readers are the census's readers and
+// writer. The census is the final command of every workflow that can recreate
+// ENVOY_NOTIFICATIONS (the cutover, hub-restore, streams-update's own and streams-census), so its
+// stream-id reconcile covers each. With no word, -h, --help or a word it does not take, it prints
+// every word's usage; it does not echo the word, since a seed may have been pasted there.
 func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
 	if len(args) > 0 && args[0] == "check" {
-		return streams.Command(ctx, args, stdout, stderr)
+		return streams.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || (args[0] != "update" && args[0] != "census") {
 		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 		if len(args) > 0 && !help {
 			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update or census (not echoed: a seed may have been pasted there)")
 		}
-		streams.Command(ctx, []string{"--help"}, stdout, stderr)
+		fmt.Fprintln(stderr, streams.CheckUsage)
 		fmt.Fprint(stderr, streamsUsage)
 		if help {
 			return 0
