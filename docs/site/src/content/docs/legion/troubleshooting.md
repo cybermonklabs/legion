@@ -718,59 +718,37 @@ handler at its first compaction. Oh My Pi runs no speculative or background comp
 such handler is registered, and it has no way to remove one, so from then on that pane's
 threshold compactions run in the foreground and hold the turn while they summarize. Only a pane
 whose session model is OpenAI's, refused three times in a row, reaches that rung; no other pane
-changes. The ladder has no setting that turns it off: the daemon's hold of a claim failed under
-`cyber_policy`, described below, stays the backstop.
+changes. The ladder has no setting that turns it off.
 
 **Keep the fallback chain of an OpenAI role inside the OpenAI family.** Oh My Pi itself walks the
 chain on a `cyber_policy` refusal before the plugin sees the turn: when a model of another family
 follows an OpenAI model in `retry.fallbackChains`, Oh My Pi switches to that family at once, and
 the ladder does not run. The ladder's own rungs never change family.
 
-**The agent of a claim failed under `cyber_policy` is launched again only by a decision, and
-always in a new session.** Each copy of the refused content sent to OpenAI again adds a refusal to
-the organization's record, and a prompt from the daemon is input from outside the session, which
-ends Oh My Pi's own hold. So no start the daemon makes by itself launches such an agent again: a
-role's next phase start, a child architect's next phase start, the starts a re-admission gives the
-tree's members and a production check's look each finish without acting and log `outbox start
-finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's
-content`. Where that start is of the issue's working phase, by the role that works it — a held
-child set to `todo` comes back at `admitted` and starts its phase, as an architect's `backlog` then
-`rerun_child` does — the daemon applies the claim's stored failure to that phase: the issue is held
-again, and its architect gets the `worker-died` notice, which its `retry` answers. Any other such
-start ends at that log line, and the notice the claim's failure sent stands. The three notices
-that would promise such a start (a child's own architect's, a role's that failed outside its
-issue's phase, and a production check's checking role's) say instead `it does not start again by
-itself`, and nothing more: no notice names the cause's handling or a command, since an agent acts
-on every failure the same way. The operator's command is in the daemon's logs: the outbox's line
-above carries it in its `error`, as `legion claims retry --claim <token>`. The daemon's own
-controller is not retried by its keeper, which logs `controller: the daemon's controller is held
-for OpenAI's cyber_policy refusal of its session's content` once, with that command in its
-`reason`, and the controller liveness line names it each time it repeats.
+**A claim a daemon before this release failed under `cyber_policy` is retried as any claim a
+provider error failed.** One rule holds for every model fallback
+(dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+the turn goes on in the same session on the next model of the chain, the model that failed waits
+out a cooldown, and only the end of that cooldown sends the session back to it. That daemon failed
+such a claim and held it: it refused every start of its own of the claim, and launched its agent
+again only for a start someone decided, in a new session. This release holds no claim. Store
+migration `20261202200423_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
+daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
+every start retries it on that session: a role's next phase start, a child architect's next phase
+start, the starts a re-admission gives the tree's members, a production check's look, the
+architect's `retry_or_escalate` of the held phase, the operator's `legion claims retry`, and the
+keeper of the daemon's own controller. Its `worker-died` notices promise the same start as any
+failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
+someone decided, off each queued start, since this release refuses a row that carries it.
 
-Five decisions launch such an agent again: the architect's `retry_or_escalate` of the held phase;
-a `todo` on a held root, which retries that phase as well; a `todo` that puts a root back in the
-admission line (the controller's restart of a tree, `backlog` then `todo`, among them), whose
-promotion starts the root's architect; the operator's `legion claims retry --claim <token>` (or
-`--failed`, which retries every failed claim); and the controller's `fresh_session`. Only the
-operator's retry reaches the daemon's own controller. Each of them starts the agent in a new
-session and never resumes the refused one, since the new launch's first task is input from outside
-the session too and would end Oh My Pi's hold: the retry logs `supervise: retrying in a new
-session`, the claim's run of provider-error turns goes back to zero, and `--fresh-session` changes
-nothing for such a claim. Nothing of the refused session comes back, so the architect's `reason`
-is where what the role must know goes. A start row that a daemon before this release queued
-records no decision, so a held claim's start from such a row is refused as the daemon's own starts
-are and, where it is of the issue's working phase, holds the issue as above. One send can still
-slip through: a turn that ran no prompt of the daemon's is reported over HTTP while its end reaches
-the daemon over the worker stream, in no fixed order, so a task the claim holds can go before the
-report lands. That prompt's own result then names `cyber_policy` and fails the claim, so the race
-costs one send at most.
-
-**After a rollback, a held claim reads as `provider_error`, and the older daemon does not hold
-it.** The store keeps the hold in a column of its own (`claims.held_for`, store migration
-20261125223008_claim_held_for), which a daemon before contract entry 20261125174608
-(cyber-policy) does not read, so its own starts can launch such an agent again on its refused
-session. The hold resumes on roll-forward. That daemon also refuses the outbox key `decided` this
-release writes on a decided start, so with every daemon of the database stopped, take it off first:
+**A rollback past this release holds nothing it released.** The column `claims.held_for` stays,
+empty on every row, so the release before reads each released claim as failed under
+`provider_error` and holds none of them, and reads a start with no `decided` as one nobody decided.
+A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
+reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
+That release also writes `decided` on each start someone decides, and the migration does not run
+again on the roll-forward, so before this release boots again, with every daemon of the database
+stopped, take the key off:
 `update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';`.
 
 **A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
@@ -800,8 +778,8 @@ a turn says that the daemon sends no task again for it. The run goes back to zer
 turn of that claim that ends with no provider error, at a compaction of its session that ran
 (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
 nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
-`legion claims retry --fresh-session`, the controller's `fresh_session`,
-`legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`.
+`legion claims retry --fresh-session`, the controller's `fresh_session` or
+`legion claims forget-session`.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
 role that names it — so two claims of one issue each get a notice of their own, and in a provider
 outage every claim that reaches six is told.

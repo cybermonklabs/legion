@@ -35,9 +35,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
-		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:    {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},

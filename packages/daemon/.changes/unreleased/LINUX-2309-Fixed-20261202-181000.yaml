@@ -7,8 +7,7 @@ body: |-
     that clears. The plugin has already moved the session to the next model of its chain, and the
     refused model's cooldown, which no prompt of the daemon's ends, decides when the session goes
     back to it. Before, the claim failed under cause `cyber_policy` and the issue waited for its
-    architect. A claim an earlier daemon failed under that cause keeps its hold: only a retry
-    someone decides launches its agent again, in a new session.
+    architect.
 time: 2026-12-02T18:10:00Z
 custom:
     Issue: LINUX-2309

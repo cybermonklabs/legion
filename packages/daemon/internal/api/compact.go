@@ -219,8 +219,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //     this server as Options.Backend, which the daemon fills from config.Config.BackendFor.
 //
 // The project's own controller claim is not refused here, where a fresh session of it is
-// (freshSession's NOT_THE_CONTROLLER), unless it is held for OpenAI's cyber-policy refusal, which
-// its keeper retries no more (supervise.Claim.KeeperRetries). The asymmetry is the two operations'
+// (freshSession's NOT_THE_CONTROLLER). The asymmetry is the two operations'
 // own, not an oversight: a fresh session stops the controller's process and starts it again, which
 // is the daemon's controller keeper's to do in every state the controller is in, and a compaction
 // stops nothing — the session, its process and everything the controller holds stay, and only
@@ -228,8 +227,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // takes only the six workflow roles (claimCompact).
 //
 // So what the refusals of this door name as starting a controller claim again is never the fresh
-// session: it is that keeper for a controller suspended, failed or retired, the operator's retry
-// of the claim for one held for a cyber-policy refusal (startsAgainOf), and the operator's own
+// session: it is that keeper for a controller suspended, failed or retired, and the operator's own
 // suspend and resume for one whose claim is stored working over a dead process, which the keeper
 // ends only past its turn bound (startsAgainName, refuseState, refuseHeldSuspension,
 // refuseDeadController). For the same reason an agent the operator's suspension holds is named the
@@ -436,10 +434,9 @@ const overADeadProcess = "stored working over a process that is no longer runnin
 // stored working that the read of its process found nothing behind (refuseState). doing is
 // what that claim is, in the words the sentence reads it as — the state for the first, and
 // what the read found for the second (overADeadProcess). There is no session to compact either
-// way, so both are named what starts the claim again, which the claim's role decides, and for the
-// project's own controller whether it is held for a cyber-policy refusal (claimNotRunning,
-// startsAgainOf). The one claim of the second window it is not given to is the project's own
-// controller, which has a sentence of its own (refuseDeadController).
+// way, so both are named what starts the claim again, which the claim's role decides
+// (claimNotRunning, startsAgainName). The one claim of the second window it is not given to is
+// the project's own controller, which has a sentence of its own (refuseDeadController).
 //
 // hold is the refusal the caller's resume meets (supervise.Claim.HeldAgainst), nil where there is
 // none. The operator's suspension refuses the controller's fresh session too, so an agent it holds
@@ -454,7 +451,7 @@ func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token 
 	}
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
 		"%s is %s, so it runs no Oh My Pi session to compact; %s starts it again instead",
-		token, doing, startsAgainOf(c)))
+		token, doing, startsAgainName(c.Role)))
 }
 
 // refuseDeadController is the compaction's refusal of the project's own controller stored
@@ -486,35 +483,20 @@ const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 // suspended stands until that operator resumes it, and a refusal that named the keeper alone
 // would leave the operator waiting on a resume that never comes (the daemon's controllerKeeper,
 // supervise.Claim.RuleHolds). The keeper launches a queued controller, resumes one the daemon
-// suspended, and retries one that failed or retired, but for one held for OpenAI's cyber-policy
-// refusal, which it retries no more (startsAgainOf).
+// suspended, and retries one that failed or retired.
 const controllerKeeperName = "the daemon's controller keeper (whose resume an operator's own suspension holds)"
 
 // startsAgainName is what a refusal names as starting the claim again once its process is gone —
 // a claim that is suspended, failed or retired (startsAgain) — which the claim's role decides.
 // Every workflow role's is the fresh session, which reaches all three of those states
 // (freshSessionOp). The project's own controller's is the daemon's controller keeper: the fresh
-// session refuses every controller its keeper retries, since stopping its process and starting it
-// again is that keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the
-// fresh session is sent to a door that refuses it; a controller the keeper retries no more is
-// startsAgainOf's. Only the compaction's refusals have a controller to answer, because the
-// compaction is the one of the two recoveries that reaches it (compact).
+// session refuses every controller, since stopping its process and starting it again is its
+// keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the fresh session is
+// sent to a door that refuses it. Only the compaction's refusals have a controller to answer,
+// because the compaction is the one of the two recoveries that reaches it (compact).
 func startsAgainName(role claim.Role) string {
 	if role == claim.RoleController {
 		return controllerKeeperName
 	}
 	return freshSessionName
-}
-
-// startsAgainOf is what a refusal names as starting c again once its process is gone: its role's
-// (startsAgainName), but for the project's controller held for OpenAI's cyber-policy refusal,
-// which its keeper retries no more (supervise.Claim.KeeperRetries). That controller's way back is
-// the operator's retry, which starts its agent again in a new session (supervise.RetryCommand); the
-// controller's own fresh_session cannot name the controller's claim, so freshSessionName would
-// send the operator to a door that does not reach it.
-func startsAgainOf(c supervise.Claim) string {
-	if c.Role == claim.RoleController && !c.KeeperRetries() {
-		return "the operator's `" + supervise.RetryCommand(c.Token) + "`"
-	}
-	return startsAgainName(c.Role)
 }
