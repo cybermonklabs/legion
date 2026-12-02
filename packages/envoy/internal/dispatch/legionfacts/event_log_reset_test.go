@@ -5,57 +5,45 @@ import (
 	"time"
 )
 
-// TestAnEventLogResetUnderTheEventsCursorIsReadFromItsFirstEvent: an event log reset and refilled
-// below where the events cursor stands, as e2e/seed.ts resets it between browser scenarios
-// (deleting its rows and restarting its ids, as `truncate events restart identity` does, with the
-// stored facts, their records and the cursors emptied beside it), is read from its first event,
-// as every other reader of the log by a global id reads it (events.EventLogWasReset). After the
-// reset a pass reads the project whole over the empty log and stores no row; an event a Legion
-// session then writes on one of its issues, the new log's first, is phase work of that issue, and
-// the pass after it stores the issue's row.
-//
-// Two ways leave the events feed standing at the old log's head: the cursor row a pass that ran
-// across the reset wrote back once the reset had committed (kept), and, with every cursor row
-// gone, the loop's horizon, which names the old log's newest event until a reader forgets it
-// (events.Horizon.Reset), and which a database no pass has committed on starts the feed at
-// (readFeedHeads). Red where the loop never checks its cursor and its horizon against the log: the
-// feed reads only the events above the old head, and the issue's event is below it.
-func TestAnEventLogResetUnderTheEventsCursorIsReadFromItsFirstEvent(t *testing.T) {
-	for _, kept := range []bool{true, false} {
-		name := "no cursor row"
-		if kept {
-			name = "the cursor row a pass across the reset wrote"
-		}
-		t.Run(name, func(t *testing.T) {
-			run := newConsumer(t, 1)
-			run.pass(t)
-			old := run.cursors(t)[eventsCursor].position
-			if old < 2 {
-				t.Fatalf("the events cursor stands at %d, so a reset log's first event is not below it", old)
-			}
+// TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites: e2e/seed.ts resets the event log
+// between browser scenarios: it deletes the log's rows with the facts' own tables, cursors among
+// them, and starts the log's ids again at 1. The shared horizon still holds the old log's H then,
+// since it only grows until a reader forgets it (events.Horizon.Reset), and the relay forgets it
+// only on its first read after a new event. The first pass after the reset finds no cursor row and
+// reads the feeds from their heads (readFeedHeads), and the events feed's head is the safe horizon.
+// A pass that took the old log's H there would leave its events cursor above every id the new log
+// hands out until the new log climbed back past it, and the events below it would never be read.
+// So the pass forgets a horizon that stands above the log's newest event and reads it again, as
+// the keyword fill does: its cursor stands in the new log, and the next pass reads the new log's
+// first event.
+func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T) {
+	run := newConsumer(t, 1)
+	run.pass(t)
+	old := run.cursors(t)[eventsCursor].position
+	if old == 0 {
+		t.Fatalf("the first pass leaves the events cursor at 0, so the old log gives the horizon no id to stand above the new log's")
+	}
 
-			run.exec(t, "reset the event log", `truncate events restart identity cascade`)
-			// The reset takes every row a scenario wrote: the handoffs, the other phase work the
-			// history holds, the stored facts and their records among them.
-			run.exec(t, "empty the handoffs, the stored facts and their records", `truncate handoffs, issue_facts, issue_facts_computed`)
-			if !kept {
-				run.exec(t, "empty the cursors", `truncate issue_facts_cursor`)
-			}
-			run.pass(t)
-			if stored := run.rows(t); len(stored) != 0 {
-				t.Fatalf("the pass over the reset, empty log stored %d rows, want none", len(stored))
-			}
+	run.exec(t, "reset the event log as e2e/seed.ts does", `
+		delete from events;
+		delete from session_titles;
+		delete from issue_facts;
+		delete from issue_facts_cursor;
+		delete from issue_facts_computed;
+		delete from issue_filings;
+		alter sequence events_id_seq restart;
+	`)
+	run.at = run.at.Add(time.Minute)
+	run.pass(t)
+	if at, newest := run.cursors(t)[eventsCursor].position, run.head(t, `select coalesce(max(id), 0) from events`); at > newest {
+		t.Errorf("the first pass after the reset leaves the events cursor at %d, above the reset log's newest event %d: it took the old log's horizon for the new log's head", at, newest)
+	}
 
-			issue := run.fixture.PhaseWork[0]
-			run.writeEvent(t, issue, "implementer", "message.created", `{}`, run.at.Add(-time.Hour))
-			run.pass(t)
-			if _, stored := run.rows(t)[issue]; !stored {
-				t.Errorf("%s holds no row after its event, the reset log's first, though the events cursor stood at %d before the reset and stands at %d now",
-					issue, old, run.cursors(t)[eventsCursor].position)
-			}
-			if at := run.cursors(t)[eventsCursor].position; at != run.head(t, `select coalesce(max(id), 0) from events`) {
-				t.Errorf("the events cursor stands at %d, want the reset log's head", at)
-			}
-		})
+	run.at = run.at.Add(time.Minute)
+	run.writeEvent(t, run.fixture.PhaseWork[0], "implementer", "comment.created", `{}`, run.at.Add(-time.Second))
+	written := run.head(t, `select max(id) from events`)
+	run.pass(t)
+	if at := run.cursors(t)[eventsCursor].position; at != written {
+		t.Errorf("the pass after the new log's first event %d leaves the events cursor at %d, so it never read that event (the old log's cursor stood at %d)", written, at, old)
 	}
 }

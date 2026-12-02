@@ -875,7 +875,7 @@ func TestTheFailedJobsReadReadsRunsByCompletion(t *testing.T) {
 	if !slices.ContainsFunc(items.Items, func(row evalItemRow) bool { return row.RowKey == failingJobKey(f.fixture.DeployRepo, straddleJob) }) {
 		t.Fatalf("the failing jobs %s do not name %s, so the read read no run of the 24 hours", mustJSON(t, items.Items), straddleJob)
 	}
-	var runReads, jobReads []ranStatement
+	var runReads, jobReads []sentStatement
 	for _, statement := range log.statements() {
 		switch {
 		case strings.Contains(statement.sql, "from delivery_runs"):

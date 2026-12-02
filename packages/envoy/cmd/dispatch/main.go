@@ -405,6 +405,10 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
+	// present lets its meaning statement run before it starts its keyword statement beside it
+	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
+	SearchHedgeAfter time.Duration
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -1210,10 +1214,15 @@ func main() {
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
-	// the delivery changes that carry a pull request's merge time (legionfacts.Run).
+	// the delivery changes that carry a pull request's merge time (legionfacts.Run). It reads a
+	// fourth and a fifth input with no cursor, an issue's plans and its runs: a plan write signals
+	// its issue's key on workflowstore.PlansChannel and a run write on workflowstore.RunsChannel,
+	// which the consumer's workflow feed takes, and each connection of this hub owes the feed the
+	// compare that finds a signal sent while it had none (legionfacts.ListenForWorkflow).
 	factsEventsWake := listenerHub.Wake(api.EventsChannel)
 	factsStateWake := listenerHub.Wake(legion.StateChannel)
 	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
+	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
 	// The eval day-row refresher reads two feeds, each with a wake of its own: the delivery
 	// changes, which name the days a pull request, a run, a stored Legion fact or a filing moves,
 	// and the events, which name the issues whose P0 count or repository moved
@@ -1698,13 +1707,14 @@ func main() {
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The issue table and the evals read them under dispatch://INFRA-2916. The
-	// consumer recomputes an issue when one of its three feeds moves - the issue's events, the
-	// daemon's observations and a pull request's merge time - and at no other time: a row holds
-	// its facts closed at the newest input they read and how fast each grows after it, so no
-	// timer rewrites a row (legionfacts.Run). It takes the legion-facts lease: a pass reads its
-	// cursors, computes the rows and writes both in one transaction, so two processes woken by one
-	// commit must not run a pass at once. It reads the event log up to the safe horizon of the
-	// same events.Horizon the suggestion sweep above reads, for the same reason.
+	// consumer recomputes an issue when one of its five inputs moves - the issue's events, the
+	// daemon's observations, a pull request's merge time, the issue's plans and its runs - and at
+	// no other time: a row holds its facts closed at the newest input they read and how fast each
+	// grows after it, so no timer rewrites a row (legionfacts.Run). It takes the legion-facts
+	// lease: a pass reads its cursors, computes the rows and writes both in one transaction, so
+	// two processes woken by one commit must not run a pass at once. It reads the event log up to
+	// the safe horizon of the same events.Horizon the suggestion sweep above reads, for the same
+	// reason.
 	go legionfacts.Run(ctx, legionfacts.Deps{
 		Pool:         database.Pool,
 		Build:        processBuild(),
@@ -1713,6 +1723,7 @@ func main() {
 		Events:       factsEventsWake,
 		Observations: factsStateWake,
 		Deliveries:   factsChangesWake,
+		Workflow:     factsWorkflow,
 	})
 	// dispatch://INFRA-2916: every project holds the computed evals of the catalogue, each with
 	// its section of the project's evals-md. A project created through the API is seeded in its
@@ -2148,6 +2159,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
 	for _, setting := range []struct {
@@ -2751,6 +2765,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -2932,6 +2947,25 @@ func searchFillOff(env settingValues) (bool, error) {
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
 	}
+}
+
+// searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
+// ignored: how long a search of the present lets its meaning statement run before it starts its
+// keyword statement beside it. Unset or empty, it is 0, no hedge, and search runs the meaning
+// statement under its whole bound and then one keyword read of 1 s, the fallback after the
+// bound. A value that is not a positive duration below api.SearchStatementBound refuses the
+// boot, naming the variable: a hedge at or past the bound would leave the keyword statement no
+// time inside it.
+func searchHedgeAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= api.SearchStatementBound {
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
 }
 
 // openFileStore is the uploaded-file store boot names (files.Open: gs://<bucket> is a Cloud

@@ -211,8 +211,8 @@ const ChangesChannel = "delivery_changes"
 // deadlock. The writers that take it, by position:
 //
 //   - Last, in one statement: every one-statement write of a delivery row (a pull request, a run,
-//     the singleton's settings, PutSettings), and a run's jobs write (UpsertRunJobs), which writes
-//     the run row and every job in one statement.
+//     the singleton's settings, PutSettings), and a run's jobs write (UpsertRunJobs), which locks
+//     the run for no key update, then its jobs in name order, then the change log.
 //   - In the triggers of its first statement that moves a logged column, then held through its
 //     later statements and its commit: a project's settings save (PutProjectSettings), which
 //     writes project_delivery_settings, then the project's project_deploy_sources rows, then
@@ -221,6 +221,19 @@ const ChangesChannel = "delivery_changes"
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
 //     the update that locks the row.
+//   - After its row locks, in the repository rename pass (store.RewriteRenamedRepositories):
+//     the pass locks the rows each delivery line finds naming an old name, which it then updates
+//     or deletes, before any of its triggers can run. It locks runs before jobs and locks a run's
+//     jobs in name order. The rows it writes under a new key, each run and each pull request
+//     under its new name, are rows it cannot lock first: one statement of its line inserts them
+//     all, its first that fires a change trigger, and a statement's triggers run at its end, so
+//     the pass waits for a row another writer holds under the new name before it takes the
+//     lock, and a row stored there meanwhile is a collision, whose row under the old name it
+//     deletes. Its other writes are of rows it already holds: the jobs it points at its copy of
+//     their run, which no other writer can store a job of. Each delivery line writes no row but
+//     those it locked and those it wrote since: a row stored naming an old name after its locks
+//     stays as it is for the next boot's pass, so the line never waits on it while it holds the
+//     lock.
 //   - First, with this statement queued ahead of its writes (queueLockChanges): every write of
 //     the session groups (writeSessionGroup, after the reads that decide it).
 //   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
@@ -231,10 +244,12 @@ const ChangesChannel = "delivery_changes"
 // foreign key check before its change trigger, so the checks of rows 2..n take FOR KEY SHARE on
 // the rows they reference after row 1's trigger took the lock (AttributePullRequests' issues, and
 // the fixtures' inserts of many pull requests or jobs). No cycle follows: FOR KEY SHARE waits only
-// for FOR UPDATE, a delete or a change of the row's key, and no path that takes the lock holds one
-// of those on an issue, a project or a run. TestNoForUpdateOnOwnerTables (api) refuses `for update`
-// on issues and projects anywhere in the module, and no statement outside the tests deletes an
-// issue, a project or a run, changes their keys or locks a run for update.
+// for FOR UPDATE, a delete or a change of the row's key. Intake takes no such lock on a run, and
+// no path that takes the change log's lock holds one on an issue or a project:
+// TestNoForUpdateOnOwnerTables (api) refuses `for update` on issues and projects anywhere in the
+// module, and no statement outside the tests deletes an issue or a project or changes their
+// keys. The rename pass locks the runs it will delete before locking the jobs and before taking
+// the change log's lock.
 //
 // A path that takes it last holds it for its last statement and its commit; one that takes it
 // first, for the rest of its transaction, so those transactions are short and do their reads
@@ -270,9 +285,10 @@ const drainBatch = 250
 // 20261117100001), never a statement of a caller's transaction, and moves another batch while a
 // whole one moved. So it holds the change log's lock for one batch's statement and its commit at
 // a time, whatever the burst: each batch takes the lock first, before the pending rows it deletes,
-// and moves the lowest pending ids in id order, keeping each row's at. Where nothing is pending it
-// answers 0 and takes no lock. Two drains take turns on the lock, and each pending row is moved
-// exactly once.
+// and moves the lowest pending ids in id order. It stamps each moved row from the database clock
+// under the lock so its time follows the earlier sequences (migration 20261127133240). Where
+// nothing is pending it answers 0 and takes no lock. Two drains take turns on the lock, and each
+// pending row is moved exactly once.
 //
 // A pending row's id is drawn at its insert and not at its commit, so seq follows the order the
 // drains move rows in, not the order their writers committed in; every seq is still drawn under
@@ -417,9 +433,9 @@ func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) Ch
 
 // CursorLost reports whether cursor may have passed over changes its reader never read, as of
 // now, the reader's own clock as it read it for this page (ChangeCursor). It is the one rule every
-// reader of the log judges its cursor by (the eval day-row refresher, the delivery live hub and the
-// Legion facts consumer): a reader whose cursor is lost reads again everything the changes could
-// have named, and any other reads on after its cursor.
+// reader of the log judges its cursor by (the eval day-row refresher, the delivery live hub and
+// the Legion facts consumer): a reader whose cursor is lost reads again everything the changes
+// could have named, and any other reads on after its cursor.
 //
 // The cursor is lost where the log holds rows and its newest seq is below the cursor's: the
 // sequence went backwards (a TRUNCATE ... RESTART IDENTITY, a restore), so a reader that read on
@@ -444,15 +460,12 @@ func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) Ch
 // was pruned in its time and is no loss: that read took every change the log then held, so every
 // change the reader has not read was recorded since, is younger than the retention and is still in
 // the log. That is the routine prune of a quiet day, which takes the change a cursor rests on
-// whenever a day brings no newer one. A cursor with no At is judged by ReadAt alone. A cursor at 0
-// has read nothing and lost nothing.
+// whenever a day brings no newer one. A cursor with no At, including one at seq 0, is judged by
+// ReadAt alone: the prune can take unread changes even if the cursor has never held a row.
 //
 // The change at the cursor, the log's newest seq and the database's clock are one statement's,
 // so they describe one log.
 func CursorLost(ctx context.Context, q Querier, cursor ChangeCursor, now time.Time) (bool, error) {
-	if cursor.Seq == 0 {
-		return false, nil
-	}
 	var held *time.Time
 	var latest int64
 	var clock time.Time

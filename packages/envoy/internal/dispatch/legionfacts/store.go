@@ -144,7 +144,10 @@ func computedKeys(rows []Row) []string {
 // move answers the values the table holds, whatever moment it ran at, and writes nothing. The
 // build is compared with the rest: a row another build wrote is rewritten by the build a
 // project's record names when it computes it, even where the two rules answer the same values,
-// so the stamp says which rule the stored values were last computed by (otherBuildsRows).
+// so the stamp says which rule the stored values were last computed by (otherBuildsRows). So are
+// plan_tuples and run_tuples: a plan or run write that moves no fact still raises its count, and a
+// row that kept its old count would differ from the count now at every start of the consumer
+// (workflowMoved), so the pass writes the counts also where no other value of the row moved.
 //
 // updated_at is the row's own UpdatedAt, the moment it was written; a row that carries none takes
 // the moment this write started. A rewrite stores it or a microsecond past the stored updated_at,
@@ -176,7 +179,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 	workFirstAt := make([]*time.Time, len(rows))
 	workLastAt := make([]*time.Time, len(rows))
 	updatedAt := make([]time.Time, len(rows))
-	parkedHours := make([]float64, len(rows))
+	backlogOrIceboxHours := make([]float64, len(rows))
 	queuedHours := make([]float64, len(rows))
 	startedAt := make([]*time.Time, len(rows))
 	mergedAt := make([]*time.Time, len(rows))
@@ -190,6 +193,8 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 	repos := make([]string, len(rows))
 	asOf := make([]*time.Time, len(rows))
 	growth := make([]string, len(rows))
+	planTuples := make([]int64, len(rows))
+	runTuples := make([]int64, len(rows))
 	for index, row := range rows {
 		if row.Project != project {
 			return nil, fmt.Errorf("write the Legion facts: %s and %s are two projects in one write", project, row.Project)
@@ -228,7 +233,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 		if !row.AsOf.IsZero() {
 			asOf[index] = &row.AsOf
 		}
-		parkedHours[index] = row.ParkedHours
+		backlogOrIceboxHours[index] = row.ParkedHours
 		queuedHours[index] = row.QueuedHours
 		startedAt[index] = row.StartedAt
 		mergedAt[index] = row.MergedAt
@@ -241,24 +246,26 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 		children[index] = int32(row.Children)
 		repos[index] = row.Repo
 		growth[index] = string(rates)
+		planTuples[index] = row.PlanTuples
+		runTuples[index] = row.RunTuples
 	}
 	result, err := q.Query(ctx, `
 		insert into issue_facts (
 			project_key, issue_key, opened_at, closed_at, hours_by_phase, work_hours,
 			review_rounds, root_key, tree_depth, slot_hours, waiting_reason,
 			work_first_at, work_last_at, updated_at,
-			parked_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
+			backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
 			slot_wait_hours, sent_back, implementing_after_first_review,
-			testing_after_first_review, children, repo, as_of, growth, written_build)
+			testing_after_first_review, children, repo, as_of, growth, plan_tuples, run_tuples, written_build)
 		select $1, given.issue_key, given.opened_at, given.closed_at, given.hours_by_phase::jsonb,
 		       given.work_hours, given.review_rounds, given.root_key, given.tree_depth,
 		       given.slot_hours, nullif(given.waiting_reason, ''), given.work_first_at,
 		       given.work_last_at, given.updated_at,
-		       given.parked_hours, given.queued_hours, given.started_at, given.merged_at,
+		       given.backlog_or_icebox_hours, given.queued_hours, given.started_at, given.merged_at,
 		       given.bars::jsonb, given.idle_by_role::jsonb, given.slot_wait_hours,
 		       given.sent_back, given.implementing_after_first_review,
 		       given.testing_after_first_review, given.children, nullif(given.repo, ''),
-		       given.as_of, given.growth::jsonb, $29::text
+		       given.as_of, given.growth::jsonb, given.plan_tuples, given.run_tuples, $31::text
 		from unnest($2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[],
 		            $6::double precision[], $7::integer[], $8::text[], $9::integer[],
 		            $10::double precision[], $11::text[], $12::timestamptz[], $13::timestamptz[],
@@ -266,13 +273,14 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 		            $15::double precision[], $16::double precision[], $17::timestamptz[],
 		            $18::timestamptz[], $19::text[], $20::text[], $21::double precision[],
 		            $22::boolean[], $23::double precision[], $24::double precision[],
-		            $25::integer[], $26::text[], $27::timestamptz[], $28::text[])
+		            $25::integer[], $26::text[], $27::timestamptz[], $28::text[], $29::bigint[],
+		            $30::bigint[])
 			as given(issue_key, opened_at, closed_at, hours_by_phase, work_hours, review_rounds,
 			         root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at,
 			         updated_at,
-			         parked_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
+			         backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
 			         slot_wait_hours, sent_back, implementing_after_first_review,
-			         testing_after_first_review, children, repo, as_of, growth)
+			         testing_after_first_review, children, repo, as_of, growth, plan_tuples, run_tuples)
 		on conflict (project_key, issue_key) do update set
 			opened_at = excluded.opened_at,
 			closed_at = excluded.closed_at,
@@ -285,7 +293,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 			waiting_reason = excluded.waiting_reason,
 			work_first_at = excluded.work_first_at,
 			work_last_at = excluded.work_last_at,
-			parked_hours = excluded.parked_hours,
+			backlog_or_icebox_hours = excluded.backlog_or_icebox_hours,
 			queued_hours = excluded.queued_hours,
 			started_at = excluded.started_at,
 			merged_at = excluded.merged_at,
@@ -299,47 +307,41 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 			repo = excluded.repo,
 			as_of = excluded.as_of,
 			growth = excluded.growth,
+			plan_tuples = excluded.plan_tuples,
+			run_tuples = excluded.run_tuples,
 			written_build = excluded.written_build,
 			updated_at = greatest(excluded.updated_at, issue_facts.updated_at + interval '1 microsecond')
 		where (issue_facts.opened_at, issue_facts.closed_at, issue_facts.hours_by_phase,
 		       issue_facts.work_hours, issue_facts.review_rounds, issue_facts.root_key,
 		       issue_facts.tree_depth, issue_facts.slot_hours, issue_facts.waiting_reason,
 		       issue_facts.work_first_at, issue_facts.work_last_at,
-		       issue_facts.parked_hours, issue_facts.queued_hours, issue_facts.started_at,
+		       issue_facts.backlog_or_icebox_hours, issue_facts.queued_hours, issue_facts.started_at,
 		       issue_facts.merged_at, issue_facts.bars, issue_facts.idle_by_role,
 		       issue_facts.slot_wait_hours, issue_facts.sent_back,
 		       issue_facts.implementing_after_first_review, issue_facts.testing_after_first_review,
 		       issue_facts.children, issue_facts.repo, issue_facts.as_of, issue_facts.growth,
-		       issue_facts.written_build)
+		       issue_facts.plan_tuples, issue_facts.run_tuples, issue_facts.written_build)
 		  is distinct from
 		      (excluded.opened_at, excluded.closed_at, excluded.hours_by_phase,
 		       excluded.work_hours, excluded.review_rounds, excluded.root_key,
 		       excluded.tree_depth, excluded.slot_hours, excluded.waiting_reason,
 		       excluded.work_first_at, excluded.work_last_at,
-		       excluded.parked_hours, excluded.queued_hours, excluded.started_at,
+		       excluded.backlog_or_icebox_hours, excluded.queued_hours, excluded.started_at,
 		       excluded.merged_at, excluded.bars, excluded.idle_by_role,
 		       excluded.slot_wait_hours, excluded.sent_back,
 		       excluded.implementing_after_first_review, excluded.testing_after_first_review,
 		       excluded.children, excluded.repo, excluded.as_of, excluded.growth,
-		       excluded.written_build)
+		       excluded.plan_tuples, excluded.run_tuples, excluded.written_build)
 		returning issue_key
 	`, project, keys, openedAt, closedAt, hoursByPhase, workHours, reviewRounds, rootKeys,
 		treeDepth, slotHours, waitingReason, workFirstAt, workLastAt, updatedAt,
-		parkedHours, queuedHours, startedAt, mergedAt, bars, idleByRole, slotWaitHours, sentBack,
-		implementingAfter, testingAfter, children, repos, asOf, growth, build)
+		backlogOrIceboxHours, queuedHours, startedAt, mergedAt, bars, idleByRole, slotWaitHours, sentBack,
+		implementingAfter, testingAfter, children, repos, asOf, growth, planTuples, runTuples, build)
 	if err != nil {
 		return nil, fmt.Errorf("write the Legion facts of %s: %w", project, err)
 	}
-	defer result.Close()
-	changed := []string{}
-	for result.Next() {
-		var key string
-		if err := result.Scan(&key); err != nil {
-			return nil, fmt.Errorf("write the Legion facts of %s: %w", project, err)
-		}
-		changed = append(changed, key)
-	}
-	if err := result.Err(); err != nil {
+	changed, err := pgx.CollectRows(result, pgx.RowTo[string])
+	if err != nil {
 		return nil, fmt.Errorf("write the Legion facts of %s: %w", project, err)
 	}
 	return changed, nil
@@ -444,16 +446,8 @@ func deleteRows(ctx context.Context, q Querier, project, statement string, args 
 	if err != nil {
 		return nil, fmt.Errorf("delete or stamp the stale Legion facts of %s: %w", project, err)
 	}
-	defer result.Close()
-	deleted := []string{}
-	for result.Next() {
-		var key string
-		if err := result.Scan(&key); err != nil {
-			return nil, fmt.Errorf("delete or stamp the stale Legion facts of %s: %w", project, err)
-		}
-		deleted = append(deleted, key)
-	}
-	if err := result.Err(); err != nil {
+	deleted, err := pgx.CollectRows(result, pgx.RowTo[string])
+	if err != nil {
 		return nil, fmt.Errorf("delete or stamp the stale Legion facts of %s: %w", project, err)
 	}
 	return deleted, nil
@@ -469,21 +463,19 @@ func storedMap[V any](values map[string]V) map[string]V {
 	return values
 }
 
-// Read answers the stored rows the Legion board serves, by issue key, each as of at (Row.At):
-// every open row of the project, which no other route serves, since the items route serves an
-// issue by its close day (dispatch://INFRA-2916, R22); of every issue whose tree root is one of
-// roots, the trees the cards stand in; and the rows of keys, the issue of each card. No other row
-// is read: a closed issue of no shown tree is the items route's (ReadClosedIn), so the read and the
-// board's body follow the open work and what the daemon runs, not every issue the project's Legion
-// work ever covered. The read is three index reads that share no row, keyed on closed_at: the open
-// rows, the closed rows of the trees by root, and the closed rows of the cards outside those trees
-// by key (shownWhere), never the project's rows filtered after they are read.
+// ReadOpen answers every open row of the project, by issue key, each as of at (Row.At): the rows
+// the Legion board serves of the open issues, which it serves whatever its cards show, so the read
+// names no card and the board runs it beside the reads its cards are placed from rather than after
+// them. ReadShownClosed is the board's other read of the rows, the closed rows of what it shows,
+// and Join puts the two answers together. Each is an index read of its own, keyed on closed_at so
+// the two share no row (openWhere and shownClosedWhere), never the project's rows filtered after
+// they are read.
 //
-// The statement runs in a read-only transaction of its own with sequential scans off
-// (readByIndex), because the planner left to itself reads the open rows by scanning the whole
-// table once they are a large share of it. At INFRA's size (13,105 rows, 2,621 of them open, on
-// 2,880 pages, as evalfixture loads it), the plan with the values of a board that names no card
-// was a Seq Scan of issue_facts that read all 2,880 pages and dropped the 10,484 closed rows by its
+// Each runs in a read-only transaction of its own with sequential scans off (readByIndex),
+// because the planner left to itself reads the open rows by scanning the whole table once they
+// are a large share of it. At INFRA's size (13,105 rows, 2,621 of them open, on 2,880 pages, as
+// the measured fixture loaded it), the plan with the values of a board that names no card was a
+// Seq Scan of issue_facts that read all 2,880 pages and dropped the 10,484 closed rows by its
 // filter, priced at 3,043.81 against 3,043.72 for the open rows' index range, a tie the planner may
 // break either way. With 4,272 of 13,103 rows open, on the build farm, it was a Seq Scan too, and a
 // partial index of the open rows did not move that plan (dispatch://INFRA-2916, k23, 2026-11-17).
@@ -491,11 +483,25 @@ func storedMap[V any](values map[string]V) map[string]V {
 // alike, whatever the estimate: the open arm read the 2,621 open rows from 1,663 heap pages in 4.5
 // to 5.9 ms, where the scan took 6.3 to 10.0 ms.
 //
-// It is the board's read of the facts: rows, and no computation but the close of each open part
+// Each is the board's read of the facts: rows, and no computation but the close of each open part
 // at the read's own clock, and of each row the columns the board shows (boardColumns), every other
-// field of the Row it answers left at its zero value (narrow). The evals read every column of the
-// rows of a window's closed issues instead (ReadClosedIn).
-func Read(ctx context.Context, pool *store.Pool, project string, keys, roots []string, at time.Time) (map[string]Row, error) {
+// field of the Row it answers left at its zero value (narrow). A reader of a window's closed
+// issues reads every column of their rows instead (ReadClosedIn). The duration each answers is
+// how long that close of its rows took, after its statement and the scan of its rows, which the
+// live hub's recompute line reports apart from them (the board's read_open_grow_ms and
+// read_grow_ms).
+func ReadOpen(ctx context.Context, pool *store.Pool, project string, at time.Time) (map[string]Row, time.Duration, error) {
+	return readBoardRows(ctx, pool, project, at, openWhere, project)
+}
+
+// ReadShownClosed answers the closed rows the Legion board shows, by issue key, each as of at
+// (Row.At): of every issue whose tree root is one of roots, the trees the cards stand in, and of
+// keys, the issue of each card. No other closed row is read: a closed issue of no shown tree is in
+// no board's answer, so the read and the board's body follow the open work and what the daemon
+// runs, not every issue the project's Legion work ever covered. It reads the trees' rows by root
+// and the rows of the cards outside those trees by key (shownClosedWhere), and what ReadOpen's doc
+// says of its transaction and of the rows it answers holds of this read as well.
+func ReadShownClosed(ctx context.Context, pool *store.Pool, project string, keys, roots []string, at time.Time) (map[string]Row, time.Duration, error) {
 	// A nil list goes to Postgres as null, which `= any` answers null for, and `not (null)` would
 	// leave out every closed row of a card; an empty array answers false.
 	if keys == nil {
@@ -504,41 +510,62 @@ func Read(ctx context.Context, pool *store.Pool, project string, keys, roots []s
 	if roots == nil {
 		roots = []string{}
 	}
+	return readBoardRows(ctx, pool, project, at, shownClosedWhere, project, keys, roots)
+}
+
+// Join is the stored rows the board serves, by issue key: the open rows ReadOpen answered with the
+// closed rows ReadShownClosed answered. The two reads are two transactions, so an issue can close,
+// or open again, between them and stand in both answers, open in one and closed in the other: of
+// its two rows Join keeps the one with the newer updated_at, the row written last, which is the
+// issue as the later read found it. An issue whose close the open read already saw and that the
+// board does not show is in neither answer, which is right: a closed issue is in the board's map
+// only through a tree the board shows. One the closed read found open and a later open read found
+// closed is in neither too; the write that moved its row marks the board, which reads it again.
+// Join adds the closed rows into open, which it answers.
+func Join(open, closed map[string]Row) map[string]Row {
+	for key, row := range closed {
+		if held, both := open[key]; !both || row.UpdatedAt.After(held.UpdatedAt) {
+			open[key] = row
+		}
+	}
+	return open
+}
+
+// readBoardRows is one of the board's reads of the stored rows (ReadOpen, ReadShownClosed): the
+// rows where (a where clause completing boardSelect) selects with its arguments args, read by
+// index (readByIndex), each closed at at and narrowed to the board's columns, by issue key, and how
+// long that close took.
+func readBoardRows(ctx context.Context, pool *store.Pool, project string, at time.Time, where string, args ...any) (map[string]Row, time.Duration, error) {
 	var read []Row
 	if err := readByIndex(ctx, pool, func(tx pgx.Tx) (err error) {
-		read, err = readRows(ctx, tx, project, false, shownWhere, project, keys, roots)
+		read, err = readRows(ctx, tx, project, false, where, args...)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	closing := time.Now()
 	rows := make(map[string]Row, len(read))
 	for _, row := range read {
 		rows[row.Issue] = row.At(at).narrow()
 	}
-	return rows, nil
+	return rows, time.Since(closing), nil
 }
 
-// readByIndex runs read in a read-only transaction of its own on pool whose first statement turns
-// the planner's sequential scans off and has it plan each statement with its values for that
-// transaction alone (`set local`), so nothing of it is left on the pooled connection once the
-// transaction ends. It is Read's transaction, and the one its plan test takes the board's plans
-// in, so the plans the test judges are the ones Read runs. It takes one connection and holds no
-// lock another read waits on, so it is one of the reads the board runs side by side
+// readByIndex runs read in a read-only transaction of its own on pool whose first statement is
+// BoardReadSettings, which holds for that transaction alone (`set local`), so nothing of it is
+// left on the pooled connection once the transaction ends. It is the transaction of each of the
+// board's reads (readBoardRows), and the one their plan test takes the board's plans in, so the
+// plans the test judges are the ones the reads run. It takes one connection and holds no lock
+// another read waits on, so it is one of the reads the board runs side by side
 // (store.ReadSideBySide), as the board's snapshot read is.
-//
-// The plan with the values (`plan_cache_mode = force_custom_plan`) is the one a statement pgx
-// caches would otherwise leave after its fifth run for a generic plan, where `= any` over a
-// parameter scans the array for each row it tests rather than hashing it. shownWhere tests no
-// array on the open rows, so it costs a generic plan little, and the setting keeps the arms that
-// do test one (each bounded by the board's cards) on the values as well.
 func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin the board's read of the Legion facts: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local plan_cache_mode = force_custom_plan`); err != nil {
-		return fmt.Errorf("turn sequential scans and generic plans off for the board's read of the Legion facts: %w", err)
+	if _, err := tx.Exec(ctx, BoardReadSettings); err != nil {
+		return fmt.Errorf("turn sequential scans off and force the generic plan for the board's read of the Legion facts: %w", err)
 	}
 	if err := read(tx); err != nil {
 		return err
@@ -549,38 +576,57 @@ func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) err
 	return nil
 }
 
-// shownWhere is Read's clause, which completes boardSelect, as three reads of the project's rows
-// that share no row, keyed on closed_at: the open rows, the range of issue_facts_closed
-// (project_key, closed_at desc) where closed_at is null, which a btree answers as an index
-// condition, so the range holds the project's open rows alone and tests nothing of them; the
-// closed rows of the trees given, each root a range of issue_facts_root (project_key, root_key);
-// and the closed rows of the keys given whose root is none of those trees, each a probe of the
-// primary key (project_key, issue_key). Both indexes are migration 20261117100000's. The three
-// answer the open rows, the trees' rows and the cards' rows, each once, and only the last tests a
-// list on the rows it reads, the roots on each closed card's, which the cards bound. An earlier
-// shape left the rows of the cards and the trees out of the open rows, which tested both lists on
-// every open row: under the generic plan a statement pgx caches can settle on, `<> all($n)` scans
-// the list for each row rather than hashing it, and over 15,803 rows of one project, 4,300 of them
-// open, with 200 cards in 60 trees, that read took 119 to 168 ms against 13 to 14 ms with its
-// values, and 417 to 482 ms with 1,000 cards in 300 trees; this one takes 7 to 9 ms and 11 to 16
-// ms under either plan (dispatch://INFRA-2916, round 15).
-// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget holds it to 20 ms.
+// BoardReadSettings is the first statement of each of the board's reads of the stored rows
+// (readByIndex), and the one api's plan tests of those reads explain their statements under, so
+// a test and a read cannot differ in it: sequential scans off, for the reason ReadOpen's doc
+// gives, and the generic plan from a statement's first run.
 //
-// The planner keeps the open arm on the index only because Read runs the statement with
-// sequential scans off (readByIndex): priced by itself, a scan of the whole table ties with the
-// range once the open rows are a large share of the table, and at INFRA's size the plan with the
-// values of a board of no card was that scan.
-const shownWhere = `where project_key = $1 and closed_at is null
-	union all ` + boardSelect + `where project_key = $1 and root_key = any($3) and closed_at is not null
+// The open rows and the closed rows are reads of their own, so no arm tests a list on every open
+// row (openWhere, shownClosedWhere), and the generic plan reads each arm through its index as the
+// plan with the values does. A plan with the values is made again at every run, and over the
+// closed read's lists it cost more than the read: with lists of 1,000 and 746 elements, on
+// Postgres 18, planning with the values took about 7.5 ms of each read, where the generic plan
+// took 0.22 ms to plan and ran in 1.6 ms, and a statement pgx caches keeps its generic plan from
+// one run to the next. TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone holds every arm to its own
+// index under both plans, and api's TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts and
+// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget, and legionbench's
+// TestFarmBoardFactsRead at root R14's size, explain the statements the board ran under them.
+const BoardReadSettings = `set local enable_seqscan = off; set local plan_cache_mode = force_generic_plan`
+
+// openWhere and shownClosedWhere are the clauses of the board's two reads, ReadOpen's and
+// ReadShownClosed's, each completing boardSelect: three reads of the project's rows that share no
+// row, keyed on closed_at. The open rows are the range of issue_facts_closed (project_key,
+// closed_at desc) where closed_at is null, which a btree answers as an index condition, so the
+// range holds the project's open rows alone and tests nothing of them. The closed rows are those of
+// the trees given, each root a range of issue_facts_root (project_key, root_key), and those of the
+// keys given whose root is none of those trees, each a probe of the primary key (project_key,
+// issue_key). Both indexes are migration 20261117100000's. The three answer the open rows, the
+// trees' rows and the cards' rows, each once, and only the last tests a list on the rows it reads,
+// the roots on each closed card's, which the cards bound. No arm tests a list on every open row,
+// which is what lets the reads run the generic plan (BoardReadSettings): under it `<> all($n)`
+// scans the list for each row rather than hashing it, and over 15,803 rows of one project, 4,300
+// of them open, a read that tested the cards and the trees on every open row took 119 to 168 ms
+// with 200 cards in 60 trees and 417 to 482 ms with 1,000 cards in 300 trees, where the three arms
+// in one statement took 7 to 9 ms and 11 to 16 ms under either plan.
+// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget holds the two reads to that shape
+// under the generic plan, and k14 measures their time at root R14's size.
+//
+// The planner keeps the open arm on the index only because ReadOpen runs it with sequential scans
+// off (readByIndex): priced by itself, a scan of the whole table ties with the range once the open
+// rows are a large share of the table, and at INFRA's size the plan with the values of a board of
+// no card was that scan.
+const (
+	openWhere        = `where project_key = $1 and closed_at is null`
+	shownClosedWhere = `where project_key = $1 and root_key = any($3) and closed_at is not null
 	union all ` + boardSelect + `where project_key = $1 and issue_key = any($2) and closed_at is not null
 		and not (root_key = any($3))`
+)
 
 // ReadClosedIn answers the stored rows of the project's issues that closed from from up to to,
 // newest close first, through issue_facts_closed (migration 20261117100000), each as of at
-// (Row.At): the issues an eval of the Legion measures counts in that window, every one with
-// Legion phase work since every stored row is one, each with every column. The Legion evals' day
-// rows are built from one day's, as of that day's end (evals.ReadLegionDay), and the eval items
-// route reads a range's as of the request.
+// (Row.At): the issues a Legion measure counts in that window, every one with Legion phase work
+// since every stored row is one, each with every column. Its plan test proves the index the
+// migration builds for it.
 func ReadClosedIn(ctx context.Context, q Querier, project string, from, to, at time.Time) ([]Row, error) {
 	rows, err := readRows(ctx, q, project, true, closedInWhere, project, from, to)
 	if err != nil {
@@ -598,20 +644,21 @@ const closedInWhere = `
 	where project_key = $1 and closed_at >= $2 and closed_at < $3
 	order by closed_at desc, issue_key`
 
-// boardColumns is the columns of issue_facts the board shows (Read), with the moment its values
-// are closed at and their growth, which every read of the rows reads first, in scanRow's order:
-// every reader closes a row at its own clock (Row.At). A row no build of this release wrote holds
-// no as_of, and is closed at the moment it was written. wideColumns is every other column scanRow
-// reads, which the evals read and the board shows none of: two of them are JSON (bars and
-// idle_by_role, beside hours_by_phase and growth) that a read decodes for every row. boardSelect
-// and wideSelect are the reads of the two, which a where clause completes.
+// boardColumns is the columns of issue_facts the board shows (ReadOpen, ReadShownClosed), with the
+// moment its values are closed at and their growth, which every read of the rows reads first, in
+// scanRow's order: every reader closes a row at its own clock (Row.At). A row no build of this
+// release wrote holds no as_of, and is closed at the moment it was written. wideColumns is every
+// other column scanRow reads, which a reader of closed rows reads (ReadClosedIn) and the board
+// shows none of: two of them are JSON (bars and idle_by_role, beside hours_by_phase and growth)
+// that a read decodes for every row. boardSelect and wideSelect are the reads of the two, which a
+// where clause completes.
 const (
 	boardColumns = `issue_key, opened_at, closed_at, hours_by_phase, work_hours, review_rounds,
 	       root_key, tree_depth, slot_hours, coalesce(waiting_reason, ''),
 	       work_first_at, work_last_at, updated_at, coalesce(as_of, updated_at), growth`
-	wideColumns = `parked_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
+	wideColumns = `backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
 	       slot_wait_hours, sent_back, implementing_after_first_review,
-	       testing_after_first_review, children, coalesce(repo, '')`
+	       testing_after_first_review, children, coalesce(repo, ''), plan_tuples, run_tuples`
 	boardSelect = `select ` + boardColumns + ` from issue_facts `
 	wideSelect  = `select ` + boardColumns + `, ` + wideColumns + ` from issue_facts `
 )
@@ -644,7 +691,10 @@ func readRows(ctx context.Context, q Querier, project string, wide bool, where s
 
 // scanRow reads one row of readRows' columns: the board's, and the rest where wide. Root is no
 // column: it is whether the issue is its own tree's root (root_key), which is how the computation
-// answers it (metrics.IssueFacts.Root).
+// answers it (metrics.IssueFacts.Root). The hours by column and the growth, the two JSON columns
+// every read decodes and the board's reads decode for each of thousands of rows, are flat objects
+// of numbers, decoded without reflection (decodeNumbers); the bars, which are nested, and the idle
+// hours, which only a wide read of a window's closed rows reads, are encoding/json's to decode.
 func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 	row := Row{Project: project}
 	// opened_at is a nullable column, which a row this package wrote always fills.
@@ -656,7 +706,7 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 	if wide {
 		into = append(into, &row.ParkedHours, &row.QueuedHours, &row.StartedAt, &row.MergedAt, &bars, &idle,
 			&row.SlotWaitHours, &row.SentBack, &row.ImplementingHoursAfterFirstReview,
-			&row.TestingHoursAfterFirstReview, &row.Children, &row.Repo)
+			&row.TestingHoursAfterFirstReview, &row.Children, &row.Repo, &row.PlanTuples, &row.RunTuples)
 	}
 	if err := result.Scan(into...); err != nil {
 		return Row{}, fmt.Errorf("read the Legion facts of %s: %w", project, err)
@@ -665,14 +715,20 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 		row.OpenedAt = *opened
 	}
 	row.Root = row.Tree == row.Issue
-	decoded := []struct {
+	var err error
+	if row.PhaseHours, err = decodeNumbers(hours); err != nil {
+		return Row{}, fmt.Errorf("read the Legion facts of %s: hours_by_phase: %w", row.Issue, err)
+	}
+	if row.Growth, err = decodeNumbers(growth); err != nil {
+		return Row{}, fmt.Errorf("read the Legion facts of %s: growth: %w", row.Issue, err)
+	}
+	if !wide {
+		return row, nil
+	}
+	for _, column := range []struct {
 		stored []byte
 		into   any
-	}{{hours, &row.PhaseHours}, {growth, &row.Growth}, {bars, &row.Bars}, {idle, &row.IdleByRole}}
-	if !wide {
-		decoded = decoded[:2]
-	}
-	for _, column := range decoded {
+	}{{bars, &row.Bars}, {idle, &row.IdleByRole}} {
 		if err := json.Unmarshal(column.stored, column.into); err != nil {
 			return Row{}, fmt.Errorf("read the Legion facts of %s: %w", row.Issue, err)
 		}
@@ -680,16 +736,17 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 	return row, nil
 }
 
-// narrow is row with every field of wideColumns at its zero value, which is the row the board's
-// read answers (Read) once At has closed it at the read's clock. At grows every fact the row's
-// growth names, and the board's read loaded none of these, so one of them that grows - the
-// parked, queued or slot-wait hours of an open issue, its hours after the first review - would
-// otherwise hold its rate times the hours elapsed, grown from a zero the read never loaded.
+// narrow is row with every field of wideColumns at its zero value, which is the row each of the
+// board's reads answers (ReadOpen, ReadShownClosed) once At has closed it at the read's clock. At
+// grows every fact the row's growth names, and the board's reads loaded none of these, so one of
+// them that grows - an open issue's hours in backlog or icebox, its queued or slot-wait hours, its
+// hours after the first review - would otherwise hold its rate times the hours elapsed, grown from
+// a zero the read never loaded.
 func (row Row) narrow() Row {
 	row.ParkedHours, row.QueuedHours, row.StartedAt, row.MergedAt = 0, 0, nil, nil
 	row.Bars, row.IdleByRole, row.SlotWaitHours, row.SentBack = nil, nil, 0, false
 	row.ImplementingHoursAfterFirstReview, row.TestingHoursAfterFirstReview = 0, 0
-	row.Children, row.Repo = 0, ""
+	row.Children, row.Repo, row.PlanTuples, row.RunTuples = 0, "", 0, 0
 	return row
 }
 
@@ -818,8 +875,7 @@ func staleFilingsStatement(stated, yielded bool) string {
 
 // ReadFilingsIn answers the stored filings a Legion session of the project made from from up to
 // to, oldest first, through issue_filings_day (migration 20261117100007): the filings the
-// splitting eval counts in that window. The Legion evals' day rows are built from one day's
-// (evals.ReadLegionDay).
+// splitting measure counts in that window.
 func ReadFilingsIn(ctx context.Context, q Querier, project string, from, to time.Time) ([]Filing, error) {
 	return readFilings(ctx, q, project, `
 		where project_key = $1 and filed_at >= $2 and filed_at < $3

@@ -12,6 +12,7 @@ import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
+import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetOutstandingAnswers } from "../features/inbox/outstanding-answers";
@@ -270,6 +271,12 @@ afterEach(resetTimestampTick);
 afterEach(() => {
   window.scrollTo(0, 0);
 });
+// What a page records about itself outlives the test that drew the page, and is that test's
+// alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
+// row whose own scroll puts the window there would read as the page's. Each record that a part of
+// the page holds only while it is mounted - the reader's scroll and press - is let go by that part
+// as it unmounts, and needs nothing here.
+afterEach(resetWhereThePageLeftIt);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

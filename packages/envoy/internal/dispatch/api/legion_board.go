@@ -17,7 +17,7 @@
 // of each card and every issue of a tree a card stands in. A board that computed them would read
 // the whole metrics population once per open page, which is what the stored rows exist to
 // prevent, and a board that served every row of the project would grow with every issue its
-// Legion work ever covered; a closed issue the board does not show is the eval items route's.
+// Legion work ever covered; a closed issue is in the answer only through a tree the board shows.
 //
 // Two disciplines, as in the metrics package:
 //
@@ -28,18 +28,22 @@
 //   - The columns are the spec's, with Waiting on children for the phase dispatch://INFRA-3320
 //     added, in one ordered list (legion.Columns), and a phase maps to exactly one of them. The
 //     board and the Legion facts both read legion.Columns: the board draws the columns in its
-//     order and places a card through legion.PhaseColumns, which is read off it.
-//     `awaiting_children`, `awaiting_person` and `held` each have a column of their own here, and
-//     metric 2's "no role" bar holds those same three phases (legion/metrics' bars, which list
-//     them themselves; the plan's D11). The ids and that table are the legion package's, since
-//     the per-issue facts read them with no card to hand; the labels here are the view's.
+//     order and places a card through the waiting line's column rule (legion.WaitingLine,
+//     legion.ColumnOf), which reads legion.PhaseColumns, itself read off it. The ids and that
+//     table are the legion package's, since the per-issue facts read them with no card to hand;
+//     the labels here are the view's. `awaiting_children`, `awaiting_person` and
+//     `held` each have a column of their own here, and metric 2's "no role" bar holds those same
+//     three phases (legion/metrics' bars, which list them themselves; the plan's D11).
 package api
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -85,8 +89,8 @@ func legionNotConfigured(version apiVersion) string {
 // legionBoardResponse is GET /api/v1/projects/{key}/legion/board and GET
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
-// its daemon reports, and when it was computed. Mirrors packages/contracts/src/dispatch-api.ts's
-// LegionBoardResponse exactly.
+// its daemon reports, and when it was computed.
+// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -95,10 +99,9 @@ type legionBoardResponse struct {
 	// the board shows, by issue key: the issue of every card, and every issue of a tree a card
 	// stands in (whose stored root is that card's tree), open or closed, whatever its hours are,
 	// the issues of such a tree that are on no card included, and an open issue on no card in no
-	// shown tree, a parked one, as well, since no other route serves an open issue's facts. A
-	// closed issue the board does not show carries no entry: the eval items route serves its facts
-	// by its close day (R22), so every issue has one source. An issue whose row is not written
-	// yet carries none either.
+	// shown tree, one in backlog or icebox, as well, since no other route serves an open issue's
+	// facts. A closed issue the board does not show carries no entry. An issue whose row is not
+	// written yet carries none either.
 	Issues map[string]legionBoardFacts `json:"issues"`
 	// Settings is the settings the daemon reports, which hold no secret: the daemon's own bytes,
 	// key by key, and {} until a read records them, so a project whose daemon has never answered
@@ -119,8 +122,8 @@ type legionBoardResponse struct {
 //   - ClosedAt is when it closed, null while it is open.
 //   - HoursByPhase is the hours it spent in each board column, by column id, a column with no
 //     hours left out.
-//   - WorkHours is its work time to merge, less the time it stood parked, queued and out of the
-//     workflow before its close.
+//   - WorkHours is its work time to merge, less the time it stood in backlog or icebox, queued and
+//     out of the workflow before its close.
 //   - ReviewRounds is how many times a reviewer sent its work back.
 //   - RootKey is the root of its tree.
 //   - TreeDepth is how far below that root it stands, 0 for the root itself.
@@ -188,6 +191,141 @@ func legionBoardGrowthOf(row legionfacts.Row) (*time.Time, *legionBoardGrowth) {
 		growth.HoursByPhase = map[string]float64{}
 	}
 	return legionFactTime(&row.AsOf), &growth
+}
+
+// mapRevisions is the revision of every issues entry, by issue key, which the live hub sends the
+// map by (deliveryLiveMapReviser), and false for any other name: the board's other fields are
+// sent whole. Each is deliveryLiveRevision's hash of the entry's kept values (appendKept), taken
+// from the entry's typed values rather than from its encoding: a board of INFRA's size holds
+// thousands of entries, and reading each back out of the body's encoding to drop its growing
+// values and encode it again took about half of each of its recomputes.
+func (b legionBoardResponse) mapRevisions(name string) (map[string]string, bool) {
+	if name != "issues" {
+		return nil, false
+	}
+	revisions := make(map[string]string, len(b.Issues))
+	var form []byte
+	for key, entry := range b.Issues {
+		form = entry.appendKept(form[:0], key)
+		revisions[key] = deliveryLiveRevision(form)
+	}
+	return revisions, true
+}
+
+// encodedMap is the issues map as the live hub writes the board's body (deliveryLiveMapReviser):
+// each entry's own encoding (legionBoardFacts' MarshalJSON, the bytes json.Marshal writes of the
+// entry) by issue key, none for a nil map, and the board with its issues left out, whose
+// json.Marshal is every other field of the body. A board of INFRA's size holds thousands of
+// entries, and encoding them inside json.Marshal of the whole board, then reading every top-level
+// field and every entry back out of that encoding, took most of each recompute's encode stage:
+// BenchmarkEncodeALegionBoardOfInfrasSize measured 357.5 ms an encode that way, 140.0 ms this
+// way, and 194.6 ms this way with each entry encoded by encoding/json's reflection in place of its
+// own MarshalJSON (2026-11-27, in a pod of two shared cores).
+func (b legionBoardResponse) encodedMap() (string, []deliveryLiveEntry, any, error) {
+	var entries []deliveryLiveEntry
+	if b.Issues != nil {
+		entries = make([]deliveryLiveEntry, 0, len(b.Issues))
+	}
+	for key, entry := range b.Issues {
+		encoded, err := entry.MarshalJSON()
+		if err != nil {
+			return "", nil, nil, fmt.Errorf("encode the issues entry of %s: %w", key, err)
+		}
+		entries = append(entries, deliveryLiveEntry{key: key, raw: encoded})
+	}
+	rest := b
+	rest.Issues = nil
+	return "issues", entries, rest, nil
+}
+
+// appendKept appends to form the issue's key and every value of the entry its revision keeps,
+// which is every value the entry carries but the two kinds that move with the clock: each value
+// whose rate its growth carries, and its as_of, of which it keeps only whether it is null. A value
+// that stands is kept, so a write that moves it moves the revision as its updated_at does. The
+// growth goes first, rates and all, so the values after it are read by what it says; each string
+// and map goes with its length, so no two sets of kept values write one form. A time is its
+// instant, which is all its UTC encoding says.
+func (f legionBoardFacts) appendKept(form []byte, key string) []byte {
+	var rates legionBoardGrowth
+	form = appendKeptString(form, key)
+	form = appendKeptBool(form, f.AsOf != nil)
+	form = appendKeptBool(form, f.Growth != nil)
+	if f.Growth != nil {
+		rates = *f.Growth
+		form = appendKeptHours(form, rates.HoursByPhase, nil)
+		form = appendKeptFloat(form, rates.WorkHours)
+		form = appendKeptFloat(form, rates.SlotHours)
+		form = appendKeptFloat(form, rates.WorkLastAt)
+	}
+	form = appendKeptTime(form, f.OpenedAt)
+	form = appendKeptMoment(form, f.ClosedAt)
+	form = appendKeptHours(form, f.HoursByPhase, rates.HoursByPhase)
+	if rates.WorkHours == 0 {
+		form = appendKeptFloat(form, f.WorkHours)
+	}
+	form = binary.AppendVarint(form, int64(f.ReviewRounds))
+	form = appendKeptString(form, f.RootKey)
+	form = binary.AppendVarint(form, int64(f.TreeDepth))
+	if rates.SlotHours == 0 {
+		form = appendKeptFloat(form, f.SlotHours)
+	}
+	form = appendKeptString(form, f.WaitingReason)
+	form = appendKeptMoment(form, f.WorkFirstAt)
+	if rates.WorkLastAt == 0 {
+		form = appendKeptMoment(form, f.WorkLastAt)
+	}
+	return appendKeptTime(form, f.UpdatedAt)
+}
+
+// appendKeptHours appends the hours of each column of hours that growing gives no rate, by
+// column id in order, after how many they are.
+func appendKeptHours(form []byte, hours, growing map[string]float64) []byte {
+	// The board has thirteen columns, so the ids sort on the stack.
+	var held [16]string
+	columns := held[:0]
+	for column := range hours {
+		if growing[column] == 0 {
+			columns = append(columns, column)
+		}
+	}
+	slices.Sort(columns)
+	form = binary.AppendUvarint(form, uint64(len(columns)))
+	for _, column := range columns {
+		form = appendKeptString(form, column)
+		form = appendKeptFloat(form, hours[column])
+	}
+	return form
+}
+
+// appendKeptString appends s after its length.
+func appendKeptString(form []byte, s string) []byte {
+	return append(binary.AppendUvarint(form, uint64(len(s))), s...)
+}
+
+// appendKeptBool appends set as one byte.
+func appendKeptBool(form []byte, set bool) []byte {
+	if set {
+		return append(form, 1)
+	}
+	return append(form, 0)
+}
+
+// appendKeptFloat appends value's 64 bits, which differ wherever two values' encodings do.
+func appendKeptFloat(form []byte, value float64) []byte {
+	return binary.LittleEndian.AppendUint64(form, math.Float64bits(value))
+}
+
+// appendKeptTime appends at's instant: its second and its nanosecond.
+func appendKeptTime(form []byte, at time.Time) []byte {
+	return binary.AppendUvarint(binary.AppendVarint(form, at.Unix()), uint64(at.Nanosecond()))
+}
+
+// appendKeptMoment appends whether at is set, and its instant where it is.
+func appendKeptMoment(form []byte, at *time.Time) []byte {
+	if at == nil {
+		return appendKeptBool(form, false)
+	}
+	return appendKeptTime(appendKeptBool(form, true), *at)
 }
 
 // legionBoardHeader is what the view's header shows: the slots in use against the cap, the P0
@@ -259,14 +397,6 @@ type legionBoardCard struct {
 	Phase            string     `json:"phase"`
 	PhaseSince       *time.Time `json:"phase_since"`
 	Slot             *int       `json:"slot"`
-	// TreeSlot is the slot of the issue's tree root, for an issue that holds none of its own: a
-	// slot belongs to the tree's root, and a child works under it. Null for a root, an issue
-	// holding its own slot, and a tree whose root holds none.
-	TreeSlot *int `json:"tree_slot"`
-	// SlotSince is when Dispatch first recorded the slot the issue holds of its own, which is the
-	// admission only where the Legion state intake was recording the daemon then (observe); null
-	// with no slot of its own.
-	SlotSince *time.Time `json:"slot_since"`
 	// WaitingPlace is the issue's place in the daemon's waiting line, from 1; null for an issue
 	// the line does not name.
 	WaitingPlace *int             `json:"waiting_place"`
@@ -276,15 +406,11 @@ type legionBoardCard struct {
 	// SlotUse is what the slot this issue holds of its own is used for (legion.SlotUse); null for
 	// an issue holding no slot of its own.
 	SlotUse *string `json:"slot_use"`
-	// Waiting is why the issue waits, since when, and the issues a blocker link holds it on
-	// (legion.CardWaiting); null for an issue that waits for nothing.
+	// Waiting is why the issue waits, since when, and the issues a blocker link holds it on, or
+	// a parent's open children (legion.CardWaiting); null for an issue that waits for nothing.
 	Waiting  *legionBoardWaiting `json:"waiting"`
 	Tree     string              `json:"tree"`
 	Children int                 `json:"children"`
-	// wait is the daemon's own record WaitingOn was made from (legion.Wait), which the waiting
-	// rule reads once every card is made and numbered (cardWaiting). It carries no JSON: the
-	// wire shape is WaitingOn, and this is the value that one was made from.
-	wait *legion.Wait
 }
 
 // legionBoardWait is what a root in `awaiting_person` waits on, as the daemon recorded it: the
@@ -297,10 +423,11 @@ type legionBoardWait struct {
 	AnsweredAt *time.Time `json:"answered_at"`
 }
 
-// legionBoardWaiting is why one card's issue waits, since when, and the issues a blocker link
-// holds it on, as the rule answered it (legion.CardWaiting). Since is when the wait began: when
-// the person was asked for a wait on a person, and the phase entry otherwise; null where neither
-// was recorded.
+// legionBoardWaiting is why one card's issue waits, since when, and the issues that hold it, as
+// the rule answered it (legion.CardWaiting): the ones a blocker link holds it on, or for a parent
+// in `awaiting_children`, which waits as `blocked`, the open children its card names. Since is
+// when the wait began: when the person was asked for a wait on a person, and the phase entry
+// otherwise; null where neither was recorded.
 type legionBoardWaiting struct {
 	Reason    string     `json:"reason"`
 	Since     *time.Time `json:"since"`
@@ -321,7 +448,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := s.clock().Now().UTC()
+	now := time.Now().UTC()
 	population, err := s.readLegionBoard(r.Context(), project, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
@@ -351,7 +478,7 @@ type legionBoardPopulation struct {
 	// read has recorded one.
 	settings map[string]json.RawMessage
 	// issues is every issue the newest good read reported, by key, with what Dispatch holds of it
-	// beside the observations (readCurrent): the issues the board may show a card of.
+	// beside the observations (readCurrent, describe): the issues the board may show a card of.
 	issues map[string]*legionBoardIssue
 	// reported is legion.ReadCurrent's Reported: the daemon's half of treeNode's rule.
 	reported map[string]string
@@ -366,9 +493,9 @@ type legionBoardPopulation struct {
 	// cards is every card the board draws, by column id, placed once the daemon's state and the
 	// project's issues are read (placeCards): what the stored facts the answer carries follow.
 	cards map[string][]legionBoardCard
-	// facts is the stored Legion facts the answer carries, by key, as legionfacts.Read answered
-	// them at the moment of the read: the rows of the open issues and of the issues the board
-	// shows, and no computation of this server's own.
+	// facts is the stored Legion facts the answer carries, by key, as the board's two reads of
+	// them answered them at the moment of the read, joined (legionfacts.Join): the rows of the
+	// open issues and of the issues the board shows, and no computation of this server's own.
 	facts map[string]legionfacts.Row
 	// cursorAge is the facts consumer's age (legionfacts.CursorAge, FactsCursorAgeSeconds), in
 	// seconds, measured when this population was read; nil where the consumer holds no cursor row.
@@ -376,6 +503,43 @@ type legionBoardPopulation struct {
 	// ranked is the project's issue keys in Dispatch's rank order, read in that order, which is
 	// the order sortByRank puts any set of this project's keys in.
 	ranked []string
+	// times is how long each part of the read took (legionBoardReadTimes), which the live hub's
+	// recompute line reports and the GET route reads nothing of.
+	times legionBoardReadTimes
+}
+
+// legionBoardReadTimes is how long each part of one board's read took (readLegionBoard), which
+// the live hub's recompute line reports beside its read stage (deliveryRecomputeTimes), so a run
+// whose reads slowed says which part the time went to:
+//
+//   - cards, the read of the project's Legion setting, the longer of the two reads the cards are
+//     placed from, the daemon's newest read and observations (readRecorded) and the project's
+//     issues (readIssues), which run side by side, and then the read of the phase work the tree
+//     walk climbs onto and the placing of the cards and their trees: the board's reads before its
+//     read of the closed rows, less priority;
+//   - priority, the read of what Dispatch holds of each issue the daemon reports (describe): its
+//     title, its own priority, and the priority it resolves to with its source, from one row of
+//     each in one statement, which runs once the two card reads have answered, since it reads the
+//     issues the snapshot names, and before the rest of cards;
+//   - facts, the read of the closed rows of the trees and the cards the board shows
+//     (legionfacts.ReadShownClosed), its statement and the scan of its rows, less its close of the
+//     rows, which runs once the cards are placed;
+//   - grow, that close, each closed row grown to the read's clock (legionfacts.Row.At), which
+//     moves the slot hours of a slot a closed issue never gave up;
+//   - open and openGrow, the same two parts of the read of the project's open rows
+//     (legionfacts.ReadOpen), which names no card and so runs beside the two card reads;
+//   - cursor, the read of the facts consumer's cursor age, which runs beside them too;
+//   - wait, the time every acquire of the shared pool that ended while those reads ran took in all
+//     (pgxpool's AcquireDuration): each read's connections, the board's and any other caller's
+//     in that span, so it bounds the board's own wait for its connections from above, and it lies
+//     inside the other parts' times rather than beside them.
+//
+// The two card reads, open with openGrow, and cursor run side by side, and priority, the rest of
+// cards, then facts and grow, run one after the other once all four have answered, so the read
+// lasts as long as the longest of the four and the rest after it, and the recompute line reports
+// every part rather than a sum of parts that overlap. A part the read did not reach is 0.
+type legionBoardReadTimes struct {
+	cards, priority, facts, grow, open, openGrow, cursor, wait time.Duration
 }
 
 // legionBoardDaemonRead is the header's read of the daemon: when the newest record of it was made,
@@ -394,13 +558,11 @@ type legionBoardIssue struct {
 	// own read takes them through (legion.IssueState), so a card and that read agree on the
 	// issue's phase, its slot and the roles in a turn.
 	state legion.IssueState
-	// slotSince is when the newest slot observation was recorded: the first read of the daemon
-	// that carried that slot, which need not be the admission (observe).
-	slotSince time.Time
-	// title, priority, resolvedPriority and priorityFrom are Dispatch's, empty for an issue
-	// Dispatch does not hold; the parent Dispatch records is p.parents, which holds every issue of
-	// the project and not only the ones the daemon reports, and the daemon's `tree` is
-	// p.reported's.
+	// title, priority, resolvedPriority and priorityFrom are Dispatch's, read from the issue's one
+	// row in one statement (describe), so the own priority and the resolved one are of one moment;
+	// empty for an issue Dispatch does not hold. The parent Dispatch records is p.parents, which
+	// holds every issue of the project and not only the ones the daemon reports, and the daemon's
+	// `tree` is p.reported's.
 	title            string
 	priority         *int
 	resolvedPriority *int
@@ -412,53 +574,69 @@ type legionBoardIssue struct {
 // with.
 //
 // The stored facts are those of every open issue and of every issue the board shows, and of no
-// other (R22): the issue of each card and every issue of a tree a card stands in. They are read
-// once the cards are placed, in three index reads that share no row: the project's open rows
-// through issue_facts_closed, the closed rows of the trees by root through issue_facts_root, and
-// the closed rows of the cards outside those trees by key through the primary key, never as the
-// project's rows filtered after the read (legionfacts.Read, whose plan its test records), so the
-// read and the body follow the open work and what the daemon runs rather than the project's
-// history. Nothing here computes a fact: no metrics function is called and no population is held
-// between calls. The one computation of the read is legionfacts.Row.At, which closes each part of
-// an open issue still running at now, the moment the body is answered as of (legionBoardCompute).
+// other (R22): the issue of each card and every issue of a tree a card stands in. They are two
+// reads of three index reads that share no row, never the project's rows filtered after the read
+// (legionfacts' ReadOpen and ReadShownClosed, whose plans their test records): the project's open
+// rows through issue_facts_closed, which name no card, and once the cards are placed the closed
+// rows of the trees by root through issue_facts_root and of the cards outside those trees by key
+// through the primary key. So the read and the body follow the open work and what the daemon runs
+// rather than the project's history. The two are transactions of their own, and an issue that
+// closed or opened again between them stands in both: legionfacts.Join keeps its row with the
+// newer updated_at, the row written last. Nothing here computes a fact: no metrics function is
+// called and no population is held between calls. The one computation of the read is
+// legionfacts.Row.At, which closes each part of an open issue still running at now, the moment the
+// body is answered as of (legionBoardCompute).
 func (s *server) readLegionBoard(ctx context.Context, project string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.deps.Store.Pool
+	started := time.Now()
 	if _, err := legion.GetSettings(ctx, pool, project); err != nil {
 		return nil, err
 	}
 	population := &legionBoardPopulation{
 		project: project, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
 	}
-	// The header's read of the daemon with its legion_current in one snapshot (readRecorded: the
-	// header, the cards and the issues the daemon reports), the project's issues, the phase work
-	// the tree walk climbs onto and the stored facts are one chain: the walk climbs the issues the
-	// daemon reports and the project's issues name, the cards stand in the trees that walk places
-	// them in, and the cards name the trees whose facts the answer carries beside every open
-	// issue's.
-	// The age of the consumer's oldest cursor, which says how recently it read its feeds, depends
-	// on nothing before it, so the two run side by side (store.ReadSideBySide), as the delivery
-	// population's independent reads do (delivery.go). The snapshot's transaction is the chain's
-	// own, and it commits before the chain reads anything else; the facts read at the chain's end
-	// opens a read-only transaction of its own (legionfacts.Read), once every earlier read of the
-	// chain has let its connection go.
+	setting := time.Since(started)
+	// Four reads depend on nothing before them, so they run side by side (store.ReadSideBySide),
+	// as the delivery population's independent reads do (delivery.go): the header's read of the
+	// daemon with its legion_current in one snapshot (readRecorded: the header, the cards and the
+	// issues the daemon reports), the project's issues in rank order with the parent of each
+	// (readIssues), the project's open rows, which the answer carries whatever the cards are, and
+	// the age of the consumer's oldest cursor, which says how recently it read its feeds. Each
+	// writes only what is its own, its time among it: the snapshot fills p.issues, and the read of
+	// the project's issues fills p.ranked and p.parents. The rest is one chain after the four: what
+	// Dispatch holds of each issue the daemon reports, its title and its own and resolved
+	// priorities from one row in one statement, which reads the issues the snapshot names
+	// (describe); the phase work the tree walk climbs onto, since the walk climbs the issues the
+	// daemon reports and the project's issues name; the cards, which stand in the trees that walk
+	// places them in; and the closed rows of the trees and the cards the board shows. The
+	// snapshot's transaction is its own, and each read of the facts opens a read-only transaction
+	// of its own (legionfacts.ReadOpen, legionfacts.ReadShownClosed), never the snapshot's.
+	acquired := pool.Stat().AcquireDuration()
+	var recorded, listed time.Duration
+	var open map[string]legionfacts.Row
 	if err := store.ReadSideBySide(ctx,
-		func(ctx context.Context) (err error) {
-			if err := population.readRecorded(ctx, pool); err != nil {
-				return err
-			}
-			if err := population.readIssues(ctx, pool); err != nil {
-				return err
-			}
-			if err := population.readPhaseWork(ctx, pool); err != nil {
-				return err
-			}
-			population.cards = population.placeCards()
-			keys, roots := population.shown()
-			population.facts, err = legionfacts.Read(ctx, pool, project, keys, roots, now)
+		func(ctx context.Context) error {
+			reading := time.Now()
+			err := population.readRecorded(ctx, pool)
+			recorded = time.Since(reading)
 			return err
 		},
 		func(ctx context.Context) error {
+			reading := time.Now()
+			err := population.readIssues(ctx, pool)
+			listed = time.Since(reading)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			reading := time.Now()
+			open, population.times.openGrow, err = legionfacts.ReadOpen(ctx, pool, project, now)
+			population.times.open = time.Since(reading) - population.times.openGrow
+			return err
+		},
+		func(ctx context.Context) error {
+			reading := time.Now()
 			age, held, err := legionfacts.CursorAge(ctx, pool, now)
+			population.times.cursor = time.Since(reading)
 			if err != nil || !held {
 				return err
 			}
@@ -469,6 +647,26 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 	); err != nil {
 		return nil, err
 	}
+	describing := time.Now()
+	if err := population.describe(ctx, pool); err != nil {
+		return nil, err
+	}
+	population.times.priority = time.Since(describing)
+	placing := time.Now()
+	if err := population.readPhaseWork(ctx, pool); err != nil {
+		return nil, err
+	}
+	population.cards = population.placeCards()
+	keys, roots := population.shown()
+	population.times.cards = setting + max(recorded, listed) + time.Since(placing)
+	reading := time.Now()
+	closed, grow, err := legionfacts.ReadShownClosed(ctx, pool, project, keys, roots, now)
+	if err != nil {
+		return nil, err
+	}
+	population.times.grow, population.times.facts = grow, time.Since(reading)-grow
+	population.facts = legionfacts.Join(open, closed)
+	population.times.wait = pool.Stat().AcquireDuration() - acquired
 	return population, nil
 }
 
@@ -556,7 +754,7 @@ func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) erro
 			issue = &legionBoardIssue{key: one.IssueKey}
 			p.issues[one.IssueKey] = issue
 		}
-		issue.observe(one.Field, one.Value, one.ObservedAt)
+		issue.state.Observe(one.Field, one.Value, one.ObservedAt)
 	}
 	p.reported = current.Reported
 	return nil
@@ -573,52 +771,71 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 	}
 }
 
-// observe takes one newest observation into the issue: its state, by the one per-issue rule
-// (legion.IssueState.Observe), and for its slot also when that slot was recorded. A row is written
-// only where the value moved, so that is the first record of the daemon that carried the slot:
-// the admission when the Legion state intake was already recording the daemon then, and otherwise
-// a later record, such as the first whole read after the project's daemon is configured. A card
-// shows that moment only beside a slot the issue holds (card), so a slot value of another shape,
-// which the state reads as no slot, shows none.
-func (issue *legionBoardIssue) observe(field string, value []byte, at time.Time) {
-	issue.state.Observe(field, value, at)
-	if field == legion.FieldSlot {
-		issue.slotSince = at
-	}
-}
-
-// readIssues reads the project's issues in Dispatch's rank order, records the parent of every one
-// of them — the chain the tree walk climbs, whatever the daemon reports of each — and fills the
-// title, priority and parent of every issue the daemon reported, with the priority that issue
-// resolves to and its source (refs.IssuePriorityTerms), climbed from the reported issues alone
-// (`subjects`), since only they carry a card. An issue the daemon reports that Dispatch does not
-// hold keeps an empty title: the board shows what the daemon says, and a card with no title is
-// better than a card the reader never sees.
+// readIssues reads the project's issue keys in Dispatch's rank order and records the parent of
+// every one of them: the chain the tree walk climbs, whatever the daemon reports of each. It runs
+// beside readRecorded, which fills p.issues, so it reads nothing of p.issues and writes only
+// p.ranked and p.parents, which no read beside it touches; what Dispatch holds of the issues the
+// daemon reports is read once both have answered (describe).
 func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
+		select key, coalesce(parent_key, '')
+		from issues
+		where project_key = $1
+		order by rank asc, created_at asc, key asc
+	`, p.project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, parent string
+		if err := rows.Scan(&key, &parent); err != nil {
+			return err
+		}
+		p.ranked = append(p.ranked, key)
+		p.parents[key] = parent
+	}
+	return rows.Err()
+}
+
+// describe puts on every issue of the project the daemon reported what Dispatch holds of it: its
+// title, its own priority, and the priority it resolves to with its source
+// (refs.IssuePriorityTerms), climbed from the reported issues alone (`subjects`), since only they
+// carry a card. All four come from the issue's one row in one statement, as every issue read
+// scans the resolved columns beside the own priority (refs.IssuePriorityColumns), so no write can
+// put an own priority beside a resolved one of another moment. It runs once readRecorded, which
+// fills p.issues, has answered, rather than inside readIssues, which runs beside it and so cannot
+// name them: a climb from every issue of the project would walk every chain of the project on
+// each read for the few issues the daemon reports. An issue the daemon reports that Dispatch does
+// not hold keeps an empty title and null priorities: the board shows what the daemon says, and a
+// card with no title is better than a card the reader never sees. An issue that resolves no
+// priority keeps null in its resolved priority and its source, and a board whose daemon reports
+// no issue reads nothing.
+func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) error {
+	if len(p.issues) == 0 {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
 		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
-		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`, coalesce(i.parent_key, '')
+		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
 		`+refs.IssuePriorityJoin+`
-		where i.project_key = $1
-		order by i.rank asc, i.created_at asc, i.key asc
+		where i.project_key = $1 and i.key = any($2)
 	`, p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key, title, parent string
-		var priority, resolvedPriority *int
-		var priorityFrom *string
-		if err := rows.Scan(&key, &title, &priority, &resolvedPriority, &priorityFrom, &parent); err != nil {
+		var key, title string
+		var priority, resolved *int
+		var from *string
+		if err := rows.Scan(&key, &title, &priority, &resolved, &from); err != nil {
 			return err
 		}
-		p.ranked = append(p.ranked, key)
-		p.parents[key] = parent
 		if issue := p.issues[key]; issue != nil {
 			issue.title, issue.priority = title, priority
-			issue.resolvedPriority, issue.priorityFrom = resolvedPriority, priorityFrom
+			issue.resolvedPriority, issue.priorityFrom = resolved, from
 		}
 	}
 	return rows.Err()
@@ -669,7 +886,7 @@ func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.P
 
 // issueKeys is every issue the daemon reported, the issues the board may draw a card of, which is
 // what the live hub marks its view dirty by on an issue's event (delivery_live_hub_intake.go's
-// deliveryView.movedBy). The issues the answer carries only a stored row of are not among them: an
+// dirtyIssueLocked). The issues the answer carries only a stored row of are not among them: an
 // event on such an issue moves the answer through the stored rows the facts consumer writes
 // after it, its own and those of the issues whose tree it moved, and the change of each marks the
 // board of its project at once (touchedBy's issue_facts arm), so a mark of the event itself would
@@ -725,19 +942,20 @@ func (p *legionBoardPopulation) lineIssue(key string) (legion.LineIssue, bool) {
 // which the view does not re-sort (the spec's "Rule details": that order puts answered roots
 // first, then follows Dispatch's rank); the issues a blocker link holds, after them in the Queue
 // column — of both lists only the issues that have not started work, since an issue that has
-// started keeps the column of its phase and carries its place in the line on its card, and never
-// a parent in `awaiting_children`; and otherwise the column its phase falls in. The daemon lists
+// started keeps the column of its phase and carries its place in the line on its card, and no
+// parent in `awaiting_children`; and otherwise the column its phase falls in. The daemon lists
 // such a parent as blocked on its open children while one is open (dispatch://INFRA-3320, R11),
 // but it waits on them and not on a slot: its card is in Waiting on children for the whole wait,
 // naming its open children while the daemon lists them, and stays there after its last child
-// closes until the pass that returns it. An issue the daemon reports in `admitted` that holds no
-// slot and that neither list names is a child its tree has not started: it is on no card, and
-// the nearest card above it in its tree counts it. Where no issue above it carries a card — its
-// tree climbs through issues the daemon reports nothing of, or through issues whose phase is on
-// no column — it is a card of its own, since a count on an issue the board shows nothing of is a
-// count no reader can see. Where no read has recorded an admission block the waiting line is the
-// same rule read for a reader that knows no line (legion.QueuedUnread), over Dispatch's rank
-// order, which is the order the daemon's own line follows once a root's wait is answered.
+// closes until the pass that returns it (legion.ColumnOf). An issue the daemon reports in
+// `admitted` that holds no slot and that neither list names is a child its tree has not started:
+// it is on no card, and the nearest card above it in its tree counts it. Where no issue above it
+// carries a card — its tree climbs through issues the daemon reports nothing of, or through
+// issues whose phase is on no column — it is a card of its own, since a count on an issue the
+// board shows nothing of is a count no reader can see. Where no read has recorded an admission
+// block the waiting line is the same rule read for a reader that knows no line
+// (legion.QueuedUnread), over Dispatch's rank order, which is the order the daemon's own line
+// follows once a root's wait is answered.
 //
 // Every one of those answers is the waiting line's (legion.WaitingLine), which the stored
 // per-issue facts read as well: the card and the stored row of one issue cannot disagree about
@@ -819,8 +1037,8 @@ func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 // shown is the issues the board shows, whose stored facts its answer carries beside every open
 // issue's (R22): the issue of every card, and the root of the tree each card stands in, every
 // issue of which the board shows as well, its children on no card and those the daemon names
-// nowhere among them, so legionfacts.Read reads a tree's rows by its root. Each is named once, in
-// the order the board draws its columns.
+// nowhere among them, so legionfacts.ReadShownClosed reads a tree's closed rows by its root. Each
+// is named once, in the order the board draws its columns.
 func (p *legionBoardPopulation) shown() (keys, roots []string) {
 	cards := 0
 	for _, column := range legion.Columns {
@@ -944,21 +1162,12 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Slot: issue.state.Slot, Roles: issue.state.Working(), BlockedBy: blockedBy,
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
-	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it,
-	// which an issue's own read carries whole. It is decoded once, by the one decode of the field
-	// (legion.ParseWait), into the rule's own shape, and nil where it names no kind or is not the
-	// shape it is read as; the body carries the three fields a card shows in the shape the view
-	// reads, which is this one mapping. The card keeps the decoded value as well, which is what
-	// the waiting rule reads (cardWaiting).
+	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it. The
+	// card decodes it with legion.ParseWait, as the stored facts do, into the rule's own shape, and
+	// nil where it names no kind or is not the shape it is read as; the body carries it as the view
+	// reads it, the same three fields, and the waiting rule reads it back from there (cardWaiting).
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
-		card.wait = wait
-		card.WaitingOn = &legionBoardWait{Kind: wait.Kind, Since: wait.Since, AnsweredAt: wait.AnsweredAt}
-	}
-	if card.Slot == nil && card.Tree != issue.key {
-		if root := p.issues[card.Tree]; root != nil && root.state.Slot != nil {
-			slot := *root.state.Slot
-			card.TreeSlot = &slot
-		}
+		card.WaitingOn = (*legionBoardWait)(wait)
 	}
 	if card.BlockedBy == nil {
 		card.BlockedBy = []string{}
@@ -966,10 +1175,6 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
-	}
-	if issue.state.Slot != nil && !issue.slotSince.IsZero() {
-		since := issue.slotSince.UTC()
-		card.SlotSince = &since
 	}
 	return card
 }
@@ -979,14 +1184,10 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 // to hand (legion.CardWaiting); this is its one wire mapping. The wait it reads is the one the
 // card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
-	waiting := legion.CardWaiting(legion.WaitingInput{
+	return (*legionBoardWaiting)(legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
-		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: card.wait,
-	})
-	if waiting == nil {
-		return nil
-	}
-	return &legionBoardWaiting{Reason: waiting.Reason, Since: waiting.Since, BlockedBy: waiting.BlockedBy}
+		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
+	}))
 }
 
 // sortedKeys is every issue the daemon reported, in Dispatch's rank order, with the issues

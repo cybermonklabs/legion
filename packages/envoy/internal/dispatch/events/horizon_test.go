@@ -66,21 +66,19 @@ func TestHorizonProvesAnObservationOnlyFromALaterSnapshot(t *testing.T) {
 
 // HeldBack is whether a reader that read the log up to the safe it was answered may have left an
 // event above it. Scripted: the first observation sees 8 and proves nothing; the second proves it
-// and sees nothing above it; the third sees 9 while a transaction below its own is still open; the
-// fourth proves 9. A reader is held back while an observed id stands above H (a Gap other than
-// GapNone), and also once H has been proven past the safe it read, which is how a reader whose
-// held-back id another reader of the one Horizon proved meanwhile still asks to read it.
+// and sees nothing above it; the third sees 9 while an event writer below its own transaction id
+// is still open; the fourth proves 9. A reader is held back while an observed id stands above H (a
+// Gap other than GapNone), and also once H has been proven past the safe it read, which is how a
+// reader whose held-back id another reader of the one Horizon proved meanwhile still asks to read
+// it.
 func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// Each observation is {newest, the oldest transaction id its read found open, its own id}: an
-	// observation proves itself, and every pending one below that oldest id, once the oldest is its
-	// own. The fields go by position, so the script reads the same whichever name the second has.
 	db := &scriptedHorizonDB{script: []scriptedObservation{
-		{8, 101, 102, false, nil},
-		{8, 103, 103, false, nil},
-		{9, 103, 104, false, nil},
-		{9, 105, 105, false, nil},
+		{newest: 8, writer: 101, xid: 102},
+		{newest: 8, writer: 103, xid: 103},
+		{newest: 9, writer: 103, xid: 104},
+		{newest: 9, writer: 105, xid: 105},
 	}}
 	horizon := NewHorizon(db)
 	for step, want := range []struct {

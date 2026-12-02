@@ -141,6 +141,17 @@ func newNoonHubClock() *fakeHubClock {
 	return &fakeHubClock{on: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(offset) })}
 }
 
+// newBehindHubClock is a fakeHubClock that reads the wall clock less behind, on real timers, as
+// newNoonHubClock does from noon, and move sets its reading d further on, firing nothing: a row
+// whose hub must run behind the wall clock the GET route reads, and whose next read is a minute
+// on.
+func newBehindHubClock(behind time.Duration) (c *fakeHubClock, move func(d time.Duration)) {
+	var shift atomic.Int64
+	shift.Store(int64(-behind))
+	c = &fakeHubClock{on: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(shift.Load())) })}
+	return c, func(d time.Duration) { shift.Add(int64(d)) }
+}
+
 // newStillHubClock is a fakeHubClock standing still at noon UTC until the test moves it.
 func newStillHubClock() *fakeHubClock {
 	fake := clocktest.New(noonToday())
@@ -341,6 +352,24 @@ func (r *hubRig) requireNothingSentPastQuiet(t *testing.T, conn *fakeLiveConn, a
 	t.Helper()
 	r.passQuiet(t)
 	r.requireNothingSent(t, conn, after)
+}
+
+// settleConnected waits for the listener's first connection and then settles, so the work that
+// connection causes has run before the caller marks: deliveryHub.intake's connected case catches
+// the change log up, draining its outbox first (catchUpChanges), and marks every Legion view for a
+// recompute (dirtyLegionViews). settle alone does not wait for it: the listener dials on a
+// goroutine of its own, and until it has connected the intake owes nothing for it (intakeOwes), so
+// a connection that lands after the mark wakes the hub for nothing the test did. A test whose
+// listener connects and that counts the recomputes, frames or deltas after its mark, or waits on
+// their absence, takes this in place of settle; a rig whose dial refuses every connection takes
+// settle, since its listener never connects. It waits on the note waitConnected's first wait
+// reads, without that helper's wait for a still pool, which only a count of the hub's connections
+// needs: settle already waits for the feed, and for the recompute the connection marks as
+// waitNothingOwed reads what is owed.
+func (r *hubRig) settleConnected(t *testing.T) {
+	t.Helper()
+	r.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	r.settle(t)
 }
 
 // waitNothingOwed waits until the hub owes no work for anything committed up to latest: nothing
@@ -957,8 +986,8 @@ func truncateChanges(t *testing.T, database *store.Store) {
 }
 
 // latestChange is the change log's newest seq once its outbox is drained, as the hub drains it
-// before each read (delivery.DrainPending): a test that writes eval or facts rows by SQL, outside
-// the writers that drain after their commit, reads their changes in the log this way.
+// before each read (delivery.DrainPending): a test that writes eval, facts or filings rows by
+// SQL, outside the writers that drain after their commit, reads their changes in the log this way.
 func latestChange(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	if _, err := delivery.DrainPending(context.Background(), database.Pool); err != nil {
@@ -1291,19 +1320,26 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 		t.Fatal("the hub's cursor rests on no change")
 	}
 	upsertPR(t, rig.database, hubPR(2, now.Add(-time.Hour)))
-	for _, statement := range []string{
-		`update delivery_changes set at = now() - interval '2 days'`,
-		`delete from delivery_changes where at < now() - interval '1 day'`,
-		`insert into delivery_changes (kind, repo, ref) values ('eval_readings', 'NONE', 'NONE/kept')`,
-	} {
-		if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days'`); err != nil {
+		t.Fatalf("age the change log by two days: %v", err)
 	}
-	// The hub last read the log, and the change at its cursor, a day and an hour ago.
+	if _, err := delivery.PruneChanges(t.Context(), rig.database.Pool); err != nil {
+		t.Fatalf("prune the change log: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into delivery_changes (kind, repo, ref) values ('issue_filings', 'NONE', 'NONE-1')`); err != nil {
+		t.Fatalf("log a change after the prune: %v", err)
+	}
+	// The hub last read the log, and the change at its cursor, a day and an hour ago. The change's
+	// time is the database's, the clock a change's at is written by and CursorLost's young branch
+	// reads, so the change is past the retention by that clock whatever the wall clock's hour; the
+	// read's is the hub's, the clock ReadAt is stamped by and the stalled branch reads.
+	var recordedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select now() - interval '25 hours'`).Scan(&recordedAt); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
 	rig.hub.mu.Lock()
 	lastRead := now.Add(-25 * time.Hour)
-	rig.hub.generation.change.At, rig.hub.generation.change.ReadAt = &lastRead, lastRead
+	rig.hub.generation.change.At, rig.hub.generation.change.ReadAt = &recordedAt, lastRead
 	epoch := rig.hub.generation.epoch
 	rig.hub.mu.Unlock()
 	rig.hub.catchUpNow()
@@ -2421,7 +2457,8 @@ func pidsOf(conns []*pgx.Conn) []int32 {
 // the listener pings a connection only once its LISTEN has succeeded there, and a recorded
 // connection runs no other statement before it (store.Pool.Listener hands the listener a new
 // connection, hijacked from a pool that keeps none idle, so the pool never pings it). The wait
-// ends on that backend's LISTEN, and its one bound is the test binary's deadline.
+// ends on that backend's LISTEN; the wait is the shared one (testwait.Until), at its own pace, and
+// its one bound is the test binary's deadline.
 func waitListening(t *testing.T, database *store.Store, what string, dials *listenerDials) {
 	t.Helper()
 	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
@@ -2696,7 +2733,7 @@ func acquires(database *store.Store) int64 { return database.Pool.Stat().Acquire
 // a settle, which owes nothing once every read they asked for has run.
 func (r *hubRig) waitConnected(t *testing.T) {
 	t.Helper()
-	r.waitFor(t, 0, "the listener's connection", func(note deliveryHubNote) bool { return note.what == "connected" })
+	r.waitFor(t, 0, "the listener's connection", listenerConnected)
 	r.waitForEvent(t, 0, "the hub's event feed", func(note deliveryHubNote) bool { return note.what == "events seeded" })
 }
 

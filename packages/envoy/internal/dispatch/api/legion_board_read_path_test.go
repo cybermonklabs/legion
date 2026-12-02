@@ -1,13 +1,20 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/legion/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact lists the Legion package.
+//ci:reads packages/envoy/internal/dispatch/legionfacts/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored facts reads and the computation used as a control.
+//ci:reads packages/envoy/internal/dispatch/legion/metrics/grow.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored row's growth rule.
+//ci:reads packages/envoy/internal/dispatch/legion/legiontest/legiontest.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the fixture's elapsed-time calculation as a control.
+
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/build"
 	"maps"
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -28,31 +35,30 @@ import (
 // no plan reads the event log or legion_observations, nothing on the request path computes a fact
 // or holds a cached population, and the one computation it makes is the close of each open part
 // of a row at the read's own clock (legionfacts.Row.At), the one place a length of time meets a
-// stored value; two reads 30 s apart with the consumer stopped answer each open issue's work time
-// grown by the clock time between them and each closed issue's unchanged, and a fresh process's
-// first read is as fast as a warm one to the same order.
+// stored value; two reads at clocks 30 s apart with the consumer stopped answer each open issue's
+// work time grown by the clock time between them and each closed issue's unchanged, and a fresh
+// process's first read runs the statements of the stored facts a warm one runs.
 //
-// Each of the four tests below is one of those readings. They share the rig
-// legion_board_payload_test.go builds (boardAtInfraSize): one project of INFRA's size, the facts
-// consumer run over it once and then stopped.
+// No test here holds a time to a bound: the rig's size is too small for the shapes they guard to
+// cost anything a loaded machine's noise would not hide, so a bound trips on load alone. Each
+// records the times it took, and k14 measures the read's time at root R14's size.
+//
+// Each of the tests below is one of those readings. They share the rig
+// legion_board_payload_test.go builds (boardAtInfraSize): one project of the rig's 252 issues, the
+// facts consumer run over it once and then stopped.
 
-// ranStatement is one statement a traced pool ran, with the arguments it was given, which is
-// what lets a plan be taken of the statement the request itself made rather than of a copy of it.
-type ranStatement struct {
-	sql  string
-	args []any
-}
-
-// statementLog records every statement run on the pool it traces (storetest.Traced).
+// statementLog records every statement run on the pool it traces (storetest.Traced), with the
+// arguments it was given, which is what lets a plan be taken of the statement the request itself
+// made rather than of a copy of it.
 type statementLog struct {
 	mutex sync.Mutex
-	ran   []ranStatement
+	ran   []sentStatement
 }
 
 func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	l.ran = append(l.ran, ranStatement{sql: data.SQL, args: slices.Clone(data.Args)})
+	l.ran = append(l.ran, sentStatement{sql: data.SQL, args: slices.Clone(data.Args)})
 	return ctx
 }
 
@@ -66,7 +72,7 @@ func (l *statementLog) reset() {
 }
 
 // statements is every statement the log has recorded, in the order they started.
-func (l *statementLog) statements() []ranStatement {
+func (l *statementLog) statements() []sentStatement {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	return slices.Clone(l.ran)
@@ -86,72 +92,9 @@ const (
 	otherFactsRows     = 210
 )
 
-// explainedBoardRead is one plan of one statement: the statement, the plan as JSON, and the plan
-// as text, which the record prints.
-type explainedBoardRead struct {
-	sql  string
-	plan json.RawMessage
-	text string
-}
-
-// explainBoardRead runs one statement under `explain (analyze, buffers)` twice, once as JSON for
-// the checks and once as text for the record, in a transaction it rolls back.
-func explainBoardRead(t *testing.T, database *store.Store, ran ranStatement) explainedBoardRead {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the explain: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+ran.sql, ran.args...).Scan(&planJSON); err != nil {
-		t.Fatalf("explain %s: %v", ran.sql, err)
-	}
-	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+ran.sql, ran.args...)
-	if err != nil {
-		t.Fatalf("explain %s as text: %v", ran.sql, err)
-	}
-	defer rows.Close()
-	lines := []string{}
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("scan a plan line: %v", err)
-		}
-		lines = append(lines, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("explain %s as text: %v", ran.sql, err)
-	}
-	return explainedBoardRead{sql: ran.sql, plan: explaintest.OnePlan(t, planJSON), text: strings.Join(lines, "\n")}
-}
-
-// sortedPlanRelations is every relation a plan reads, at any depth, each once and sorted: what
-// says whether a plan reaches the event log or the daemon's observations.
-func sortedPlanRelations(t *testing.T, planJSON json.RawMessage) []string {
-	t.Helper()
-	var node struct {
-		Relation string            `json:"Relation Name"`
-		Plans    []json.RawMessage `json:"Plans"`
-	}
-	if err := json.Unmarshal(planJSON, &node); err != nil {
-		t.Fatalf("decode a plan node: %v", err)
-	}
-	named := []string{}
-	if node.Relation != "" {
-		named = append(named, node.Relation)
-	}
-	for _, child := range node.Plans {
-		named = append(named, sortedPlanRelations(t, child)...)
-	}
-	slices.Sort(named)
-	return slices.Compact(named)
-}
-
 // boardFactsReads is every statement of the recorded request that reads the issue_facts table.
-func boardFactsReads(ran []ranStatement) []ranStatement {
-	reads := []ranStatement{}
+func boardFactsReads(ran []sentStatement) []sentStatement {
+	reads := []sentStatement{}
 	for _, statement := range ran {
 		if factsTableRead.MatchString(statement.sql) {
 			reads = append(reads, statement)
@@ -160,11 +103,11 @@ func boardFactsReads(ran []ranStatement) []ranStatement {
 	return reads
 }
 
-// TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts: the board's read of the stored facts reads
-// issue_facts through index ranges of the one project it names, in three arms that share no row
-// and are keyed on closed_at (R22), the arm of the open rows testing no list of cards or roots on
-// them; it scans the table nowhere and reads the project's range under no condition nowhere; and
-// it reads neither the event log nor the daemon's observations.
+// TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts: the board's reads of the stored facts read
+// issue_facts through index ranges of the one project they name, in three arms that share no row
+// and are keyed on closed_at (R22), the arm of the open rows a read of its own that tests no list
+// of cards or roots on them; they scan the table nowhere and read the project's range under no
+// condition nowhere; and they read neither the event log nor the daemon's observations.
 //
 // Which index serves each arm is the planner's at the size it is given, and this rig is the facts'
 // own (210 rows of the board's project, 42 of them open, beside nine other projects' 210): every
@@ -212,36 +155,41 @@ func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_facts`).Scan(&rows); err != nil {
 			t.Fatalf("count the stored rows: %v", err)
 		}
+		openReads := 0
 		for _, read := range reads {
-			explained := explainBoardRead(t, database, read)
+			plan := customBoardRead(t, database, read)
+			text := explaintest.Outline(t, plan)
 			examined++
-			relations := sortedPlanRelations(t, explained.plan)
+			relations := planRelations(plan)
 			t.Logf("over %s (%d rows in issue_facts), the board's read\n%s\nplans as:\n%s",
-				population, rows, strings.TrimSpace(read.sql), explained.text)
+				population, rows, strings.TrimSpace(read.sql), text)
 			for _, forbidden := range []string{"events", "legion_observations"} {
 				if slices.Contains(relations, forbidden) {
-					t.Errorf("the board's read of the stored facts reads %s:\n%s", forbidden, explained.text)
+					t.Errorf("the board's read of the stored facts reads %s:\n%s", forbidden, text)
 				}
 			}
-			scans := explaintest.IndexScans(t, explained.plan)
+			scans := explaintest.IndexScans(t, plan)
 			if population != "ten projects' rows" {
 				continue
 			}
-			if explaintest.SeqScansRelation(t, explained.plan, "issue_facts") {
-				t.Errorf("over ten projects' rows the board's read of the stored facts scans issue_facts:\n%s", explained.text)
+			if explaintest.SeqScansRelation(t, plan, "issue_facts") {
+				t.Errorf("over ten projects' rows the board's read of the stored facts scans issue_facts:\n%s", text)
 			}
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, explained.plan); len(unkeyed) > 0 {
+			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 				t.Errorf("over ten projects' rows the board's read of the stored facts reads %v under no index condition:\n%s",
-					unkeyed, explained.text)
+					unkeyed, text)
 			}
 			for _, scan := range scans {
 				if !strings.Contains(scan.Cond, "project_key") {
 					t.Errorf("over ten projects' rows the board's read takes %s keyed by %q, which names no project: it reads more than the board's project:\n%s",
-						scan, scan.Cond, explained.text)
+						scan, scan.Cond, text)
 				}
 				t.Logf("the read takes %s, keyed by %s", scan, scan.Cond)
 			}
-			requireOpenRowsTestNoList(t, explained.plan, explained.text)
+			openReads += openRowsTestNoList(t, plan, text)
+		}
+		if population == "ten projects' rows" && openReads == 0 {
+			t.Errorf("over ten projects' rows no read of the board's request reads the open rows under a condition naming closed_at IS NULL")
 		}
 		if population == "one project's rows" {
 			seedOtherProjectsFacts(t, database, fixture.Project)
@@ -256,17 +204,17 @@ func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
 // listTest matches a condition that tests a value against a list, `= ANY (…)` or `<> ALL (…)`.
 var listTest = regexp.MustCompile(`\b(ANY|ALL) \(`)
 
-// requireOpenRowsTestNoList holds a plan of the board's read of the stored facts to answering the
-// open rows with no list tested on them: an open row is answered whatever cards and trees the
-// board shows, so its arm names neither list, and a filter that did would test each of the
-// project's open rows against every card or root, which under a generic plan scans the list for
-// each row rather than hashing it.
+// openRowsTestNoList holds a plan of one of the board's reads of the stored facts to answering the
+// open rows with no list tested on them, and answers how many of its nodes read them: an open row
+// is answered whatever cards and trees the board shows, so its read names neither list, and a
+// filter that did would test each of the project's open rows against every card or root, which
+// under a generic plan scans the list for each row rather than hashing it.
 //
 // The open arm is the node that names closed_at IS NULL, in its index condition where the index
 // answers it and in its filter where the node tests it (`closed_at IS NOT NULL`, the other arms',
 // holds no such text). Which index serves it is the planner's, so the node is found by that
 // condition and not by an index name.
-func requireOpenRowsTestNoList(t *testing.T, plan json.RawMessage, text string) {
+func openRowsTestNoList(t *testing.T, plan json.RawMessage, text string) int {
 	t.Helper()
 	open := 0
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -280,16 +228,8 @@ func requireOpenRowsTestNoList(t *testing.T, plan json.RawMessage, text string) 
 				node, node.IndexCond, node.Filter, text)
 		}
 	}
-	if open == 0 {
-		t.Errorf("the board's read of the stored facts reads the open rows under no condition naming closed_at IS NULL:\n%s", text)
-	}
+	return open
 }
-
-// boardReadGenericBudget is the most the board's read of the stored facts may take at INFRA's size
-// under a generic plan, in milliseconds: the read of the three parts keyed on closed_at tests no
-// list on the open rows, so a statement pgx caches stays inside it whichever plan Postgres settles
-// on (dispatch://INFRA-2916, round 15's cost design, 1b).
-const boardReadGenericBudget = 20.0
 
 // boardReadRuns is how many times TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget
 // runs the read under each plan mode, of which it takes the median.
@@ -308,59 +248,61 @@ func planMilliseconds(t *testing.T, plan json.RawMessage) float64 {
 	return node.Total
 }
 
-// customBoardRead runs the statement the board's request ran with its arguments, planned with
-// them (plan_cache_mode force_custom_plan) under the settings the read runs with
-// (legionfacts.readByIndex), analyzed, and answers its plan.
-func customBoardRead(t *testing.T, database *store.Store, ran ranStatement) json.RawMessage {
+// customBoardRead runs the statement the board's request ran, with its arguments, under
+// `explain (analyze, buffers)` in a transaction it rolls back, under the settings each of the
+// board's reads of the stored facts runs with (legionfacts.BoardReadSettings), so the test and the
+// read cannot differ in them, and answers its plan. An EXPLAIN that binds its own arguments is
+// planned for their values whatever the plan cache's mode, so this is the plan with the values,
+// beside the generic plan the read itself runs.
+func customBoardRead(t *testing.T, database *store.Store, ran sentStatement) json.RawMessage {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the custom plan's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local plan_cache_mode = force_custom_plan`); err != nil {
-		t.Fatalf("set the custom plan's settings: %v", err)
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+ran.sql, ran.args...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", ran.sql, err)
-	}
-	return explaintest.OnePlan(t, raw)
+	return explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, ran.sql, []string{legionfacts.BoardReadSettings}, ran.args...)
 }
 
-// boardReadLiterals is the board read's three arguments, the project and the lists of the cards'
-// keys and of their trees' roots, written as the literals an EXECUTE of the prepared statement
-// takes, each quoted by Postgres itself.
-func boardReadLiterals(t *testing.T, database *store.Store, args []any) []string {
+// boardReadLiterals is a board read's arguments, written as the literals an EXECUTE of the
+// prepared statement takes, each quoted by Postgres itself, and their types: the project, for the
+// read of the open rows, and the project and the lists of the cards' keys and of their trees'
+// roots, for the read of the closed rows.
+func boardReadLiterals(t *testing.T, database *store.Store, args []any) (types, literals []string) {
 	t.Helper()
-	if len(args) != 3 {
-		t.Fatalf("the board's read of the stored facts ran with %d arguments, want the project, the keys and the roots", len(args))
+	switch len(args) {
+	case 1:
+		var project string
+		if err := database.Pool.QueryRow(t.Context(), `select quote_literal($1::text)`, args...).Scan(&project); err != nil {
+			t.Fatalf("quote the board read's argument: %v", err)
+		}
+		return []string{"text"}, []string{project}
+	case 3:
+		var project, keys, roots string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select quote_literal($1::text), quote_literal($2::text[]::text), quote_literal($3::text[]::text)`,
+			args...).Scan(&project, &keys, &roots); err != nil {
+			t.Fatalf("quote the board read's arguments: %v", err)
+		}
+		return []string{"text", "text[]", "text[]"}, []string{project, keys + "::text[]", roots + "::text[]"}
 	}
-	var project, keys, roots string
-	if err := database.Pool.QueryRow(t.Context(),
-		`select quote_literal($1::text), quote_literal($2::text[]::text), quote_literal($3::text[]::text)`,
-		args...).Scan(&project, &keys, &roots); err != nil {
-		t.Fatalf("quote the board read's arguments: %v", err)
-	}
-	return []string{project, keys + "::text[]", roots + "::text[]"}
+	t.Fatalf("a board read of the stored facts ran with %d arguments, want the project alone or the project, the keys and the roots", len(args))
+	return nil, nil
 }
 
-// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget: the board's read of the stored
-// facts, the statement its request runs with its own arguments, takes at most
-// boardReadGenericBudget at INFRA's size under the generic plan a statement pgx caches can settle
-// on after its fifth run, as under the plan with its values. The read sets that plan itself
-// (legionfacts.readByIndex), and this holds the statement to its budget without the setting: an
-// earlier shape left the rows of the cards and the trees out of the open rows, which tested both
-// lists on every open row, and a generic plan scans a list for each row it tests rather than
-// hashing it.
+// TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget: the board's two reads of the
+// stored facts, the statements its request runs with their own arguments, the read of the open
+// rows and the read of the closed rows of what it shows, keep their shape under the generic plan,
+// the plan the reads run (legionfacts.BoardReadSettings forces it): the read of the open rows
+// tests no list of cards or roots on them (openRowsTestNoList). An earlier shape left the rows of
+// the cards and the trees out of the open rows, which tested both lists on every open row, and a
+// generic plan scans a list for each row it tests rather than hashing it: over 4,300 open rows that
+// read took 119 to 168 ms (legionfacts' openWhere). That shape is the budget this test holds.
 //
-// Each mode runs boardReadRuns times, under the read's own settings, and its median execution is
-// what is held and recorded with the plan, so the record of each run says whether the plan mode
-// moves the read's cost.
+// Each read runs boardReadRuns times under each mode, under the reads' own settings
+// (legionfacts.BoardReadSettings), and its median execution is recorded with the plan, so the
+// record of each run says whether the plan mode moves a read's cost. No time is held to a bound:
+// at the rig's 42 open rows the shape above costs a few milliseconds at most, which a loaded
+// machine's noise hides, so a bound would trip on load and never on the shape. k14 measures the
+// two reads' time at root R14's size.
 func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: it holds the read's median execution to boardReadGenericBudget's 20 ms, which
-	// the load of the parallel tests could make it miss.
+	// Not parallel: the medians it records compare the wall-clock cost of the two plan modes, which
+	// the package's parallel tests would share the machine with.
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
@@ -372,11 +314,9 @@ func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
 		t.Fatalf("GET the board: status=%d body=%s", response.Code, response.Body.String())
 	}
 	reads := boardFactsReads(log.statements())
-	if len(reads) != 1 {
-		t.Fatalf("the board's request ran %d statements naming issue_facts, want its one read of the stored facts", len(reads))
+	if len(reads) != 2 {
+		t.Fatalf("the board's request ran %d statements naming issue_facts, want its two reads of the stored facts", len(reads))
 	}
-	read := reads[0]
-	literals := boardReadLiterals(t, database, read.args)
 	var open, rows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where closed_at is null), count(*) from issue_facts where project_key = $1`,
 		fixture.Project).Scan(&open, &rows); err != nil {
@@ -389,40 +329,49 @@ func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
 	defer connection.Release()
 
 	medians := map[string]float64{}
-	for _, mode := range []struct {
-		name string
-		plan func(run int) json.RawMessage
-	}{
-		{"custom", func(int) json.RawMessage { return customBoardRead(t, database, read) }},
-		{"generic", func(run int) json.RawMessage {
-			return explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("board_facts_read_%d", run), read.sql,
-				[]string{"text", "text[]", "text[]"}, literals, "set local enable_seqscan = off")
-		}},
-	} {
-		taken := make([]float64, 0, boardReadRuns)
-		var last json.RawMessage
-		for run := range boardReadRuns {
-			last = mode.plan(run)
-			taken = append(taken, planMilliseconds(t, last))
+	keys, roots, openArms := 0, 0, 0
+	for index, read := range reads {
+		types, literals := boardReadLiterals(t, database, read.args)
+		if len(read.args) == 3 {
+			keys, roots = len(read.args[1].([]string)), len(read.args[2].([]string))
 		}
-		slices.Sort(taken)
-		medians[mode.name] = taken[len(taken)/2]
-		t.Logf("under the %s plan the board's read ran %d times, median %.3f ms, fastest %.3f ms, slowest %.3f ms; its last plan:\n%s",
-			mode.name, boardReadRuns, medians[mode.name], taken[0], taken[len(taken)-1], explaintest.Outline(t, last))
-		for _, node := range explaintest.Nodes(t, last) {
-			if node.Relation == "issue_facts" {
-				t.Logf("  %s: condition %q, filter %q, %g rows a loop over %g loops, %g removed by the filter a loop",
-					node, node.IndexCond, node.Filter, node.Rows, node.Loops, node.RowsRemovedByFilter)
+		for _, mode := range []struct {
+			name string
+			plan func(run int) json.RawMessage
+		}{
+			{"custom", func(int) json.RawMessage { return customBoardRead(t, database, read) }},
+			{"generic", func(run int) json.RawMessage {
+				return explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("board_facts_read_%d_%d", index, run), read.sql,
+					types, literals, legionfacts.BoardReadSettings)
+			}},
+		} {
+			taken := make([]float64, 0, boardReadRuns)
+			var last json.RawMessage
+			for run := range boardReadRuns {
+				last = mode.plan(run)
+				taken = append(taken, planMilliseconds(t, last))
+			}
+			slices.Sort(taken)
+			median := taken[len(taken)/2]
+			medians[mode.name] += median
+			t.Logf("under the %s plan the board's read\n%s\nran %d times, median %.3f ms, fastest %.3f ms, slowest %.3f ms; its last plan:\n%s",
+				mode.name, strings.TrimSpace(read.sql), boardReadRuns, median, taken[0], taken[len(taken)-1], explaintest.Outline(t, last))
+			for _, node := range explaintest.Nodes(t, last) {
+				if node.Relation == "issue_facts" {
+					t.Logf("  %s: condition %q, filter %q, %g rows a loop over %g loops, %g removed by the filter a loop",
+						node, node.IndexCond, node.Filter, node.Rows, node.Loops, node.RowsRemovedByFilter)
+				}
+			}
+			if mode.name == "generic" {
+				openArms += openRowsTestNoList(t, last, explaintest.Outline(t, last))
 			}
 		}
 	}
-	if medians["generic"] > boardReadGenericBudget {
-		t.Errorf("under a generic plan the board's read of the stored facts takes a median %.3f ms, above its %.0f ms budget",
-			medians["generic"], boardReadGenericBudget)
+	if openArms == 0 {
+		t.Errorf("under the generic plan no read of the board's request reads the open rows under a condition naming closed_at IS NULL, so the shape this test holds is not where it reads it")
 	}
-	t.Logf("project %s: %d stored rows, %d open; the read names %d card keys and %d roots (%s); median %.3f ms under the custom plan and %.3f ms under the generic plan, against the %.0f ms budget",
-		fixture.Project, rows, open, len(read.args[1].([]string)), len(read.args[2].([]string)), strings.TrimSpace(read.sql),
-		medians["custom"], medians["generic"], boardReadGenericBudget)
+	t.Logf("project %s: %d stored rows, %d open; the read of the closed rows names %d card keys and %d roots; medians %.3f ms together under the custom plan and %.3f ms under the generic plan; %d nodes of the generic plans read the open rows, testing no list",
+		fixture.Project, rows, open, keys, roots, medians["custom"], medians["generic"], openArms)
 }
 
 // eventLogRead and observationsRead match a statement that reads the event log and one that
@@ -436,8 +385,8 @@ var (
 // the stored facts and the event log, or the stored facts and the daemon's observations,
 // together.
 //
-// The board answers two things: the stored facts, which this issue adds, and the cards, which
-// the daemon's state draws (dispatch://INFRA-1077). The card half reads the daemon's
+// The board answers two things: the stored facts, which it reads from issue_facts, and the cards,
+// which the daemon's state draws (dispatch://INFRA-1077). The card half reads the daemon's
 // observations, and the tree walk's phase-work read reads the event log, so the request does
 // reach both tables. This records every statement it ran and holds the two halves apart: a
 // statement that read a fact out of the event log would be a fact computed on the request path,
@@ -506,34 +455,34 @@ func seedOtherProjectsFacts(t *testing.T, database *store.Store, except string) 
 }
 
 // TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock: with the facts consumer
-// stopped, two board reads thirty seconds apart on the server's clock answer each open issue's
-// work time grown by the clock time between them at the rate its row stores, and each closed
-// issue's unchanged, and no row is written between them (k23).
+// stopped, two board reads at clocks thirty seconds apart answer each open issue's work time grown
+// by the clock time between them at the rate its row stores, and each closed issue's unchanged,
+// and no row is written between them (k23).
 //
 // That is the one computation the read makes: an open issue's row holds its facts closed at the
 // newest input they read and how fast each grows after it, and the read closes each at its own
-// clock (legionfacts.Row.At), the server's (Deps.Clock), which the test moves thirty seconds
-// between the two reads. The consumer is the one writer of the rows, and the rig stopped it, so
-// nothing moved the rows between the two reads, and the clock is all that moved the answers.
+// clock (legionfacts.Row.At). The consumer is the one writer of the rows, and the rig stopped it,
+// so nothing moved the rows between the two reads, and the clock is all that moved the answers.
+// The two reads are the GET's own read and compute (readLegionBoard, legionBoardCompute), given
+// the two clocks, so the test waits for no clock to pass; at least one open issue must grow, or
+// the two reads compare nothing the clock moves.
 func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *testing.T) {
 	t.Parallel()
-	serverClock := clocktest.Held()
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{clock: serverClock})
+	_, database, fixture := boardAtInfraSize(t, testServerOptions{})
 	rates := map[string]float64{}
 	rows, err := database.Pool.Query(t.Context(),
 		`select issue_key, coalesce((growth->>'work_hours')::double precision, 0) from issue_facts where project_key = $1`, fixture.Project)
 	if err != nil {
 		t.Fatalf("read the stored growth: %v", err)
 	}
-	for rows.Next() {
-		var key string
-		var rate float64
-		if err := rows.Scan(&key, &rate); err != nil {
-			t.Fatalf("read the stored growth: %v", err)
-		}
+	var key string
+	var rate float64
+	if _, err := pgx.ForEachRow(rows, []any{&key, &rate}, func() error {
 		rates[key] = rate
+		return nil
+	}); err != nil {
+		t.Fatalf("read the stored growth: %v", err)
 	}
-	rows.Close()
 	written := func() (count int64, newest time.Time) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(),
@@ -544,15 +493,20 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	}
 	countBefore, newestBefore := written()
 
-	first := legionBoardOf(t, handler, fixture.Project)
-	serverClock.Advance(30 * time.Second)
-	second := legionBoardOf(t, handler, fixture.Project)
-	apart := second.ComputedAt.Sub(first.ComputedAt)
-	if apart < 30*time.Second {
-		t.Fatalf("the two reads are %s apart, less than the 30 s the test moved the server's clock: the read took its moment from another clock", apart)
+	served := directServer(Deps{Store: database})
+	read := func(at time.Time) legionBoardResponse {
+		t.Helper()
+		population, err := served.readLegionBoard(t.Context(), fixture.Project, at)
+		if err != nil {
+			t.Fatalf("read the board at %s: %v", at, err)
+		}
+		return legionBoardCompute(population, at)
 	}
+	firstAt := time.Now().UTC()
+	first, second := read(firstAt), read(firstAt.Add(30*time.Second))
+	apart := second.ComputedAt.Sub(first.ComputedAt)
 
-	open, closed, wrong := 0, 0, 0
+	open, grew, closed, wrong := 0, 0, 0, 0
 	for _, key := range slices.Sorted(maps.Keys(first.Issues)) {
 		was := first.Issues[key]
 		now, has := second.Issues[key]
@@ -572,61 +526,89 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 			t.Errorf("%s (closed %t): the first read says %g work hours and the second, %s later, says %g, want %g",
 				key, was.ClosedAt != nil, was.WorkHours, apart, now.WorkHours, want)
 		}
+		if was.ClosedAt == nil && rates[key] > 0 && now.WorkHours > was.WorkHours {
+			grew++
+		}
 	}
 	if open == 0 || closed == 0 {
 		t.Fatalf("the board holds %d open and %d closed issues, so the two reads compare too little", open, closed)
+	}
+	if grew == 0 {
+		t.Errorf("no open issue's work time grew between the two reads, %s apart, so they show nothing of the clock: %d open issues, none with a stored rate it grew by", apart, open)
 	}
 	if countAfter, newestAfter := written(); countAfter != countBefore || !newestAfter.Equal(newestBefore) {
 		t.Errorf("a row was written between the two reads: %d rows newest %s before, %d newest %s after",
 			countBefore, newestBefore, countAfter, newestAfter)
 	}
-	t.Logf("two reads %s apart, the consumer stopped: %d open issues each grown by its rate times the time between, %d closed issues unchanged, %d wrong; no row written between them; the project holds %d issues",
-		apart, open, closed, wrong, len(fixture.Keys))
+	t.Logf("two reads %s apart, the consumer stopped: %d open issues, %d of them grown by their rate times the time between, %d closed issues unchanged, %d wrong; no row written between them; the project holds %d issues",
+		apart, open, grew, closed, wrong, len(fixture.Keys))
 }
 
+// storedFactsRead matches a statement that reads the stored facts or the facts consumer's
+// cursors, which is what a process that held the facts between calls would read on its first
+// read and not on the reads after it.
+var storedFactsRead = regexp.MustCompile(`\bissue_facts(_cursor)?\b`)
+
+// boardWarmReads is how many reads the warm process serves before the read of record: more than
+// the five runs after which pgx's cached statements may settle on a generic plan.
+const boardWarmReads = 10
+
 // TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne: the first board read of a process that has
-// served none is as fast as the read of a process that has served reads for a while, to the same
-// order.
+// served none runs the statements of the stored facts that the read of a process that has served
+// reads for a while runs, one for one.
 //
-// A process that held the facts between calls would answer its first read slowly and every read
-// after it quickly, because the first would fill what the rest read. The second process here is
-// the deployment's second envoy-dispatch task (storetest.SecondProcess): the same database, a
-// pool of its own and every cache of its own empty.
+// A process that held the facts between calls would read them on its first read and not on the
+// reads after it, because the first would fill what the rest read, so a warm read would run fewer
+// statements of them than a fresh one. The second process here is the deployment's second
+// envoy-dispatch task: the same database, a pool of its own (storetest.TracedStore) and every
+// cache of its own empty. Each read's time is recorded beside its statements and held to no
+// bound: one sample of each after a loaded machine's other work says nothing of the order of
+// either, and k14 measures the read's time at root R14's size.
 func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
-	// Not parallel: it holds a fresh process's first read to under ten times a warm read's
-	// wall-clock time, which the load of the parallel tests could make it miss.
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{})
+	// Not parallel: it records the wall-clock time of a warm read and of a fresh process's first
+	// read, which the package's parallel tests would share the machine with.
+	warmLog, freshLog := &statementLog{}, &statementLog{}
+	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), warmLog)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
-	read := func(served http.Handler) time.Duration {
+	read := func(served http.Handler, log *statementLog) ([]string, time.Duration) {
+		t.Helper()
+		log.reset()
 		started := time.Now()
 		if response := dispatchRequest(t, served, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("GET the board: status=%d body=%s", response.Code, response.Body.String())
 		}
-		return time.Since(started)
+		took := time.Since(started)
+		facts := []string{}
+		for _, statement := range log.statements() {
+			if storedFactsRead.MatchString(statement.sql) {
+				facts = append(facts, strings.TrimSpace(statement.sql))
+			}
+		}
+		slices.Sort(facts)
+		return facts, took
 	}
 
-	// The warm process: it has served reads for a while, and the time of record is the read
-	// after them.
-	warmUntil := time.Now().Add(3 * time.Second)
-	served := 0
-	for time.Now().Before(warmUntil) {
-		read(handler)
-		served++
+	// The warm process: it has served reads for a while, and the read of record is the one after
+	// them.
+	for range boardWarmReads {
+		read(handler, warmLog)
 	}
-	warm := read(handler)
+	warm, warmTook := read(handler, warmLog)
 
 	// The fresh process: a second server on the same database, its own pool and its own caches,
-	// timed on the first read it ever serves.
-	other, _, _ := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, database)})
-	fresh := read(other)
+	// on the first read it ever serves.
+	other, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, freshLog)})
+	fresh, freshTook := read(other, freshLog)
 
-	ratio := float64(fresh) / float64(warm)
-	if ratio >= 10 {
-		t.Errorf("the fresh process's first read took %s and a warm read takes %s, %.1f times as long: not the same order",
-			fresh.Round(time.Millisecond), warm.Round(time.Millisecond), ratio)
+	if len(warm) == 0 {
+		t.Fatal("the warm read ran no statement of the stored facts, so the two reads compare nothing")
 	}
-	t.Logf("after %d reads served, a warm read of %s's board took %s; a fresh process's first read of the same board took %s, %.2f times the warm one",
-		served, fixture.Project, warm.Round(100*time.Microsecond), fresh.Round(100*time.Microsecond), ratio)
+	if !slices.Equal(fresh, warm) {
+		t.Errorf("the fresh process's first read runs the statements of the stored facts\n%s\nand a warm read\n%s\nwant the same statements: a process holds no facts between calls",
+			strings.Join(fresh, "\n---\n"), strings.Join(warm, "\n---\n"))
+	}
+	t.Logf("after %d reads served, a warm read of %s's board ran %d statements of the stored facts in %s; a fresh process's first read of the same board ran %d in %s",
+		boardWarmReads, fixture.Project, len(warm), warmTook.Round(100*time.Microsecond), len(fresh), freshTook.Round(100*time.Microsecond))
 }
 
 // sourceHit is one line one search matched.
@@ -670,26 +652,42 @@ func searchSource(t *testing.T, files []string, want, with *regexp.Regexp) ([]so
 
 // boardReadPathFiles is every file that holds a function the board's GET runs below the router:
 //
-//   - legion_board.go is the handler, the reads it makes and the body it writes, the read of the
-//     phase work of the issues its tree walk climbs onto among them (readPhaseWork);
-//   - legionfacts/store.go holds Read, the one read of the stored rows;
-//   - legionfacts/close.go and legion/metrics/grow.go are the close of each open part of a row at
-//     the read's own clock (boardCloseFiles), the one computation the read makes;
-//   - the legion package's own files hold every rule the board calls: the settings read, the
-//     column an issue stands in, why a card waits, and the tree walk.
+//   - the api package's own files, the handler, the reads it makes and the body it writes among
+//     them (legion_board.go, and legion_board_json.go's encoding of each issues entry), the read
+//     of the phase work of the issues its tree walk climbs onto as well (readPhaseWork);
+//   - the legion package's own files, every rule the board calls: the settings read, the column an
+//     issue stands in, why a card waits and its place in the waiting line (waiting_line.go), and
+//     the tree walk;
+//   - legionfacts/store.go, which holds ReadOpen and ReadShownClosed, the board's two reads of the
+//     stored rows, and legionfacts/stored_numbers.go, the decode of a read row's hours and growth;
+//   - legionfacts/close.go and legion/metrics/grow.go, the close of each open part of a row at the
+//     read's own clock (boardCloseFiles), the one computation the read makes.
 //
-// The legion package is taken whole rather than by the files the board reaches, so the search is
-// wider than the path rather than narrower.
-var boardReadPathFiles = append([]string{
-	"legion_board.go",
-	"../legionfacts/store.go",
-	"../legion/board_rules.go",
-	"../legion/phase_work.go",
-	"../legion/session_title.go",
-	"../legion/state.go",
-	"../legion/store.go",
-	"../legion/tree.go",
-}, boardCloseFiles...)
+// The api and legion packages are listed from the packages themselves (packageGoFiles) and taken
+// whole rather than by the files the board reaches, so the search is wider than the path rather
+// than narrower, and a file either package gains is searched once it exists.
+func boardReadPathFiles(t *testing.T) []string {
+	t.Helper()
+	files := append(packageGoFiles(t, "."), packageGoFiles(t, "../legion")...)
+	files = append(files, "../legionfacts/store.go", "../legionfacts/stored_numbers.go")
+	return append(files, boardCloseFiles...)
+}
+
+// packageGoFiles is every Go file of the package in dir that go build compiles, its test files
+// left out, each as a path from this package's directory. go/build reads the directory and the
+// files' build constraints itself, and starts no go command.
+func packageGoFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	listed, err := build.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatalf("list the Go files of the package in %s: %v", dir, err)
+	}
+	files := make([]string, 0, len(listed.GoFiles))
+	for _, name := range listed.GoFiles {
+		files = append(files, filepath.Join(dir, name))
+	}
+	return files
+}
 
 // boardCloseFiles is the close of a stored row at the read's own clock (legionfacts.Row.At and
 // metrics.IssueFacts.Grown), the one place on the read path a length of time may meet a stored
@@ -723,13 +721,15 @@ var (
 // is a reading and not an empty answer.
 func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
 	t.Parallel()
+	files := boardReadPathFiles(t)
+	t.Logf("the board's read path: %d files, %s", len(files), strings.Join(files, ", "))
 	// 1. A call that computes a fact.
-	hits, lines := searchSource(t, boardReadPathFiles, computesAFact, nil)
+	hits, lines := searchSource(t, files, computesAFact, nil)
 	for _, hit := range hits {
 		t.Errorf("the board's read path computes a fact: %s", hit)
 	}
 	t.Logf("search 1, a call into the fact computation (%s): %d lines of %d files read, %d matched",
-		computesAFact, lines, len(boardReadPathFiles), len(hits))
+		computesAFact, lines, len(files), len(hits))
 	control, controlLines := searchSource(t, []string{"../legionfacts/facts.go"}, computesAFact, nil)
 	if len(control) == 0 {
 		t.Errorf("the control found no call in legionfacts/facts.go, which computes the facts, so search 1 proves nothing")
@@ -740,13 +740,17 @@ func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
 	t.Logf("search 1's control read %d lines and matched %d", controlLines, len(control))
 
 	// 2. Elapsed time added to a stored value, anywhere but the close.
-	hits, lines = searchSource(t, boardReadPathFiles, elapsedTime, storedValue)
-	for _, hit := range hits {
+	elapsed, lines := searchSource(t, files, elapsedTime, nil)
+	hits = nil
+	for _, hit := range elapsed {
+		if !storedValue.MatchString(hit.text) {
+			continue
+		}
+		hits = append(hits, hit)
 		if !slices.Contains(boardCloseFiles, hit.file) {
 			t.Errorf("the board's read path adds elapsed time to a stored value outside the close: %s", hit)
 		}
 	}
-	elapsed, _ := searchSource(t, boardReadPathFiles, elapsedTime, nil)
 	t.Logf("search 2, elapsed time on a line that names a stored fact (%s, with %s): %d lines read, %d lines make a length at all, %d of them name a stored fact",
 		elapsedTime, storedValue, lines, len(elapsed), len(hits))
 	closing := 0
@@ -764,12 +768,12 @@ func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
 	if closes, _ := searchSource(t, []string{"../legionfacts/store.go"}, regexp.MustCompile(`\.At\(at\)`), nil); len(closes) == 0 {
 		t.Errorf("legionfacts/store.go closes no row it reads at the read's clock (Row.At), so the board would serve the rows as stored")
 	}
-	control, controlLines = searchSource(t, []string{"../legion/legionseed/legionseed.go"}, elapsedTime, storedValue)
+	control, controlLines = searchSource(t, []string{"../legion/legiontest/legiontest.go"}, elapsedTime, storedValue)
 	if len(control) == 0 {
-		t.Errorf("the control found no line in legionseed.go, which makes a slot's hours out of two moments, so search 2 proves nothing")
+		t.Errorf("the control found no line in legiontest.go, which makes a slot's hours out of two moments, so search 2 proves nothing")
 	}
 	for _, hit := range control {
-		t.Logf("search 2's control (legionseed.go, which makes hours from elapsed time): %s", hit)
+		t.Logf("search 2's control (legiontest.go, which makes hours from elapsed time): %s", hit)
 	}
 	t.Logf("search 2's control read %d lines and matched %d", controlLines, len(control))
 

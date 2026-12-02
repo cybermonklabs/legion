@@ -143,10 +143,11 @@ func TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked(t *testing.T) {
 // next status write, and the work time leaves those hours out (metrics' outOfWorkflowByStatus).
 // Every issue of the history is filed in `triage`, so an issue of a tree the sampler never saw
 // has work time only because the seeder hands it to Legion (handOver). Over a history with trees
-// the sampler saw and trees it never saw, parked children of both kinds among them, the rows the
-// facts consumer computes for a whole project (legionfacts.ComputeProject) give every finished
-// issue of an unobserved tree whose life, from its filing to its close, has a length a work time
-// above zero. The child that closed where it opened has no such life and is left out.
+// the sampler saw and trees it never saw, children that spent part of their work in `icebox` or
+// `backlog` in both kinds among them, the rows the facts consumer computes for a whole project
+// (legionfacts.ComputeProject) give every finished issue of an unobserved tree whose life, from
+// its filing to its close, has a length a work time above zero. The child that closed where it
+// opened has no such life and is left out.
 func TestEveryFinishedIssueOfATreeTheSamplerNeverSawHasWorkTime(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()

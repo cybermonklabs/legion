@@ -401,7 +401,8 @@ func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ..
 // after page up to it (sweepSuggestionOutcomePages), and turns any settle delay into a due time
 // on the loop's clock. It returns the zero time when no follow-up pass is needed.
 //
-// A gap above the horizon takes precedence over the settle delay.
+// An id held back above the horizon (events.Horizon.HeldBack, below) takes precedence over the
+// settle delay.
 //
 // A safe of 0 is a horizon that has proven nothing yet, which the first pass after a process
 // starts reads unless its own observation's snapshot proved it (events.Horizon), however much the

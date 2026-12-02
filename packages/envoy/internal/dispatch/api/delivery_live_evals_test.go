@@ -255,7 +255,7 @@ func TestAnEvalsRowsMarkTheEvalsViewsThatListIt(t *testing.T) {
 		for _, slug := range slugs {
 			body.Items = append(body.Items, evalListItem{ID: evals.EvalID("INFRA", slug), evalItem: evalItem{Series: []evals.SeriesValues{}}})
 		}
-		encoded, err := encodeDeliveryBody(evalsView, body)
+		encoded, _, err := encodeDeliveryBody(evalsView, body)
 		if err != nil {
 			t.Fatalf("encode the answer listing %v: %v", slugs, err)
 		}

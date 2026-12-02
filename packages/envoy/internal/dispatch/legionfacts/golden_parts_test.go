@@ -1,5 +1,7 @@
 package legionfacts
 
+//ci:reads packages/envoy/internal/dispatch/legion/metrics/testdata/golden_issue_parts.json TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead os.ReadFile (goldenPartsFile, ../legion/metrics/testdata)
+
 import (
 	"encoding/json"
 	"fmt"
@@ -22,10 +24,9 @@ import (
 // of that base head with the seeder (legion/legiontest) of 02a7b3c6 and the recorder
 // legion/metrics/golden_record_test.go of 8a78cf55, which this branch has since deleted. They were
 // 02a7b3c6's answers until the base changed its rules on purpose (8beac41a07, 687c7048d5,
-// 2eed8f979e, 22bd759ecb, e2a409a4f5, 9f994275a7; the evals package's legion_golden_test.go names
-// them), so the oracle is the base's own code over the same history. A work-time row's
-// out_of_workflow_hours is no stored part (issue_facts has no column for it), so nothing here
-// reads it.
+// 2eed8f979e, 22bd759ecb, e2a409a4f5, 9f994275a7), so the oracle is the base's own code over the
+// same history. A work-time row's out_of_workflow_hours is no stored part (issue_facts has no
+// column for it), so nothing here reads it.
 var goldenPartsFile = filepath.Join("..", "legion", "metrics", "testdata", "golden_issue_parts.json")
 
 // goldenParts is that file: the history it was recorded over and each finished issue's parts, in
@@ -47,15 +48,16 @@ type goldenParts struct {
 	} `json:"issues"`
 }
 
-// goldenWorkTime is one issue's work-time row as the golden file holds it.
+// goldenWorkTime is one issue's work-time row as the golden file holds it. The hours in backlog or
+// icebox are read under the key the recorded file holds them by, which stays as it was recorded.
 type goldenWorkTime struct {
-	Root        bool       `json:"root"`
-	StartedAt   time.Time  `json:"started_at"`
-	ClosedAt    time.Time  `json:"closed_at"`
-	MergedAt    *time.Time `json:"merged_at"`
-	Hours       float64    `json:"hours"`
-	ParkedHours float64    `json:"parked_hours"`
-	QueuedHours float64    `json:"queued_hours"`
+	Root                 bool       `json:"root"`
+	StartedAt            time.Time  `json:"started_at"`
+	ClosedAt             time.Time  `json:"closed_at"`
+	MergedAt             *time.Time `json:"merged_at"`
+	Hours                float64    `json:"hours"`
+	BacklogOrIceboxHours float64    `json:"parked_hours"`
+	QueuedHours          float64    `json:"queued_hours"`
 }
 
 // goldenBar is one bar of one issue as the golden file holds it: the bar of a population of that
@@ -133,7 +135,7 @@ func TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead(t *testing.
 		}
 		work := want.WorkTime
 		check.hours("work_hours", row.WorkHours, work.Hours)
-		check.hours("parked_hours", row.ParkedHours, work.ParkedHours)
+		check.hours("backlog_or_icebox_hours", row.ParkedHours, work.BacklogOrIceboxHours)
 		check.hours("queued_hours", row.QueuedHours, work.QueuedHours)
 		check.moment("started_at", row.StartedAt, &work.StartedAt)
 		check.moment("closed_at", row.ClosedAt, &work.ClosedAt)

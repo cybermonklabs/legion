@@ -225,7 +225,7 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 			defer h.mu.Unlock()
 			g.change = head
 			g.epoch++
-			h.dirtyAllLocked(g, now)
+			h.dirtyAllLocked(g, now, deliveryMarkCursorLost)
 			return nil
 		}
 		changes, err := delivery.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
@@ -435,9 +435,13 @@ func (view *deliveryView) movedBy(event hubEvent) bool {
 // view whose read is under way (hearLocked), whose answer recompute judges by it once that read
 // lands (recheckHeardLocked).
 func (h *deliveryHub) dirtyMovedLocked(g *hubGeneration, event hubEvent, now time.Time) {
+	mark := deliveryMarkEvent
+	if event.unseen {
+		mark = deliveryMarkFeed
+	}
 	for _, view := range g.views {
 		if view.movedBy(event) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
+			h.markDirtyLocked(g, view, now, mark)
 		}
 		if view.reading {
 			view.hearLocked(event)
@@ -479,7 +483,7 @@ func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 		moved = moved || view.movedBy(hubEvent{session: session, title: title})
 	}
 	if moved {
-		h.markDirtyLocked(g, view, now, deliveryCauseChange)
+		h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 	}
 	view.reading, view.heardIssues, view.heardSessions, view.heardArchitecture, view.heardFeed = false, nil, nil, false, false
 }
@@ -502,15 +506,15 @@ func (view *deliveryView) showsSessionRetitled(session, title string) bool {
 	return ok && shown != title
 }
 
-func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time) {
+func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
-		h.markDirtyLocked(g, view, now, deliveryCauseChange)
+		h.markDirtyLocked(g, view, now, mark)
 	}
 }
 
 // markChangesLocked marks, for each change, the views it can touch (touchedBy) whose answer does
 // not already hold it: a change at or before a view's last answer, or the position of the read
-// under way, marks nothing.
+// under way, marks nothing. Each mark is counted by the change's kind (countMark).
 //
 // An eval_days change that the refresher's rewrite of a delivery settings change wrote carries the
 // rewrite's mark (delivery.EvalDaysWrittenBySettingsRewrite in its RunKind, which the rewrite's
@@ -519,7 +523,7 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time) {
 // (delivery.EvalDaysWrittenByRebuild, evals.MarkRebuild), and marks with cause rebuild; and one its
 // page logs in the commit that publishes the projects' default repositories carries the
 // publishing's (delivery.EvalDaysWrittenByDefaults), and marks with cause defaults. None of them
-// waits for a quiet (delivery.EvalDaysImmediate, markDirtyLocked). One the refresher's page wrote
+// waits for a quiet (delivery.EvalDaysImmediate, markDirtyAsLocked). One the refresher's page wrote
 // of the days its changes name (delivery.EvalDaysWrittenByPage, evals' writePageDays) marks with
 // cause change and paces the view: it waits for no quiet either, but for viewPace after the
 // view's last recompute's read took its marks over (dirtyDue), since a burst of writes reaches
@@ -545,7 +549,7 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 		paced := delivery.EvalDaysPaced(change)
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
-				h.markDirtyLocked(g, view, now, cause)
+				h.markDirtyAsLocked(g, view, now, cause, change.Kind)
 				view.paced = view.paced || paced
 				marks++
 			}
@@ -554,18 +558,31 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 	return marks
 }
 
-// markDirtyLocked marks view for a recompute and wakes g's worker. Marks coalesce on the view
-// whatever their cause, so one recompute answers every mark made before its read takes them over
-// (deliveryHub.read). Four marks wait for no quiet (immediate): a subscribe's, whose sub waits
-// for its first answer, a settings rewrite's, a rebuild's and a publishing of the defaults'
+// markDirtyLocked marks view for a recompute and wakes g's worker, counting the mark by what made
+// it (countMark): a subscribe (deliveryCauseSubscribe), whose mark waits for no quiet and is the
+// recompute's cause, or a change of any kind (a delivery change's kind or a deliveryMark), whose
+// cause is deliveryCauseChange.
+func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
+	cause := deliveryCauseChange
+	if mark == deliveryCauseSubscribe {
+		cause = deliveryCauseSubscribe
+	}
+	h.markDirtyAsLocked(g, view, now, cause, mark)
+}
+
+// markDirtyAsLocked marks view for a recompute, for cause, and wakes g's worker. Marks coalesce on
+// the view whatever their cause, so one recompute answers every mark made before its read takes
+// them over (deliveryHub.read). Four marks wait for no quiet (immediate): a subscribe's, whose sub
+// waits for its first answer, a settings rewrite's, a rebuild's and a publishing of the defaults'
 // (markChangesLocked), and a page's write of its days waits for its pace alone (paced, set by
 // markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
 // rebuild or a publishing has no burst left to gather, since the refresher writes what it moves in
 // one transaction, whose changes arrive in one drain. Its page has meanwhile waited for the
 // refresher's pass, which shares with the recompute the 2 s R14 gives the change. A view that
 // follows a leader g holds (deliveryLiveSpec.leader) is answered by that leader's read alone, so
-// its mark marks the leader too (markLeaderLocked): the one read the mark asks for.
-func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, cause string) {
+// its mark marks the leader too (markLeaderLocked): the one read the mark asks for. mark is what
+// the mark is counted by (countMark).
+func (h *deliveryHub) markDirtyAsLocked(g *hubGeneration, view *deliveryView, now time.Time, cause, mark string) {
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
 	}
@@ -573,18 +590,29 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 	if cause == deliveryCauseSubscribe || cause == deliveryCauseSettingsRewrite || cause == deliveryCauseRebuild || cause == deliveryCauseDefaults {
 		view.immediate, view.cause = true, cause
 	}
+	view.countMark(mark)
 	signal(g.wakeWork)
-	h.markLeaderLocked(g, view, now, cause)
+	h.markLeaderLocked(g, view, now, cause, mark)
 }
 
-// markLeaderLocked marks the leader of view for a recompute, with cause, where view follows one g
-// holds (deliveryLiveSpec.leader), and does nothing for a view that follows none: a follower is
-// never read for itself while its leader is held (runDue), so what moves it is answered by the
-// leader's next read, which the mark asks for. A leader follows none, so this ends with it.
-func (h *deliveryHub) markLeaderLocked(g *hubGeneration, view *deliveryView, now time.Time, cause string) {
+// markLeaderLocked marks the leader of view for a recompute, with cause and mark, where view
+// follows one g holds (deliveryLiveSpec.leader), and does nothing for a view that follows none: a
+// follower is never read for itself while its leader is held (runDue), so what moves it is
+// answered by the leader's next read, which the mark asks for. A leader follows none, so this ends
+// with it.
+func (h *deliveryHub) markLeaderLocked(g *hubGeneration, view *deliveryView, now time.Time, cause, mark string) {
 	if leader := g.views[view.spec.leader]; leader != nil {
-		h.markDirtyLocked(g, leader, now, cause)
+		h.markDirtyAsLocked(g, leader, now, cause, mark)
 	}
+}
+
+// countMark counts one mark of the view by what made it, for the recompute whose read takes the
+// view's marks over (deliveryHub.read).
+func (view *deliveryView) countMark(mark string) {
+	if view.marks == nil {
+		view.marks = map[string]int{}
+	}
+	view.marks[mark]++
 }
 
 // touchedBy is whether a delivery change can move the view's answer (plan v4 Task 7 Step 7's
@@ -625,16 +653,16 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts:
 		// One issue's stored Legion facts, which the Legion board is the one reader of
-		// (legionfacts.Read). The board's read takes the rows of every open issue and of the
-		// issues it shows, every issue of each tree a card stands in among them, so a row of an
-		// issue the board names nowhere yet - a new member of a shown tree, the first row of an
-		// issue, a row a build's whole read writes - moves its answer as a row of an issue it does
-		// name does: the change marks the board of its project, which the trigger carries in the
-		// change's repo (migration 20261117100002), and a closed row of a tree the board does not
-		// show is recomputed into the same body and sends nothing. No other kind of view reads a
-		// facts row, so every delivery view is left: a build's whole read rewrites every row of a
-		// project whose values or writer moved, and a timeline, measures or pipeline answer cannot
-		// move when one does.
+		// (legionfacts.ReadOpen and legionfacts.ReadShownClosed). The board's reads take the rows
+		// of every open issue and of the issues it shows, every issue of each tree a card stands
+		// in among them, so a row of an issue the board names nowhere yet - a new member of a shown
+		// tree, the first row of an issue, a row a build's whole read writes - moves its answer as
+		// a row of an issue it does name does: the change marks the board of its project, which
+		// the trigger carries in the change's repo (migration 20261117100002), and a closed row of
+		// a tree the board does not show is recomputed into the same body and sends nothing. No
+		// other kind of view reads a facts row, so every delivery view is left: a build's whole
+		// read rewrites every row of a project whose values or writer moved, and a timeline,
+		// measures or pipeline answer cannot move when one does.
 		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
 	case delivery.ChangeKindEvalReadings, delivery.ChangeKindEvalVersions, delivery.ChangeKindEvalDays:
 		// One eval's readings, a new version of its definition, or its day rows: what the evals
@@ -714,8 +742,8 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	case delivery.ChangeKindIssueFilings:
 		// One filing of a Legion session. No view reads a filing: the refresher does, and
 		// rewrites the day's Legion rows, whose eval_days change marks the evals view; the
-		// Legion board reads the stored facts (legionfacts.Read) and the daemon's state; and
-		// the delivery views read the delivery rows alone.
+		// Legion board reads the stored facts (legionfacts.ReadOpen and legionfacts.ReadShownClosed)
+		// and the daemon's state; and the delivery views read the delivery rows alone.
 		return false
 	case delivery.ChangeKindProductionEvents:
 		// One write of the record of deploys and failed changes (dispatch://INFRA-978). No view

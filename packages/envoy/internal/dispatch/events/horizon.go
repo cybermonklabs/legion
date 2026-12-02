@@ -505,9 +505,10 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 
 // SafeOrAwait is H as Safe reads it, or as Await takes it where Safe answers 0. A Safe of 0 is a
 // horizon that has proven nothing yet: a process's first pass reads it whenever the observation
-// Safe ran was not proven by its own snapshot (another transaction id was running when it was
-// taken, see the package documentation's "Safe horizon" section), however much the log holds. A
-// pass that reads the events up to H takes one this way rather than read no event at all.
+// Safe ran was not proven by its own read of the event writers (an event writer older than its
+// observer was still open when that read ran, see the package documentation's "Safe horizon"
+// section), however much the log holds. A pass that reads the events up to H takes one this way
+// rather than read no event at all.
 func (h *Horizon) SafeOrAwait(ctx context.Context) (int64, error) {
 	safe, err := h.Safe(ctx)
 	if err != nil {
@@ -559,12 +560,12 @@ func (h *Horizon) Proven() int64 {
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
-// another pass a gap of its own away, because nothing announces the moment those open writes end
-// and H moves past the event: any transaction holding a transaction id on the instance holds H
-// back, most write no event, and the end of one wakes no pass, so the event would wait for an
-// unrelated wake. A gap rather than at once, so a horizon held back costs one pass per gap rather
-// than a loop re-reading as fast as it can. A pass that finds nothing new when it comes reads
-// nothing and writes nothing.
+// another pass a gap of its own away, because the end of those open writes need not wake it: an
+// event writer older than the observation holds H back until it ends, and one that ends
+// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
+// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
+// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
+// nothing new when it comes reads nothing and writes nothing.
 //
 // Two answers say an id stands above safe, and the reader needs both: an observation having seen
 // an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as

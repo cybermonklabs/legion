@@ -1,9 +1,9 @@
 /** `bun e2e/delivery-live-probe.ts`: an agent's client for `GET /ws/live`, the websocket the
  * Evals tab keeps itself current over. It subscribes one of the tab's views (an `evals`, `items`,
- * `project-timeline` or `legion-read` view) under a bearer token and writes one JSON line per frame
- * Dispatch sends, applying each to the body it holds with the page's own `applyDelta` and
- * `applyRevs`. It reconnects as the page does, and each new connection resumes from the last
- * change it applied.
+ * `project-timeline` or `legion-read` view), or the Legion board's `legion` view, under a bearer
+ * token and writes one JSON line per frame Dispatch sends, applying each to the body it holds with
+ * the page's own `applyDelta` and `applyRevs`. It reconnects as the page does, and each new
+ * connection resumes from the last change it applied.
  * What bounds each wait of the probe:
  *
  *  - Before the first open, `--open-within` seconds from the first dial; without that flag, the
@@ -29,8 +29,8 @@
  *    flag, the page's own deadline on a GET's silence, `REQUEST_DEADLINE_MS` (30 s). The time
  *    starts at the request and starts over as the headers arrive and as each piece of the body
  *    does, so a read that keeps sending goes on however slowly, and one that sends nothing for
- *    that long fails the probe. The reads run one after another: one for an evals, an items or a
- *    legion-read view, and one for each page of `PROJECT_TIMELINE_PAGE_MAX` rows a
+ *    that long fails the probe. The reads run one after another: one for an evals, an items, a
+ *    legion-read or a legion view, and one for each page of `PROJECT_TIMELINE_PAGE_MAX` rows a
  *    project-timeline view holds.
  *
  *  No flag takes a time longer than the longest delay a timer keeps, 2^31-1 ms (about 24.9 days).
@@ -46,8 +46,11 @@
  *  list read `GET /api/v1/projects/{key}/evals`, and for an items view the eval's rows
  *  `GET /api/v1/projects/{key}/evals/{slug}/items`, each over the view's own window (a preset's
  *  days ending then) and each field by field (an evals view's every eval and every field but the
- *  refresher's age, which the route measures at the moment of its read); and for a legion-read
- *  view the read of the project's daemon `GET /api/v1/projects/{key}/legion/read`, field by field.
+ *  refresher's age, which the route measures at the moment of its read); for a legion-read view
+ *  the read of the project's daemon `GET /api/v1/projects/{key}/legion/read`, field by field; and
+ *  for a legion view the project's board `GET /api/v1/projects/{key}/legion/board`, every field
+ *  but `computed_at` and `header.facts_cursor_age_seconds`, each `issues` entry of both bodies
+ *  grown to one moment first, `legionIssuesAt`, and its values compared to 0.001 hour.
  *  Dispatch refusing the view ends the watch at once and the probe exits 1 with neither: no body
  *  is written and no route is read.
  *
@@ -67,13 +70,20 @@
  *      --view '{"kind":"legion-read","project":"INFRA"}' \
  *      --minutes 10 --compare
  *
+ *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
+ *      --view '{"kind":"legion","project":"INFRA"}' --minutes 10 --compare
+ *
  *  It exits 0 when every comparison is equal or none was asked for; 1 when one is not, a read
  *  fails or receives nothing for `--read-within`, `--compare` was asked for and no snapshot
  *  arrived to compare, the first connection is refused or does not open within `--open-within`,
  *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import {
+  type LegionBoardFacts,
+  type LegionBoardResponse,
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+} from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
@@ -107,15 +117,15 @@ type DeliveryServerFrame = Extract<
   { readonly type: "snapshot" | "delta" | "freshness" | "error" | "heartbeat" }
 >;
 
-/** The views the probe watches: the Evals tab's own. */
+/** The views the probe watches: the Evals tab's own, and the Legion board's. */
 type ProbeView = Extract<
   DeliveryLiveView,
-  { readonly kind: "evals" | "items" | "project-timeline" | "legion-read" }
+  { readonly kind: "evals" | "items" | "project-timeline" | "legion-read" | "legion" }
 >;
 
-/** The views the probe watches that name a window and a query: every one but the daemon's read,
- *  which names its project alone. */
-type WindowedView = Exclude<ProbeView, { readonly kind: "legion-read" }>;
+/** The views the probe watches that name a window and a query: every one but the daemon's read
+ *  and the Legion board, which name their project alone. */
+type WindowedView = Exclude<ProbeView, { readonly kind: "legion-read" | "legion" }>;
 
 /** A delta's changes to one list: the ids of the items it upserts, whole, and of those that left. */
 export interface ProbeListChanges {
@@ -305,6 +315,11 @@ const TIMELINE_FIELDS: Readonly<Record<TimelineField, "every" | "first" | "last"
   window: "every",
 };
 
+/** The hours a legion view's `issues` entries may differ by once both are grown to one moment
+ *  (0.001 hour, 3.6 s): the server rounds each grown value as its computation rounds, and the
+ *  probe grows each value again from the rounded one. */
+export const LEGION_HOURS_TOLERANCE = 0.001;
+
 const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
   delta: true,
   error: true,
@@ -319,6 +334,7 @@ const PROBE_KINDS: Readonly<Record<ProbeView["kind"], true>> = {
   items: true,
   "project-timeline": true,
   "legion-read": true,
+  legion: true,
 };
 
 function isProbeKind(kind: unknown): kind is ProbeView["kind"] {
@@ -438,8 +454,8 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
 }
 
 /** The view `--view` names. The probe checks what it reads itself (the kind, and each view's
- *  project, window and query, and an items view's slug; a legion-read view's project alone);
- *  Dispatch judges the rest and answers a view it refuses with an error frame. */
+ *  project, window and query, and an items view's slug; a legion-read or legion view's project
+ *  alone); Dispatch judges the rest and answers a view it refuses with an error frame. */
 function parseView(text: string): ProbeView {
   let value: unknown;
   try {
@@ -457,13 +473,13 @@ function parseView(text: string): ProbeView {
       `--view's "kind" is ${kinds.slice(0, -1).join(", ")} or ${kinds.at(-1)}, not ${String(kind)}`
     );
   }
-  const named =
-    kind === "project-timeline" || kind === "legion-read" ? `a ${kind} view` : `an ${kind} view`;
+  const named = kind === "evals" || kind === "items" ? `an ${kind} view` : `a ${kind} view`;
   if (!("project" in value) || typeof value.project !== "string") {
     throw new UsageError(`${named}'s "project" is the key of the project it shows`);
   }
-  // The daemon's read names its project and nothing else, as Dispatch reads it.
-  if (kind === "legion-read") return value as ProbeView;
+  // The daemon's read and the Legion board name their project and nothing else, as Dispatch reads
+  // them.
+  if (kind === "legion-read" || kind === "legion") return value as ProbeView;
   if (kind === "items" && (!("slug" in value) || typeof value.slug !== "string")) {
     throw new UsageError(`an items view's "slug" is the slug of the eval whose rows it shows`);
   }
@@ -554,9 +570,10 @@ function listChanges(
 
 /** What a snapshot's body holds, counted, by the view it answers: a project-timeline body has two
  *  lists, its rows and its session groups, maps and counts; an evals body one list, its evals; an
- *  items body its rows; and a daemon read nothing to count, its three fields being sent whole.
- *  Dispatch answers each view with its own route's body (packages/contracts DeliveryLiveView): the
- *  frame carries the union, and the view's kind names the member. */
+ *  items body its rows; a daemon read nothing to count, its three fields being sent whole; and a
+ *  Legion board one map, its `issues`. Dispatch answers each view with its own route's body
+ *  (packages/contracts DeliveryLiveView): the frame carries the union, and the view's kind names
+ *  the member. */
 function holds(view: ProbeView, body: DeliveryLiveBody): Sections {
   const none: Sections = { counts: null, items: null, maps: null, session_groups: null, set: null };
   switch (view.kind) {
@@ -566,6 +583,11 @@ function holds(view: ProbeView, body: DeliveryLiveBody): Sections {
       return { ...none, items: ((body as EvalItemsResponse).items ?? []).length };
     case "legion-read":
       return none;
+    case "legion":
+      return {
+        ...none,
+        maps: { issues: Object.keys((body as LegionBoardResponse).issues ?? {}).length },
+      };
     case "project-timeline": {
       const timeline = body as ProjectTimelineResponse;
       return {
@@ -839,12 +861,17 @@ function compareIds(
 }
 
 /** The JSON paths at or below `path` where `a` and `b` differ; an array whose length differs is
- *  one difference, at its own path. */
-function differences(a: unknown, b: unknown, path: string): string[] {
+ *  one difference, at its own path, and two numbers within `tolerance` of each other are the
+ *  same. At the default tolerance of 0 two numbers are the same only where they are `===`, so NaN
+ *  differs from NaN, 0 and -0 are the same, and an infinity is the same as itself alone. */
+function differences(a: unknown, b: unknown, path: string, tolerance = 0): string[] {
   if (a === b) return [];
+  if (typeof a === "number" && typeof b === "number") {
+    return Math.abs(a - b) <= tolerance ? [] : [path];
+  }
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return [path];
-    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`));
+    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`, tolerance));
   }
   if (
     typeof a === "object" &&
@@ -857,7 +884,9 @@ function differences(a: unknown, b: unknown, path: string): string[] {
     const left = new Map<string, unknown>(Object.entries(a));
     const right = new Map<string, unknown>(Object.entries(b));
     const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
-    return keys.flatMap((key) => differences(left.get(key), right.get(key), `${path}.${key}`));
+    return keys.flatMap((key) =>
+      differences(left.get(key), right.get(key), `${path}.${key}`, tolerance)
+    );
   }
   return [path];
 }
@@ -868,6 +897,71 @@ function compareFields<F extends string>(
   names: readonly F[]
 ): NonNullable<Checked["fields"]> {
   const differ = names.flatMap((field) => differences(held[field], answer[field], field));
+  return { differ, equal: differ.length === 0 };
+}
+
+/** A Legion board's `issues` entry grown to `moment`, the rule the server's read closes a row by
+ *  (`legionfacts.Row.At`): each value its `growth` names plus its rate times the hours from its
+ *  `as_of`, and `as_of` moved to `moment`. An entry whose values stand (no `as_of`), and a moment
+ *  at or before its `as_of`, is the entry as it stands. For comparison alone, `work_last_at` is
+ *  answered as hours since the epoch, so one tolerance in hours holds every value, and an hours
+ *  column that grows to nothing is left out, as the server leaves it. */
+export function legionEntryAt(entry: LegionBoardFacts, moment: number): Record<string, unknown> {
+  const asOf = entry.as_of === null ? null : Date.parse(entry.as_of);
+  const hours = asOf === null || moment <= asOf ? 0 : (moment - asOf) / 3_600_000;
+  const growth = entry.growth;
+  const phases: Record<string, number> = { ...(entry.hours_by_phase ?? {}) };
+  for (const [column, rate] of Object.entries(growth?.hours_by_phase ?? {})) {
+    phases[column] = (phases[column] ?? 0) + rate * hours;
+  }
+  for (const [column, value] of Object.entries(phases)) {
+    if (Math.abs(value) < LEGION_HOURS_TOLERANCE / 2) delete phases[column];
+  }
+  const lastAt = entry.work_last_at === null ? null : Date.parse(entry.work_last_at) / 3_600_000;
+  return {
+    ...entry,
+    as_of: null,
+    growth:
+      growth === null ? null : { ...growth, hours_by_phase: { ...(growth.hours_by_phase ?? {}) } },
+    hours_by_phase: phases,
+    slot_hours: entry.slot_hours + (growth?.slot_hours ?? 0) * hours,
+    work_hours: entry.work_hours + (growth?.work_hours ?? 0) * hours,
+    work_last_at: lastAt === null ? null : lastAt + (growth?.work_last_at ?? 0) * hours,
+  };
+}
+
+/** Every `issues` entry of a board grown to `moment` (`legionEntryAt`). */
+export function legionIssuesAt(
+  issues: LegionBoardResponse["issues"],
+  moment: number
+): Record<string, Record<string, unknown>> {
+  return mapValues(issues ?? {}, (entry) => legionEntryAt(entry, moment));
+}
+
+/** A Legion board held from the live view against the board the GET answers: every field but
+ *  `computed_at`, which moves on every compute, and `header.facts_cursor_age_seconds`, which the
+ *  read measures at its own moment; each `issues` entry of both grown to the GET's `computed_at`
+ *  first, so a push and a read made at two moments compare as one, and its values held to
+ *  `LEGION_HOURS_TOLERANCE`. */
+export function compareLegionBoards(
+  held: LegionBoardResponse,
+  answer: LegionBoardResponse
+): NonNullable<Checked["fields"]> {
+  const moment = Date.parse(answer.computed_at);
+  const without = (board: LegionBoardResponse) => {
+    const { computed_at: _computed, issues: _issues, header, ...rest } = board;
+    const { facts_cursor_age_seconds: _age, ...kept } = header;
+    return { ...rest, header: kept };
+  };
+  const differ = [
+    ...differences(without(held), without(answer), "board"),
+    ...differences(
+      legionIssuesAt(held.issues, moment),
+      legionIssuesAt(answer.issues, moment),
+      "issues",
+      LEGION_HOURS_TOLERANCE
+    ),
+  ];
   return { differ, equal: differ.length === 0 };
 }
 
@@ -984,6 +1078,13 @@ function readsFor(view: ProbeView, body: DeliveryLiveBody): Read[] {
       return [
         read<LegionReadResponse>(`/api/v1/projects/${project}/legion/read`, (answer) => ({
           fields: compareFields(body as LegionReadResponse, answer, namesOf(LEGION_READ_FIELDS)),
+          rows: null,
+        })),
+      ];
+    case "legion":
+      return [
+        read<LegionBoardResponse>(`/api/v1/projects/${project}/legion/board`, (answer) => ({
+          fields: compareLegionBoards(body as LegionBoardResponse, answer),
           rows: null,
         })),
       ];

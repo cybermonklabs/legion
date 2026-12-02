@@ -1,12 +1,17 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/delivery/*.go !**/*_test.go TestTouchedByHasAnArmForEveryChangeKind inventories the delivery package's constants.
+
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/token"
 	"maps"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,19 +26,13 @@ import (
 // in Repo and the issue in Ref, with the issue's close before and after the change (migration
 // 20261117100002).
 func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time) delivery.Change {
-	return delivery.Change{Seq: 1, Kind: "issue_facts", Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
+	return delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
 }
 
 // boardViewShowing is a Legion board of project naming the issues given, as a recompute's answer
 // leaves them.
 func boardViewShowing(project string, issues ...string) *deliveryView {
 	return viewShowingIssues(deliveryLiveSpec{kind: legionBoardView, project: project}, issues)
-}
-
-// deliveryViewShowing is a view that reads the deployment's delivery rows, naming the issues
-// given. Its window is the last seven days, which this change's kind never reads.
-func deliveryViewShowing(kind string, issues ...string) *deliveryView {
-	return viewShowingIssues(deliveryLiveSpec{kind: kind, preset: 7}, issues)
 }
 
 func viewShowingIssues(spec deliveryLiveSpec, issues []string) *deliveryView {
@@ -45,39 +44,44 @@ func viewShowingIssues(spec deliveryLiveSpec, issues []string) *deliveryView {
 }
 
 // TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject: a write of one issue's stored Legion
-// facts moves the Legion board of that issue's project and no other view at all. The board's read
-// takes the rows of the issues it shows, every issue of each tree a card stands in among them
-// (legionfacts.Read), so a row of an issue the board names nowhere yet - a new member of a shown
-// tree, the first row of an issue, a row a build's whole read writes - moves its answer as much
-// as a row of an issue it already shows does, and a board that marked only the issues it names
-// would stand behind its GET until some other write woke it.
+// facts moves the Legion board of that issue's project and no other view at all. The board's reads
+// take the rows of the issues it shows, every issue of each tree a card stands in among them
+// (legionfacts.ReadShownClosed), and of every open issue (legionfacts.ReadOpen), so a row of an
+// issue the board names nowhere yet - a new member of a shown tree, the first row of an issue, a
+// row a build's whole read writes - moves its answer as much as a row of an issue it already
+// shows does, and a board that marked only the issues it names would stand behind its GET until
+// some other write woke it.
 //
-// No delivery view is woken, whichever issue it names: the stored facts have one reader
-// (legionfacts.Read, which the board calls), so no timeline, measures or pipeline answer can
-// move when a facts row does. That matters on a burst: a build's whole read of a project rewrites
-// every row whose values or writer moved, and the build a project's record names computes again
-// every row the other build of a roll wrote, and each rewrite logs a change, so one such pass
-// would otherwise force a whole Delivery recompute on every subscribed page.
+// No delivery view is woken, whichever issue it names: the stored facts have one reader (the
+// board, through those two reads), so no timeline, measures or pipeline answer can move when a
+// facts row does. That matters on a burst: a build's whole read of a project rewrites every row
+// whose values or writer moved, and the build a project's record names computes again every row
+// the other build of a roll wrote, and each rewrite logs a change, so one such pass would
+// otherwise force a whole Delivery recompute on every subscribed page.
 func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	change := issueFactsChange("INFRA", "INFRA-7", now.Add(-26*time.Hour), now.Add(-2*time.Hour))
 
-	tests := []struct {
+	type viewCase struct {
 		what string
 		view *deliveryView
 		want bool
-	}{
+	}
+	tests := []viewCase{
 		{"a Legion board of the project that shows the issue", boardViewShowing("INFRA", "INFRA-7", "INFRA-8"), true},
 		{"a Legion board of the project that shows other issues", boardViewShowing("INFRA", "INFRA-8"), true},
 		{"a Legion board of the project that shows none", boardViewShowing("INFRA"), true},
 		{"a Legion board of another project", boardViewShowing("OPS", "OPS-7"), false},
-		{"a timeline that shows the issue", deliveryViewShowing(deliveryLiveTimeline, "INFRA-7"), false},
-		{"a timeline that shows other issues", deliveryViewShowing(deliveryLiveTimeline, "INFRA-8"), false},
-		{"a measures view that shows the issue", deliveryViewShowing(deliveryLiveMeasures, "INFRA-7"), false},
-		{"a measures view that shows other issues", deliveryViewShowing(deliveryLiveMeasures, "INFRA-8"), false},
-		{"a pipeline view that shows the issue", deliveryViewShowing(deliveryLivePipeline, "INFRA-7"), false},
-		{"a pipeline view that shows other issues", deliveryViewShowing(deliveryLivePipeline, "INFRA-8"), false},
+	}
+	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
+		if kind == legionBoardView {
+			continue
+		}
+		for _, key := range []string{change.Ref, "INFRA-8"} {
+			spec := deliveryLiveSpec{kind: kind, project: change.Repo, issue: key, preset: 7}
+			tests = append(tests, viewCase{kind + " showing " + key, viewShowingIssues(spec, []string{key}), false})
+		}
 	}
 	woken, left := 0, 0
 	for _, test := range tests {
@@ -101,6 +105,211 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 	}
 	t.Logf("a change of %s in %s: %d of %d views woken, %d left, Legion board reads %d",
 		change.Ref, change.Repo, woken, len(tests), left, deliveryLiveKinds[legionBoardView].reads)
+}
+
+func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	change := delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
+	for kind := range deliveryLiveKinds {
+		view := viewShowingIssues(deliveryLiveSpec{kind: kind, project: change.Repo, issue: change.Ref, preset: 7}, []string{change.Ref})
+		if view.touchedBy(change, now) {
+			t.Errorf("an issue_filings change touched the %s view", kind)
+		}
+	}
+}
+
+// The two classifiers may share an arm among kinds, but a declared kind must never reach the
+// fallback for an unknown kind.
+func TestTouchedByHasAnArmForEveryChangeKind(t *testing.T) {
+	t.Parallel()
+	kinds := map[string]bool{}
+	for _, path := range packageGoFiles(t, "../delivery") {
+		for _, decl := range parseAPIFile(t, path).Decls {
+			block, ok := decl.(*ast.GenDecl)
+			if !ok || block.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range block.Specs {
+				for _, name := range spec.(*ast.ValueSpec).Names {
+					if strings.HasPrefix(name.Name, "ChangeKind") {
+						kinds[name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	if len(kinds) == 0 {
+		t.Fatal("found no delivery.ChangeKind constants")
+	}
+	explicit := map[string]bool{}
+	for _, decl := range parseAPIFile(t, "delivery_live_hub_intake.go").Decls {
+		f, ok := decl.(*ast.FuncDecl)
+		if !ok || (f.Name.Name != "touchedBy" && f.Name.Name != "touchedByDeliveryRow") {
+			continue
+		}
+		for _, stmt := range f.Body.List {
+			sw, ok := stmt.(*ast.SwitchStmt)
+			if !ok {
+				continue
+			}
+			tag, ok := sw.Tag.(*ast.SelectorExpr)
+			if !ok || tag.Sel.Name != "Kind" {
+				continue
+			}
+			for _, clause := range sw.Body.List {
+				for _, expr := range clause.(*ast.CaseClause).List {
+					if sel, ok := expr.(*ast.SelectorExpr); ok {
+						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "delivery" {
+							explicit[sel.Sel.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(kinds)) {
+		if !explicit[name] {
+			t.Errorf("delivery.%s has no explicit case in touchedBy or touchedByDeliveryRow", name)
+		}
+	}
+}
+
+func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	later := at.Add(time.Hour)
+	const key = "ACME-1"
+	stored := legionfacts.Row{
+		Project: "ACME", Issue: key, UpdatedAt: at,
+		ClosedFacts: metrics.ClosedFacts{
+			IssueFacts: metrics.IssueFacts{
+				OpenedAt: at.Add(-2 * time.Hour), PhaseHours: map[string]float64{"implementing": 2},
+				Tree: key, WorkHours: 2, SlotHours: 2,
+			},
+			AsOf: at, Growth: metrics.Growth{"phase_hours.implementing": 1, "work_hours": 1, "slot_hours": 1},
+		},
+	}
+	body := func(row legionfacts.Row, clock time.Time) legionBoardResponse {
+		population := &legionBoardPopulation{
+			project: "ACME",
+			facts:   map[string]legionfacts.Row{key: row.At(clock)},
+			cards:   map[string][]legionBoardCard{legion.ColumnImplementing: {{Key: key, Phase: legion.PhaseImplementing}}},
+		}
+		return legionBoardCompute(population, clock)
+	}
+	held := body(stored, at)
+	grown := body(stored, later)
+	if grown.Issues[key].WorkHours != 3 || held.Issues[key].WorkHours != 2 {
+		t.Fatal("the fixture must grow the stored two hours to three at the later read")
+	}
+
+	movedRow := stored
+	movedRow.WorkHours, movedRow.ReviewRounds = 6, 1
+	stoppedRow := stored
+	stoppedRow.Growth = nil
+	wantEntry := legionBoardFacts{
+		OpenedAt: at.Add(-2 * time.Hour), HoursByPhase: map[string]float64{"implementing": 3},
+		RootKey: key, WorkHours: 7, ReviewRounds: 1, SlotHours: 3, UpdatedAt: at, AsOf: &later,
+		Growth: &legionBoardGrowth{HoursByPhase: map[string]float64{"implementing": 1}, WorkHours: 1, SlotHours: 1},
+	}
+	standing := legionBoardFacts{
+		OpenedAt: at.Add(-2 * time.Hour), HoursByPhase: map[string]float64{"implementing": 2},
+		RootKey: key, WorkHours: 2, SlotHours: 2, UpdatedAt: at,
+	}
+	left, cardMoved, refreshed, ageBefore, ageAfter := grown, grown, grown, held, held
+	left.Issues = map[string]legionBoardFacts{}
+	cardMoved.Columns = slices.Clone(grown.Columns)
+	for i := range cardMoved.Columns {
+		switch cardMoved.Columns[i].ID {
+		case legion.ColumnImplementing:
+			cardMoved.Columns[i].Cards = []legionBoardCard{}
+		case legion.ColumnTesting:
+			cardMoved.Columns[i].Cards = []legionBoardCard{{Key: key, Phase: legion.PhaseTesting}}
+		}
+	}
+	refreshed.Header.FactsUpdatedAt = &later
+	refreshed.Header.FactsCursorAgeSeconds = new(61)
+	ageBefore.Header.FactsCursorAgeSeconds = new(1)
+	ageAfter.Header.FactsCursorAgeSeconds = new(3601)
+	change := issueFactsChange("ACME", key, at, at)
+	filings := change
+	filings.Kind = delivery.ChangeKindIssueFilings
+	for _, row := range []struct {
+		name    string
+		before  legionBoardResponse
+		after   legionBoardResponse
+		issue   *legionBoardFacts
+		remove  bool
+		set     string
+		filings bool
+	}{
+		{"stored values move", held, body(movedRow, later), &wantEntry, false, "", false},
+		{"only the clock moves", held, grown, nil, false, "", false},
+		{"an entry stops growing", held, body(stoppedRow, later), &standing, false, "", false},
+		{"an issue leaves the map", held, left, nil, true, "", false},
+		{"a card moves", held, cardMoved, nil, false, "columns", false},
+		{"facts_updated_at moves", held, refreshed, nil, false, "header", false},
+		{"only the cursor age moves", ageBefore, ageAfter, nil, false, "", false},
+		{"a filing changes", held, held, nil, false, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.filings {
+				if boardViewShowing("ACME", key).touchedBy(filings, later) {
+					t.Fatal("an issue_filings change marked the Legion board for recompute")
+				}
+				return
+			}
+			before := mustEncodeLive(t, legionBoardView, row.before)
+			after := mustEncodeLive(t, legionBoardView, row.after)
+			delta, sent := diffDeliveryBody(after, before.revs)
+			wantDelta := row.issue != nil || row.remove || row.set != ""
+			if sent != wantDelta {
+				t.Fatalf("sent = %t, want %t: %+v", sent, wantDelta, delta)
+			}
+			if !sent {
+				return
+			}
+			wantSet := []string(nil)
+			if row.set != "" {
+				wantSet = []string{row.set}
+			}
+			if set, items, _, counts := liveSections(delta); !slices.Equal(set, wantSet) || len(items)+len(counts) != 0 {
+				t.Fatalf("set, items, counts = %v, %v, %v, want %v, [], []", set, items, counts, wantSet)
+			}
+			if row.set == "header" {
+				var header legionBoardHeader
+				if err := json.Unmarshal(delta.Set["header"], &header); err != nil {
+					t.Fatal(err)
+				}
+				if header.FactsUpdatedAt == nil || !header.FactsUpdatedAt.Equal(later) ||
+					header.FactsCursorAgeSeconds == nil || *header.FactsCursorAgeSeconds != 61 {
+					t.Errorf("header = %+v, want the changed facts_updated_at and the current cursor age", header)
+				}
+			}
+			if row.issue == nil && !row.remove {
+				if len(delta.Maps) != 0 {
+					t.Errorf("sent maps %v, want none", delta.Maps)
+				}
+				return
+			}
+			issues := delta.Maps["issues"]
+			if len(delta.Maps) != 1 || len(issues) != 1 {
+				t.Fatalf("maps = %v, want only the issues entry of %s", delta.Maps, key)
+			}
+			want := []byte("null")
+			if row.issue != nil {
+				var err error
+				want, err = marshalPlainLegionEntry(*row.issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if string(issues[key]) != string(want) {
+				t.Errorf("issues[%s] = %s, want %s", key, issues[key], want)
+			}
+		})
+	}
 }
 
 // writeIssueFacts writes one issue's stored Legion facts, in the tree of root, whose work falls
@@ -145,9 +354,8 @@ func recomputeOfView(t *testing.T, frame DeliveryLiveView) func(deliveryHubNote)
 // nothing. The timeline shows none of them and is sent nothing at all.
 //
 // It holds the hub to one recompute of the board for each write of its project and to none of
-// any other view: the hub recomputes every view an event can move when its event feed is taken
-// again, which no write of this test caused, so another recompute here is a mark this row did not
-// ask for.
+// any other view: the hub recomputes every view when its event feed is taken again, which no
+// write of this test caused, so another recompute here is a mark this row did not ask for.
 func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -166,7 +374,7 @@ func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T
 	rig.hub.Subscribe(board, subscribeFrame("b", boardFrame))
 	board.snapshot(t, "b")
 	board.freshness(t, "the verdict after the board's first snapshot")
-	rig.settle(t)
+	rig.settleConnected(t)
 
 	// INFRA-4 is on the board's cards, and INFRA-99 on none and with no row before its write: a
 	// closed new member of the tree of INFRA-3, whose card the board shows, so neither its key nor
@@ -185,7 +393,7 @@ func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T
 		if _, sent := delta.Maps["issues"][issue]; !sent {
 			t.Fatalf("the delta after the facts write of %s carries the issues entries %v, want %s's", issue, delta.Maps["issues"], issue)
 		}
-		board.none(t, viewMaxWait, "the delta of the facts write of "+issue+", which carries no freshness verdict")
+		rig.requireNothingSent(t, board, "the delta of the facts write of "+issue+", which carries no freshness verdict")
 		boardRecomputes := rig.count(shown, recomputeOfView(t, boardFrame))
 		if allRecomputes := rig.count(shown, recomputeBegin(deliveryCauseChange)); boardRecomputes != 1 || allRecomputes != 1 {
 			t.Errorf("the facts write of %s recomputed the board %d times and %d views in all, want the board once and no other view",
@@ -198,19 +406,18 @@ func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T
 	writeIssueFacts(t, rig.database, "INFRA", "INFRA-98", "INFRA-98", workedAt, workedAt.Add(time.Hour), new(workedAt.Add(2*time.Hour)))
 	rig.hub.catchUpNow()
 	rig.waitFor(t, unshown, "a recompute of the board of INFRA-98's project", recomputeOfView(t, boardFrame))
-	board.none(t, viewMaxWait, "the facts write of INFRA-98, of a tree the board does not show")
+	rig.requireNothingSent(t, board, "the facts write of INFRA-98, of a tree the board does not show")
 	if n := rig.count(unshown, recomputeOfView(t, boardFrame)); n != 1 {
 		t.Errorf("the facts write of INFRA-98 recomputed the board %d times, want once", n)
 	}
-	timeline.none(t, viewMaxWait, "the facts writes of issues the timeline does not show")
+	timeline.empty(t, "the facts writes of issues the timeline does not show")
 
 	// A row of a project no open view shows leaves the hub idle and tells no page anything.
 	idle := rig.mark()
 	writeIssueFacts(t, rig.database, "OPS", "OPS-1", "OPS-1", workedAt, workedAt.Add(time.Hour), nil)
 	rig.hub.catchUpNow()
-	rig.waitNoRecompute(t, viewMaxWait)
-	board.none(t, time.Second, "the facts write of a project no view shows")
-	timeline.none(t, time.Second, "the facts write of a project no view shows")
+	rig.requireNothingSent(t, board, "the facts write of a project no view shows")
+	timeline.empty(t, "the facts write of a project no view shows")
 	if n := rig.count(idle, recomputeBegin(deliveryCauseChange)); n != 0 {
 		t.Errorf("the facts write of another project recomputed %d views, want none", n)
 	}
@@ -236,7 +443,7 @@ func TestAnEventOnAnIssueWithNoCardRecomputesNothingAndItsFactsSendOneDelta(t *t
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
 	seedLegionBoard(t, rig.database, "INFRA", rig.clock.Now())
-	issue := seedLegionIssue(t, rig.database, "INFRA", 50, "A parked issue", "z", nil, "")
+	issue := seedLegionIssue(t, rig.database, "INFRA", 50, "An issue in backlog", "z", nil, "")
 	workedAt := rig.clock.Now().Add(-5 * time.Hour)
 	writeIssueFacts(t, rig.database, "INFRA", issue, issue, workedAt, workedAt.Add(time.Hour), nil)
 	if _, carded := legionCardHeld(legionBoardOf(t, rig.handler, "INFRA"), issue); carded {
@@ -255,18 +462,16 @@ func TestAnEventOnAnIssueWithNoCardRecomputesNothingAndItsFactsSendOneDelta(t *t
 	if _, carried := answered.Issues[issue]; !carried {
 		t.Fatalf("the board's first answer carries no entry of %s, so a rename of it moves nothing this test can judge", issue)
 	}
-	rig.settle(t)
+	rig.settleConnected(t)
 
 	// A title Dispatch rewrites: the event reaches the hub on the relay's feed, behind the event
 	// horizon, and the board's answer carries no title of an issue on no card.
 	renamed := rig.mark()
-	patchHubIssue(t, rig.handler, issue, map[string]any{"title": "A parked issue, renamed"})
-	rig.waitForEventCursor(t, eventHead(t, rig.database), "the rename of "+issue)
-	rig.waitNoRecompute(t, viewMaxWait)
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": "An issue in backlog, renamed"})
+	rig.requireNothingSent(t, board, "the rename of "+issue+", on no card")
 	if n := rig.count(renamed, recomputeBegin("")); n != 0 {
 		t.Errorf("the rename of %s, on no card, recomputed %d views, want none", issue, n)
 	}
-	board.none(t, time.Second, "the rename of "+issue+", on no card")
 
 	// The write of its facts row, which is what moves its entry.
 	written := rig.mark()
@@ -277,7 +482,7 @@ func TestAnEventOnAnIssueWithNoCardRecomputesNothingAndItsFactsSendOneDelta(t *t
 	if _, sent := delta.Maps["issues"][issue]; !sent {
 		t.Fatalf("the delta after the facts write of %s carries the issues entries %v, want %s's", issue, delta.Maps["issues"], issue)
 	}
-	board.none(t, viewMaxWait, "the one delta of the facts write of "+issue)
+	rig.requireNothingSent(t, board, "the one delta of the facts write of "+issue)
 	if boardRecomputes, all := rig.count(written, recomputeOfView(t, boardFrame)), rig.count(written, recomputeBegin("")); boardRecomputes != 1 || all != 1 {
 		t.Errorf("the facts write of %s recomputed the board %d times and %d views in all, want the board once and no other view",
 			issue, boardRecomputes, all)
@@ -356,7 +561,7 @@ func TestWhatOneBatchOfChangedLegionFactsRowsCostsAnOpenBoard(t *testing.T) {
 		t.Fatalf("the board's first answer names %d issues entries, want the %d rows the batch below rewrites",
 			len(answered.Issues), batchRows)
 	}
-	rig.settle(t)
+	rig.settleConnected(t)
 
 	start := rig.mark()
 	before := latestChange(t, rig.database)
@@ -368,7 +573,7 @@ func TestWhatOneBatchOfChangedLegionFactsRowsCostsAnOpenBoard(t *testing.T) {
 			len(changed), logged, batchRows)
 	}
 	rig.hub.catchUpNow()
-	conn.none(t, 2*viewQuiet, "a batch of facts rows the clock has not moved past")
+	rig.requireNothingSent(t, conn, "a batch of facts rows the clock has not moved past")
 	if n := rig.count(start, recomputeBegin(deliveryCauseChange)); n != 0 {
 		t.Fatalf("recomputes before the batch's quiet passed = %d, want 0", n)
 	}
@@ -377,7 +582,7 @@ func TestWhatOneBatchOfChangedLegionFactsRowsCostsAnOpenBoard(t *testing.T) {
 	clock.Advance(viewQuiet)
 	delta := conn.delta(t, "b")
 	took := time.Since(started)
-	conn.none(t, viewMaxWait, "the batch's one delta")
+	rig.requireNothingSent(t, conn, "the batch's one delta")
 	recomputes := rig.count(start, recomputeBegin(deliveryCauseChange))
 	if recomputes != 1 {
 		t.Errorf("a batch of %d changed rows cost the board %d recomputes, want the one its marks coalesce into",
@@ -392,59 +597,6 @@ func TestWhatOneBatchOfChangedLegionFactsRowsCostsAnOpenBoard(t *testing.T) {
 // (metrics' round), and a page closes the value the read rounded, so the two differ by at most
 // one unit of the fourth decimal.
 const storedPrecision = 1e-4
-
-// writeGrowingLegionFacts writes three open rows of seedLegionBoard's project, each closed at a
-// moment before now with the growth the computation would store: INFRA-4, the child in a turn,
-// grows its work time, its slot hours, its implementing hours and the end of its open bar, and
-// facts the board does not carry (its parked hours, its implementer's bar, its reviewer's idle
-// hours); INFRA-8, the unstarted child, grows hours in the queue column it holds none in yet; and
-// INFRA-3, the design root, grows only its parked hours while it waits for a child, a fact the
-// board does not carry, so every value of its entry stands still.
-func writeGrowingLegionFacts(t *testing.T, database *store.Store, now time.Time) {
-	t.Helper()
-	childAsOf, queuedAsOf, rootAsOf := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-5*time.Hour)
-	childFirst, queuedFirst := now.Add(-6*time.Hour), now.Add(-4*time.Hour)
-	rows := []legionfacts.Row{{
-		Project: "INFRA", Issue: "INFRA-4", UpdatedAt: now.Add(-2 * time.Minute),
-		ClosedFacts: metrics.ClosedFacts{
-			IssueFacts: metrics.IssueFacts{
-				OpenedAt:   now.Add(-9 * time.Hour),
-				PhaseHours: map[string]float64{"implementing": 3.5, "reviewing": 1.25},
-				WorkHours:  4.75, ReviewRounds: 2, Tree: "INFRA-3", TreeDepth: 1, SlotHours: 4,
-				WorkFirstAt: &childFirst, WorkLastAt: &childAsOf,
-			},
-			AsOf: childAsOf,
-			Growth: metrics.Growth{
-				"work_hours": 1, "slot_hours": 1, "phase_hours.implementing": 1, "work_last_at": 1,
-				"parked_hours": 1, "bars.implementer.hours": 1, "idle_by_role.reviewer": 1,
-			},
-		},
-	}, {
-		Project: "INFRA", Issue: "INFRA-8", UpdatedAt: now.Add(-3 * time.Minute),
-		ClosedFacts: metrics.ClosedFacts{
-			IssueFacts: metrics.IssueFacts{
-				OpenedAt: now.Add(-7 * time.Hour), PhaseHours: map[string]float64{}, Tree: "INFRA-3", TreeDepth: 1,
-				WorkFirstAt: &queuedFirst, WorkLastAt: &queuedAsOf,
-			},
-			AsOf:   queuedAsOf,
-			Growth: metrics.Growth{"phase_hours.queue": 1},
-		},
-	}, {
-		Project: "INFRA", Issue: "INFRA-3", WaitingReason: "waiting for a child", UpdatedAt: now.Add(-4 * time.Minute),
-		ClosedFacts: metrics.ClosedFacts{
-			IssueFacts: metrics.IssueFacts{
-				OpenedAt: now.Add(-12 * time.Hour), PhaseHours: map[string]float64{"design": 2},
-				WorkHours: 2, Root: true, Tree: "INFRA-3", SlotHours: 6,
-			},
-			AsOf:   rootAsOf,
-			Growth: metrics.Growth{"parked_hours": 1},
-		},
-	}}
-	if _, err := legionfacts.WriteProject(t.Context(), database.Pool,
-		legionfacts.ProjectWrite{Project: "INFRA", Rows: rows, Whole: true}); err != nil {
-		t.Fatalf("write the growing stored facts of INFRA: %v", err)
-	}
-}
 
 // closeLegionEntry is entry given at the clock at, as a page that holds it gives it: each value
 // that grows plus its rate times the hours from the entry's as_of to at (legionBoardGrowth), and
@@ -465,7 +617,30 @@ func closeLegionEntry(entry legionBoardFacts, at time.Time) legionBoardFacts {
 		moved := entry.WorkLastAt.Add(time.Duration(entry.Growth.WorkLastAt * float64(elapsed)))
 		closed.WorkLastAt = &moved
 	}
+	closed.AsOf = &at
 	return closed
+}
+
+// checkLegionEntry compares two entries at one clock. Only hours and the end of an open bar
+// need tolerance, because stored hours are rounded and Postgres stores times to microseconds.
+func checkLegionEntry(t *testing.T, key string, got, want legionBoardFacts) {
+	t.Helper()
+	near := func(a, b float64) bool { return math.Abs(a-b) <= storedPrecision+1e-9 }
+	if !near(got.WorkHours, want.WorkHours) || !near(got.SlotHours, want.SlotHours) ||
+		!maps.EqualFunc(got.HoursByPhase, want.HoursByPhase, near) ||
+		(got.HoursByPhase == nil) != (want.HoursByPhase == nil) {
+		t.Errorf("%s: work, slot and phase hours = %g, %g, %v, want %g, %g, %v",
+			key, got.WorkHours, got.SlotHours, got.HoursByPhase, want.WorkHours, want.SlotHours, want.HoursByPhase)
+	}
+	if (got.WorkLastAt == nil) != (want.WorkLastAt == nil) ||
+		(got.WorkLastAt != nil && got.WorkLastAt.Sub(*want.WorkLastAt).Abs() > time.Microsecond) {
+		t.Errorf("%s: last work = %v, want %v", key, got.WorkLastAt, want.WorkLastAt)
+	}
+	got.WorkHours, got.SlotHours, got.HoursByPhase, got.WorkLastAt = 0, 0, nil, nil
+	want.WorkHours, want.SlotHours, want.HoursByPhase, want.WorkLastAt = 0, 0, nil, nil
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: remaining fields = %+v, want %+v", key, got, want)
+	}
 }
 
 // TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves: each read closes every open row at
@@ -477,26 +652,22 @@ func closeLegionEntry(entry legionBoardFacts, at time.Time) legionBoardFacts {
 // the entry's revision leaves out the values that grow and that moment (live_frames.go's
 // legionBoardView).
 //
-// The snapshot is the GET route's body at the snapshot's own moment, growth and moments
-// included (k25). A recompute a minute later that no stored row moved, the Legion intake's next
-// record of the daemon, sends the header it moved and no issues entry. A write of one row sends
-// that one entry, whole, and none of the entries that only grew. The board a page then holds, each
-// entry closed at the moment of a GET an hour later, is that GET's body to the stored precision.
+// The snapshot carries the hand-written rows grown to its own clock. A recompute a minute later
+// that moved no stored row sends the changed header and no issues entry. A write of one row sends
+// that entry whole and no entry that only grew. Growing the entries the page holds to the GET's
+// moment gives the GET's values to the stored precision.
 //
-// The hub's clock is held an hour behind the wall clock, which the GET route reads
-// (newHeldHubClock: the wall clock plus what the test has moved it by, its timers firing only when
-// the test moves it), so the GET is later than every answer the hub sent and every growing value
-// has grown by an hour since.
+// The hub's clock runs an hour behind the wall clock, which the GET route reads, so the GET is
+// later than every answer the hub sent and every growing value has grown by an hour since.
 func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	t.Parallel()
-	clock := newHeldHubClock()
-	clock.Set(clock.Now().Add(-time.Hour))
+	clock, move := newBehindHubClock(time.Hour)
 	rig := newClockedHubRig(t, clock)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
-	seeded := clock.Now()
+	seeded := clock.Now().Truncate(time.Microsecond)
 	seedLegionBoard(t, rig.database, "INFRA", seeded)
-	writeGrowingLegionFacts(t, rig.database, seeded)
+	writeLegionFacts(t, rig.database, seeded)
 
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("b", legionView("INFRA")))
@@ -505,53 +676,41 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	if err := json.Unmarshal(snapshot.Body, &snapped); err != nil {
 		t.Fatalf("read the snapshot's body: %v", err)
 	}
-	population, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA", snapped.ComputedAt)
-	if err != nil {
-		t.Fatalf("read the board at the snapshot's moment: %v", err)
+	// The expectations are the three known inputs, not a second invocation of the board read.
+	at := snapped.ComputedAt
+	childGrowth := at.Sub(seeded.Add(-3 * time.Hour)).Hours()
+	queueGrowth := at.Sub(seeded.Add(-2 * time.Hour)).Hours()
+	wantSnapshot := map[string]legionBoardFacts{
+		"INFRA-4": {
+			OpenedAt: seeded.Add(-9 * time.Hour), WorkFirstAt: new(seeded.Add(-6 * time.Hour)), WorkLastAt: &at,
+			HoursByPhase: map[string]float64{"implementing": 3.5 + childGrowth, "reviewing": 1.25},
+			WorkHours:    4.75 + childGrowth, ReviewRounds: 2, RootKey: "INFRA-3", TreeDepth: 1,
+			SlotHours: 4 + childGrowth, UpdatedAt: seeded.Add(-2 * time.Minute), AsOf: &at,
+			Growth: &legionBoardGrowth{HoursByPhase: map[string]float64{"implementing": 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1},
+		},
+		"INFRA-8": {
+			OpenedAt: seeded.Add(-7 * time.Hour), WorkFirstAt: new(seeded.Add(-4 * time.Hour)), WorkLastAt: new(seeded.Add(-2 * time.Hour)),
+			HoursByPhase: map[string]float64{"queue": queueGrowth}, RootKey: "INFRA-3", TreeDepth: 1,
+			UpdatedAt: seeded.Add(-3 * time.Minute), AsOf: &at, Growth: &legionBoardGrowth{HoursByPhase: map[string]float64{"queue": 1}},
+		},
+		"INFRA-3": {
+			OpenedAt: seeded.Add(-12 * time.Hour), HoursByPhase: map[string]float64{"design": 2},
+			WorkHours: 2, SlotHours: 6, RootKey: "INFRA-3", WaitingReason: "waiting for a child", UpdatedAt: seeded.Add(-4 * time.Minute),
+		},
 	}
-	answered, err := json.Marshal(legionBoardCompute(population, snapped.ComputedAt))
-	if err != nil {
-		t.Fatalf("encode the board at the snapshot's moment: %v", err)
+	if keys := slices.Sorted(maps.Keys(snapped.Issues)); !slices.Equal(keys, slices.Sorted(maps.Keys(wantSnapshot))) {
+		t.Fatalf("snapshot issues = %v, want the three hand-written rows the board serves", keys)
 	}
-	if string(answered) != string(snapshot.Body) {
-		t.Fatalf("the snapshot differs from the GET route's body at its moment, %s:\nsnapshot: %s\nGET:      %s",
-			snapped.ComputedAt, snapshot.Body, answered)
+	for key, want := range wantSnapshot {
+		checkLegionEntry(t, key, snapped.Issues[key], want)
 	}
-	wantGrowth := legionBoardGrowth{HoursByPhase: map[string]float64{"implementing": 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1}
-	if child := snapped.Issues["INFRA-4"]; child.AsOf == nil || !child.AsOf.Equal(snapped.ComputedAt) ||
-		child.Growth == nil || !reflect.DeepEqual(*child.Growth, wantGrowth) {
-		t.Fatalf("INFRA-4's entry is of %v with the growth %+v, want the snapshot's moment %s and the growth %+v: its stored rates of the facts the entry carries alone",
-			child.AsOf, child.Growth, snapped.ComputedAt, wantGrowth)
-	}
-	if root := snapped.Issues["INFRA-3"]; root.AsOf != nil || root.Growth != nil {
-		t.Fatalf("INFRA-3's entry is of %v with the growth %+v, want null for both: its row grows only its parked hours, which the entry does not carry",
-			root.AsOf, root.Growth)
-	}
-	// The listener's first connection and the relay's feed each mark the board (dirtyLegionViews,
-	// applyFeed); both recomputes wait for a move of the clock, and run out first, so the deltas
-	// read below are the intake's and the write's.
-	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
-	rig.settlePastQuiet(t)
+	rig.settleConnected(t)
 	held := snapshot.Body
 
 	// The Legion intake's next read, a minute on: the header carries it, and no stored row moved.
-	clock.Advance(time.Minute)
+	move(time.Minute)
 	seedLegionRead(t, rig.database, "INFRA", clock.Now(), "")
 	notifyChannel(t, rig.database, legion.StateChannel, "INFRA")
-	// The notification marks the board on the listener's goroutine (dirtyLegionProject), with no
-	// note, and its recompute is due a quiet after the mark: the row waits for the mark, then moves
-	// the clock past the quiet.
-	waitUntil(t, "the notification to mark the board", func() bool {
-		rig.hub.mu.Lock()
-		defer rig.hub.mu.Unlock()
-		for _, view := range rig.hub.generation.views {
-			if view.dirty {
-				return true
-			}
-		}
-		return false
-	})
-	clock.Advance(viewQuiet)
 	read := conn.delta(t, "b")
 	if entries := read.Maps["issues"]; len(entries) != 0 {
 		t.Fatalf("a recompute a minute later that moved no stored row sent the issues entries %v, want none: an open entry's grown values are no change of its row",
@@ -578,10 +737,7 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 		legionfacts.ProjectWrite{Project: "INFRA", Rows: []legionfacts.Row{rootRow}, Stated: []string{"INFRA-3"}}); err != nil {
 		t.Fatalf("write INFRA-3's moved row: %v", err)
 	}
-	// The catch-up marks the board for the row's change before it returns; the move then makes the
-	// recompute due.
 	rig.hub.catchUpNow()
-	clock.Advance(viewQuiet)
 	write := conn.delta(t, "b")
 	if sent := slices.Sorted(maps.Keys(write.Maps["issues"])); !slices.Equal(sent, []string{"INFRA-3"}) {
 		t.Fatalf("the write of INFRA-3's row sent the issues entries %v, want INFRA-3's alone", sent)
@@ -614,7 +770,7 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	if keys, want := slices.Sorted(maps.Keys(page.Issues)), slices.Sorted(maps.Keys(got.Issues)); !slices.Equal(keys, want) {
 		t.Fatalf("the page holds the entries %v and the GET answers %v", keys, want)
 	}
-	near := func(a, b float64) bool { return math.Abs(a-b) <= storedPrecision+1e-9 }
+	// Each comparison uses the same clock but independent growth on the page and server.
 	grown := 0
 	for _, key := range slices.Sorted(maps.Keys(got.Issues)) {
 		want, holding := got.Issues[key], page.Issues[key]
@@ -624,40 +780,11 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 			continue
 		}
 		closed := closeLegionEntry(holding, got.ComputedAt)
-		if !want.OpenedAt.Equal(closed.OpenedAt) || !reflect.DeepEqual(want.ClosedAt, closed.ClosedAt) ||
-			want.ReviewRounds != closed.ReviewRounds || want.RootKey != closed.RootKey || want.TreeDepth != closed.TreeDepth ||
-			want.WaitingReason != closed.WaitingReason || !reflect.DeepEqual(want.WorkFirstAt, closed.WorkFirstAt) ||
-			!want.UpdatedAt.Equal(closed.UpdatedAt) || !reflect.DeepEqual(want.Growth, closed.Growth) {
-			t.Errorf("%s: the page holds %+v and the GET answers %+v", key, holding, want)
-			continue
-		}
-		if !near(want.WorkHours, closed.WorkHours) || !near(want.SlotHours, closed.SlotHours) {
-			t.Errorf("%s: closed at %s the page gives %g work and %g slot hours, the GET %g and %g",
-				key, got.ComputedAt, closed.WorkHours, closed.SlotHours, want.WorkHours, want.SlotHours)
-		}
-		if !slices.Equal(slices.Sorted(maps.Keys(want.HoursByPhase)), slices.Sorted(maps.Keys(closed.HoursByPhase))) {
-			t.Errorf("%s: closed at %s the page gives hours in %v, the GET in %v", key, got.ComputedAt, closed.HoursByPhase, want.HoursByPhase)
-		}
-		for column, hours := range want.HoursByPhase {
-			if !near(hours, closed.HoursByPhase[column]) {
-				t.Errorf("%s: closed at %s the page gives %g hours in %s, the GET %g", key, got.ComputedAt, closed.HoursByPhase[column], column, hours)
-			}
-		}
-		if (want.WorkLastAt == nil) != (closed.WorkLastAt == nil) ||
-			(want.WorkLastAt != nil && want.WorkLastAt.Sub(*closed.WorkLastAt).Abs() > time.Microsecond) {
-			t.Errorf("%s: closed at %s the page's work ends %v, the GET's %v", key, got.ComputedAt, closed.WorkLastAt, want.WorkLastAt)
-		}
-		// A growing entry's values are of the GET's moment, and a standing one carries no moment.
+		checkLegionEntry(t, key, want, closed)
 		if holding.Growth == nil {
-			if want.AsOf != nil {
-				t.Errorf("%s stands still and the GET gives its values the moment %s, want null", key, want.AsOf)
-			}
 			continue
 		}
 		grown++
-		if !want.AsOf.Equal(got.ComputedAt) {
-			t.Errorf("%s: the GET's values are of %s, want %s", key, want.AsOf, got.ComputedAt)
-		}
 		if want.WorkHours == holding.WorkHours && want.SlotHours == holding.SlotHours && maps.Equal(want.HoursByPhase, holding.HoursByPhase) {
 			t.Errorf("%s grows and the GET an hour later answers it as the page holds it, %+v, so closing it proved nothing", key, want)
 		}
@@ -667,4 +794,10 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	}
 	t.Logf("a recompute a minute later sent %d issues entries; a write of one row sent %v; %d entries, %d of them growing, closed at the GET's moment %s land on its values to %g",
 		len(read.Maps["issues"]), slices.Sorted(maps.Keys(write.Maps["issues"])), len(got.Issues), grown, got.ComputedAt, storedPrecision)
+}
+
+// deliveryViewShowing is a view that reads the deployment's delivery rows, naming the issues
+// given. Its window is the last seven days, which this change's kind never reads.
+func deliveryViewShowing(kind string, issues ...string) *deliveryView {
+	return viewShowingIssues(deliveryLiveSpec{kind: kind, preset: 7}, issues)
 }

@@ -16,9 +16,11 @@ import itemsAfter from "../fixtures/live/items_after.json";
 import itemsBucketedSnapshot from "../fixtures/live/items_bucketed_snapshot.json";
 import itemsDelta from "../fixtures/live/items_delta.json";
 import itemsSnapshot from "../fixtures/live/items_snapshot.json";
+import legionDelta from "../fixtures/live/legion_delta.json";
 import legionReadAfter from "../fixtures/live/legion_read_after.json";
 import legionReadDelta from "../fixtures/live/legion_read_delta.json";
 import legionReadSnapshot from "../fixtures/live/legion_read_snapshot.json";
+import legionSnapshot from "../fixtures/live/legion_snapshot.json";
 import projectTimelineAfter from "../fixtures/live/project_timeline_after.json";
 import projectTimelineDelta from "../fixtures/live/project_timeline_delta.json";
 import projectTimelineSnapshot from "../fixtures/live/project_timeline_snapshot.json";
@@ -57,6 +59,8 @@ import {
   type EvalListResponse,
   type EventsLiveResume,
   type EventsLiveView,
+  type LegionBoardFacts,
+  type LegionBoardResponse,
   type LegionReadResponse,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -254,11 +258,21 @@ const EVAL_LAYOUT_SERIES_KEYS = allOf<keyof EvalLayoutSeries>()([
   "day_statistics",
   "compare_stated",
 ]);
+/** The maps a timeline body holds, which a project timeline's does too, and the one a Legion
+ *  board's does. */
+const TIMELINE_MAPS = allOf<Extract<DeliveryLiveMap, keyof DeliveryTimelineWithMeasures>>()([
+  "issue_titles",
+  "session_titles",
+  "session_pr_counts",
+  "components",
+]);
+const LEGION_MAPS = allOf<Extract<DeliveryLiveMap, keyof LegionBoardResponse>>()(["issues"]);
 const MAPS = allOf<DeliveryLiveMap>()([
   "issue_titles",
   "session_titles",
   "session_pr_counts",
   "components",
+  "issues",
 ]);
 const COUNTS = allOf<DeliveryLiveCounts>()(["facet_counts", "color_counts"]);
 /** An items body's fields, every one sent whole: its rows carry no id. */
@@ -310,6 +324,37 @@ const PROJECT_TIMELINE_LISTS = [
 /** A project timeline's fields sent whole, and its window, sent with any change that moves it. */
 const PROJECT_TIMELINE_FIELDS = ["limit", "offset", "total", "waiting", "window"];
 const PROJECT_TIMELINE_ROW_KINDS = ["merge", "deploy", "failed_run"];
+const LEGION_BOARD_KEYS = allOf<keyof LegionBoardResponse>()([
+  "project",
+  "header",
+  "columns",
+  "issues",
+  "settings",
+  "computed_at",
+]);
+/** A Legion board's fields sent whole: every field but its map and its computed_at. */
+const LEGION_WHOLE = allOf<Exclude<keyof LegionBoardResponse, DeliveryLiveMap | "computed_at">>()([
+  "project",
+  "header",
+  "columns",
+  "settings",
+]);
+const LEGION_FACTS_KEYS = allOf<keyof LegionBoardFacts>()([
+  "opened_at",
+  "closed_at",
+  "hours_by_phase",
+  "work_hours",
+  "review_rounds",
+  "root_key",
+  "tree_depth",
+  "slot_hours",
+  "waiting_reason",
+  "work_first_at",
+  "work_last_at",
+  "updated_at",
+  "as_of",
+  "growth",
+]);
 
 const REVISION = /^[0-9a-f]{16}$/;
 
@@ -331,13 +376,15 @@ test("a snapshot frame is the timeline's GET body with a revision for every key 
     expect(keysOf(frame.body)).toEqual(sorted(TIMELINE_KEYS));
     expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
     expect(keysOf(frame.revs.items)).toEqual(sorted(TIMELINE_LISTS));
-    expect(keysOf(frame.revs.maps)).toEqual(sorted(MAPS));
+    expect(keysOf(frame.revs.maps)).toEqual(sorted(TIMELINE_MAPS));
     expect(keysOf(frame.revs.counts)).toEqual(sorted(COUNTS));
     for (const list of TIMELINE_LISTS) {
       const ids = frame.body[list].map((item: { id: string | number }) => String(item.id));
       expect(sorted(ids)).toEqual(keysOf(frame.revs.items[list]));
     }
-    for (const map of MAPS) expect(keysOf(frame.revs.maps[map])).toEqual(keysOf(frame.body[map]));
+    for (const map of TIMELINE_MAPS) {
+      expect(keysOf(frame.revs.maps[map])).toEqual(keysOf(frame.body[map]));
+    }
     for (const counts of COUNTS) {
       expect(keysOf(frame.revs.counts[counts])).toEqual(keysOf(frame.body[counts]));
     }
@@ -361,7 +408,9 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
     expect(LISTS).toContain(list as DeliveryLiveList);
     expect(keysOf(changes)).toEqual(sorted(ITEM_CHANGE_KEYS));
   }
-  for (const map of Object.keys(delta.maps)) expect(MAPS).toContain(map as DeliveryLiveMap);
+  for (const map of Object.keys(delta.maps)) {
+    expect(TIMELINE_MAPS).toContain(map as (typeof TIMELINE_MAPS)[number]);
+  }
   for (const counts of Object.keys(delta.counts)) {
     expect(COUNTS).toContain(counts as DeliveryLiveCounts);
   }
@@ -582,7 +631,7 @@ test("a project timeline snapshot is its route's body, rows newest first by id, 
     expect(frame.type).toBe("snapshot");
     expect(keysOf(frame.body)).toEqual(sorted(PROJECT_TIMELINE_KEYS));
     expect(keysOf(frame.revs.items)).toEqual(sorted(PROJECT_TIMELINE_LISTS));
-    expect(keysOf(frame.revs.maps)).toEqual(sorted(MAPS));
+    expect(keysOf(frame.revs.maps)).toEqual(sorted(TIMELINE_MAPS));
     expect(keysOf(frame.revs.counts)).toEqual(sorted(COUNTS));
     expect(keysOf(frame.revs.fields)).toEqual(PROJECT_TIMELINE_FIELDS);
     const ids = frame.body.items.map((row: { id: string | number }) => String(row.id));
@@ -625,6 +674,74 @@ test("a project timeline's growth sends the rows the page lacked and the fields 
   expect(projectTimelineDelta.maps).toEqual({});
   expect(projectTimelineDelta.counts).toEqual({});
   expect(keysOf(projectTimelineDelta.set)).toEqual(["limit", "waiting"]);
+});
+
+test("a legion view's snapshot is the board's GET body with a revision for every issues entry and every field sent whole", () => {
+  const frame = legionSnapshot;
+  expect(keysOf(frame)).toEqual(sorted(SNAPSHOT_KEYS));
+  expect(frame.type).toBe("snapshot");
+  expect(frame.seq).toMatch(/^\d+$/);
+  expect(keysOf(frame.body)).toEqual(sorted(LEGION_BOARD_KEYS));
+  expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
+  // The board has no list and no count map: its one map is its issues, by issue key.
+  expect(frame.revs.items).toEqual({});
+  expect(frame.revs.counts).toEqual({});
+  for (const map of Object.keys(frame.revs.maps)) expect(MAPS).toContain(map as DeliveryLiveMap);
+  expect(keysOf(frame.revs.maps)).toEqual(sorted(LEGION_MAPS));
+  expect(keysOf(frame.revs.maps.issues)).toEqual(keysOf(frame.body.issues));
+  expect(keysOf(frame.revs.fields)).toEqual(sorted(LEGION_WHOLE));
+  const issues = frame.body.issues as NonNullable<LegionBoardResponse["issues"]>;
+  for (const entry of Object.values(issues)) {
+    expect(keysOf(entry)).toEqual(sorted(LEGION_FACTS_KEYS));
+    // An entry whose values grow carries the moment they are of and how fast each grows; one
+    // whose values stand carries null for both.
+    expect(entry.as_of === null).toBe(entry.growth === null);
+  }
+  // This fixture holds an entry of each kind: growing, standing open, and closed.
+  expect(Object.values(issues).some((entry) => entry.growth !== null)).toBe(true);
+  expect(
+    Object.values(issues).some((entry) => entry.growth === null && entry.closed_at === null)
+  ).toBe(true);
+  expect(Object.values(issues).some((entry) => entry.closed_at !== null)).toBe(true);
+  for (const revision of [...leaves(frame.revs.maps, 2), ...leaves(frame.revs.fields, 1)]) {
+    expect(revision).toMatch(REVISION);
+  }
+});
+
+test("a legion view's delta sends an issues entry whole when its stored row moved, null for one that left, and the fields that moved", () => {
+  expect(keysOf(legionDelta)).toEqual(sorted(DELTA_KEYS));
+  expect(legionDelta.type).toBe("delta");
+  expect(legionDelta.seq).toMatch(/^\d+$/);
+  expect(legionDelta.items).toEqual({});
+  expect(legionDelta.counts).toEqual({});
+  for (const map of Object.keys(legionDelta.maps)) {
+    expect(MAPS).toContain(map as DeliveryLiveMap);
+    expect(LEGION_MAPS).toContain(map as (typeof LEGION_MAPS)[number]);
+  }
+  for (const field of Object.keys(legionDelta.set)) {
+    expect(LEGION_WHOLE).toContain(field as (typeof LEGION_WHOLE)[number]);
+  }
+  const sent = legionDelta.maps.issues as NonNullable<DeliveryLiveDelta["maps"]["issues"]>;
+  for (const entry of Object.values(sent)) {
+    if (entry !== null) expect(keysOf(entry)).toEqual(sorted(LEGION_FACTS_KEYS));
+  }
+  // This fixture's change moves one of each: ACME-3 took a slot, so its card moved and its stored
+  // row was written again; ACME-4's row went, the oldest the board served, so the header moved;
+  // and ACME-2's open values only grew with the clock, so its entry is not sent.
+  expect(Object.keys(sent).sort()).toEqual(["ACME-3", "ACME-4"]);
+  expect(sent["ACME-4"]).toBeNull();
+  expect(sent["ACME-3"]?.growth).not.toBeNull();
+  expect(Object.keys(legionDelta.set).sort()).toEqual(["columns", "header"]);
+  // The header the delta sends carries the cursor's age of the recompute that sent it, though
+  // the age alone sends nothing.
+  expect(Object.keys(legionDelta.set.header)).toContain("facts_cursor_age_seconds");
+
+  expect(keysOf(legionDelta.revs.maps.issues)).toEqual(keysOf(sent));
+  expect(keysOf(legionDelta.revs.fields)).toEqual(keysOf(legionDelta.set));
+  for (const revision of leaves(legionDelta.revs.maps, 2)) {
+    expect(revision === null || REVISION.test(String(revision))).toBe(true);
+  }
+  for (const revision of leaves(legionDelta.revs.fields, 1)) expect(revision).toMatch(REVISION);
 });
 
 test("an error frame names its code and its message", () => {

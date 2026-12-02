@@ -97,7 +97,7 @@ const mainIssueSummaryHead = `
 	       count(a.id) filter (where i.closed_at is null),
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
-	       i.repo, repo.resolved, repo.too_deep, i.closed_at
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from issues i`
 
 const mainIssueSummaryTail = `
@@ -220,12 +220,13 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 }
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
-// listing's component terms (issueComponentsTermsWith) is built on: the unpaged text
-// (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
-// (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at that commit
-// letter for letter (sha256 ac30557e…, 095059c5…, 1222b3a0… and 29101349…), frozen in testdata so
-// no change to the package moves them. They take the arguments today's texts take: $1 to $17, the
-// pinned forms' login at $18, and the paged texts' page after them.
+// listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
+// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) added:
+// the unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of
+// both (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each frozen in testdata (sha256
+// debfd635…, c1f77132…, 662851a8… and a818bf46…) so no change to the package moves them. They take
+// the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
+// page after them.
 //
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string

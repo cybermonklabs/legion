@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
@@ -26,6 +27,25 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 	if len(whole) == 0 {
 		t.Fatal("the rig's history holds no Legion filing, so this check has nothing to compare")
 	}
+	// The rig's own filings, written out from its trees (legion/legiontest) rather than from the
+	// classification the consumer runs: in each tree the root's architect files the implemented,
+	// reviewed and open children, the three keys after the root, at hours 2, 5 and 8, under the
+	// root and before any implementer works it, so each is in the tree at design and stands under
+	// that root. The filer's phase at the filing is held by compareFilings alone.
+	if len(whole) != 3*len(run.fixture.Roots) {
+		t.Errorf("the whole read stored %d filings, want the 3 the architect of each of the %d trees made", len(whole), len(run.fixture.Roots))
+	}
+	for tree, root := range run.fixture.Roots {
+		for _, key := range run.fixture.Keys[tree*6+1 : tree*6+4] {
+			got, has := whole[key]
+			switch {
+			case !has:
+				t.Errorf("%s was filed by %s's architect and the whole read stored no filing of it", key, root)
+			case got.Filer != "architect" || got.FilerIssue != root || got.Class != metrics.ClassInTreeAtDesign || got.Root != root:
+				t.Errorf("%s is stored as %s, want class %s by the architect of %s under %s", key, showFiling(got), metrics.ClassInTreeAtDesign, root, root)
+			}
+		}
+	}
 
 	// Four filings the events feed carries to the next pass. Tree 0 starts 60 hours before the
 	// rig's end: its implemented child is implementing from hour 4 to hour 14, and its reviewed
@@ -38,9 +58,9 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 		`insert into projects (key, name, default_assignee, next_number) values ('OTHER', 'OTHER', 'alice', 2)`)
 	controller := `{"kind":"session","id":"s-controller","origin":{"session_title":"Legion controller · ` + project + `"}}`
 	byController := run.fileIssue(t, project, 901, "", controller, at(9))
-	later := run.fileIssue(t, project, 902, root, roleSession("implementer", implemented), at(10))
-	outside := run.fileIssue(t, project, 903, "", roleSession("reviewer", reviewed), at(27))
-	across := run.fileIssue(t, "OTHER", 1, "", roleSession("implementer", otherImplemented), at(12))
+	later := run.fileIssue(t, project, 902, root, legionseed.SessionActor("implementer", implemented), at(10))
+	outside := run.fileIssue(t, project, 903, "", legionseed.SessionActor("reviewer", reviewed), at(27))
+	across := run.fileIssue(t, "OTHER", 1, "", legionseed.SessionActor("implementer", otherImplemented), at(12))
 	run.pass(t)
 	added := run.filings(t)
 	compareFilings(t, run, project, "the pass that read the new filings", added)
@@ -166,11 +186,6 @@ func (c *consumer) writeEventAs(t *testing.T, issue, actor, kind, payload string
 		values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1),
 		        $2, $3::jsonb, $4::jsonb, false, $5)
 	`, issue, kind, actor, payload, at)
-}
-
-// roleSession is the actor of the session a Legion role works issue under, as the rig titles it.
-func roleSession(role, issue string) string {
-	return fmt.Sprintf(`{"kind":"session","id":"s-%s-%s","origin":{"session_title":%q}}`, role, issue, "Legion "+role+" · "+issue)
 }
 
 // showFiling is one filing written for a failure message.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -20,8 +21,9 @@ import (
 )
 
 // infraSizeTrees is the population these measurements run over: the trees of the facts' own rig
-// (legionseed.DefaultTrees, 42 of them), which is 252 issues and 210 of them with Legion phase
-// work. That is INFRA's size today.
+// (legiontest.DefaultTrees, 42 of them), which is 252 issues and 210 of them with Legion phase
+// work. It is a test rig's population, far smaller than production's INFRA: k14 measures the
+// body's compressed size and the board's recompute cost at root R14's size.
 const infraSizeTrees = legionseed.DefaultTrees
 
 // firstPayloadBound is the size a first payload may reach, compressed: 300 KB, the bound the
@@ -33,10 +35,10 @@ const firstPayloadBound = 300 * 1024
 // check k4 of dispatch://INFRA-2915 counts against.
 const boardEntriesFloor = 20
 
-// boardAtInfraSize seeds one project of INFRA's size, names its daemon and runs the facts
-// consumer over it until it has written a row for every issue with Legion phase work. The
-// consumer is stopped before this answers, so every measurement below reads stored rows that
-// nothing is rewriting.
+// boardAtInfraSize seeds one project of the test rig's 252 issues (infraSizeTrees), names its
+// daemon and runs the facts consumer over it until it has written a row for every issue with
+// Legion phase work. The consumer is stopped before this answers, so every measurement below
+// reads stored rows that nothing is rewriting.
 //
 // The history ends now rather than at a fixed moment, so an open issue's hours are the hours the
 // consumer's own clock measures.
@@ -56,9 +58,8 @@ func boardAtInfraSize(t *testing.T, options testServerOptions) (http.Handler, *s
 const boardFactsBuild = "legion-envoy-v0.0.0-board-test-build"
 
 // runLegionFactsConsumer runs the facts consumer (legionfacts.Run, the loop the server runs)
-// until the project holds want stored rows, under the shared wait's bound (testwait.Until), then
-// stops it and waits for it to return. Every measurement after it reads rows that loop wrote and
-// that no loop is rewriting.
+// until the project holds want stored rows, then stops it and waits for it to return. Every
+// measurement after it reads rows that loop wrote and that no loop is rewriting.
 func runLegionFactsConsumer(t *testing.T, database *store.Store, project string, want int) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -75,15 +76,15 @@ func runLegionFactsConsumer(t *testing.T, database *store.Store, project string,
 	}()
 	defer func() {
 		stop()
-		<-stopped
+		testwait.Receive(t, "the facts consumer to stop", stopped)
 	}()
 	started := time.Now()
-	rows := testwait.Until(t, fmt.Sprintf("the facts consumer to write %d stored rows of %s", want, project), func() (int, bool) {
-		var rows int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_facts where project_key = $1`, project).Scan(&rows); err != nil {
+	rows := testwait.Until(t, fmt.Sprintf("the facts consumer to write %d rows of %s (rows written)", want, project), func() (int, bool) {
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_facts where project_key = $1`, project).Scan(&count); err != nil {
 			t.Fatalf("count the stored facts of %s: %v", project, err)
 		}
-		return rows, rows >= want
+		return count, count >= want
 	})
 	t.Logf("the facts consumer wrote %d rows of %s in %s", rows, project, time.Since(started).Round(time.Millisecond))
 }
@@ -103,11 +104,12 @@ func gzipped(t *testing.T, body []byte) int {
 	return packed.Len()
 }
 
-// TestTheBoardsBodyAtInfrasSizeFitsTheFirstPayloadBound: the board of a project of INFRA's size
-// is one first payload, and a first payload is at most 300 KB compressed
-// (dispatch://INFRA-979/spec#b-r14). This reads the body the GET route answers over a project the
-// facts consumer has run over, and measures it twice: the bytes the handler wrote, and those
-// bytes under gzip, which is what a browser behind a compressing proxy receives.
+// TestTheBoardsBodyAtInfrasSizeFitsTheFirstPayloadBound: the board of the test rig's 252 issues
+// (210 with Legion phase work, infraSizeTrees) fits the 300 KB compressed first-payload bound
+// (dispatch://INFRA-979/spec#b-r14), and k14 measures the body at root R14's size. This reads the
+// body the GET route answers over a project the facts consumer has run over, and measures it
+// twice: the bytes the handler wrote, and those bytes under gzip, which is what a browser behind
+// a compressing proxy receives.
 //
 // The raw size is recorded beside the compressed one because nothing in this process compresses
 // the body: the Go server writes the bytes of the first number, and the second is what a proxy
@@ -145,7 +147,7 @@ func TestTheBoardsBodyAtInfrasSizeFitsTheFirstPayloadBound(t *testing.T) {
 	t.Logf("the body carries %d issues entries and %d cards", len(board.Issues), countBoardCards(board))
 }
 
-// countBoardCards is how many cards the board's twelve columns hold between them.
+// countBoardCards is how many cards the board's thirteen columns hold between them.
 func countBoardCards(board legionBoardResponse) int {
 	cards := 0
 	for _, column := range board.Columns {
@@ -159,20 +161,25 @@ func countBoardCards(board legionBoardResponse) int {
 // pays for plans and a cold page cache, and one run after it says nothing about the spread.
 const boardComputeRuns = 20
 
-// TestWhatOneBoardComputeCostsAtInfrasSize measures one whole board read and compute at a
-// population of INFRA's size, which is what a page's first answer and every live recompute of a
-// subscribed board costs.
+// TestWhatOneBoardComputeCostsAtInfrasSize records one whole board read and compute over the test
+// rig's 252 issues (210 with Legion phase work, infraSizeTrees), which is what a page's first
+// answer and every live recompute of a subscribed board runs.
 //
 // The measured work is the GET route's own: the read of the daemon's observations, the read of
-// the project's stored facts and the cursor's age, the tree walk, the compute of the twelve columns
+// the project's stored facts and the cursor's age, the tree walk, the compute of the thirteen columns
 // and the encoding of the body. The hub's recompute runs the same read and compute
 // (readLegionBoardView) and encodes the same body, so the number here is that recompute's as
 // well, less the delta it takes against what each subscriber holds.
 //
 // The consumer is stopped before the first run (boardAtInfraSize), so every run reads stored
 // rows that nothing is rewriting, and the runs measure the read and not a race with a writer.
+// Every run asserts that the board it decoded carries every issue with Legion phase work and at
+// least one card, and no time is held to a wall-clock bound (docs/testing.md: a wall-clock bound
+// in api trips on a loaded runner, and k14 measures the board's recompute cost at root R14's
+// size).
 func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the median it records is one board read's wall-clock time, which the
+	// package's parallel tests would share the machine with.
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 
@@ -182,14 +189,22 @@ func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
 	startedFirst := time.Now()
 	first := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	cold := time.Since(startedFirst)
-	if first.Code != http.StatusOK {
-		t.Fatalf("GET the board of %s: status=%d", fixture.Project, first.Code)
+	check := func(response *httptest.ResponseRecorder) legionBoardResponse {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET the board of %s: status=%d", fixture.Project, response.Code)
+		}
+		board := decodeBody[legionBoardResponse](t, response)
+		if len(board.Issues) != len(fixture.PhaseWork) {
+			t.Fatalf("the board carries %d issues entries, want the %d issues with Legion phase work: "+
+				"a board of another size is another measurement", len(board.Issues), len(fixture.PhaseWork))
+		}
+		if countBoardCards(board) == 0 {
+			t.Fatal("the board carries no cards, so the read answered an empty board")
+		}
+		return board
 	}
-	board := decodeBody[legionBoardResponse](t, first)
-	if len(board.Issues) != len(fixture.PhaseWork) {
-		t.Fatalf("the board carries %d issues entries, want the %d issues with Legion phase work: "+
-			"a board of another size is another measurement", len(board.Issues), len(fixture.PhaseWork))
-	}
+	board := check(first)
 
 	taken := make([]time.Duration, 0, boardComputeRuns)
 	var total time.Duration
@@ -197,9 +212,7 @@ func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
 		started := time.Now()
 		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		elapsed := time.Since(started)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the board of %s: status=%d", fixture.Project, response.Code)
-		}
+		check(response)
 		taken = append(taken, elapsed)
 		total += elapsed
 	}

@@ -2,16 +2,16 @@ package legion
 
 // board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits. Three readers place an issue: the board route, which draws its cards in the
-// columns and writes the reason on each card (internal/dispatch/api/legion_board.go), the metrics,
-// which key each issue's hours by the same columns (internal/dispatch/legion/metrics), and the
-// per-issue facts, which compute the column and the reason for an issue with no card at all
-// (internal/dispatch/legionfacts/facts.go). All of them read the table and the rules here
-// (Columns, PhaseColumns, which is read off it, ColumnOf and CardWaiting): a rule stated in the
-// route alone is a rule the metrics or the facts state a second time, and one rule stated twice is
-// a card and a fact that disagree about the same issue. The slot rule (SlotUse) has one reader
-// today, the board route, and it stands here beside the others for the same reason: a second
-// reader of it would state nothing of its own.
+// the issue waits — which read that table. Three readers place an issue by phase: the board
+// route, which draws its cards in the columns and writes the reason on a card
+// (internal/dispatch/api/legion_board.go), the metrics, which key each issue's hours by the same
+// columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
+// for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
+// here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
+// rule stated in the route alone is one the metrics or the facts state a second time, and one
+// rule stated twice is a card and a metric or a fact that disagree about the same issue. The slot
+// rule (SlotUse) has one reader today, the board route, and it stands here beside the other for
+// the same reason: a second reader of it would state nothing of its own.
 //
 // Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
 // reader that builds no card can call it. The two observations a card rule reads are decoded
@@ -25,18 +25,17 @@ import (
 	"time"
 )
 
-// The board's columns. Queue holds no phase of its own (Columns): it holds the daemon's waiting
-// line and, after it, the issues a blocker link holds, of the issues that have not started work:
-// no slot and no working phase (WorkingColumns); an issue of either list in a working phase, or
-// holding a slot, is in its phase's column with its place in the line on its card. Design holds
-// the issues whose phase is still `admitted` that are on a card at all — the slot holders, whose
-// architect runs at the design gate, and the ones no card stands above, which are on no other
-// issue's count; Step the issues at a step of a role the deployment defines, whatever its type;
-// Retro `retro` alone; Merging `merging` and `awaiting_merge`; Waiting on children the parents
-// in `awaiting_children`, the phase dispatch://INFRA-3320 added, whether or not the daemon's
-// blocked list names them (ColumnOf); ColumnAwaiting, Waiting on a person, `awaiting_person`; and
-// Held the phase metric 2 puts on the "no role" bar beside
-// `awaiting_person` and `awaiting_children` (the plan's D11).
+// The board's columns. Queue holds no phase: the waiting line fills it (WaitingLine.Queue, by
+// ColumnOf) with the daemon's waiting line and, after it, the issues a blocker link holds, of the
+// issues that have not started work: no slot and no working phase (WorkingColumns); an issue of
+// either list in a working phase, or holding a slot, is in its phase's column with its place in
+// the line on its card. Design holds the `admitted` issues on a card that Queue does not hold —
+// the slot holders, whose architect runs at the design gate, and the ones no card stands above,
+// which are on no other issue's count (WaitingLine.Column); Step the issues at a step of a role
+// the deployment defines, whatever its type; Retro `retro` alone; Merging `merging` and
+// `awaiting_merge`; Waiting on children the parents in `awaiting_children`, whether or not the
+// daemon's blocked list names them (ColumnOf); and Held the phase metric 2 puts on the "no role"
+// bar beside `awaiting_person` and `awaiting_children` (the plan's D11).
 const (
 	ColumnQueue            = "queue"
 	ColumnDesign           = "design"
@@ -62,20 +61,20 @@ type Column struct {
 
 // Columns is every column of the board with the phases each holds. The order is the board's
 // left-to-right order; the metrics read each column's phases alone (partsOf in legion/metrics).
-// Queue holds no phase of its own: the column rule fills it from the daemon's waiting line
-// (ColumnOf). An issue the queue does not hold, in a phase no column holds (`done`, and any phase
-// a later daemon adds), is on no card: the board shows the work in flight, and a phase Dispatch
-// has never heard of is not something it can place. Which phases share a column is the board's
-// own choice, made here: `retro` has a column of its own, as it has a word of its own in the
-// spec's tables ("Phase words in tables"), Merging holds the two phases those tables name
-// merging, `merging` and `awaiting_merge` (dispatch://INFRA-1077's b74df7a79b), `step` has a
-// column of its own, since a step of a role the deployment defines is of any type its settings
-// name, which neither Testing nor Reviewing would say, and stands after Reviewing, where a task
-// of the default steps would put a step of its own, though a plan can name one at any place, and
-// `awaiting_children` has a column of its own: a parent in it keeps no slot and waits for none,
-// and no role works it. The metrics and the per-issue facts key an issue's hours by these
-// columns, so an issue's retro hours are under `retro` there too, and on no merger figure, and a
-// parent's hours waiting on its children are under `awaiting_children`.
+// Queue holds no phase of its own: the waiting line fills it (WaitingLine.Queue). An issue the
+// queue does not hold, in a phase
+// no column holds (`done`, and any phase a later daemon adds), is on no card: the board shows the
+// work in flight, and a phase Dispatch has never heard of is not something it can place. Which
+// phases share a column is the board's own choice, made here: `retro` has a column of its own, as
+// it has a word of its own in the spec's tables ("Phase words in tables"), Merging holds the two
+// phases those tables name merging, `merging` and `awaiting_merge` (dispatch://INFRA-1077's
+// b74df7a79b), `step` has a column of its own, since a step of a role the deployment defines is
+// of any type its settings name, which neither Testing nor Reviewing would say, and stands after
+// Reviewing, where a task of the default steps would put a step of its own, though a plan can
+// name one at any place, and `awaiting_children` has a column of its own: a parent in it keeps
+// no slot and waits on its open children rather than for a slot, and no role works it. The
+// metrics key an issue's hours by these columns, so an issue's retro hours are under `retro`
+// there too, and on no merger figure.
 var Columns = []Column{
 	{ColumnQueue, nil},
 	{ColumnDesign, []string{PhaseAdmitted}},
@@ -113,19 +112,33 @@ func phaseColumns(columns []Column) map[string]string {
 	return byPhase
 }
 
-// WorkingColumns are the columns of the phases a worker works in. An issue in one of them has
-// started its work, so the Queue never holds it, even where the daemon's waiting line names it
-// while it waits for a slot to come back. No worker works `awaiting_children`, so its column is
-// none of them, and a rule of its own keeps a parent in it out of the Queue (ColumnOf).
-var WorkingColumns = map[string]bool{
-	ColumnPlanning:     true,
-	ColumnImplementing: true,
-	ColumnTesting:      true,
-	ColumnReviewing:    true,
-	ColumnStep:         true,
-	ColumnAccepting:    true,
-	ColumnRetro:        true,
-	ColumnMerging:      true,
+// WorkingColumns are the columns of the phases a worker works in: the columns of Columns from
+// Planning to Merging, both included, in the table's order. An issue in one of them has started
+// its work, so the Queue never holds it, even where the daemon's waiting line names it while it
+// waits for a slot to come back.
+var WorkingColumns = columnSpan(Columns, ColumnPlanning, ColumnMerging)
+
+// columnSpan is the ids of the columns from first to last in the table's order, both included. It
+// panics where the table holds either nowhere, or last before first, naming both, since a span
+// read off another table than the one the board draws is a working phase the Queue holds.
+func columnSpan(columns []Column, first, last string) map[string]bool {
+	span := map[string]bool{}
+	in := false
+	for _, column := range columns {
+		if column.ID == first {
+			in = true
+		}
+		if in {
+			span[column.ID] = true
+		}
+		if column.ID == last {
+			if !in {
+				break
+			}
+			return span
+		}
+	}
+	panic(fmt.Sprintf("legion: the columns hold no span from %q to %q", first, last))
 }
 
 // Queued is what a reader of one issue knows of the daemon's waiting line. A read that recorded
@@ -155,14 +168,9 @@ const (
 // the reader knows of the daemon's waiting line. An issue that has started its work keeps the
 // column of its phase while it waits: it holds a slot of its own, or its phase is a working one
 // (WorkingColumns). A slot holder in `admitted` is a root whose architect runs at the design
-// gate.
-//
-// A parent in `awaiting_children` stands in Waiting on children whatever the line says. The
-// daemon lists such a parent as blocked on its open children while one is open
-// (dispatch://INFRA-3320, R11), but it waits on them and not on a slot, so a blocker link of that
-// list queues it nowhere: its card is in Waiting on children for the whole wait, naming its open
-// children while the daemon lists them (WaitingLine's BlockedBy), and stays there after its last
-// child closes until the pass that returns it.
+// gate. A parent in `awaiting_children` keeps its own column too: the daemon lists it as blocked
+// on its open children while one is open (dispatch://INFRA-3320, R11), but it waits on them and
+// not on a slot.
 //
 // With no admission block read (QueuedUnread) the Queue holds the issues that are still
 // `admitted` and hold no slot, which are the issues waiting for one. The board draws them in
@@ -206,14 +214,14 @@ const (
 // heldForChildren are the phases in which a slot holder holds its slot for its children alone:
 // its own work is done until they answer.
 var heldForChildren = map[string]bool{
-	PhaseAccepting:      true,
-	PhaseAwaitingMerge:  true,
-	PhaseAwaitingPerson: true,
+	PhaseAccepting:     true,
+	PhaseAwaitingMerge: true,
 }
 
-// ChildWork are the phases of a child that keep its root's held slot busy: a role at work on it,
-// a role the deployment defines at its step (PhaseStep) among them. A reader of SlotUse answers its
-// childWorks from this set over the children of the tree it holds.
+// ChildWork are the phases of a child that keep its root's held slot busy: the phases in which
+// the child's change is being built or checked (implementing, testing, reviewing), and a step of
+// a role the deployment defines (PhaseStep). A reader of SlotUse answers its childWorks from this
+// set over the children of the tree it holds.
 var ChildWork = map[string]bool{
 	PhaseImplementing: true,
 	PhaseTesting:      true,
@@ -230,7 +238,9 @@ var ChildWork = map[string]bool{
 // the slot was given for. With no worker in a turn, a root waiting on a person holds it for the
 // person; a root in a phase of its own holds it between turns; and a root in a phase it can only
 // leave once its children answer (heldForChildren) holds it for them — busy where a child of its
-// tree works (childWorks), idle where none does.
+// tree works (childWorks), idle where none does. A parent in `awaiting_children` holds no slot
+// of its own, since the daemon gives it none while it waits on its children, so it carries no
+// use.
 //
 // phase is the daemon's phase of the issue, roles the roles of it that are in a turn, slot the
 // slot it holds of its own, and childWorks whether a child of its tree is in a phase of
@@ -254,8 +264,7 @@ func SlotUse(phase string, roles []string, slot *int, childWorks bool) string {
 }
 
 // Why an issue waits: it is ready for the daemon to start it, it works nothing while it waits
-// for a slot to come back, a blocker link holds it (for a parent in `awaiting_children`, the open
-// children the daemon lists it as blocked on), or a person has not answered it.
+// for a slot to come back, a blocker link holds it, or a person has not answered it.
 const (
 	WaitingReady   = "ready"
 	WaitingSlot    = "slot"
@@ -302,21 +311,10 @@ func ParseSlot(value []byte) (*int, bool) {
 	return slot, true
 }
 
-// ParseAdmission is the admission block the project's `admission` observation records
-// (FieldAdmission, under AdmissionKey). The second answer is whether the value was read, which is
-// false for a value of another shape, as ParseWait's is. The board's header and waiting line and
-// the stored facts' waiting line read the block through it.
-func ParseAdmission(value []byte) (*Admission, bool) {
-	var admission Admission
-	if err := json.Unmarshal(value, &admission); err != nil {
-		return nil, false
-	}
-	return &admission, true
-}
-
-// Waiting is why an issue waits, since when, and the issues a blocker link holds it on. Since is
-// when the wait began: when the person was asked for a wait on a person, and the phase entry
-// otherwise; nil where neither was recorded.
+// Waiting is why an issue waits, since when, and the issues that hold it: the ones a blocker link
+// holds it on, or for a parent in `awaiting_children` the open children the daemon lists it as
+// blocked on. Since is when the wait began: when the person was asked for a wait on a person, and
+// the phase entry otherwise; nil where neither was recorded.
 type Waiting struct {
 	Reason    string
 	Since     *time.Time
@@ -325,8 +323,8 @@ type Waiting struct {
 
 // WaitingInput is what CardWaiting reads of one issue: the daemon's phase, the column the issue
 // is on, its place in the daemon's waiting line from 1 (nil for an issue the line does not name),
-// the issues a blocker link holds it on, when it entered its phase, and the wait the daemon
-// recorded of it.
+// the issues that hold it, which both readers take from the admission block's blocked list
+// (WaitingLine.BlockedBy), when it entered its phase, and the wait the daemon recorded of it.
 type WaitingInput struct {
 	Phase        string
 	Column       string
@@ -340,22 +338,17 @@ type WaitingInput struct {
 // rule, which the Legion tab's waiting line reads rather than working out again.
 //
 // An issue waits when the daemon's line names it (WaitingPlace), when it is in the Queue column,
-// or when it waits on a person. Of those, a blocker link holds the ones it names; an issue the
-// line names that is on a column of its own has started its work and waits for a slot to come
-// back; an issue whose wait on a person no answer has ended waits for the person; and the rest
-// are ready for the daemon to start them.
-//
-// A parent in the Waiting on children column waits there for the whole of its wait, whatever
-// the line says (ColumnOf): its open children hold it while the daemon lists them as what blocks
-// it (dispatch://INFRA-3320, R11), and once no list names it, after its last child closed, it is
-// ready for the pass that returns it. Either wait began at its entry into `awaiting_children`.
+// when it waits on a person, or when it is a parent in the column of `awaiting_children`. Such a
+// parent waits on its children and on no slot, so it is blocked, since it entered the phase, on
+// the open children the daemon lists it as blocked on (dispatch://INFRA-3320, R11); after its
+// last child closed no list names it, and it is blocked on none until the pass that returns it.
+// Of the others, a blocker link holds the ones it names; an issue the line names that is on a
+// column of its own has started its work and waits for a slot to come back; an issue whose wait
+// on a person no answer has ended waits for the person; and the rest are ready for the daemon to
+// start them.
 func CardWaiting(in WaitingInput) *Waiting {
 	if in.Column == ColumnAwaitingChildren {
-		waiting := Waiting{Reason: WaitingReady, Since: in.PhaseSince, BlockedBy: in.BlockedBy}
-		if len(in.BlockedBy) > 0 {
-			waiting.Reason = WaitingBlocked
-		}
-		return &waiting
+		return &Waiting{Reason: WaitingBlocked, Since: in.PhaseSince, BlockedBy: in.BlockedBy}
 	}
 	placed := in.WaitingPlace != nil || in.Column == ColumnQueue
 	if !placed && in.Column != ColumnAwaiting {

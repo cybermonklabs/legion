@@ -19,7 +19,9 @@ import (
 // and closedInWhere), reads one project's issues closed in a window through issue_facts_closed
 // (migration 20261117100000) and never scans issue_facts, on an analyzed store of five projects of
 // 4,000 stored facts each, nine in ten closed, one a day back over a year: enough rows that the
-// planner prices a scan of the whole table above the index read.
+// planner prices a scan of the whole table above the index read. It is planned with the values
+// and as the generic plan pgx's cached statement settles on, and its answer is the issues the
+// seed closed in the window, written out from the seed's own rule.
 func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
@@ -41,19 +43,60 @@ func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadClosedIn: %v", err)
 	}
+	// The seed closes FC-n n % 365 days before now where n % 10 is not 0, and the window holds
+	// the closes from 28 days before now up to now, now itself left out.
+	want := []string{}
+	for n := 1; n <= 4000; n++ {
+		if n%10 != 0 && n%365 >= 1 && n%365 <= 28 {
+			want = append(want, fmt.Sprintf("FC-%d", n))
+		}
+	}
+	got := []string{}
+	for _, row := range closed {
+		got = append(got, row.Issue)
+	}
+	if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Errorf("ReadClosedIn answered %d issues of FC closed in 28 days, want the %d the seed closed there; it missed %v", len(got), len(want), absent(want, setOf(got)))
+	}
 	var raw []byte
 	if err := pool.QueryRow(ctx, "explain (format json) "+wideSelect+closedInWhere, "FC", from, now).Scan(&raw); err != nil {
 		t.Fatalf("explain ReadClosedIn: %v", err)
 	}
-	plan := explaintest.OnePlan(t, raw)
-	if explaintest.SeqScansRelation(t, plan, "issue_facts") {
-		t.Fatalf("ReadClosedIn scans issue_facts sequentially; want a range of issue_facts_closed:\n%s", plan)
+	connection, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plan: %v", err)
 	}
-	scans := explaintest.IndexScans(t, plan)
-	if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_facts_closed" }) {
-		t.Fatalf("ReadClosedIn reads %v; want issue_facts_closed:\n%s", scans, plan)
+	defer connection.Release()
+	generic := explaintest.GenericPlan(t, ctx, connection, "closed_in", wideSelect+closedInWhere, []string{"text", "timestamptz", "timestamptz"},
+		[]string{"'FC'", "'" + from.Format(time.RFC3339) + "'", "'" + now.Format(time.RFC3339) + "'"})
+	requireIndexReads(t, "ReadClosedIn", "issue_facts", "issue_facts_closed",
+		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw), "under the generic plan": generic})
+	t.Logf("ReadClosedIn answered %d issues of FC closed in 28 days", len(closed))
+}
+
+// setOf is keys as a set, which absent reads.
+func setOf(keys []string) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[key] = true
 	}
-	t.Logf("ReadClosedIn answered %d issues of FC closed in 28 days, through %v", len(closed), scans)
+	return set
+}
+
+// requireIndexReads holds the plans of a read, with the values and under the generic plan, to
+// reaching relation through index and never scanning it, and logs what each reads.
+func requireIndexReads(t *testing.T, read, relation, index string, plans map[string]json.RawMessage) {
+	t.Helper()
+	for how, plan := range plans {
+		if explaintest.SeqScansRelation(t, plan, relation) {
+			t.Errorf("%s, %s scans %s sequentially; want %s:\n%s", how, read, relation, index, plan)
+		}
+		scans := explaintest.IndexScans(t, plan)
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == index }) {
+			t.Errorf("%s, %s reads %v; want %s:\n%s", how, read, scans, index, plan)
+		}
+		t.Logf("%s, %s reads %v", how, read, scans)
+	}
 }
 
 // TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex: the read of the rows another build wrote
@@ -91,15 +134,13 @@ func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	if err := pool.QueryRow(ctx, "explain (format json) "+otherBuildsRowsQuery, running).Scan(&raw); err != nil {
 		t.Fatalf("explain otherBuildsRows: %v", err)
 	}
-	plan := explaintest.OnePlan(t, raw)
-	if explaintest.SeqScansRelation(t, plan, "issue_facts") {
-		t.Fatalf("the read of the rows another build wrote scans issue_facts sequentially; want ranges of issue_facts_written_build:\n%s", plan)
-	}
-	scans := explaintest.IndexScans(t, plan)
-	if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_facts_written_build" }) {
-		t.Fatalf("the read of the rows another build wrote reads %v; want issue_facts_written_build:\n%s", scans, plan)
-	}
-	t.Logf("of 20,000 rows of five projects recorded under the running build, the read answered %v through %v", other, scans)
+	// Only the plan with the values: the generic plan of `written_build < $1 or written_build >
+	// $1` knows no value of $1, prices the two ranges as most of the table and scans it, and so
+	// costs more than the custom plan, which Postgres's plan_cache_mode = auto then keeps for the
+	// cached statement.
+	requireIndexReads(t, "the read of the rows another build wrote", "issue_facts", "issue_facts_written_build",
+		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw)})
+	t.Logf("of 20,000 rows of five projects recorded under the running build, the read answered %v", other)
 }
 
 // TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex: the read of the filings another build
@@ -136,26 +177,23 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	if err := pool.QueryRow(ctx, "explain (format json) "+otherBuildsFilingsQuery, running).Scan(&raw); err != nil {
 		t.Fatalf("explain otherBuildsFilings: %v", err)
 	}
-	plan := explaintest.OnePlan(t, raw)
-	if explaintest.SeqScansRelation(t, plan, "issue_filings") {
-		t.Fatalf("the read of the filings another build wrote scans issue_filings sequentially; want ranges of issue_filings_written_build:\n%s", plan)
-	}
-	scans := explaintest.IndexScans(t, plan)
-	if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_filings_written_build" }) {
-		t.Fatalf("the read of the filings another build wrote reads %v; want issue_filings_written_build:\n%s", scans, plan)
-	}
-	t.Logf("of 20,000 filings of five projects recorded under the running build, the read answered %v through %v", other, scans)
+	// Only the plan with the values, for the reason the rows' read gives.
+	requireIndexReads(t, "the read of the filings another build wrote", "issue_filings", "issue_filings_written_build",
+		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw)})
+	t.Logf("of 20,000 filings of five projects recorded under the running build, the read answered %v", other)
 }
 
-// TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone: Read, the Legion board's read of the facts,
-// answers the rows of the keys it is given, of every issue of the trees it is given and of every
-// open issue of the project, and no other row, and every arm of its statement (boardSelect and
-// shownWhere), three that share no row keyed on closed_at, reaches issue_facts through an index
-// keyed by its own condition: issue_facts_closed (migration 20261117100000) for the open rows,
-// under closed_at IS NULL and testing no list on them; issue_facts_root (the same migration) for
-// the closed rows of the trees; and the primary key for the closed rows of the keys; never a scan
-// of the table nor a read of the project's whole range filtered after it (dispatch://INFRA-2916,
-// k23 and round 15's cost design).
+// TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone: the Legion board's two reads of the facts
+// answer, joined (Join), the rows of the keys they are given, of every issue of the trees they are
+// given and of every open issue of the project, and no other row: ReadOpen the open rows alone,
+// whatever the board shows, and ReadShownClosed the closed rows of the keys and the trees alone.
+// Every arm of their statements (boardSelect with openWhere and with shownClosedWhere), three that
+// share no row keyed on closed_at, reaches issue_facts through an index keyed by its own
+// condition: issue_facts_closed (migration 20261117100000) for the open rows, under closed_at IS
+// NULL and testing no list on them; issue_facts_root (the same migration) for the closed rows of
+// the trees; and the primary key for the closed rows of the keys; never a scan of the table nor a
+// read of the project's whole range filtered after it (dispatch://INFRA-2916, k23 and round 15's
+// cost design). The open read's statement reads no closed row, and the closed read's no open one.
 //
 // The store has the shape at which the planner prices a scan of the whole table no dearer than the
 // open rows' index range: FC's 12,000 rows are most of it, beside four projects of 500, one row in
@@ -163,14 +201,14 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 // of ten, and each row's bars has the shape a row Legion wrote holds, so a page holds four rows as
 // INFRA's pages hold four or five. It is analyzed. With sequential scans on, the open arm's plan
 // here is a Seq Scan of issue_facts with the values, whether the board names cards or none, so the
-// plans below hold Read's transaction (readByIndex) to what keeps that arm on its index. The board
-// of FC names 34 cards, 24 of them in the 12 trees it shows and 10 whose stored root is another,
-// and a key no row holds; a board that names no card answers the open rows alone.
+// plans below hold the reads' transaction (readByIndex) to what keeps that arm on its index. The
+// board of FC names 34 cards, 24 of them in the 12 trees it shows and 10 whose stored root is
+// another, and a key no row holds; a board that names no card answers the open rows alone.
 //
-// Every plan is taken in readByIndex's transaction, the one Read runs its statement in, and under
-// no setting of the test's own but the plan cache's mode: with the values, as the planner prices
-// them, for both boards; and as the generic plan pgx's cached statement settles on, which knows no
-// value of the lists.
+// Every plan is taken in readByIndex's transaction, the one each read runs its statement in, and
+// under no setting of the test's own: with the values, as an EXPLAIN that binds them plans the
+// statement, for both boards; and as the generic plan the reads run (BoardReadSettings), which
+// knows no value of the lists.
 func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
@@ -190,105 +228,154 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 		t.Fatalf("seed the facts: %v", err)
 	}
 	var roots, keys []string
-	want, open := map[string]bool{}, map[string]bool{}
+	// want is every row the two reads answer joined, open the open rows alone, and shown the closed
+	// rows of the trees and the keys: a row of FC is open where its number is a multiple of three.
+	want, open, shown := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	show := func(n int) {
+		want[fmt.Sprintf("FC-%d", n)] = true
+		if n%3 != 0 {
+			shown[fmt.Sprintf("FC-%d", n)] = true
+		}
+	}
 	for tree := range 12 {
 		root := 10*tree*3 + 1
 		roots = append(roots, fmt.Sprintf("FC-%d", root))
 		for n := root; n < root+10; n++ {
-			want[fmt.Sprintf("FC-%d", n)] = true
+			show(n)
 		}
 		keys = append(keys, fmt.Sprintf("FC-%d", root+tree%10), fmt.Sprintf("FC-%d", root+(tree+5)%10))
 	}
 	for n := 2001; n <= 2010; n++ {
-		keys, want[fmt.Sprintf("FC-%d", n)] = append(keys, fmt.Sprintf("FC-%d", n)), true
+		keys = append(keys, fmt.Sprintf("FC-%d", n))
+		show(n)
 	}
 	keys = append(keys, "FC-99999")
 	for n := 3; n <= 12000; n += 3 {
 		want[fmt.Sprintf("FC-%d", n)], open[fmt.Sprintf("FC-%d", n)] = true, true
 	}
 	at := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	rows, err := Read(ctx, pool, "FC", keys, roots, at)
+	openRows, _, err := ReadOpen(ctx, pool, "FC", at)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("ReadOpen: %v", err)
 	}
+	if got, wanted := slices.Sorted(maps.Keys(openRows)), slices.Sorted(maps.Keys(open)); !slices.Equal(got, wanted) {
+		t.Errorf("ReadOpen answered %d rows, want the %d open rows; it answered %v and missed %v",
+			len(got), len(wanted), absent(got, open), absent(wanted, openRows))
+	}
+	closedRows, _, err := ReadShownClosed(ctx, pool, "FC", keys, roots, at)
+	if err != nil {
+		t.Fatalf("ReadShownClosed: %v", err)
+	}
+	if got, wanted := slices.Sorted(maps.Keys(closedRows)), slices.Sorted(maps.Keys(shown)); !slices.Equal(got, wanted) {
+		t.Errorf("ReadShownClosed answered %d rows, want the %d closed rows of the keys and the trees; it answered %v and missed %v",
+			len(got), len(wanted), absent(got, shown), absent(wanted, closedRows))
+	}
+	openCount, closedCount := len(openRows), len(closedRows)
+	rows := Join(openRows, closedRows)
 	if got, wanted := slices.Sorted(maps.Keys(rows)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, wanted) {
-		t.Errorf("Read answered %d rows, want the %d of the keys, the trees and the open rows; it answered %v and missed %v",
+		t.Errorf("the two reads joined answer %d rows, want the %d of the keys, the trees and the open rows; they answered %v and missed %v",
 			len(got), len(wanted), absent(got, want), absent(wanted, rows))
 	}
-	bare, err := Read(ctx, pool, "FC", nil, nil, at)
+	bare, _, err := ReadShownClosed(ctx, pool, "FC", nil, nil, at)
 	if err != nil {
-		t.Fatalf("Read with no card: %v", err)
+		t.Fatalf("ReadShownClosed with no card: %v", err)
 	}
-	if got, wanted := slices.Sorted(maps.Keys(bare)), slices.Sorted(maps.Keys(open)); !slices.Equal(got, wanted) {
-		t.Errorf("Read with no card answered %d rows, want the %d open rows; it answered %v and missed %v",
-			len(got), len(wanted), absent(got, open), absent(wanted, bare))
+	if len(bare) != 0 {
+		t.Errorf("ReadShownClosed with no card answered %d rows, want none", len(bare))
 	}
 
-	statement := boardSelect + shownWhere
-	keyedBy := []struct{ index, cond string }{{"issue_facts_pkey", "issue_key"}, {"issue_facts_root", "root_key"}, {"issue_facts_closed", "closed_at IS NULL"}}
-	judge := func(how string, plan json.RawMessage) []explaintest.IndexScan {
-		t.Helper()
-		if explaintest.SeqScansRelation(t, plan, "issue_facts") {
-			t.Errorf("%s, the board's read scans issue_facts sequentially:\n%s", how, plan)
+	keyedBy := map[string][]struct{ index, cond string }{
+		"open":   {{"issue_facts_closed", "closed_at IS NULL"}},
+		"closed": {{"issue_facts_pkey", "issue_key"}, {"issue_facts_root", "root_key"}},
+	}
+	judge := func(tb testing.TB, read, how string, plan json.RawMessage) []explaintest.IndexScan {
+		tb.Helper()
+		if explaintest.SeqScansRelation(tb, plan, "issue_facts") {
+			tb.Errorf("%s, the board's %s read scans issue_facts sequentially:\n%s", how, read, plan)
 		}
-		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-			t.Errorf("%s, the board's read reads %v under no index condition:\n%s", how, unkeyed, plan)
+		if unkeyed := explaintest.ScansWithoutIndexCond(tb, plan); len(unkeyed) > 0 {
+			tb.Errorf("%s, the board's %s read reads %v under no index condition:\n%s", how, read, unkeyed, plan)
 		}
-		scans := explaintest.IndexScans(t, plan)
+		scans := explaintest.IndexScans(tb, plan)
 		for _, scan := range scans {
-			if !slices.ContainsFunc(keyedBy, func(keyed struct{ index, cond string }) bool {
+			if !slices.ContainsFunc(keyedBy[read], func(keyed struct{ index, cond string }) bool {
 				return scan.Index == keyed.index && strings.Contains(scan.Cond, keyed.cond)
 			}) {
-				t.Errorf("%s, the board's read reads %s under %q; want each arm through its own index under its own condition, %v:\n%s", how, scan, scan.Cond, keyedBy, plan)
+				tb.Errorf("%s, the board's %s read reads %s under %q; want each arm through its own index under its own condition, %v:\n%s", how, read, scan, scan.Cond, keyedBy[read], plan)
 			}
 		}
-		for _, keyed := range keyedBy {
+		for _, keyed := range keyedBy[read] {
 			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == keyed.index }) {
-				t.Errorf("%s, the board's read reads %v; want %s under %s:\n%s", how, scans, keyed.index, keyed.cond, plan)
+				tb.Errorf("%s, the board's %s read reads %v; want %s under %s:\n%s", how, read, scans, keyed.index, keyed.cond, plan)
+			}
+		}
+		filters := openRowFilters(tb, plan)
+		switch {
+		case read == "closed" && len(filters) > 0:
+			tb.Errorf("%s, the board's read of the closed rows reads the open rows through issue_facts_closed:\n%s", how, plan)
+		case read == "open" && len(filters) == 0:
+			tb.Errorf("%s, the board's read of the open rows reads no open row through issue_facts_closed under closed_at IS NULL:\n%s", how, plan)
+		case read == "open":
+			if tested := slices.IndexFunc(filters, listTest.MatchString); tested >= 0 {
+				tb.Errorf("%s, the board's read of the open rows tests a list on each of them (filter %q):\n%s", how, filters[tested], plan)
 			}
 		}
 		return scans
 	}
-	var withCards, noCard, generic json.RawMessage
+	openStatement, closedStatement := boardSelect+openWhere, boardSelect+shownClosedWhere
+	plans := map[string]map[string]json.RawMessage{"open": {}, "closed": {}}
 	var lines []string
 	if err := readByIndex(ctx, pool, func(tx pgx.Tx) error {
-		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, "FC", keys, roots).Scan(&raw); err != nil {
-			return fmt.Errorf("explain the board's read: %w", err)
+		explain := func(statement string, args ...any) (json.RawMessage, error) {
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, args...).Scan(&raw); err != nil {
+				return nil, err
+			}
+			return explaintest.OnePlan(t, raw), nil
 		}
-		withCards = explaintest.OnePlan(t, raw)
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, "FC", []string{}, []string{}).Scan(&raw); err != nil {
-			return fmt.Errorf("explain the board's read with no card: %w", err)
+		var err error
+		if plans["open"]["with the board's values"], err = explain(openStatement, "FC"); err != nil {
+			return fmt.Errorf("explain the board's read of the open rows: %w", err)
 		}
-		noCard = explaintest.OnePlan(t, raw)
-		text, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, "FC", []string{}, []string{})
+		if plans["closed"]["with the board's values"], err = explain(closedStatement, "FC", keys, roots); err != nil {
+			return fmt.Errorf("explain the board's read of the closed rows: %w", err)
+		}
+		if plans["closed"]["with no card"], err = explain(closedStatement, "FC", []string{}, []string{}); err != nil {
+			return fmt.Errorf("explain the board's read of the closed rows with no card: %w", err)
+		}
+		text, err := tx.Query(ctx, "explain (analyze, buffers) "+openStatement, "FC")
 		if err != nil {
-			return fmt.Errorf("explain the board's read as text: %w", err)
+			return fmt.Errorf("explain the board's read of the open rows as text: %w", err)
 		}
 		if lines, err = pgx.CollectRows(text, pgx.RowTo[string]); err != nil {
-			return fmt.Errorf("explain the board's read as text: %w", err)
+			return fmt.Errorf("explain the board's read of the open rows as text: %w", err)
 		}
-		// The generic plan, in this transaction, so under readByIndex's settings and no setting of
-		// the test's own: GenericPlan forces the mode, since a test never executes the statement
-		// often enough to reach it.
-		generic = explaintest.GenericPlan(t, ctx, tx, "board_facts", statement,
+		// The generic plans, in this transaction, so under readByIndex's settings and no setting
+		// of the test's own: GenericPlan prepares each statement and explains its EXECUTE under
+		// the generic plan, which BoardReadSettings forces for the reads too.
+		plans["open"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_open_facts", openStatement,
+			[]string{"text"}, []string{"'FC'"})
+		plans["closed"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_closed_facts", closedStatement,
 			[]string{"text", "text[]", "text[]"}, []string{"'FC'", "array['FC-1']", "array['FC-1']"})
 		return nil
 	}); err != nil {
-		t.Fatalf("take the board's plans as Read runs it: %v", err)
+		t.Fatalf("take the board's plans as its reads run them: %v", err)
 	}
-	cards := judge("with the board's values", withCards)
-	none := judge("with no card", noCard)
-	cached := judge("under the generic plan", generic)
-	for how, plan := range map[string]json.RawMessage{"with the board's values": withCards, "with no card": noCard, "under the generic plan": generic} {
-		if filters := openRowFilters(t, plan); len(filters) == 0 {
-			t.Errorf("%s, the board's read reads no open row through issue_facts_closed under closed_at IS NULL:\n%s", how, plan)
-		} else if tested := slices.IndexFunc(filters, listTest.MatchString); tested >= 0 {
-			t.Errorf("%s, the board's read tests a list on each open row (filter %q):\n%s", how, filters[tested], plan)
+	judged := map[string]map[string][]explaintest.IndexScan{"open": {}, "closed": {}}
+	for _, read := range []string{"open", "closed"} {
+		for how, plan := range plans[read] {
+			judged[read][how] = judge(t, read, how, plan)
 		}
 	}
-	t.Logf("of 14,000 rows of five projects, 4,000 of FC's 12,000 open, Read answered %d of FC for %d keys and %d trees and %d for no card, through %v (with the cards), %v (with none) and %v (generic); the plan with no card:\n%s",
-		len(rows), len(keys), len(roots), len(bare), cards, none, cached, strings.Join(lines, "\n"))
+	// The control: the open read's statement planned with the board's values and the planner's
+	// own settings, outside readByIndex. The store's shape plans it as a scan of the table, so
+	// the judgement above fails without the reads' settings and is no judgement that cannot fail.
+	control := explaintest.AnalyzedPlanUnder(t, ctx, pool, openStatement, nil, "FC")
+	explaintest.RequireControlFails(t, "the board's read of the open rows planned with sequential scans on", "the control",
+		"a read the board's settings keep on its index from one they do not", control,
+		func(tb testing.TB) { judge(tb, "open", "with sequential scans on", control) })
+	t.Logf("of 14,000 rows of five projects, 4,000 of FC's 12,000 open, the reads joined answered %d of FC for %d keys and %d trees (%d open, %d closed), and %d closed for no card; the open read through %v, the closed read through %v; the open read's plan:\n%s",
+		len(rows), len(keys), len(roots), openCount, closedCount, len(bare), judged["open"], judged["closed"], strings.Join(lines, "\n"))
 }
 
 // listTest matches a condition that tests a value against a list, `= ANY (…)` or `<> ALL (…)`.
@@ -297,7 +384,7 @@ var listTest = regexp.MustCompile(`\b(ANY|ALL) \(`)
 // openRowFilters is the filter of each node of plan that reads the open rows of issue_facts: an
 // index scan of issue_facts_closed keyed by closed_at IS NULL, whose own filter tests each row it
 // reads, or a bitmap heap scan whose bitmap is one, which holds the filter itself.
-func openRowFilters(t *testing.T, plan json.RawMessage) []string {
+func openRowFilters(t testing.TB, plan json.RawMessage) []string {
 	t.Helper()
 	open := func(node explaintest.Node) bool {
 		return node.Index == "issue_facts_closed" && strings.Contains(node.IndexCond, "closed_at IS NULL")
@@ -332,7 +419,8 @@ func absent[V any](keys []string, set map[string]V) []string {
 // through its primary key and through issue_filings_filer (migration 20261117100007) under the
 // generic plan pgx's cached statement settles on, which knows no value of the keys, and never
 // scans the table: 6,000 filings of two projects, two in three by a phase worker, are analyzed
-// first, and sequential scans are off, so the plan names only the indexes the statement can prove.
+// first, and the plan is taken with the planner's settings as filingsToCompute runs it. The keys
+// it answers are the ones the seed's own rule gives.
 func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
@@ -352,13 +440,18 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filingsToCompute: %v", err)
 	}
+	// FILE-7 is filed itself, and a phase worker's filing names FILE-7 as its filer's issue where
+	// n / 10 + 1 is 7 and n % 3 is not 0: n of 61, 62, 64, 65, 67 and 68.
+	if want := []string{"FILE-61", "FILE-62", "FILE-64", "FILE-65", "FILE-67", "FILE-68", "FILE-7"}; !slices.Equal(keys, want) {
+		t.Errorf("the filings to compute for FILE-7 are %v, want %v", keys, want)
+	}
 	connection, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plan: %v", err)
 	}
 	defer connection.Release()
 	plan := explaintest.GenericPlan(t, ctx, connection, "stored_filings_of", storedFilingsOfQuery,
-		[]string{"text", "text[]"}, []string{"'FILE'", "array['FILE-7']"}, "set local enable_seqscan = off")
+		[]string{"text", "text[]"}, []string{"'FILE'", "array['FILE-7']"})
 	if explaintest.SeqScansRelation(t, plan, "issue_filings") {
 		t.Fatalf("the generic plan of the stored filings read scans issue_filings:\n%s", plan)
 	}
@@ -366,20 +459,82 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_filings_filer" }) {
 		t.Fatalf("the generic plan of the stored filings read reads %v; want issue_filings_filer:\n%s", scans, plan)
 	}
-	t.Logf("FILE-7 is the filed or the filer's issue of %d filings; the generic plan reads %v", len(keys), scans)
+	t.Logf("FILE-7 is the filed or the filer's issue of %d filings (%v); the generic plan reads %v", len(keys), keys, scans)
+}
+
+// TestTheChangedPullRequestsReadProbesThePrimaryKey: the read of the issues a page's changed pull
+// requests are stored under (changedPullRequestsQuery) probes delivery_pull_requests_pkey on both
+// its columns, the repository and the number, with the values and under the generic plan, on an
+// analyzed store of 20,000 pull requests in four repositories. A join on the number cast to text
+// keys the probe on the repository alone and reads every pull request of it.
+func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('FC', 'FC', 'alice');
+		insert into issues (key, project_key, number, title, status, rank, created_by)
+		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}');
+		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
+		select 'acme/' || repo, n, 'A pull request', 'https://example.test/' || repo || '/' || n, 'alice', now(),
+		       case when repo = 'b' and n = 7 then 'FC-1' end
+		from unnest(array['a', 'b', 'c', 'd']) as repo, generate_series(1, 5000) as n;
+		analyze delivery_pull_requests;
+		analyze issues;
+	`); err != nil {
+		t.Fatalf("seed the pull requests: %v", err)
+	}
+	repos, numbers := []string{"acme/b", "acme/c"}, []int32{7, 8}
+	rows, err := pool.Query(ctx, changedPullRequestsQuery, repos, numbers)
+	if err != nil {
+		t.Fatalf("read the changed pull requests' issues: %v", err)
+	}
+	answered := []string{}
+	var project, issue string
+	if _, err := pgx.ForEachRow(rows, []any{&project, &issue}, func() error {
+		answered = append(answered, project+" "+issue)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the changed pull requests' issues: %v", err)
+	}
+	if want := []string{"FC FC-1"}; !slices.Equal(answered, want) {
+		t.Errorf("the changed pull requests acme/b#7 and acme/c#8 are stored under %v, want %v", answered, want)
+	}
+	var raw []byte
+	if err := pool.QueryRow(ctx, "explain (format json) "+changedPullRequestsQuery, repos, numbers).Scan(&raw); err != nil {
+		t.Fatalf("explain the changed pull requests' read: %v", err)
+	}
+	connection, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plan: %v", err)
+	}
+	defer connection.Release()
+	generic := explaintest.GenericPlan(t, ctx, connection, "changed_pull_requests", changedPullRequestsQuery,
+		[]string{"text[]", "integer[]"}, []string{"array['acme/b', 'acme/c']", "array[7, 8]"})
+	for how, plan := range map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw), "under the generic plan": generic} {
+		if explaintest.SeqScansRelation(t, plan, "delivery_pull_requests") {
+			t.Errorf("%s, the changed pull requests' read scans delivery_pull_requests:\n%s", how, plan)
+		}
+		scans := explaintest.IndexScans(t, plan)
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
+			return scan.Index == "delivery_pull_requests_pkey" && strings.Contains(scan.Cond, "repo") && strings.Contains(scan.Cond, "number")
+		}) {
+			t.Errorf("%s, the changed pull requests' read reads %v; want delivery_pull_requests_pkey keyed on the repository and the number:\n%s", how, scans, plan)
+		}
+		t.Logf("%s, the changed pull requests' read answered %v through %v", how, answered, scans)
+	}
 }
 
 // TestTheLostMergesReadProbesTheMergedFactsIndex: the read of the stored rows a pull request's
 // change left with a merge no pull request backs (lostMergesQuery), which every page of changes
 // holding a pull request's makes, reaches issue_facts through issue_facts_merged (migration
-// 20261117100000), a probe a merge, and the pull requests through an index of one column the
-// anti-join compares, delivery_pull_requests_merged_at (migration 0080) or
-// delivery_pull_requests_issue (migration 20261130131125), whichever the planner prices lower, and
-// scans neither table, with the values and under the generic plan pgx's cached statement settles
-// on, each with the planner's settings as the pass runs it. The store holds five projects of 4,000
-// stored rows each, nine in ten merged, each merge one pull request's, analyzed. Of the two merges
-// read, one is still its issue's pull request's and the other's pull request names no issue any
-// more, and the read answers that one alone.
+// 20261117100000), a probe a merge, and the pull requests through an index keyed on the stored
+// row it probes for: delivery_pull_requests_issue by its issue (migration 20261130131125) or
+// delivery_pull_requests_merged_at by its merge (migration 0080), whichever the planner prices
+// lower. It scans neither table, with the values and under the generic plan pgx's cached
+// statement settles on, each with the planner's settings as the pass runs it. The store holds
+// five projects of 4,000 stored rows each, nine in ten merged, each merge one pull request's,
+// analyzed. Of the two merges read, one is still its issue's pull request's and the other's pull
+// request names no issue any more, and the read answers that one alone.
 func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
@@ -441,10 +596,14 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 			}
 		}
 		scans := explaintest.IndexScans(t, plan)
-		for _, indexes := range [][]string{{"issue_facts_merged"}, {"delivery_pull_requests_merged_at", "delivery_pull_requests_issue"}} {
-			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return slices.Contains(indexes, scan.Index) }) {
-				t.Errorf("%s, the lost merges read reads %v; want one of %v:\n%s", how, scans, indexes, plan)
-			}
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_facts_merged" }) {
+			t.Errorf("%s, the lost merges read reads %v; want issue_facts_merged:\n%s", how, scans, plan)
+		}
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
+			return scan.Index == "delivery_pull_requests_issue" && strings.Contains(scan.Cond, "issue_key") ||
+				scan.Index == "delivery_pull_requests_merged_at" && strings.Contains(scan.Cond, "merged_at")
+		}) {
+			t.Errorf("%s, the lost merges read reads %v; want delivery_pull_requests_issue keyed on the issue or delivery_pull_requests_merged_at keyed on the merge:\n%s", how, scans, plan)
 		}
 		t.Logf("%s, of 20,000 stored rows of five projects and 18,000 merged pull requests, the read of two merges answered %v through %v", how, left, scans)
 	}
@@ -455,11 +614,11 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 // staleProjectRowsStatement and deleteStaleFilings' staleFilingsStatement, each as the delete and
 // as a Yielded write's stamp) reads the list of computed keys it is given once, with the pass's
 // values and under the generic plan a statement pgx caches can settle on after its fifth run, as
-// explaintest.RequireListReadOnce holds it to: no SubPlan runs the list, no nested loop runs it
-// again for each row of its other side, and the deletion filters by it as a SetOp Except or a
-// hash or merge anti-join. Written as `not (issue_key = any($n))`, each stored row was compared
-// with the whole list, which a generic plan cannot hash, so a whole pass of a project of INFRA's
-// 13,000 issues compared each of its rows with up to 13,000 keys. The project here is past
+// explaintest.RequireStatementReadsListOnce holds it to: no SubPlan runs the list, no nested loop
+// runs it again for each row of its other side, and the deletion filters by it as a SetOp Except
+// or a hash or merge anti-join. Written as `not (issue_key = any($n))`, each stored row was
+// compared with the whole list, which a generic plan cannot hash, so a whole pass of a project of
+// INFRA's 13,000 issues compared each of its rows with up to 13,000 keys. The project here is past
 // work_mem: 80,000 issues, each with a stored row and a filing, analyzed, and each statement is
 // explained in a transaction of its own, as the pass's write (writePass) runs it, with the keys a
 // pass sends that computed every issue but one.
@@ -497,6 +656,7 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the deletions: %v", err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	stated, err := deleteStaleRows(ctx, tx, ProjectWrite{Project: "PL", Stated: keys}, computed)
 	if err != nil {
 		t.Fatalf("deleteStaleRows: %v", err)

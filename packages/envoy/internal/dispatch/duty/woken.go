@@ -42,7 +42,7 @@ type WokenLoop struct {
 	// before the change that woke this one; the loop keeps trying until a pass of its own runs.
 	Retry time.Duration
 	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
-	// held attempt's retry wait): clock.Real when nil, and production runs on the real clock. A
+	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
 	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
 	// moves it.
 	Clock clock.Clock
