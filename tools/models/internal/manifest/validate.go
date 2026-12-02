@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,6 +54,7 @@ func LeanTheoremName(line string) string {
 type validator struct {
 	prefix, root, git string
 	record            func(string)
+	workUses          func() ([]string, error) // the root go.work's use paths, read once per load
 }
 
 func (v validator) error(field, reason string) *Error {
@@ -349,7 +351,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	goNames, fuzz, err := v.goTests(m, kind)
+	goNames, fuzz, err := v.goTests(ctx, m, kind)
 	if err != nil {
 		return err
 	}
@@ -474,7 +476,7 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 	return c, defs, nil
 }
 
-func (v validator) goTests(m object, kind string) (set, int, error) {
+func (v validator) goTests(ctx context.Context, m object, kind string) (set, int, error) {
 	names := make(set)
 	fuzz := 0
 	tests, err := v.optionalArray(m, "go_tests", "go_tests")
@@ -483,7 +485,7 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 	}
 	for i, item := range tests {
 		field := fmt.Sprintf("go_tests[%d]", i)
-		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres")
+		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres parallel")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -499,6 +501,13 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 		if !fileKind(modFile, "file") {
 			return nil, 0, v.error(field+".module", "directory has no go.mod")
 		}
+		uses := v.workUses
+		if uses == nil {
+			uses = func() ([]string, error) { return workUses(ctx, v.root) }
+		}
+		if err := linkedMember(v.root, test.text("module"), uses); err != nil {
+			return nil, 0, v.error(field+".module", err.Error())
+		}
 		if _, err := v.path(test.get("package"), field+".package", module, "directory"); err != nil {
 			return nil, 0, err
 		}
@@ -510,6 +519,13 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 		}
 		if test.has("postgres") && test.get("postgres") != true {
 			return nil, 0, v.error(field+".postgres", "expected true")
+		}
+		if test.has("parallel") {
+			// positive() accepts [1-9][0-9]* alone, so only a value too large
+			// for an int is left to refuse here.
+			if _, err := strconv.Atoi(number(test, "parallel").String()); !positive(test.get("parallel")) || err != nil {
+				return nil, 0, v.error(field+".parallel", "expected a positive integer")
+			}
 		}
 		if test.has("fuzz") {
 			if kind != "lean" {
@@ -730,6 +746,9 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 			for target := range targets {
 				v.record(filepath.Clean(target))
 			}
+		}
+		if refusal := AbsoluteLinkRefusal(v.root, targets); refusal != "" {
+			return nil, v.error(field+".patch", refusal)
 		}
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, v.error(field+".patch", err.Error())

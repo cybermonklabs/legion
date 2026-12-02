@@ -137,6 +137,7 @@ type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
 	Postgres                         bool
+	Parallel                         int
 }
 
 // Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
@@ -200,7 +201,8 @@ func (m Manifest) Models() []Model {
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
-				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags"), t.get("postgres") == true}
+				parallel, _ := strconv.Atoi(number(t, "parallel").String())
+				return GoTest{Name: t.text("name"), Module: t.text("module"), Package: t.text("package"), Run: t.text("run"), Fuzz: t.text("fuzz"), Tags: texts(t, "tags"), Postgres: t.get("postgres") == true, Parallel: parallel}
 			}),
 			Inputs: array(o, "inputs", func(t object) Input {
 				shards, _ := strconv.Atoi(number(t, "shards").String())

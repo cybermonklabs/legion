@@ -771,7 +771,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
-`t.Setenv`, `` `took >= time.Second` ``, `JudgeRowReserve`'s one second), never a line of a file
+`t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
 (`logtest.go:36`, `logtest.go#L36`, `:85`, `line 85`), which the next edit above that line makes
 false; an address goes in with its host (`127.0.0.1:8080`), since a bare `:8080` reads as a line.
 A test that says it is not parallel and then calls `t.Parallel()` in its own code breaks the rule
@@ -881,12 +881,25 @@ Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/ciph
 database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no
 other test.
 
-A test stays serial when it, or a helper it calls, changes or reads back something the whole test
-process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
+A test in `requests` reads the lines the request machine writes through a logger of its own (the
+machine's `Log`, and a sweeper's `Log`) and runs beside the others; only a test of a line another
+package writes to the default logger, such as the `policy` package's, captures that logger. A test
+stays serial when it, or a helper it calls, changes or reads back something the whole test process
+shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
-could push past, or to a product latency carried by a context's deadline, as the judge's
-`JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+could push past, or to a product latency carried by a context's deadline on the wall clock. The
+judge's bound on Dispatch runs on the machine's `Clock` and reads the run's end from its context's
+deadline (`judgeRunEnd`), which the `judge` package's `Consider` sets on the run's clock, the wall
+clock in a broker, not from the `Clock`:
+a clock holds no end and only measures how much of the run is left, and a `clocktest.Fake`'s
+deadline context reports its parent's deadline, never its own. So its test gives the run a real
+deadline an hour ahead on the wall clock (`judgeRun`), sets the fake the run's length before it,
+and runs beside the others. It makes the pending request (`pendingJudgeable`) before it sets
+`m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the
+fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
+machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
+so moving the fake ends nothing.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
