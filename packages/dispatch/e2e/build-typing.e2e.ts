@@ -11,10 +11,10 @@
 // moved to its end. The row holds the editor to storing the word as typed.
 //
 // The second row has the reader press keys while the build of a long document still runs, the
-// document long enough and the renderer slowed so that it runs on through them: characters
-// typed key by key, and End, Home and the arrow keys moving the caret between them. Each key
-// moves the caret or puts a character in on the page before ProseMirror has read it, and a
-// write of the build made over the editor's older reading of the page would put the caret back
+// document long enough and the renderer slowed so that each kind of key goes in through it:
+// characters typed key by key, and End, Home and the arrow keys moving the caret between them.
+// Each key moves the caret or puts a character in on the page before ProseMirror has read it, and
+// a write of the build made over the editor's older reading of the page would put the caret back
 // where the key found it (`readThePage` in progressive-build.ts). The row holds the build to
 // leaving the stored text and the caret where the same keys leave them with no build running.
 //
@@ -167,17 +167,16 @@ test("a word typed into a block the reader has just made is stored as typed", as
   }
 });
 
-/** Blocks enough that the build runs on through every key the second row presses, on any machine:
- *  at least 2,000, which is what the row holds the build to, and more than the keys can see built.
- *  Each key waits for the build twice - measured, a batch lands between its keydown and its keyup
- *  and another before the next key's keydown, since `endOfTask` (progressive-build.ts) hands the
- *  page back between batches - so the ten keys take some twenty batches, and a batch takes at most
- *  512 blocks (`MAX_BATCH_BLOCKS`): twenty batches build at most 10,240 blocks. A faster machine
- *  builds each batch sooner but none bigger, so no machine ends a longer build before the last
- *  key. The server stores at most 65,536 elements a document (`MaxDocumentElements`,
- *  `packages/envoy/internal/dispatch/pmdoc/elements.go`), about five a block here, so a document
- *  holds about 13,100 of these blocks at most. Each is a short paragraph on one line of its own at
- *  the row's viewport, so End and Home take the caret to the paragraph's own end and start. */
+/** Blocks enough that the build runs on through the first half of the keys the second row presses
+ *  (`KEYS`), where each kind of key goes in: at least 2,000, which is what the row holds the build
+ *  to, and as many more as the server stores. The server stores at most 65,536 elements a document
+ *  (`MaxDocumentElements`, `packages/envoy/internal/dispatch/pmdoc/elements.go`), about five a
+ *  block here, so a document holds about 13,100 of these blocks at most, and more blocks is no way
+ *  to keep a build running longer than this. Measured on a 2-CPU pod: of an earlier ten keys, in
+ *  24 runs, the editor held 8,976 to 12,000 of these blocks when the tenth went in; of the sixteen
+ *  `KEYS`, in 8 runs, 12 to 14 went in while the build ran. Each kind of key is in the first
+ *  eight. Each block is a short paragraph on one line of its own at the row's viewport, so End
+ *  and Home take the caret to the paragraph's own end and start. */
 const LEDGER_BLOCKS = 12_000;
 
 /** How many times slower than the machine the renderer runs from the second row's page load until
@@ -262,15 +261,43 @@ async function theServerIsDoneWith(artifactId: string): Promise<void> {
 }
 
 /** The keys the second row presses, one at a time, from the caret at the start of a paragraph:
- *  characters typed, and End, Home and the arrow keys moving the caret between them. */
-const KEYS = ["a", "b", "End", "x", "Home", "ArrowRight", "ArrowRight", "y", "ArrowLeft", "z"];
+ *  characters typed, and End, Home and the arrow keys moving the caret between them. A character
+ *  follows each move but the last, so the stored text shows where every move left the caret, and
+ *  the caret read at the end shows the last. Every kind of key (`kindOf`) is in the first half,
+ *  so the row's precondition, that each kind goes in while the build runs, holds with half the
+ *  keys to spare; the keys after it count for the stored text and the caret all the same. */
+const KEYS = [
+  "a",
+  "End",
+  "b",
+  "Home",
+  "c",
+  "ArrowRight",
+  "d",
+  "ArrowLeft",
+  "e",
+  "End",
+  "f",
+  "Home",
+  "g",
+  "ArrowRight",
+  "h",
+  "ArrowLeft",
+];
 
-/** A one-line paragraph that held `text`, once `KEYS` are pressed from its start: `ab` goes in
- *  ahead of its text, End takes the caret past its end for the `x`, Home and two ArrowRights
- *  bring it back between `ab` and the text for the `y`, and ArrowLeft takes it back in front of
- *  the `y` for the `z`. */
+/** The kind of a key the row presses, as its precondition names it: a character typed, or the
+ *  name of the key that moves the caret. */
+function kindOf(key: string): string {
+  return key.length === 1 ? "a character" : key;
+}
+
+/** A one-line paragraph that held `text`, once `KEYS` are pressed from its start: `a` goes in
+ *  ahead of its text, End takes the caret past its end for the `b`, Home back to its start for
+ *  the `c`, ArrowRight one character on for the `d`, ArrowLeft back in front of the `d` for the
+ *  `e`, End past the end for the `f`, Home to the start for the `g`, ArrowRight one on for the
+ *  `h`, and ArrowLeft back in front of the `h`. */
 function afterTheKeys(text: string): string {
-  return `abzy${text}x`;
+  return `gchaed${text}bf`;
 }
 
 /** The reader's caret in one paragraph, read from the page's selection: whether it is a caret
@@ -281,8 +308,8 @@ interface Caret {
   offset: number | null;
 }
 
-/** Where `KEYS` leave the caret: after the `z`, three characters into the paragraph. */
-const CARET_AFTER_THE_KEYS: Caret = { collapsed: true, offset: 3 };
+/** Where `KEYS` leave the caret: in front of the `h`, two characters into the paragraph. */
+const CARET_AFTER_THE_KEYS: Caret = { collapsed: true, offset: 2 };
 
 /** The second row's document with `KEYS` pressed in each paragraph of `typedIn`, and every other
  *  paragraph as seeded. */
@@ -481,19 +508,19 @@ test("keys pressed through the build of a long document leave its text and caret
       await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       await cpu.detach();
     }
-    const last = pressed.at(-1);
-    if (last === undefined || pressed.length !== KEYS.length) {
+    if (pressed.length !== KEYS.length) {
       throw new Error(`the editor took ${pressed.length} of the ${KEYS.length} keys pressed`);
     }
+    const inTheBuild = pressed.filter((key) => !key.drawn);
     test.info().annotations.push({
-      description: `${last.built} of ${LEDGER_BLOCKS}`,
-      type: "blocks the editor held when the last key went in",
+      description: `${inTheBuild.length} of ${KEYS.length}, the last with ${inTheBuild.at(-1)?.built ?? 0} of ${LEDGER_BLOCKS} blocks built`,
+      type: "keys that went in while the build ran",
     });
+    const kinds = [...new Set(KEYS.map(kindOf))];
     expect(
-      last.drawn,
-      "the build had ended before the last key went in, so the keys did not go in through it: " +
-        "raise LEDGER_BLOCKS"
-    ).toBe(false);
+      kinds.filter((kind) => !inTheBuild.some((key) => kindOf(key.key) === kind)),
+      "kinds of key that went in only once the build had ended, so none of them went in through it"
+    ).toEqual([]);
     await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
       DOCUMENT_DRAWN,
       "true",
