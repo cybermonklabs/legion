@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -447,6 +448,26 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("ses-b legion = %+v, want architect %s started at %s, replaced by ses-a at %s",
 				b, token, timestampValue(atB), timestampValue(takeBackA))
 		}
+
+		// A third session takes the role from the stored A. The sessions that no longer hold it
+		// stand in the order each last took it, so A, who last took it after B, stands after B.
+		awaitDatabasePast(t, database, takeBackA)
+		atC := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-c"}}), "architect")
+		later := readCollaborators(t, handler, key)
+		if got, want := later.sessionIDs(), []string{"ses-c", "ses-a", "ses-b"}; !slices.Equal(got, want) {
+			t.Fatalf("agents after ses-c took architect = %v, want %v (by when each last took the role)", got, want)
+		}
+		if c := later.Agents[0].Legion; c == nil || c.ReplacedBy != nil || c.ReplacedAt != nil {
+			t.Fatalf("ses-c legion = %+v, want replaced by none", c)
+		}
+		if a := later.Agents[1].Legion; a == nil || a.ReplacedBy == nil || *a.ReplacedBy != "ses-c" ||
+			a.ReplacedAt == nil || *a.ReplacedAt != timestampValue(atC) {
+			t.Fatalf("ses-a legion = %+v, want replaced by ses-c at %s", a, timestampValue(atC))
+		}
+		if b := later.Agents[2].Legion; b == nil || b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
+			b.ReplacedAt == nil || *b.ReplacedAt != timestampValue(takeBackA) {
+			t.Fatalf("ses-b legion = %+v, want replaced by ses-a at %s", b, timestampValue(takeBackA))
+		}
 	})
 
 	t.Run("a session that moves to another role carries its current role", func(t *testing.T) {
@@ -494,8 +515,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	// A, then B; B's claim ends (its session leaves the set) and is retried in the same session.
 	// B took architect from A when it first took it, so A's replaced_at is that time, B's
 	// started_at, and not the time B's retried claim came back: replaced_by and replaced_at name
-	// the session that took the role after A's last hold and the time it did
-	// (dispatch://INFRA-7342/comment/76d55b0b-b3f9-4031-a027-72aa58446b41).
+	// the session that took the role after A's last hold and the time it did.
 	t.Run("a successor whose claim ends and comes back replaced its predecessor when it first took the role", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "BACK", "Successor retried", "spec").Key
@@ -521,6 +541,41 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			a.ReplacedAt == nil || *a.ReplacedAt != timestampValue(firstB) {
 			t.Fatalf("ses-a legion = %+v, want replaced by ses-b at %s, when ses-b took architect from it, not at %s, when ses-b's retried claim came back",
 				a, timestampValue(firstB), timestampValue(againB))
+		}
+	})
+
+	// Two publications of one issue that overlap: each pair's recorded_at is the start of its
+	// write's transaction, and the write that began first can take the issue's lock last. So the
+	// stored set names B, recorded at t1, while the change that stored it names A, recorded at the
+	// later t2, as the set it replaced. The session the stored set names is the role's current one,
+	// whatever the times.
+	t.Run("the stored holder is current when an overlapping write recorded it earlier", func(t *testing.T) {
+		t.Parallel()
+		key := createInteractionIssue(t, handler, "LAPS", "Overlapping writes", "spec").Key
+		daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+		t1 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
+		t2 := t1.Add(50 * time.Millisecond)
+		a := issueRoleHolderRecord{Role: "implementer", Session: "ses-a", RecordedAt: t2}
+		b := issueRoleHolderRecord{Role: "implementer", Session: "ses-b", RecordedAt: t1}
+		insertEventAt(t, database, key, "issue.role_holders_changed", daemon,
+			issueRoleHoldersChange{Key: key, Holders: []issueRoleHolderRecord{a}, PreviousHolders: []issueRoleHolderRecord{}}, t2)
+		insertEventAt(t, database, key, "issue.role_holders_changed", daemon,
+			issueRoleHoldersChange{Key: key, Holders: []issueRoleHolderRecord{b}, PreviousHolders: []issueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven) values ($1, $2, $3, $4, false)
+		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
+			t.Fatalf("store %s's implementer ses-b: %v", key, err)
+		}
+
+		answer := readCollaborators(t, handler, key)
+		if got, want := answer.sessionIDs(), []string{"ses-b", "ses-a"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %v, want %v (the stored set names ses-b)", got, want)
+		}
+		if stored := answer.Agents[0].Legion; stored == nil || stored.ReplacedBy != nil || stored.ReplacedAt != nil {
+			t.Fatalf("ses-b legion = %+v, want the current implementer, replaced by none", stored)
+		}
+		if replaced := answer.Agents[1].Legion; replaced == nil || replaced.ReplacedBy == nil || *replaced.ReplacedBy != "ses-b" {
+			t.Fatalf("ses-a legion = %+v, want replaced by ses-b", replaced)
 		}
 	})
 }

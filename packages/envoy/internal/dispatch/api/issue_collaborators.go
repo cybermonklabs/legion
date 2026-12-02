@@ -343,12 +343,14 @@ func (held collaboratorRoleHolders) keep(current bool, pairs []issueRoleHolderRe
 // StartedAt is the pair's first recorded time. The entries are ordered by role, Legion's six in the
 // order of legionclaim.Roles and then every other role by name (legionclaim.CompareRoles), then by
 // role token, which is one for each role of one issue (legionRoleTokenOf), then newest first.
-// Within a role the sessions stand in the order each last took the role: by the pair's newest
-// recorded time, with the stored holder winning a tie on time and then ties by session id. Each
-// entry's ReplacedBy names the session that comes after it in that order, and its ReplacedAt the
-// first time that session took the role after this one's last hold: the earliest recorded time of
-// the next pair after this pair's newest, or the next pair's newest where none is after it. Both
-// are null for the role's last (current) session.
+// Within a role the session the stored set names is the current one and stands last, whatever the
+// times, since two writes of one issue that overlap can record the pair they replace later than
+// the pair they store. The other sessions stand before it in the order each last took the role:
+// by the pair's newest recorded time, then by session id. Each entry's ReplacedBy names the
+// session that comes after it in that order, and its ReplacedAt the first time that session took
+// the role after this one's last hold: the earliest recorded time of the next pair after this
+// pair's newest, or the next pair's newest where none is after it. Both are null for the role's
+// last (current) session.
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
 	type roleHolder struct {
 		session string
@@ -364,8 +366,8 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 		holders := byRole[role]
 		slices.SortFunc(holders, func(left, right roleHolder) int {
 			return cmp.Or(
-				left.newest().Compare(right.newest()),
 				boolOrder(left.current, right.current),
+				left.newest().Compare(right.newest()),
 				strings.Compare(left.session, right.session),
 			)
 		})
