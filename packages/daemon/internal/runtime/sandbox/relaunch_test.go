@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -1052,7 +1053,7 @@ func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 	if err != nil || s == nil {
 		t.Fatalf("read sandbox %s: %+v, %v", name, s, err)
 	}
-	if err := r.setMode(g.ctx, s, modeSuspended); err != nil {
+	if err := r.suspend(g.ctx, s); err != nil {
 		t.Fatalf("suspend sandbox %s: %v", name, err)
 	}
 	g.eventually("the sandbox store to see "+name+" suspended", func() bool {
@@ -1285,7 +1286,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.r.setMode(g.ctx, read, modeSuspended); err == nil {
+	if err := g.r.suspend(g.ctx, read); err == nil {
 		t.Fatal("a patch fenced to another uid was applied")
 	}
 	if g.sandbox(name).mode() != modeRunning {
@@ -1514,7 +1515,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 					}
 					return staticCredential(ctx, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = credential }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},

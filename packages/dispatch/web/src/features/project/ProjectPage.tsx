@@ -9,19 +9,21 @@ import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
 import {
+  surfaceMutedStrongBg,
+  textMutedOnCanvas,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
   borderDefault,
   dangerText,
   surfaceMutedBg,
-  surfaceMutedStrongBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textSecondaryHoverToPrimary,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
-import { BlockedOnYou } from "../inbox/BlockedOnYou";
-import { buildProjectPath, parseProjectPath } from "../refs/routes";
+import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
+import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -91,6 +93,8 @@ export function ProjectPage(): ReactNode {
   useKeymapScope("project");
   useKeymap("project", [
     {
+      // Swaps the view under the reader for the other one, as a tab switch does.
+      effect: "moves the reader",
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",

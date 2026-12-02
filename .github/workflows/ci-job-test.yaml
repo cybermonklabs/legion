@@ -35,8 +35,8 @@ name: CI job test
 # `needs.changes.outputs.<name>` - inside a reusable workflow the only context carrying a caller's
 # value is `inputs` - so each calling job of ci.yaml hands this file one input,
 # `matched-filters`: the paths filter's own list of the filters that matched, or `all` on a run
-# that selects every job (a dispatch of main, or one given every-job) and on one whose filters fell
-# open. Each gated step reads its own filter out of it,
+# that selects every job and on one whose filters fell open. Each gated step reads its own filter
+# out of it,
 # `inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"<filter>"')`, the quotes
 # matching one whole name of the list, and `.github/scripts/check-ci-filters.sh` resolves that
 # through the caller's `with:` and holds the step to that shape (its rule 23). A gate added here
@@ -76,7 +76,7 @@ on:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's list of the filters
           that matched, as JSON (`["test","release_push_test"]`), or `all` on a run that selects
-          every job (a dispatch of main, or one given every-job) and on one whose filters fell open.
+          every job and on one whose filters fell open.
           Each gated step below runs when its own filter is in it.
         type: string
         required: true
@@ -159,8 +159,9 @@ jobs:
       # prints each one's log. A
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
-      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
-      # check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
+      # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
+      # go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and red-at-base.test.sh after
+      # setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -175,6 +176,13 @@ jobs:
       - name: Test the harness case time reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_case_times_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
+
+      # Beside the reader above, and like it needing no Go: the reader of the envoy-go jobs'
+      # spread and its factors runs on bash, Python and jq, over fixtures captured from real runs
+      # and served by a stand-in gh, and reads no network.
+      - name: Test the Go CPU record's reader
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_record_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
@@ -278,9 +286,17 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_plugin_names_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
 
+      - name: Test the kept-for-one-release list check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_kept_for_one_release_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-kept-for-one-release.test.sh .github/scripts/check-kept-for-one-release.test.sh
+
       - name: Test the fireEvent reason check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_fireevent_reasons_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-fireevent-reasons.test.sh .github/scripts/check-fireevent-reasons.test.sh
+
+      - name: Test the reader's-place check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_readers_place_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-readers-place.test.sh .github/scripts/check-readers-place.test.sh
 
       - name: Test the whole-tree Biome check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_biome_tree_test"')
@@ -293,6 +309,14 @@ jobs:
       - name: Test the release credential check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
+
+      - name: Test the workflow secret check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_secrets_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-secrets.test.sh .github/scripts/check-workflow-secrets.test.sh
+
+      - name: Test the private-names sweep
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"private_names_sweep_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
 
       - name: Test the repository path derivation
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"repo_paths_test"')
@@ -451,12 +475,18 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
 
       # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
-      # alone, in no argument (pg_test), and the harvest and the load write and load, a row at a
-      # time, what reading every answer and every file at once did (stream_test). A stand-in psql
-      # and a stand-in Dispatch answer, so they need no Postgres and no network; the runner's own
-      # python3 runs them.
+      # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
+      # time, what reading every answer and every file at once did (stream_test); and the
+      # runner and analyzer report each search mode (measure_test); and the set reader validates
+      # and counts frozen sets and checks second-judge agreement (quality_set_test); the query
+      # runner saves its requests and ranks (quality_run_test); the scorer checks measures,
+      # intervals, paired differences and exclusions (quality_score_test); and the judge fills
+      # prompts, grades missing pairs and saves judgments (quality_judge_test). The outcome tests
+      # check the production command, baseline comparisons and date exclusions (quality_outcome_test).
+      # The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
+      # Stand-ins answer for psql, Dispatch and the model gateway, so the tests need no Postgres or external network.
       - name: Test the search-measure helpers
-        run: python3 -m unittest -v pg_test stream_test
+        run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
         working-directory: scripts/search-measure
 
       # Go, but no Actions cache: the go-daemon entry holds what compiling packages/daemon
@@ -502,6 +532,14 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-filters.test.sh .github/scripts/check-ci-filters.test.sh
 
+      # After setup-go: two jobs added to a copy of the router beside two different jobs merge with
+      # no conflict, and ci-router-carry carries a branch made over the old layout (its header says
+      # how); its last case runs check-ci-filters.sh over a copy of the whole tree, which runs go
+      # list.
+      - name: Test that two jobs added to the router merge cleanly, and the carry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_carry_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-carry.test.sh .github/scripts/ci-router-carry.test.sh
+
       # After setup-go: its first cases build a scratch module with the real go, the one that
       # marks the cache entries a build uses, which the script under test reads. A pooled harness
       # takes the PATH of the step that queued it, and the cases set a GOCACHE, GOPATH and module
@@ -528,6 +566,12 @@ jobs:
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
+
+      # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
+      # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
+      - name: Test the Go CPU record's wrapper and runner
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
 
       # Beside the check above, and needing no Go and no Bun of its own: its fixtures list each
       # program with a stand-in bunx.
@@ -575,8 +619,8 @@ jobs:
       # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
       # socket; and after the harnesses above are queued, so they run beside it rather than
       # after it (check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
-      # nats-image.test.ts is left out: lint's "Check every NATS server a script starts or installs
-      # is one the floor takes" runs that file on every run, and lint runs whenever this job does.
+      # nats-image.test.ts and worker-tar.test.ts are left out: lint runs both on every run,
+      # whether or not the test job runs.
       # The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use
       # one command (bun run hands it the --path-ignore-patterns after the script's own words):
       # --timeout bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's
@@ -594,7 +638,10 @@ jobs:
       # one file in one worker, the floor of the step at any worker count.
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
-        run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+        run: >-
+          .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
+          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+          --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
 
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming

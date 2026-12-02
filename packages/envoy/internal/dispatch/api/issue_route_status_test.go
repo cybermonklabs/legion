@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +60,11 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 }
 
 // cachedRouteStatusServer is routeStatusServer keeping the TTLs register sets, and also returns
-// the server, so a test can shorten them before its first read.
+// the server, so a test can shorten them before its first read. The server's clock stands still
+// (clocktest.Held), so the bound on its read of the listener's sessions (routeRosterTimeout, on
+// Deps.Clock) and the listener client's window never end a read: the stand-in answers every call
+// at once, and its answer alone decides each roster, however late a loaded machine carries it.
+// The TTLs are judged on the database's clock, which a test moves by a write (expireStoredRoster).
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +90,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	return handler, database, served
 }
 
@@ -403,8 +408,11 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 
 // stateRosterServer is a Dispatch server whose listener answers GET /v1/sessions from rows, and
 // answers the live rows alone to a read that did not ask for the unresponsive ones - which is
-// what the listener does. A roster built from the live-only answer is the bug
-// dispatch://INFRA-392 is about: every stalled session reads as ended.
+// what the listener does. A roster built from the live-only answer is wrong: every stalled
+// session reads as ended. The server's clock stands
+// still (clocktest.Held), for the roster read's bound (routeRosterTimeout) and the listener
+// client's window alike, so the listener's answer decides the roster however late a loaded
+// machine carries it.
 func stateRosterServer(t *testing.T, rows []map[string]any) *server {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -424,7 +432,21 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *server {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(listener.Close)
-	return &server{deps: Deps{Envoy: envoy.New(listener.URL)}, lifetime: context.Background()}
+	held := clocktest.Held()
+	return &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, lifetime: context.Background()}
+}
+
+// listedRoster is served's read of the listener's sessions (listRouteRoster), made on a goroutine
+// of its own and waited for through the shared wait (testwait.Returns): on stateRosterServer's
+// clock no bound of the read ends it, so a listener that never answered fails the row by name
+// rather than hanging the test binary.
+func listedRoster(t *testing.T, served *server) routeRoster {
+	t.Helper()
+	var listed routeRoster
+	testwait.Returns(t, "the listener's answer to the roster read", func() {
+		listed = served.listRouteRoster(context.Background())
+	})
+	return listed
 }
 
 // A session past its live window still holds its role and still receives: what is sent to it is
@@ -438,7 +460,7 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 		{"session_id": "ses-live", "state": "live", "last_seen": 1700000000000, "roles": []string{"legion-merger"}},
 		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"legion-planner"}},
 	})
-	roster := served.listRouteRoster(context.Background())
+	roster := listedRoster(t, served)
 	if !roster.answered {
 		t.Fatalf("the roster did not answer: %v", roster.err)
 	}
@@ -488,7 +510,7 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 		{"session_id": "ses-live", "state": "live", "last_seen": lastSeen},
 		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": lastSeen},
 	})
-	roster := served.listRouteRoster(context.Background())
+	roster := listedRoster(t, served)
 	now := time.UnixMilli(lastSeen).Add(7 * time.Minute).UTC()
 	claim := func(kind, id string) *model.IssueClaim {
 		return &model.IssueClaim{Actor: model.Actor{Kind: kind, ID: id}, At: now}
@@ -611,10 +633,10 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 	requireReach(t, handler, key, "unknown", "", "unreachable")
 }
 
-// secondRouteStatusServer is a second server process beside served: the same database and the
-// same listener, but a pool of its own (storetest.SecondProcess), a roster cache of its own with
-// served's TTLs and fetch bound, and its own single-flight fetch, so the two share only what
-// Postgres holds, as two envoy-dispatch processes do.
+// secondRouteStatusServer is a second server process beside served: the same database, the same
+// listener and the same clock, but a pool of its own (storetest.SecondProcess), a roster cache of
+// its own with served's TTLs and fetch bound, and its own single-flight fetch, so the two share
+// only what Postgres holds, as two envoy-dispatch processes do.
 func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *server) {
 	t.Helper()
 	deps := served.deps
@@ -631,13 +653,14 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 // Two server processes judge a route against one listener answer: the one the first stored
 // serves the second for its TTL, so a route the first reads live is never read as reaching nobody
 // on the second because the second asked the listener a moment later, and the second makes no
-// call of its own. Both TTLs are a minute, so a slow machine's reads stay inside them.
+// call of its own. The answered TTL is past the run (pastTheRun), so a slow machine's reads stay
+// inside it.
 func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl = time.Minute
+	served.rosters.ttl = pastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -658,14 +681,14 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 }
 
 // A listener failure one server meets is every server's: the stored silence has the second read
-// unknown too, without a call of its own, even though the listener answers again by then. The
-// silence is a minute, so a slow machine's reads stay inside it.
+// unknown too, without a call of its own, even though the listener answers again by then. Both
+// TTLs are past the run (pastTheRun), so a slow machine's reads stay inside the silence.
 func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl, served.rosters.silenceTTL = time.Minute, time.Minute
+	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -692,15 +715,15 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 // status among them - show a refilling state while the listener refills, and never an agent's
 // absence or an unreachable listener. The second server reads the answer the first stored, so it
 // must show that same refilling state: route status unknown for the refilling reason, and the
-// Agents read the ENVOY_REFILLING answer with the listener's own Retry-After. Both TTLs are a
-// minute, so a slow machine's reads stay inside them.
+// Agents read the ENVOY_REFILLING answer with the listener's own Retry-After. Both TTLs are past
+// the run (pastTheRun), so a slow machine's reads stay inside them.
 func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	roster.refilling.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl, served.rosters.silenceTTL = time.Minute, time.Minute
+	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := routedIssueKey(t, handler, "role:sre")
 
@@ -712,7 +735,10 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was
 // sent first and answers last does not replace the answer a later fetch on the other server
 // stored, and the reads waiting on it are served that newer answer. The listener holds its first
-// call and answers it with nobody; every later call lists ses-sre holding sre.
+// call and answers it with nobody; every later call lists ses-sre holding sre. Both servers run
+// on a clock that stands still (clocktest.Held), so neither the listener client's window nor the
+// fetch's bound ends the first fetch while the test holds it, and an answer serves past the run
+// (pastTheRun), so the reads below stay inside the newer one however slow the machine.
 func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -734,8 +760,8 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	// Release before the close, which waits for every request in flight to finish.
 	t.Cleanup(listener.Close)
 	t.Cleanup(release)
-	_, _, _, first := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Minute})
-	first.rosters.ttl, first.rosters.timeout = time.Minute, time.Minute
+	_, _, _, first := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	first.rosters.ttl = pastTheRun
 	_, second := secondRouteStatusServer(t, first)
 
 	// Each read is made for a request of alice's, under the viewer she resolves to (readRoster).

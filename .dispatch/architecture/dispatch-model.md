@@ -28,3 +28,6 @@ The API puts it on each request's context with `store.WithViewer`, and the reque
 `Viewer.Credential` is the request's own caller as a `model.CallerCredential`, the four fields of `Actor` that `SameCredential` compares (`CallerCredentialOf`).
 Only the API's viewer middleware sets it, and only the going rule reads it, so a question about every project is read back by the credential that asked it alone.
 `Credential.Projects` carries a personal token's list as well as a broker token's.
+
+`model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
+`model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.

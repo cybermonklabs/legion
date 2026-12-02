@@ -1721,6 +1721,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, plan.refusal)
 		return
 	}
+	// A session replying in an ask's thread follows the ask: the follow is planned here, under
+	// the owner lock the reply's write already holds and before any of its writes
+	// (asks.PlanFollowAuthor), and queued with what the reply states, after its event.
+	var follow asks.PlannedFollow
+	if plan.thread.AskID != nil {
+		var err error
+		if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// The index the named block's comment was found to owe is written here, before the reply's
 	// own writes, as refs.IndexItemIfOwed writes one.
 	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {
@@ -1825,7 +1836,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 		if plan.thread.AskID != nil {
-			if _, err := asks.QueueFollowAuthor(b, *plan.thread.AskID, actor, plan.createdAt, event.ID); err != nil {
+			if _, err := follow.Queue(b, event.ID); err != nil {
 				return err
 			}
 		}
@@ -1839,7 +1850,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.publish(r.Context(), event)
-	s.storeDisplayTrees(r.Context(), reply.ID, reply.Body)
+	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
 
@@ -1880,6 +1891,15 @@ type answeredDelivery struct {
 // the author's person node and their session node in one statement in ascending (kind, id). The
 // session recorded here is that same session, so taking it first would be the pair in the other
 // order, which is the cycle R17's node order exists to keep out.
+//
+// Both are written as the owner, in one section of the batch (store.QueueAsOwner): the session is
+// the one the stored attempt names, never one the caller's body names, and it is an end of the
+// answer's own write, as the party a write is made in the name of is
+// (graphstore.UncausedTuple.ToActor). While a project is private a session that nothing ties to a
+// project is seen by no viewer but its own (access.SessionClause), and an answer under the shared
+// token runs under that token's viewer, so graph_nodes' policy refused the node and graph_tuples'
+// the delivered_to, whose far end it is, and the answer failed. The request reads nothing either
+// statement answers.
 func queueAnsweredDelivery(
 	b *store.WriteBatch, answered answeredDelivery, actor model.Actor, at time.Time, event int64,
 ) error {
@@ -1887,16 +1907,22 @@ func queueAnsweredDelivery(
 	if session == "" {
 		return nil
 	}
-	if err := graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
+	var err error
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		if err = graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
+			return
+		}
+		if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
+			return
+		}
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
+	if err != nil {
 		return fmt.Errorf("record the session the answered attempt reached: %w", err)
 	}
-	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
-		return nil
-	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
 	return nil
 }

@@ -26,7 +26,7 @@ func init() {
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps",
 		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
-		"/projects/{key}/plans", "/reference-targets", "/settings/delivery", "/settings/new-issue", "/users",
+		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
 	}
@@ -77,6 +77,7 @@ func init() {
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
@@ -101,7 +102,6 @@ func init() {
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
-	read("/repositories", "/repositories", `\bfrom\s+repo_projects\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {

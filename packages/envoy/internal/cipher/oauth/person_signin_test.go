@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -49,8 +49,8 @@ const (
 // it is what this suite reads.
 type signInFixture struct {
 	*exchangeFixture
-	google    *oidctest.Issuer
-	googleKey *oidctest.Key
+	googleIssuer *oidctest.Issuer
+	googleKey    *oidctest.Key
 	// issuer is the `iss` the fixture's tokens carry and the exchange is configured to take: the
 	// stand-in issuer's own URL unless a test names another spelling (newSignInFixtureAt).
 	issuer string
@@ -85,38 +85,44 @@ func newSignInFixtureAt(t *testing.T, issuer string) *signInFixture {
 	return newSignInFixtureAtWith(t, issuer, func(*oauth.Config) {})
 }
 
-// newSignInFixtureWith is newSignInFixture with adjust applied to the configuration last, so a
-// test can give the exchange a project-access check or entries of its own.
-func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
+// newSignInFixtureWith is newSignInFixture with each change applied to its identity configuration
+// and adjust applied to the configuration last, so a test can give the exchange a project-access
+// check or entries of its own.
+func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureAtWith(t, "", adjust)
+	return newSignInFixtureAtWith(t, "", adjust, changes...)
 }
 
-// newSignInFixtureAtWith is the fixture both of those build: its tokens carrying issuer
-// (newSignInFixtureAt), and adjust applied to the configuration last (newSignInFixtureWith).
-func newSignInFixtureAtWith(t *testing.T, issuer string, adjust func(*oauth.Config)) *signInFixture {
+// newSignInFixtureAtWith is the fixture both of those build: its tokens carrying iss as their
+// issuer (newSignInFixtureAt), each change applied to its identity configuration and adjust
+// applied to the configuration last (newSignInFixtureWith).
+func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	google := oidctest.New(t)
-	googleKey := google.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), google.URL())
+	issuerOf := oidctest.New(t)
+	googleKey := issuerOf.PublishKey(t, "google-key")
+	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
-	if issuer == "" {
-		issuer = google.URL()
+	if iss == "" {
+		iss = issuerOf.URL()
 	}
-	f := &signInFixture{google: google, googleKey: googleKey, issuer: issuer, revoked: map[string]bool{}, moved: map[string]bool{},
+	f := &signInFixture{googleIssuer: issuerOf, googleKey: googleKey, issuer: iss, revoked: map[string]bool{}, moved: map[string]bool{},
 		otherAccount: map[string]bool{}, replaced: map[string]bool{}}
+	signIns := append([]func(*identities){
+		listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}),
+		func(id *identities) {
+			id.googleIssuer = issuer{URL: iss, Audience: machineAudience, Keys: googleKeys}
+			id.personAudience = deviceAudience
+		},
+	}, changes...)
 	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
-		c.Exchange.Google = oauth.IssuerConfig{Issuer: issuer, Audience: machineAudience, Keys: googleKeys}
-		c.Exchange.PersonAudience = deviceAudience
 		// The credential a trade mints, written in the exchange's own transaction as
 		// cmd/cipherd writes it, so the access token's row may name it.
 		c.Exchange.MachineCredentials = recordCredential
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
-	})
+	}, signIns...)
 	return f
 }
 
@@ -182,7 +188,7 @@ func (f *signInFixture) personToken(t *testing.T, login, audience string, verifi
 	if domain != "" {
 		claims["hd"] = domain
 	}
-	return f.google.Mint(t, f.googleKey, claims)
+	return f.googleIssuer.Mint(t, f.googleKey, claims)
 }
 
 // machineToken is the machine's own Google identity token, the one its metadata server answers
@@ -190,7 +196,7 @@ func (f *signInFixture) personToken(t *testing.T, login, audience string, verifi
 func (f *signInFixture) machineToken(t *testing.T, account, audience string, verified any) string {
 	t.Helper()
 	now := time.Now()
-	return f.google.Mint(t, f.googleKey, map[string]any{
+	return f.googleIssuer.Mint(t, f.googleKey, map[string]any{
 		"iss":            f.issuer,
 		"sub":            "110" + account,
 		"aud":            audience,
@@ -246,7 +252,8 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		}
 	}
 
-	want := []oauth.PersonSignIn{{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person}}
+	want := []oauth.PersonSignIn{{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}}
 	if got := f.signIns(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("the exchange recorded %+v, want %+v: the first trade of a person and a box key is the sign-in, made by the account the person's token names", got, want)
 	}
@@ -265,7 +272,8 @@ func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *te
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
-	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: oidc.GoogleIssuer, Subject: "109" + person}
+	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: oidc.GoogleIssuer, Subject: "109" + person,
+		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}
 	if got := f.signIns(); len(got) != 1 || got[0] != want {
 		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as oidc.CanonicalIssuer spells it", got, want)
 	}
@@ -288,9 +296,12 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 	}
 	got := f.signIns()
 	want := []oauth.PersonSignIn{
-		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
-		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
-		{Person: person, Thumbprint: thumbprint(t, second), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
+		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, first))},
+		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, first))},
+		{Person: person, Thumbprint: thumbprint(t, second), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, second))},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("the exchange recorded %d sign-ins, want %d: every trade names the key it proved", len(got), len(want))
@@ -520,14 +531,14 @@ func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 // fleet and the same Google issuer as f and no device-flow audience at all.
 func newExchangeFixtureWithoutPerson(t *testing.T, f *signInFixture) *exchangeFixture {
 	t.Helper()
-	googleKeys, err := oidc.NewKeys(context.Background(), f.google.URL())
+	googleKeys, err := oidc.NewKeys(context.Background(), f.googleIssuer.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
 	return newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
-		c.Exchange.Google = oauth.IssuerConfig{Issuer: f.google.URL(), Audience: machineAudience, Keys: googleKeys}
 		c.Exchange.MachineCredentials = recordCredential
+	}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}), func(id *identities) {
+		id.googleIssuer = issuer{URL: f.googleIssuer.URL(), Audience: machineAudience, Keys: googleKeys}
 	})
 }
 
@@ -875,12 +886,12 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 	for _, c := range []struct {
 		name   string
+		change func(*identities)
 		adjust func(*oauth.ExchangeConfig)
 		says   string
 	}{
-		{name: "no recorder", adjust: func(e *oauth.ExchangeConfig) { e.PersonSignIns = nil }, says: "PersonSignIns"},
-		{name: "no Google issuer", adjust: func(e *oauth.ExchangeConfig) {
-			e.Google = oauth.IssuerConfig{}
+		{name: "no recorder", change: func(*identities) {}, adjust: func(e *oauth.ExchangeConfig) { e.PersonSignIns = nil }, says: "PersonSignIns"},
+		{name: "no Google issuer", change: func(id *identities) { id.googleIssuer = issuer{} }, adjust: func(e *oauth.ExchangeConfig) {
 			e.MachineCredentials = nil
 		}, says: "Google issuer"},
 	} {
@@ -890,7 +901,7 @@ func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 					t.Fatalf("building the provider panicked rather than refusing: %v", r)
 				}
 			}()
-			err := buildRefusal(t, c.adjust)
+			err := buildRefusal(t, c.change, c.adjust)
 			if err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Fatalf("oauth.New = %v, want a refusal naming %q", err, c.says)
 			}
@@ -898,20 +909,29 @@ func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 	}
 }
 
-// buildRefusal builds a provider whose exchange takes a person's token, with adjust applied to
-// the exchange's configuration last, and answers whatever oauth.New said.
-func buildRefusal(t *testing.T, adjust func(*oauth.ExchangeConfig)) error {
+// buildRefusal builds a provider whose exchange takes a person's token, with change applied to its
+// identity configuration and adjust to the exchange's configuration last, and answers whatever
+// building the registry or oauth.New said.
+func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.ExchangeConfig)) error {
 	t.Helper()
-	google := oidctest.New(t)
-	google.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	issuerOf := oidctest.New(t)
+	issuerOf.PublishKey(t, "google-key")
+	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
+	id := identities{
+		googleIssuer:   issuer{URL: issuerOf.URL(), Audience: machineAudience, Keys: keys},
+		personAudience: deviceAudience,
+		machines:       []google.GoogleEntry{{Account: signInMachine, Service: signInFleet}},
+	}
+	change(&id)
+	registry, err := id.build()
+	if err != nil {
+		return err
+	}
 	cfg := oauth.ExchangeConfig{
-		Policy:             newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet}),
-		Google:             oauth.IssuerConfig{Issuer: google.URL(), Audience: machineAudience, Keys: keys},
-		PersonAudience:     deviceAudience,
+		Registry:           registry,
 		MachineCredentials: func(context.Context, oauth.MachineCredential) (string, error) { return "", nil },
 		PersonSignIns:      func(context.Context, oauth.PersonSignIn) error { return nil },
 	}

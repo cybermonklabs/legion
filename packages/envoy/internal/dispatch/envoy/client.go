@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -609,12 +609,16 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
-// ListInterests returns every session's persisted topic subscriptions,
-// live or not: the source Dispatch reads to find which sessions would
-// receive an issue's or document's events. Its failures are Sessions'.
-func (c *Client) ListInterests(ctx context.Context) ([]listenerwire.InterestRow, error) {
+// ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
+// every row. A non-empty subject asks the listener for matching rows, but older listeners return
+// every row. Its failures are Sessions'.
+func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,8 +1121,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 // requestWritten can. The cause is wrapped, not formatted, so a caller can ask the same question
 // again. Either way no listener answered, so both are ErrUnreachable.
 func sendTransportError(err error, requestWritten bool) error {
-	var timeout net.Error
-	timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+	timedOut := nettimeout.InChain(err)
 	if requestWritten && timedOut {
 		return unreachable(fmt.Errorf("%w: %w: POST /v1/messages/send: %w", ErrUnavailable, ErrReceiptTimeout, err))
 	}

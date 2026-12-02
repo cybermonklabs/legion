@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // helperChildVariables are the markers this package's helper children are re-executed with: the
@@ -59,9 +60,9 @@ var guardKeep []string
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
 // launcher starts every generation under the process's own environment merged with the start's
 // (mergeEnv), which is where the pod's git lock sweep reads the workspace whose clone it sweeps
-// (envValue(env, "LEGION_WORKSPACE") in manager.start, gitLockSweep.learn). In a Legion issue pod
-// that variable names the pod's live workspace, so without this a test whose start named no
-// workspace of its own would have the sweep remove git locks from the clone the pod's own roles
+// (shimwire.EnvValue(env, "LEGION_WORKSPACE") in manager.start, gitLockSweep.learn). In a Legion
+// issue pod that variable names the pod's live workspace, so without this a test whose start named
+// no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
 // whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
@@ -322,7 +323,7 @@ func TestNoTestOfThisPackageCanReachThePodsWorkspace(t *testing.T) {
 	// launcher's own merge of them with the start's.
 	t.Run("a generation a start names no workspace in reaches none", func(t *testing.T) {
 		started := mergeEnv(os.Environ(), []string{"TOLD=" + t.TempDir()})
-		if dir := envValue(started, "LEGION_WORKSPACE"); dir != "" {
+		if dir := shimwire.EnvValue(started, "LEGION_WORKSPACE"); dir != "" {
 			t.Errorf("a generation started by a test here would have the sweep work %s, the workspace of the process that runs the tests", dir)
 		}
 	})
@@ -333,10 +334,10 @@ func TestNoTestOfThisPackageCanReachThePodsWorkspace(t *testing.T) {
 	t.Run("a fixture's environment carries no workspace the process holds", func(t *testing.T) {
 		decoy := filepath.Join(t.TempDir(), "not-the-pods-workspace")
 		t.Setenv("LEGION_WORKSPACE", decoy)
-		if got := envValue(os.Environ(), "LEGION_WORKSPACE"); got != decoy {
+		if got := shimwire.EnvValue(os.Environ(), "LEGION_WORKSPACE"); got != decoy {
 			t.Fatalf("this case holds LEGION_WORKSPACE=%q, want the decoy %s it set: it proves nothing of Isolated", got, decoy)
 		}
-		if dir := envValue(fixtureenv.Isolated(t.TempDir()), "LEGION_WORKSPACE"); dir != "" {
+		if dir := shimwire.EnvValue(fixtureenv.Isolated(t.TempDir()), "LEGION_WORKSPACE"); dir != "" {
 			t.Errorf("a fixture of this package would run its git and jj under LEGION_WORKSPACE=%s", dir)
 		}
 	})
@@ -364,7 +365,7 @@ func TestNoTestOfThisPackageCanReachThePodsSessionStore(t *testing.T) {
 	t.Run("a generation a start names no session store in reaches none", func(t *testing.T) {
 		started := mergeEnv(os.Environ(), []string{"TOLD=" + t.TempDir()})
 		for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {
-			if value := envValue(started, name); value != "" {
+			if value := shimwire.EnvValue(started, name); value != "" {
 				t.Errorf("a generation started by a test here would resume against %s=%s, the session store of the deployment the test process runs in", name, value)
 			}
 		}

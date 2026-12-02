@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Two envoy-dispatch processes run on hosts whose clocks need not agree, so every time a write
@@ -77,24 +78,19 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 		int64(ahead/time.Second))); err != nil {
 		t.Fatalf("create the shadowing now(): %v", err)
 	}
-	config := database.Pool.Config()
-	config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool reading the clock ahead: %v", err)
-	}
-	pool := store.NewPool(opened)
-	t.Cleanup(pool.Close)
+	shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
+	})
 	// Without this check a search_path the server ignored would leave the test judging against
 	// the true clock and passing for the wrong reason.
 	var skew int64
-	if err := pool.QueryRow(ctx, `select extract(epoch from now() - pg_catalog.now())::bigint`).Scan(&skew); err != nil {
+	if err := shadowed.Pool.QueryRow(ctx, `select extract(epoch from now() - pg_catalog.now())::bigint`).Scan(&skew); err != nil {
 		t.Fatalf("read the shadowed clock: %v", err)
 	}
 	if skew != int64(ahead/time.Second) {
 		t.Fatalf("the shadowed clock reads %d s ahead, want %v", skew, ahead)
 	}
-	return &store.Store{Pool: pool}
+	return shadowed
 }
 
 // A claim's time is the transaction's that writes it: the answer's claim.at is its updated_at,
@@ -156,18 +152,18 @@ func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 
 // The carry answers an open approval request in the transaction that writes the version
 // (docs.answerApprovalAsk): the request's answer `at` is that transaction's time, its
-// ask.answered event's created_at.
+// ask.answered event's created_at. The carry here is the restore's, of the version undoing the
+// agent's edit.
 func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Carry on the database clock", "Context\n")
 	reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
-	asks := insertDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveAsk, 2, map[string]string{"wave": "How many regions take the first wave?"})
+	reviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := requestApproval(t, handler, issue.PrimaryArtifactID)
 
-	answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
-	requireCarriedReview(t, handler, issue.PrimaryArtifactID, 3, 1, &request.ID)
+	reviseDocument(t, handler, issue.PrimaryArtifactID, "Context, revised", "Context", 3)
+	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), &request.ID)
 	answered := readBlockAsk(t, handler, request.ID)
 	if answered.State != "answered" || answered.Answer == nil {
 		t.Fatalf("request after the carry = state %q answer %#v, want answered", answered.State, answered.Answer)
@@ -180,7 +176,9 @@ func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 
 // "In the future" is the database's future: with the database's clock a day ahead of this host's,
 // a snooze an hour out by this host is already past and refused 400, one two days out is stored,
-// and an ask that does not exist is still 404 rather than either.
+// and an ask that does not exist is still 404 rather than either. This host's clock is the
+// database's true one, read where now() is not shadowed, which stands for this host's in the row's
+// story, so every moment of the row comes from the clock the product reads.
 func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -195,8 +193,9 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	snoozes := http.NewServeMux()
 	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", viewed(snoozing, snoozing.putAskSnooze))
 
-	// Microseconds, as Postgres stores a timestamp, so the stored snooze reads back equal.
-	hostNow := time.Now().UTC().Truncate(time.Microsecond)
+	// This host's moment off the database's true clock, which Postgres and pgx carry in whole
+	// microseconds, so the stored snooze reads back equal.
+	hostNow := databaseNow(t, database.Pool).UTC()
 	for _, probe := range []struct {
 		name   string
 		askID  string

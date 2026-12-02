@@ -75,6 +75,11 @@ const (
 	// by project_key, or project_key '' (an item of no project) to an open viewer alone, since
 	// dispatch_sees_project('') is false.
 	RowSecurityProjectCounters RowSecurityClass = "PC"
+	// RowSecuritySearchRecords (SR): a search's record, to the viewer who made it (its caller, by
+	// the viewer's session or person where it names one) within the projects its filters name.
+	RowSecuritySearchRecords RowSecurityClass = "SR"
+	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
+	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
 	// which the role migration revokes: the old build's deployment-wide coverage counters.
 	RowSecurityNoPrivilege RowSecurityClass = "X"
@@ -131,6 +136,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issues":                         {RowSecurityProject, reasonOwnProject},
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
+	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
+	"project_controllers":            {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},
 	"component_depends":              {RowSecurityProject, reasonOwnProject},
@@ -149,6 +156,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"legion_current":                 {RowSecurityProject, reasonOwnProject},
 	"legion_event_cursors":           {RowSecurityProject, reasonOwnProject},
 	"legion_event_parts":             {RowSecurityProject, reasonOwnProject},
+	"issue_facts":                    {RowSecurityProject, reasonOwnProject},
+	"issue_filings":                  {RowSecurityProject, reasonOwnProject},
 	"going_requests":                 {RowSecurityProject, reasonGoingRequests},
 	"search_text_versions":           {RowSecurityProject, reasonOwnProject},
 	"user_threads":                   {RowSecurityProject, reasonOwnProject},
@@ -307,6 +316,15 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
 		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)"},
 
+	// SR: search records.
+	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
+		"(dispatch_search_record_made_by_viewer, its caller by the viewer's session or person; a caller that names neither names no viewer), " +
+		"within the projects that viewer still sees, as the read route's rule (api's searchRecordSeenSQL) holds a reader to them (dispatch_search_record_visible); " +
+		"the read route reads it as the owner under that rule (dispatch://INFRA-6168/comment/cdd00284-1d7b-4f99-8905-be441e049976)"},
+
+	// SH: through a search record.
+	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},
+
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},
 	"access_groups":                   {RowSecurityNone, reasonMachinery},
@@ -330,6 +348,9 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"embedder_active":                 {RowSecurityNone, reasonMachinery},
 	"delivery_settings":               {RowSecurityNone, reasonMachinery},
 	"delivery_reconcile_progress":     {RowSecurityNone, reasonMachinery},
+	"delivery_changes_pending":        {RowSecurityNone, "machinery: the change log's outbox queue of pending change kinds written by triggers (delivery_change_log_pending) and drained into delivery_changes on the system pool (delivery_changes_drain), holding no content a request reads"},
+	"issue_facts_computed":            {RowSecurityNone, "machinery: per-project whole-read bookkeeping (timestamp, row count and build) of the Legion facts consumer, read and written only on the system pool and holding no content of a project"},
+	"issue_facts_cursor":              {RowSecurityNone, "machinery: the Legion facts consumer's feed cursors (events, legion_observations, delivery_changes) with no project column; CursorAge reads min(updated_at) under the request role"},
 	"delivery_session_groups":         {RowSecurityNone, reasonMachinery},
 	"ci_reconcile_passes":             {RowSecurityNone, reasonMachinery},
 	"github_rate_limits":              {RowSecurityNone, reasonMachinery},

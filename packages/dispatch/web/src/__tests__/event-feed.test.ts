@@ -775,6 +775,31 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail"],
     spares: ["advancesWork", "parkedWork", "priorities", "prioritySummary"],
   },
+  // No rule reads the due date: its write refreshes what every write of the issue does - its own
+  // detail and its ancestors', and its project's lists - and nothing that draws no due date.
+  "an issue.updated whose changed names only due_date refreshes the issue and its project's lists and no Inbox row":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: ["CORE-0"], changed: ["due_date"], due_date: "2026-12-03" })
+      ),
+      refreshes: ["detail", "parent", "projectList", "labelledProjectList"],
+      spares: [
+        "inbox",
+        "projectInbox",
+        "inboxThreads",
+        "replies",
+        "unrelatedDetail",
+        "otherProjectList",
+        "summary",
+        "pinned",
+        "projects",
+        "agentsPicker",
+        "priorities",
+        "advancesWork",
+        "components",
+      ],
+    },
   "a new issue refreshes its ancestors' rollups and the Agents page's issue picker, not every detail or the project counts":
     {
       event: event(
@@ -1856,6 +1881,20 @@ test("an architecture event refreshes the source lists and the project's model",
   }
 });
 
+// No page reads a project's spec sources yet, so a write of one refreshes nothing.
+test("a spec-source event refreshes nothing", () => {
+  expect(
+    eventRefreshTargets(
+      event(
+        "settings.spec_source.updated",
+        { deleted: false, source: { project: "CORE", repo: "acme/app" } },
+        { issue_key: null }
+      ),
+      "alice"
+    )
+  ).toEqual([]);
+});
+
 // A recorded result moves two reads and no more: the results of the check's issue, where the
 // event sits, and the results of the issue that recorded it, which lists what it recorded. A
 // result recorded on the check's own issue names one. Each key is the one the Verification tab
@@ -2078,6 +2117,10 @@ test("an access_group.changed refreshes the access groups and projects lists", (
   ]);
 });
 
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2173,6 +2216,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { name: "reviewers", change: "updated" },
     { issue_key: null, project: undefined }
   ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
+    { issue_key: null, project: "PROJ" }
+  ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
   "result.recorded": event("result.recorded", {
@@ -2210,6 +2258,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null }
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
+  "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),

@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,7 +72,7 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 // and only the case's own write breaks it.
 func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true, documentClock: clocktest.Held()})
 	agent := newBrokerCaller(t)
 	const brokerToken = "a-token-that-writes-statuses"
 	rig.broker.Says(brokerToken, liveNamedToken(agent.jkt))
@@ -163,8 +163,10 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	}
 	for w, writer := range writers {
 		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
 			for c, caller := range callers {
 				t.Run(caller.name, func(t *testing.T) {
+					t.Parallel()
 					write := writer.write(t, fmt.Sprintf("Rule case %d.%d", w+1, c+1))
 					requireParentStatusConflict(t, write.method+" "+write.path, caller.send(t, write.method, write.path, write.body), write.holds)
 				})
@@ -212,7 +214,7 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T, on bool) ruleRig {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on})
+	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on, documentClock: clocktest.Held()})
 	createTestProject(t, handler, ruleProject)
 	return ruleRig{handler: handler, database: database, deps: deps}
 }
@@ -394,6 +396,7 @@ func requireRuleRefusals(t *testing.T, rig ruleRig, breaches []ruleBreach) {
 	t.Helper()
 	for _, breach := range breaches {
 		t.Run(breach.name, func(t *testing.T) {
+			t.Parallel()
 			write, holders := breach.seed(t, rig)
 			requireRuleRefusal(t, write.String(), rig.send(t, write), holders)
 		})
@@ -521,7 +524,7 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 // in icebox, which the open-child check alone takes, is still R24's refusal.
 func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, parentStatusRule: true})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.Held(), parentStatusRule: true})
 	rig := ruleRig{handler: handler, database: database, deps: deps}
 	parent := createListedIssues(t, handler, "CORE", 1)[0]
 	child := createListedIssues(t, handler, "SIDE", 1)[0]
@@ -591,22 +594,13 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
-		var response *httptest.ResponseRecorder
-		testwait.Eventually(t, write.String()+" to answer", func() bool {
-			select {
-			case response = <-answered:
-				return true
-			default:
-				return false
-			}
-		})
-		return response
+		return testwait.Receive(t, write.String()+" to answer", answered)
 	}
 
 	t.Run("the close's update first", func(t *testing.T) {
+		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
-		awaitNoSettlementOwed(t, rig.database)
 		hold, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the close: %v", err)
@@ -626,9 +620,9 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	})
 
 	t.Run("the create's share lock first", func(t *testing.T) {
+		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
-		awaitNoSettlementOwed(t, rig.database)
 		var number int
 		if err := rig.database.Pool.QueryRow(ctx, `
 			update projects set next_number = next_number + 1 where key = $1 returning next_number - 1
@@ -682,6 +676,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	for _, breaches := range [][]ruleBreach{parentDoneBreaches, childInWorkBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
+				t.Parallel()
 				write, _ := breach.seed(t, rig)
 				want := http.StatusOK
 				if write.method == http.MethodPost {
@@ -694,6 +689,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 		}
 	}
 	t.Run("the status-change route: a parent to done over a child in todo with no option", func(t *testing.T) {
+		t.Parallel()
 		parent := rig.file(t, "Parent closed through the route", "in_progress", "")
 		child := rig.file(t, "Child left in todo", "todo", parent)
 		write := statusChangeOf(parent, map[string]any{"status": "done"})

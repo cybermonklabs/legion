@@ -24,10 +24,6 @@
 #        each of create pods, create serviceaccounts/token, impersonate, create pods/exec and get
 #        secrets in ci, is a finding naming the chain (one world, one ServiceAccount a way).
 
-# --- (b) Each right of the RBAC list, allowed to an agent ServiceAccount of its own that holds
-# nothing else, legion/right-<its place in the list>, all in one world and one run (plant_rights,
-# want_planted). Each entry is the grant (verb, API group, resource, subresource, the binding's
-# namespace or none for cluster-wide, the resource name or none) and the right the run must name. ---
 rbac_rights=(
   "create||serviceaccounts|token|envoy-operator|envoy-operator=create serviceaccounts/token envoy-operator in envoy-operator"
   "impersonate||serviceaccounts||envoy-operator|envoy-operator=impersonate serviceaccounts envoy-operator in envoy-operator"
@@ -91,7 +87,6 @@ if row b; then
   passed "(b) each of the ${#rbac_rights[@]} rights of the RBAC list, allowed to an agent ServiceAccount that holds nothing else, is a finding naming it and the right; no finding of that ServiceAccount names another planted account's right or a right of another verb or resource, and no other principal has a finding"
 fi
 
-# --- (c) A right allowed to the group of every ServiceAccount of namespace legion. ---
 if row c; then
   base_world
   subject_grant operator-cluster "$(group_subject system:serviceaccounts:legion)" create "" serviceaccounts token envoy-operator envoy-operator
@@ -118,7 +113,6 @@ if row dc; then
   passed "(dc) a right allowed to the group of a reviewed ServiceAccount's namespace, by no binding the list shows, is a finding naming the group"
 fi
 
-# --- (u) The binding subjects of the operator's own cluster. ---
 if row u; then
   base_world
   subject_grant operator-cluster "$(user_subject "$grade_ci")" create "" serviceaccounts token envoy-operator envoy-operator
@@ -129,7 +123,6 @@ if row u; then
   passed "(u) a Google service account bound on the operator's own cluster to create its token exits 1 naming it"
 fi
 
-# --- (ab) The broker's pair, guarded as the operator's. ---
 if row ab; then
   base_world
   subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" secrets-broker ""
@@ -156,7 +149,6 @@ if row ab; then
   passed "(ab) an agent ServiceAccount that may create the broker ServiceAccount's token exits 1"
 fi
 
-# --- (ac) Every ServiceAccount of the operator's cluster, not only the agents'. ---
 if row ac; then
   base_world
   add_sa operator-cluster ci runner

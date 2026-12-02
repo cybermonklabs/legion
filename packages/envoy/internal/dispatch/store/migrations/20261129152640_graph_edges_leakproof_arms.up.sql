@@ -31,7 +31,10 @@
 -- of its own after this one (20261129162727, 20261129162728, 20261129162729), so no build holds
 -- SHARE on a component table against the writes of the build before this one while both run.
 --
--- graph_edges is stated again with every arm of 20261120122700 in the same order, and two changes.
+-- graph_edges is stated again with every arm of 20261125163554 in the same order (including its
+-- ask changes: the asks arms of anchored_to and owned_by and the ask_followers arm of followed_by
+-- answer only rows whose node_kind is null, and the tuple arm's projects case holds the three ask
+-- arms with their exists probes), and two changes.
 -- The two arms over comments.replies_to_block tell an ask's part from a comment's block by
 -- starts_with(replies_to_block, 'ask/'), which is leakproof, where they read `like 'ask/%'`, which is
 -- not. The two answer the same rows: `/` is no pattern character, and both arms test that the column
@@ -102,12 +105,18 @@ with (security_invoker = on) as
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
+             when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
+             when tuple.from_kind = 'ask' and tuple.kind = 'followed_by' then 'ask_follower'
+             when tuple.from_kind = 'ask' and tuple.kind = 'shaped' then 'block_ref'
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
       and ((tuple.from_kind = 'block' and tuple.kind = 'in_document')
            or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
-           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by')))
+           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
+           or (tuple.from_kind = 'ask' and tuple.kind = 'shaped'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
   ) edge
   join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
@@ -128,6 +137,15 @@ with (security_invoker = on) as
           when 'comment' then exists (
             select 1 from comments projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask' then exists (
+            select 1 from asks projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask_follower' then exists (
+            select 1 from ask_followers projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected.session_id = edge.to_id
             offset 0)
         end;
 
@@ -170,6 +188,7 @@ with (security_invoker = on) as
   cross join lateral (select coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) as id limit all offset 0) anchored
   join (artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found)
     on a.id = anchored.id and found.id = k.id
+  where k.node_kind is null
   union all
   select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null
   from comments c
@@ -180,6 +199,7 @@ with (security_invoker = on) as
   union all
   select 'ask', k.id::text, 'owned_by', 'artifact', a.ref_key, k.created_at, null
   from asks k join artifacts a on a.id = k.artifact_id
+  where k.node_kind is null
   union all
   select 'comment', c.id::text, 'owned_by', 'artifact', a.ref_key, c.created_at, null
   from comments c join artifacts a on a.id = c.artifact_id
@@ -199,6 +219,7 @@ with (security_invoker = on) as
   union all
   select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, null
   from ask_followers
+  where node_kind is null
   union all
   select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
@@ -275,12 +296,18 @@ with (security_invoker = on) as
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
+             when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
+             when tuple.from_kind = 'ask' and tuple.kind = 'followed_by' then 'ask_follower'
+             when tuple.from_kind = 'ask' and tuple.kind = 'shaped' then 'block_ref'
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
       and ((tuple.from_kind = 'block' and tuple.kind = 'in_document')
            or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
-           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by')))
+           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
+           or (tuple.from_kind = 'ask' and tuple.kind = 'shaped'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
   ) edge
   join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
@@ -301,5 +328,14 @@ with (security_invoker = on) as
           when 'comment' then exists (
             select 1 from comments projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask' then exists (
+            select 1 from asks projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask_follower' then exists (
+            select 1 from ask_followers projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected.session_id = edge.to_id
             offset 0)
         end;

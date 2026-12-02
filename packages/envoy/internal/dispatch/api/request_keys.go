@@ -143,7 +143,8 @@ const (
 	// does (keyedWrites): past it the run's context ends, its work rolls back, and the key is
 	// released as for a 5xx. It is far past what any route takes - an architecture refresh's
 	// imports each end at two minutes - and only stops a run that would otherwise hold its key,
-	// its connections and the shutdown wait for ever.
+	// its connections and the shutdown wait for ever. The bound runs on the server's clock
+	// (server.clock): a test whose server runs on a fake ends the run by moving the fake to it.
 	keyedHandlerLimit = 10 * time.Minute
 	// keyedLeaseRenewal is how often a running keyed handler renews its key's lease, a third of
 	// IdempotencyLease, so two renewals can fail in a row before a repeat presumes the run dead.
@@ -566,13 +567,16 @@ var keyedUploads = map[string]bool{
 }
 
 // keyLease is how long a keyed request holds its key without a renewal before a repeat presumes
-// its process died.
+// its process died (IdempotencyLease; requestKeyLease in a test).
 func (s *server) keyLease() time.Duration {
+	if s.requestKeyLease > 0 {
+		return s.requestKeyLease
+	}
 	return contracts.IdempotencyLease
 }
 
 // keyedRunLimit is how long a keyed handler runs once its client's cancellation no longer bounds
-// it (keyedHandlerLimit; requestKeyRunLimit in a test).
+// it (keyedHandlerLimit; requestKeyRunLimit in a test), on the server's clock (server.clock).
 func (s *server) keyedRunLimit() time.Duration {
 	if s.requestKeyRunLimit > 0 {
 		return s.requestKeyRunLimit
@@ -663,6 +667,11 @@ func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
 	return key, true, nil
 }
 
+// serviceLoginPrefix starts the login of a caller that is a service and names no person: a service
+// token's keys (requestKeyLogin) and a broker token's writer on the access-log line
+// (brokerTokenActor), so one field never reads a fleet's name or an account as a person's login.
+const serviceLoginPrefix = "service:"
+
 // requestKeyLogin is whom a caller's keys belong to: a person's canonical login, whether they write
 // from the dashboard or through an agent's personal token, a CI job's run for its results token,
 // a service token's subject, or the shared agent token, which names nobody. A results token names
@@ -678,7 +687,7 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	case actor.Owner != nil:
 		return model.CanonicalLogin(*actor.Owner)
 	case actor.Service != nil:
-		return "service:" + *actor.Service
+		return serviceLoginPrefix + *actor.Service
 	default:
 		return requestKeyAgentToken
 	}
@@ -1204,12 +1213,13 @@ func (s *server) answerHeldKey(
 // answered 409 KEY_IN_FLIGHT at once, with nothing read: it has sent nothing, so the answer is as
 // fresh as the key, and a read would ask it for its whole body only to judge it.
 //
-// The body is read for at most drainTime (readFor): one that stops arriving is answered 409
-// KEY_IN_FLIGHT, which is what the key said, and the connection closes after it. Neither of those
-// two answers reads the key again to judge the repeat; each names the recovery point the key holds
-// when it is answered (writeUnjudgedKeyInFlight). A body past the route's limit is answered the
-// route's 413 (routeRow.BodyLimit), as a first request's body past it is. Either keeps the read's deadline
-// for net/http's own reads after the answer; only a body read to its end lifts it.
+// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
+// arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection closes
+// after it. Neither of those two answers reads the key again to judge the repeat; each names the
+// recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body past the
+// route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's body past
+// it is. Either keeps the read's deadline for net/http's own reads after the answer; only a body
+// read to its end lifts it.
 func (s *server) answerDrainedRepeat(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {

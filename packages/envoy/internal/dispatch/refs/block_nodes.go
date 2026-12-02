@@ -867,7 +867,7 @@ func unheldLinks(held []string, refKey string, pairs []blockPair, stated []graph
 		}
 	}
 	return &graphstore.UnheldLinks{
-		FromKind: BlockNodeKind, FromIDs: addresses, Except: []string{TupleInDocument, graphstore.TuplePartOf},
+		FromKind: BlockNodeKind, FromIDs: addresses, Except: []string{TupleInDocument, graphstore.TuplePartOf, graphstore.TupleCopiedFrom},
 		Kept: kept, At: at, Who: writer,
 	}
 }

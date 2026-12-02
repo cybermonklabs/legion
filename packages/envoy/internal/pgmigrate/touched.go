@@ -68,6 +68,12 @@ var touchedTablePatterns = []struct {
 
 var referencesPattern = regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`)
 
+// touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
+// censusTables reads and firstLockNames first-locks. DROP INDEX locks the index's table ACCESS
+// EXCLUSIVE, and DROP INDEX CONCURRENTLY locks it SHARE UPDATE EXCLUSIVE. ALTER INDEX locks the
+// index alone, in a mode that depends on its form: SHARE UPDATE EXCLUSIVE for a RENAME or a SET
+// (fillfactor = …), and ACCESS EXCLUSIVE for a SET (fastupdate = …) on a GIN index, which conflicts
+// with the ROW EXCLUSIVE a vacuum holds on each index of its table for the whole run.
 var touchedIndexPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
 	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
@@ -92,8 +98,13 @@ func TouchedTables(sql string) []string {
 
 // touchedNames names, sorted and once each, the tables a migration's code names (touches).
 func touchedNames(code string) []string {
+	return sortedNames(touches(code))
+}
+
+// sortedNames names, sorted and once each, the tables of matches.
+func sortedNames(matches []touch) []string {
 	var names []string
-	for _, touch := range touches(code) {
+	for _, touch := range matches {
 		names = append(names, touch.name)
 	}
 	slices.Sort(names)
@@ -246,15 +257,13 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 		}
 	}
 	for _, index := range indexMatches(text.code) {
-		var table string
-		err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index.name).Scan(&table)
-		if errors.Is(err, pgx.ErrNoRows) {
+		table, err := indexTable(ctx, q, index.name)
+		if err != nil {
+			return nil, err
+		}
+		if table == "" {
 			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("resolve index %s: %w", index.name, err)
-		}
-		table = strings.TrimPrefix(table, "public.")
 		if _, named := writes[table]; !named {
 			writes[table] = 0
 		}
@@ -275,6 +284,22 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	return tables, nil
 }
 
+// indexTable names the table of the index named index, as its regclass prints it under q's
+// search_path with a public. qualifier stripped, or "" where the database holds no index of that
+// name: the pending migration that creates it names its table. censusTables and firstLockNames
+// both resolve an index's table through it.
+func indexTable(ctx context.Context, q Querier, index string) (string, error) {
+	var table string
+	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolve index %s: %w", index, err)
+	}
+	return strings.TrimPrefix(table, "public."), nil
+}
+
 func writesRows(matches []touch) bool {
 	for _, match := range matches {
 		if match.writes != 0 {
@@ -282,6 +307,12 @@ func writesRows(matches []touch) bool {
 		}
 	}
 	return false
+}
+
+// dropsTables reports whether a touch of matches drops its table, which drops the table's own
+// foreign keys too and locks each table they reference ACCESS EXCLUSIVE (firstLockNames).
+func dropsTables(matches []touch) bool {
+	return slices.ContainsFunc(matches, func(match touch) bool { return match.writes&dropsTable != 0 })
 }
 
 // foreignKey is one foreign key of the database: the table that holds it, the table it
@@ -449,4 +480,115 @@ func readMigration(sql string) migrationText {
 		return nil
 	})
 	return migrationText{code: code.String(), conditional: conditional}
+}
+
+// firstLockTable is one existing table a transactional migration's first lock acquires
+// SHARE UPDATE EXCLUSIVE on before the migration's own statements run (firstLockTables): its
+// catalog OID, and its schema-qualified identifier for LOCK TABLE.
+type firstLockTable struct {
+	OID       uint32
+	Qualified string
+}
+
+// firstLockNames names, sorted and once each, the tables whose autovacuum can hold up a
+// migration's statements, given code, the text of the statements it runs (readMigration), matches,
+// their touches (matchedTouches), and keys, the foreign keys the database holds by the time it
+// applies. Those are the tables its statements lock in a mode that conflicts with an autovacuum's
+// SHARE UPDATE EXCLUSIVE, and the tables of the indexes it drops or alters:
+//
+//   - every touch (touchedTablePatterns) but an insert, an update or a delete. Those three take
+//     ROW EXCLUSIVE, which an autovacuum never blocks, so a table the migration only writes rows
+//     of needs no first lock, and taking one would only hold up a concurrent ANALYZE or index
+//     build of it;
+//   - the table of each index the migration drops or alters (touchedIndexPatterns), resolved as
+//     censusTables resolves it (indexTable); an index the database does not hold is skipped.
+//     DROP INDEX locks that table ACCESS EXCLUSIVE. ALTER INDEX locks the index alone, and a
+//     SET (fastupdate = …) locks it ACCESS EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum
+//     of the table holds on the index; the first lock on the table keeps every autovacuum off its
+//     indexes. It is taken for every form of ALTER INDEX: on one no vacuum blocks, it costs what
+//     any first lock costs (FirstLockTimeout): an ANALYZE or a DDL of the table waits for it;
+//   - each table that a foreign key of a table the migration drops references, which DROP TABLE
+//     locks ACCESS EXCLUSIVE as it drops the key (reachedByForeignKeys, from the dropped tables
+//     alone).
+//
+// A table a foreign key reaches from rows the migration writes is locked ROW SHARE or ROW
+// EXCLUSIVE, which an autovacuum never blocks, so it adds none. Nor does a table whose foreign key
+// references a table that a truncate … cascade empties or a drop table … cascade drops, though
+// Postgres locks it ACCESS EXCLUSIVE. It leaves matches as it found them.
+func firstLockNames(ctx context.Context, q Querier, code string, matches []touch, keys []foreignKey) ([]string, error) {
+	var names []string
+	dropped := map[string]rowWrite{}
+	for _, touch := range matches {
+		if touch.writes&(insertsRows|updatesRows|deletesRows) == 0 {
+			names = append(names, touch.name)
+		}
+		if touch.writes&dropsTable != 0 {
+			dropped[touch.name] = dropsTable
+		}
+	}
+	for _, index := range indexMatches(code) {
+		table, err := indexTable(ctx, q, index.name)
+		if err != nil {
+			return nil, err
+		}
+		if table != "" {
+			names = append(names, table)
+		}
+	}
+	for table := range reachedByForeignKeys(dropped, keys) {
+		names = append(names, table)
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// firstLockTables returns, in firstLockNames' sorted order, every existing ordinary or partitioned
+// table (pg_class.relkind in ('r', 'p')) that Locking.Exec takes SHARE UPDATE EXCLUSIVE on before
+// a transactional migration's own statements run, given code, matches and keys as firstLockNames
+// takes them, resolved under q's search_path (the reset search_path that Pin and Census both set)
+// with one catalog read for the tables and one for each index the migration drops or alters.
+// Non-transactional migrations take no first lock, because a concurrent index build cannot run
+// inside a transaction that holds one, so they return nil. A name is skipped where it resolves to
+// no ordinary or partitioned table (a table the migration itself creates, or a view), and where
+// q's role holds none of UPDATE, DELETE or TRUNCATE on it, which LOCK TABLE asks for that mode:
+// such a table, which a runner that owns its tables never meets, gets no first lock, so the census
+// judges its holders, and the runner waits for it, under the statements' bound. Two names of one
+// table give it once, at the first. Both Locking.Exec and Locking.Census call this one function,
+// so the runner's first-locked table set and the census's cannot drift.
+func firstLockTables(ctx context.Context, q Querier, migration Migration, code string, matches []touch, keys []foreignKey) ([]firstLockTable, error) {
+	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
+		return nil, nil
+	}
+	names, err := firstLockNames(ctx, q, code, matches, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select c.oid, n.nspname, c.relname
+		from unnest($1::text[]) with ordinality as t(name, ord)
+			join pg_class c on c.oid = to_regclass(t.name)
+			join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
+		order by t.ord`, names)
+	if err != nil {
+		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
+	}
+	tables := make([]firstLockTable, 0, len(names))
+	seen := make(map[uint32]bool, len(names))
+	var oid uint32
+	var schema, relname string
+	_, err = pgx.ForEachRow(rows, []any{&oid, &schema, &relname}, func() error {
+		if !seen[oid] {
+			seen[oid] = true
+			tables = append(tables, firstLockTable{OID: oid, Qualified: pgx.Identifier{schema, relname}.Sanitize()})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
+	}
+	return tables, nil
 }

@@ -374,14 +374,14 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		{"the entry's write", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
 			released := make(chan struct{})
 			t.Cleanup(func() { close(released) })
-			swapSessionBucket(t, rig.deps.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+			swapSessionBucket(t, rig.deps.consumers, rig.deps.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 				return stalledSessionEntryKV{stalledSessionGetKV{KeyValue: kv, key: sessionID, released: released}}
 			})
 			return nil
 		}},
 		{"the stream leader's read", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
 			started := make(chan context.Context, 1)
-			swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+			swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
 				stalled := stalledGapLeaderReadKV{KeyValue: old.Legacy(), leader: old, key: sessionID, started: started}
 				return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
 			})
@@ -449,7 +449,7 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			t.Fatalf("a jetstream context on the server that stops answering: %v", err)
 		}
 		t.Cleanup(server.Freeze(t))
-		swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+		swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
 			return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), frozen)
 		})
 
@@ -650,6 +650,10 @@ func TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead(t *testing.T) 
 	if cached, err := rig.deps.sessions.Get(sessionID); err != nil || cached.RepositoryGap != "" {
 		t.Fatalf("UNKNOWN: this listener's copy of %s's entry reads %+v (%v), not the entry without the mark, so the registration below is not made over a stale read", sessionID, cached, err)
 	}
+	// The registry stamps a registration on the harness's session clock at the millisecond, and
+	// that clock stands still until moved: one millisecond on, the second registration is stamped
+	// strictly after the first, as a heartbeat seconds later is.
+	rig.harness.sessionClock.Advance(time.Millisecond)
 
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration after the other listener's mark")
 	stored, revision := storedEdgeSessionRecord(t, rig, sessionID)

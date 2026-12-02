@@ -25,9 +25,11 @@ const (
 	// goroutine reading beside the request, a context.WithoutCancel of it, a mark of its own over
 	// it), so its statements run under the viewer the request resolved.
 	apiRequestWork apiWorkClass = "request work"
-	// apiViewerRead is a read of D11 that runs under a viewer on a context taken from a lifetime,
-	// where a forgotten viewer would read as the owner: its function must call
-	// store.RequireViewer, which refuses a context with no viewer whatever its mark.
+	// apiViewerRead is a read that must run under a viewer, where a forgotten viewer would read as
+	// the owner or as system work: a read of D11 on a context taken from a lifetime, or a hedged
+	// search's two reads, which run beside the request that made the search and must never run as
+	// system work. Its function must call store.RequireViewer, which refuses a context with no
+	// viewer whatever its mark.
 	apiViewerRead apiWorkClass = "a read under a viewer on a lifetime context (store.RequireViewer)"
 )
 
@@ -90,9 +92,13 @@ var apiOwnWork = map[string]apiWorkSite{
 	"live_events.go server.feedEvents System#1":                   {apiSystemWork, "an events subscription's read of the log's newest id and of the relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
 	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "a dropped events subscription's read of the log's newest id and of the new relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
 
-	// The reads of D11 that run under a viewer on a context taken from a lifetime.
+	// The reads that must run under a viewer: those of D11 on a context taken from a lifetime, and a
+	// hedged search's two reads beside the request that made it.
 	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues are system work over the whole change log, and the view's own read runs under the viewer its opening subscription handed the hub (deliveryLiveSpec.viewer, plan D11); a view no socket opened, which only the hub's own callers make, reads as system work, so it calls no store.RequireViewer"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer, which it also hands the delivery hub for a view it opens (rows L7, V3)"},
+	"search.go server.runHedgedMeaningSearch ForConcurrentRead#1":    {apiViewerRead, "a hedged search's meaning read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
+	"search.go server.runHedgedMeaningSearch ForConcurrentRead#2":    {apiViewerRead, "a hedged search's keyword read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
+	"search.go server.runHedgedMeaningSearch go#1":                   {apiViewerRead, "the goroutine of a hedged search's keyword read, on that read's mark over the request's context and its viewer, beside the meaning read; never system work"},
 
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
@@ -136,7 +142,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"event_stream_relay.go server.takeBootMark lifetime#1":                          {apiSystemWork, "the event log's boot mark, on the server's lifetime: system work under the mark"},
 	"event_stream_relay.go server.takeBootMark lifetime#2":                          {apiSystemWork, whyLifetimeEnded},
 	"going_routes.go server.createGoingRequestFrom ForConcurrentRead#1":             {apiRequestWork, "the going run's answer, on a mark of its own over " + whyRequestCopy},
-	"issue_claim.go claimLegionManagedStatus context.WithoutCancel#1":               {apiRequestWork, "the savepoint of the request's own transaction, on " + whyRequestCopy},
+	"issue_claim.go server.claimLegionManagedStatus context.WithoutCancel#1":        {apiRequestWork, "the savepoint of the request's own transaction, on " + whyRequestCopy},
 	"issue_route_status.go server.readRouteRoster goReadWorker#1":                   {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"issue_route_status.go server.readRouteRoster lifetime#1":                       {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"live_socket.go server.serveLiveSocket go#1":                                    {apiRequestWork, "the socket's writer, on the upgrade request's context and the viewer the upgrade resolved"},
@@ -161,6 +167,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"request_keys.go server.renewRequestKeyLease go#1":                              {apiSystemWork, "the keyed write's lease renewer: system work, marked as such"},
 	"request_keys.go server.settleRequestKey context.WithoutCancel#1":               {apiRequestWork, whyKeyedLayer},
 	"request_keys.go server.writeUnjudgedKeyInFlight context.WithoutCancel#1":       {apiRequestWork, whyKeyedLayer},
+	"search_record.go server.storeSearchRecord ForConcurrentWorker#1":               {apiRequestWork, "the search's record (search_records, class SR), stored detached from the search once it has answered, as dispatch_app under the searcher's viewer: " + whyRequestCopy},
 	"search.go server.beginSearchScan context.WithoutCancel#1":                      {apiRequestWork, whyRollbackCopy},
 	"search.go server.beginSearchScan context.WithoutCancel#2":                      {apiRequestWork, whyRollbackCopy},
 	"search.go server.runKeywordSearch context.WithoutCancel#1":                     {apiRequestWork, whyRollbackCopy},

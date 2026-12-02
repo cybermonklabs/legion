@@ -81,7 +81,8 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		RowSecurityThroughMessage, RowSecurityCommentOrMessage, RowSecurityEvents, RowSecurityThroughEvent,
 		RowSecurityGraphNodes, RowSecurityGraphTuples, RowSecurityReferences, RowSecurityWorkflow, RowSecurityPriorities,
 		RowSecurityGoingRequests, RowSecurityCheckResults, RowSecurityEmbeddings, RowSecurityBroadcasts, RowSecuritySessions,
-		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecurityNoPrivilege, RowSecurityNone,
+		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecuritySearchRecords,
+		RowSecurityThroughSearchRecord, RowSecurityNoPrivilege, RowSecurityNone,
 	} {
 		known[class] = true
 	}
@@ -193,44 +194,48 @@ func definer(reason string) functionSecurity { return functionSecurity{definer: 
 var reviewedFunctionSecurity = map[string]functionSecurity{
 	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
-	"session_clause_visible":             definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
-	"session_content_visible":            definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
-	"dispatch_sees_project":              definer("every policy but projects' asks it: it probes projects by its primary key as the owner, so no policy reads projects under row security and none recurses (D4)"),
-	"dispatch_going_request_visible":     definer("going_requests' policy asks it: a question about a project passes the project rule, and one about every project ('') or about a key no project holds passes only its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; it reads projects as the owner to tell the two apart, so no policy reads projects under row security"),
-	"dispatch_repo_visible":              definer("the repository rule of class R-repo and the GitHub proxy: it reads which issues of every project resolve to a repository, and answers only whether the viewer may read it (D11)"),
-	"record_project_made_private":        definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
-	"sync_route_roster_session_projects": definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
-	"projects_session_projects_swept":    definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
-	"user_threads_record":                definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
-	"dispatch_node_visible":              definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
-	"dispatch_tuple_end_visible":         definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
-	"dispatch_broadcast_visible":         definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
-	"dispatch_workflow_node_visible":     definer("workflow_nodes' policy: it reads the node's part_of tuple, whose policy reads workflow_nodes, so the node's issue is resolved as the owner"),
-	"dispatch_message_visible":           definer("messages' policy for a message on no issue: it reads the message's node and its thread root, rows the caller reads under row security, to find its conversation's parties"),
-	"dispatch_going_request_id_visible":  definer("going_events' and going_request_posts' policies: reads going_requests by id as the owner and delegates to dispatch_going_request_visible, keeping child policies from recursively expanding parent policies"),
-	"dispatch_session_visible":           definer("the one rule of a session, access.SessionClause over dispatch_viewer(): the policies of every row of a session ask it, and so does every function that judges a session a rule names (a party, a role's holder, a broadcast's copy, a graph node of a session or a page of one)"),
-	"dispatch_session_content_visible":   definer("the one rule of a session's content, access.SessionContentClause over dispatch_viewer(): a session party of a conversation (dispatch_party_visible) and an event addressed to a session (dispatch_event_row_visible) ask it"),
-	"dispatch_party_visible":             definer("the one rule of a conversation's parties, access.PartyClause over dispatch_viewer(), which asks the two session rules for each session party: artifacts, messages and graph nodes ask it"),
-	"dispatch_role_visible":              definer("the one rule of a role, access.RoleClause over dispatch_viewer(): reads a role's held_by tuples as the owner, and asks dispatch_session_visible of each holder; a graph node of a role and a page of a role ask it"),
-	"dispatch_uuid_of":                   invoker,
-	"dispatch_issue_visible":             definer("a row that belongs to an issue: reads the issue by key as the owner and asks dispatch_sees_project of its project, the rule issues' own policy asks too, so no policy reads issues under row security to reach it"),
-	"dispatch_artifact_row_visible":      definer("the one rule of a document's row, artifacts' policy: an issue's document by dispatch_issue_visible, a project's by dispatch_sees_project, a file of an agent's conversation by dispatch_party_visible"),
-	"dispatch_artifact_visible":          definer("a row that belongs to a document: reads the document by id as the owner and asks dispatch_artifact_row_visible, the rule artifacts' own policy asks"),
-	"dispatch_issue_or_document_visible": definer("the one rule of a row that belongs to an issue, else to a document, which asks', comments' and comment watermarks' policies ask, and dispatch_comment_visible and dispatch_ask_visible ask for the rows that belong to them"),
-	"dispatch_issue_or_repo_visible":     definer("the one rule of a pull request, which pull_request_heads' and delivery_pull_requests' policies and the owner lookups of pull_request_heads ask: one with an issue by dispatch_issue_visible, one with none by dispatch_repo_visible, each of which reads as the owner"),
-	"dispatch_pull_request_visible":      definer("the rule of a pull request for a row that holds no issue column, which pull_request_texts' and pull_request_reads_owed's policies ask: it reads the pull request's stored head row by its primary key as the owner and answers that row's own rule (dispatch_issue_or_repo_visible), or the repository rule where no head row is stored, so no policy reads pull_request_heads under row security"),
-	"dispatch_comment_visible":           definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
-	"dispatch_ask_visible":               definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
-	"dispatch_message_row_visible":       definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
-	"dispatch_message_id_visible":        definer("a row that belongs to a message: reads the message by id as the owner and asks dispatch_message_row_visible, the rule messages' own policy asks"),
-	"dispatch_event_row_visible":         definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, else by dispatch_session_content_visible of the session it is addressed to"),
-	"dispatch_event_visible":             definer("a row that belongs to an event: reads the event by id as the owner and asks dispatch_event_row_visible, the rule events' own policy asks"),
-	"dispatch_check_result_visible":      definer("check_result_retractions' policy: reads the check result by id as the owner and asks dispatch_issue_visible of its issue, the rule check_results' own policy asks"),
-	"dispatch_priority_tuple_visible":    definer("priority_tuples' policy: applies the priority-tuple rule over both ends as the owner without inlining issues' policy into issue and priority listings"),
-	"dispatch_workflow_tuple_visible":    definer("workflow_tuples' policy: probes workflow_nodes by primary key as the owner and delegates to dispatch_workflow_node_visible"),
-	"dispatch_ref_visible":               definer("refs' policy: checks from and to ends by kind as the owner in plpgsql, keeping refs statements from recursively expanding every referenced table's policy"),
-	"dispatch_embedding_visible":         definer("embeddings' policy: checks project_key or embedded item by kind as the owner in plpgsql, keeping embedding writes and triggers from recursively expanding every item table's policy"),
-	"dispatch_embedding_window_visible":  definer("embedding_window_states' policy: checks owner_key by kind as the owner in plpgsql without recursively expanding parent policies"),
+	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
+	"session_content_visible":               definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
+	"dispatch_sees_project":                 definer("every policy but projects' asks it: it probes projects by its primary key as the owner, so no policy reads projects under row security and none recurses (D4)"),
+	"dispatch_going_request_visible":        definer("going_requests' policy asks it: a question about a project passes the project rule, and one about every project ('') or about a key no project holds passes only its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; it reads projects as the owner to tell the two apart, so no policy reads projects under row security"),
+	"dispatch_repo_visible":                 definer("the repository rule of class R-repo and the GitHub proxy: it reads which issues of every project resolve to a repository, and answers only whether the viewer may read it (D11)"),
+	"record_project_made_private":           definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
+	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
+	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
+	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
+	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before"),
+	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
+	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
+	"dispatch_broadcast_visible":            definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
+	"dispatch_workflow_node_visible":        definer("workflow_nodes' policy: it reads the node's part_of tuple, whose policy reads workflow_nodes, so the node's issue is resolved as the owner"),
+	"dispatch_message_visible":              definer("messages' policy for a message on no issue: it reads the message's node and its thread root, rows the caller reads under row security, to find its conversation's parties"),
+	"dispatch_going_request_id_visible":     definer("going_events' and going_request_posts' policies: reads going_requests by id as the owner and delegates to dispatch_going_request_visible, keeping child policies from recursively expanding parent policies"),
+	"dispatch_session_visible":              definer("the one rule of a session, access.SessionClause over dispatch_viewer(): the policies of every row of a session ask it, and so does every function that judges a session a rule names (a party, a role's holder, a broadcast's copy, a graph node of a session or a page of one)"),
+	"dispatch_session_content_visible":      definer("the one rule of a session's content, access.SessionContentClause over dispatch_viewer(): a session party of a conversation (dispatch_party_visible) and an event addressed to a session (dispatch_event_row_visible) ask it"),
+	"dispatch_party_visible":                definer("the one rule of a conversation's parties, access.PartyClause over dispatch_viewer(), which asks the two session rules for each session party: artifacts, messages and graph nodes ask it"),
+	"dispatch_role_visible":                 definer("the one rule of a role, access.RoleClause over dispatch_viewer(): reads a role's held_by tuples as the owner, and asks dispatch_session_visible of each holder; a graph node of a role and a page of a role ask it"),
+	"dispatch_uuid_of":                      invoker,
+	"dispatch_issue_visible":                definer("a row that belongs to an issue: reads the issue by key as the owner and asks dispatch_sees_project of its project, the rule issues' own policy asks too, so no policy reads issues under row security to reach it"),
+	"dispatch_artifact_row_visible":         definer("the one rule of a document's row, artifacts' policy: an issue's document by dispatch_issue_visible, a project's by dispatch_sees_project, a file of an agent's conversation by dispatch_party_visible"),
+	"dispatch_artifact_visible":             definer("a row that belongs to a document: reads the document by id as the owner and asks dispatch_artifact_row_visible, the rule artifacts' own policy asks"),
+	"dispatch_issue_or_document_visible":    definer("the one rule of a row that belongs to an issue, else to a document, which asks', comments' and comment watermarks' policies ask, and dispatch_comment_visible and dispatch_ask_visible ask for the rows that belong to them"),
+	"dispatch_issue_or_repo_visible":        definer("the one rule of a pull request, which pull_request_heads' and delivery_pull_requests' policies and the owner lookups of pull_request_heads ask: one with an issue by dispatch_issue_visible, one with none by dispatch_repo_visible, each of which reads as the owner"),
+	"dispatch_pull_request_visible":         definer("the rule of a pull request for a row that holds no issue column, which pull_request_texts' and pull_request_reads_owed's policies ask: it reads the pull request's stored head row by its primary key as the owner and answers that row's own rule (dispatch_issue_or_repo_visible), or the repository rule where no head row is stored, so no policy reads pull_request_heads under row security"),
+	"dispatch_comment_visible":              definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
+	"dispatch_ask_visible":                  definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
+	"dispatch_message_row_visible":          definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
+	"dispatch_message_id_visible":           definer("a row that belongs to a message: reads the message by id as the owner and asks dispatch_message_row_visible, the rule messages' own policy asks"),
+	"dispatch_event_row_visible":            definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, else by dispatch_session_content_visible of the session it is addressed to"),
+	"dispatch_event_visible":                definer("a row that belongs to an event: reads the event by id as the owner and asks dispatch_event_row_visible, the rule events' own policy asks"),
+	"dispatch_check_result_visible":         definer("check_result_retractions' policy: reads the check result by id as the owner and asks dispatch_issue_visible of its issue, the rule check_results' own policy asks"),
+	"dispatch_priority_tuple_visible":       definer("priority_tuples' policy: applies the priority-tuple rule over both ends as the owner without inlining issues' policy into issue and priority listings"),
+	"dispatch_workflow_tuple_visible":       definer("workflow_tuples' policy: probes workflow_nodes by primary key as the owner and delegates to dispatch_workflow_node_visible"),
+	"dispatch_ref_visible":                  definer("refs' policy: checks from and to ends by kind as the owner in plpgsql, keeping refs statements from recursively expanding every referenced table's policy"),
+	"dispatch_embedding_visible":            definer("embeddings' policy: checks project_key or embedded item by kind as the owner in plpgsql, keeping embedding writes and triggers from recursively expanding every item table's policy"),
+	"dispatch_embedding_window_visible":     definer("embedding_window_states' policy: checks owner_key by kind as the owner in plpgsql without recursively expanding parent policies"),
+	"dispatch_search_record_made_by_viewer": invoker,
+	"dispatch_search_record_visible":        definer("search_records' policy: a key a record's filters name is held to the projects the viewer sees, and a record whose search named more projects than it kept to every project of the deployment, which it reads as the owner, so a private project the viewer does not see is not read as a key no project holds"),
+	"dispatch_search_record_id_visible":     definer("search_opened_hits' policy: reads the search record by id as the owner and asks dispatch_search_record_visible, the rule search_records' own policy asks, keeping the child policy from expanding the parent's"),
 
 	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
 	// security takes from the request role, a condition that is not leakproof, so it runs as its
@@ -293,7 +298,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
 	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
 	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
-	"dispatch_repo_project_mapped":          definer("the repo_projects shadow's rows no event names: it is given the repository of a mapping the caller read under row security, and answers whether any settings.repo_project.updated names it (events_repo_project)"),
 	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
 	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
 	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
@@ -311,9 +315,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
 	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
-	// A repository mapping deleted since the cut has no row the caller can read, so its read is form
-	// F3: it applies repo_projects' own policy to each mapping it answers.
-	"dispatch_repo_project_mappings_at": definer("the repo_projects shadow's mappings from events: settings.repo_project.updated's payload keys are not leakproof, and a mapping deleted since the cut has no row to key by, so it reads the mappings at the cut as the owner and answers only those repo_projects' policy passes for the viewer (the fast path, then the viewer's list or dispatch_sees_project of the mapping's project)"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
@@ -399,7 +400,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"embeddings_label_project_key":            invoker,
 	"embeddings_owner_project_key":            invoker,
 	"events_notify":                           invoker,
-	"events_session_title":                    invoker,
 	"github_read_attempts_notify":             invoker,
 	"issue_embedding_spec":                    invoker,
 	"issue_embedding_text":                    invoker,
@@ -443,8 +443,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"user_threads_login":                        invoker,
 	"user_threads_message":                      invoker,
 
-	// GitHub's reads of a pull request (main's #6482, 20261130131122 to 20261130131134), each run
-	// as its invoker.
+	// GitHub's reads of a pull request (20261130131122 to 20261130131134), each run as its
+	// invoker.
 	//
 	// attribution_database_refusal reads pg_database alone (the migration's guard and its census
 	// call it), attribution_keys is a function of its arguments alone, and attribution_reading
@@ -467,6 +467,30 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// TestDispatchRLSReadsWritesAndSearch/a_head_write_the_viewer_reads_by_its_issue_owes_its_read_under_the_request_role).
 	"pull_request_heads_older_read":   invoker,
 	"pull_request_heads_unread_write": invoker,
+
+	// The live-socket retirement trigger on server_processes deletes (20261130115613): only
+	// processes.Registration.Deregister (on its own one-connection pool opened from the system
+	// pool's configuration, processes.Register refuses a request pool) and processes.RunPrune (on
+	// the system pool) delete server_processes rows, so dispatch_app never fires it. Both
+	// server_processes and dashboard_builds are RowSecurityNone machinery.
+	"dashboard_builds_last_live": invoker,
+
+	// The Legion facts consumer and change-log outbox (#5814, migrations 20261117100001,
+	// 20261117100002, 20261117100019, 20261127133240), each run as its invoker:
+	// - delivery_change_log_pending inserts into delivery_changes_pending (class N, no policy) and
+	//   notifies delivery_changes, so it passes under any role, including a trigger fired by a
+	//   request write.
+	// - delivery_changes_drain moves pending rows from delivery_changes_pending into
+	//   delivery_changes under the change log's lock; only the system pool calls it (cmd/dispatch
+	//   boot, legionfacts.Run, and deliveryHub.catchUpChanges under store.WithSystemWork).
+	// - issue_facts_changed and issue_filings_changed are the row triggers of issue_facts and
+	//   issue_filings (both class P); only legionfacts.Run writes those tables on the system pool,
+	//   and under dispatch_app their writes to delivery_changes_pending (class N) and
+	//   issue_facts_changed's read of issue_filings stay within the writer's visible project.
+	"delivery_change_log_pending": invoker,
+	"delivery_changes_drain":      invoker,
+	"issue_facts_changed":         invoker,
+	"issue_filings_changed":       invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
