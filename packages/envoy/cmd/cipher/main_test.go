@@ -1906,7 +1906,7 @@ func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) trac
 // command's reads until the helper has settled the login (holdLoginStatus), so this row is the one
 // that shows the command each of them.
 func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
-	// Not parallel: buildRecordingBackoff's t.Setenv of ENVOY_TEST_GO_OVERLAY.
+	t.Parallel()
 	binary := buildRecordingBackoff(t)
 	run := tracedMachineLogin(t, binary, []loginAnswer{{state: "pending"}, {state: "pending"}, {state: "issued"}})
 	if run.exit != 0 {
