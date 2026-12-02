@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -509,4 +510,59 @@ func registeredRoles(t *testing.T, contract int) []string {
 		roles = append(roles, string(registered.Role))
 	}
 	return roles
+}
+
+// checkerRegistered is the answer to a registration of a claim of the checker on LEGION-209,
+// launched on h, from a plugin of contract, and the claim's token.
+func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *httptest.ResponseRecorder) {
+	t.Helper()
+	token, boot := h.launch("LEGION-209", "checker")
+	const session = "ses_checker_209"
+	return token, h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		AgentID: "agent-" + session, PluginContract: contract,
+	}, nil)
+}
+
+// A claim of a role of the deployment whose launch installs no plugin, whose plugin is its pod
+// image's own, registering from a plugin below deploymentRolesContract's entry, is refused before
+// its machine records anything, and the refusal names the pod image as the remedy: no relaunch of
+// this daemon moves that plugin, whether the daemon can relaunch onto a plugin or not. On a daemon
+// that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
+// named, as the machine reads it first too (supervise's staleRegistration).
+func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
+	added := entryNumber(deploymentRolesContract)
+	contract := added - 1
+	for _, relaunchable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
+			h := newCheckerHarnessInstallingNothing(t, relaunchable,
+				func(c supervise.Claim) bool { return c.Role == "checker" })
+			token, answer := checkerRegistered(t, h, contract)
+			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
+				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
+				"role as one of Legion's six; a plugin of contract %d or later registers it, and this "+
+				"claim's launch installs no plugin, so a newer pod image brings one", contract, added))
+			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 || stored.PluginContract != 0 {
+				t.Errorf("the refused registration left the claim the session %q, a capability of %d bytes and the "+
+					"contract %d, want none: it is refused before its machine records it",
+					stored.Session, len(stored.CapabilityHash), stored.PluginContract)
+			}
+		})
+	}
+}
+
+// A claim of a role of the deployment registering from a plugin below deploymentRolesContract's
+// entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
+// refusal of a role of the deployment does not answer it. The machine records the registration,
+// relaunches the process onto the current plugin, which reads the role, and refuses it with the
+// stale-plugin sentence (supervise's staleRegistration).
+func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
+	contract := entryNumber(deploymentRolesContract) - 1
+	h := newHarnessIn(t, true, checkerDeployment())
+	token, answer := checkerRegistered(t, h, contract)
+	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
+	if stored := h.stored(token); stored.PluginContract != contract {
+		t.Errorf("the claim records the plugin contract %d, want %d: its machine records the registration "+
+			"before it refuses it", stored.PluginContract, contract)
+	}
 }
