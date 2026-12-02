@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
@@ -39,11 +40,18 @@ export interface PanelTriggerProps {
   readonly open: boolean;
   /** Whether Down and Up on the closed trigger open the panel, as Enter and Space do: a trigger
    *  that stands where a menu button stood keeps that button's keys. Off, the arrows are the
-   *  page's, as on every other trigger. A held trigger refuses them as it refuses a press. */
+   *  page's, as on every other trigger. A held trigger refuses them as it refuses a press, and an
+   *  input method's arrow is the method's (`inputMethodKey`). */
   readonly openOnArrow?: boolean;
   /** The panel's accessible name where the label is no string - an icon beside words - and no
    *  `title` names it. */
   readonly panelLabel?: string;
+  /** Whether a press on the trigger while its panel is open closes it as a choice inside does,
+   *  with the focus back on the trigger (the close `children` is handed), for a host that keeps
+   *  a pointer press from moving the focus (the new issue page's view chooser, whose row calls
+   *  `keepFocusOnPress`): there the focus is still in the panel at the press, and would go with
+   *  the panel. Off, the press closes the panel and leaves the focus where the press put it. */
+  readonly pressClosesToTrigger?: boolean;
   readonly size?: ControlSize;
   /** A panel of controls - a page's filter panel: its multi-selects, flags and boxes - rather
    *  than a list of rows. The controls stand one under another with a gap between, each at its
@@ -87,6 +95,7 @@ export function PanelTrigger({
   open,
   openOnArrow = false,
   panelLabel,
+  pressClosesToTrigger = false,
   size = "comfortable",
   stacked = false,
   title,
@@ -107,8 +116,10 @@ export function PanelTrigger({
     onOpenChange(false);
     trigger.current?.focus();
   };
-  // Held, the trigger refuses only an open: a press on it while its panel is open closes it.
+  // Held, the trigger refuses only an open: a press on it while its panel is open closes it, and
+  // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
+  const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
   const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
   return (
     <>
@@ -119,11 +130,14 @@ export function PanelTrigger({
         aria-label={title}
         className={triggerClassName ?? ownTrigger}
         data-control={control}
-        onClick={open ? () => onOpenChange(false) : press.onClick}
+        onClick={open ? pressWhileOpen : press.onClick}
         onKeyDown={
           openOnArrow && !open
             ? (event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                // An input method's arrow moves between the segments of what it composes
+                // (`inputMethodKey`), and opens nothing.
+                if (inputMethodKey(event)) return;
                 // The arrow opens the panel and scrolls nothing.
                 event.preventDefault();
                 press.onClick();

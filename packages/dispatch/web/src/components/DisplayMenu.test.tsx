@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { DisplayMenu, type DisplayMenuSection } from "./DisplayMenu";
 
 const SORT: DisplayMenuSection = {
@@ -27,9 +28,26 @@ const SHOW: DisplayMenuSection = {
   value: "inbox",
 };
 
-function Host({ sections }: { sections: readonly DisplayMenuSection[] }) {
+function Host({
+  optionClassName,
+  sections,
+  triggerClassName,
+}: {
+  optionClassName?: string;
+  sections: readonly DisplayMenuSection[];
+  triggerClassName?: string;
+}) {
   const [open, setOpen] = useState(false);
-  return <DisplayMenu label="View" onOpenChange={setOpen} open={open} sections={sections} />;
+  return (
+    <DisplayMenu
+      label="View"
+      onOpenChange={setOpen}
+      open={open}
+      optionClassName={optionClassName}
+      sections={sections}
+      triggerClassName={triggerClassName}
+    />
+  );
 }
 
 test("the panel is drawn only while the menu is open, under the trigger's own control name", async () => {
@@ -51,6 +69,53 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+// The trigger's look, the height of a choice's row and a section's heading are the host's to
+// give: a trigger with a look of its own carries that class alone, in place of the trigger's own;
+// a page that draws its list lines at heights of its own gives each row its height in place of
+// the menu's 44 px (`min-h-11`); and a section with no heading - a lone choice that stands for
+// every other - draws no `legend`, where a section with one draws it.
+test("a host's trigger class and row height take the place of the menu's own, and only a section with a heading draws a legend", async () => {
+  const user = userEvent.setup();
+  const ALL: DisplayMenuSection = {
+    id: "all",
+    onChange: () => undefined,
+    options: [{ label: "All", value: "all" }],
+    value: "all",
+  };
+  const hosts = [
+    { height: "min-h-11", host: <Host sections={[SORT, ALL]} />, look: undefined },
+    {
+      height: "h-8",
+      host: <Host optionClassName="h-8" sections={[SORT, ALL]} triggerClassName="page-trigger" />,
+      look: "page-trigger",
+    },
+  ];
+  for (const { height, host, look } of hosts) {
+    const view = render(host);
+    try {
+      const trigger = screen.getByRole("button", { name: "View" });
+      if (look !== undefined) expect(trigger.className, "the host's trigger class").toBe(look);
+      await user.click(trigger);
+      const menu = screen.getByRole("dialog", { name: "View" });
+      expect(
+        [...menu.querySelectorAll("fieldset")].map(
+          (section) => section.querySelector("legend")?.textContent ?? null
+        ),
+        "the sections' headings"
+      ).toEqual(["Sort by", null]);
+      for (const radio of within(menu).getAllByRole("radio")) {
+        const row = radio.closest("label")?.className.split(/\s+/) ?? [];
+        expect(
+          row.filter((token) => /^(?:min-)?h-/.test(token)),
+          `the height of ${radio.getAttribute("value")}'s row`
+        ).toEqual([height]);
+      }
+    } finally {
+      view.unmount();
+    }
   }
 });
 
@@ -234,6 +299,97 @@ test("in a menu a choice ends, Enter presses the focused choice and closes the m
     expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
   } finally {
     plain.unmount();
+  }
+});
+
+// INFRA-3135's round-41 tester: where a choice ends the menu, Space on the taken choice is a press
+// on it, as Enter is. A checked radio takes Space as no change, and Chromium and WebKit send no
+// click for it, so the key itself presses the choice, here as it goes down with no click after it.
+// It keeps the key's default, so letting it go sends no click where Firefox would send one: none
+// on the choice, which would press it again, and none on the trigger the focus is back on, which
+// would open the menu again. Space on another choice is the browser's own check, which chooses it.
+test("in a menu a choice ends, Space on the taken choice presses it once and closes the menu on the trigger, and on another choice chooses it", async () => {
+  const user = userEvent.setup();
+  const sorts: string[] = [];
+  const presses: string[] = [];
+  const view = render(
+    <ChoosingHost
+      onChange={(value) => sorts.push(value)}
+      onChosenPress={(value) => presses.push(value)}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "View" });
+    await user.click(trigger);
+    expect(screen.getByRole("radio", { name: "Urgency" })).toHaveFocus();
+    await user.keyboard("[Space>]");
+    expect(presses, "Space on the taken choice did not press it").toEqual(["urgency"]);
+    expect(
+      screen.queryByRole("dialog"),
+      "Space on the taken choice left the menu open"
+    ).not.toBeInTheDocument();
+    expect(trigger, "Space on the taken choice left the focus off the trigger").toHaveFocus();
+    await user.keyboard("[/Space]");
+    expect(presses, "letting Space go pressed the taken choice again").toEqual(["urgency"]);
+    expect(
+      screen.queryByRole("dialog"),
+      "letting Space go opened the menu again"
+    ).not.toBeInTheDocument();
+    expect(sorts, "Space on the taken choice changed the value").toEqual([]);
+
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("radio", { name: "Newest first" }).focus());
+    await user.keyboard(" ");
+    expect(sorts, "Space on another choice did not choose it").toEqual(["newest"]);
+    expect(presses).toEqual(["urgency"]);
+    expect(
+      screen.queryByRole("dialog"),
+      "Space on another choice left the menu open"
+    ).not.toBeInTheDocument();
+    expect(trigger, "Space on another choice left the focus off the trigger").toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+// An input method's Enter confirms what it composes and its Space turns it into words, marked
+// `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari sends
+// it (WebKit bug 165004): on the taken choice of a menu a choice ends, each is the method's and
+// presses nothing, and the plain key after it presses the choice and closes the menu.
+test("in a menu a choice ends, an input method's Enter or Space on the taken choice presses nothing, and the plain key after it presses it", async () => {
+  const user = userEvent.setup();
+  const presses: string[] = [];
+  const view = render(
+    <ChoosingHost onChange={() => undefined} onChosenPress={(value) => presses.push(value)} />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "View" });
+    for (const key of ["Enter", " "]) {
+      const name = key === " " ? "Space" : key;
+      const before = [...presses];
+      await user.click(trigger);
+      const taken = screen.getByRole("radio", { name: "Urgency" });
+      expect(taken).toHaveFocus();
+      expect(
+        pressAsInputMethod(taken, key, {
+          beforePlain: () => {
+            expect(presses, `an input method's ${name} pressed the taken choice`).toEqual(before);
+            expect(
+              screen.queryByRole("dialog", { name: "View" }),
+              `an input method's ${name} closed the menu`
+            ).not.toBeNull();
+          },
+        })
+      ).toEqual({ composing: true, plain: false, safari: true });
+      expect(presses, `the plain ${name} did not press the taken choice`).toEqual([
+        ...before,
+        "urgency",
+      ]);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(trigger, `the plain ${name} left the focus off the trigger`).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
   }
 });
 

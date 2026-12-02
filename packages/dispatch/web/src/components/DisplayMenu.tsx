@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
 import {
   focusVisibleRing,
@@ -39,9 +40,10 @@ export interface DisplayMenuSection {
 
 export interface DisplayMenuProps {
   /** Whether the menu is one pick that a choice ends, as a menu button's menu is: it opens with
-   *  the focus on the choice that is taken, Enter on a choice presses it, and a choice, or a
-   *  press on the choice that is taken, closes it with the focus back on the trigger
-   *  (`PanelTrigger`'s close). Off, it opens on its first control, a choice leaves it open, and
+   *  the focus on the choice that is taken, Enter on a choice presses it, as Space on the taken
+   *  one does, and a choice, a press on the choice that is taken or a press on the trigger closes
+   *  it with the focus back on the trigger (`PanelTrigger`'s close, and its
+   *  `pressClosesToTrigger`). Off, it opens on its first control, a choice leaves it open, and
    *  Enter on a choice does nothing, as on any radio. */
   readonly closeOnChoice?: boolean;
   /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
@@ -98,7 +100,7 @@ function Choice({
     if (opensHere) radio.current?.focus();
   }, [opensHere]);
   // A press on the radio that is checked changes nothing, so the browser sends no change: its
-  // click is the one event that says the reader pressed it.
+  // click says the reader pressed it, and where a choice ends the menu so do Enter and Space on it.
   const pressChosen = () => {
     onChosenPress?.(value);
     close?.();
@@ -120,16 +122,25 @@ function Choice({
         onChange={choose}
         onClick={chosen ? pressChosen : undefined}
         // Where a choice ends the menu, Enter on a choice is a press on it, as Enter on a menu
-        // button's item is: a radio takes no Enter of its own. Elsewhere Enter does nothing here,
-        // as on any radio.
+        // button's item is: a radio takes no Enter of its own. Space on the taken one is a press
+        // on it too: a checked radio takes Space as no change, and of the engines only Firefox
+        // sends its click, so the key's own default is kept from it, no click follows in any
+        // engine, and the press is told here once. Space on another choice is the browser's own
+        // check, whose change chooses it. Elsewhere Enter does nothing here, as on any radio. An
+        // input method's Enter or Space is the method's (`inputMethodKey`).
         onKeyDown={
           close === undefined
             ? undefined
             : (event) => {
-                if (event.key !== "Enter") return;
-                event.preventDefault();
-                if (chosen) pressChosen();
-                else choose();
+                if (inputMethodKey(event)) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (chosen) pressChosen();
+                  else choose();
+                } else if (event.key === " " && chosen) {
+                  event.preventDefault();
+                  pressChosen();
+                }
               }
         }
         ref={radio}
@@ -181,6 +192,7 @@ export function DisplayMenu({
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
+      pressClosesToTrigger={closeOnChoice}
       size={size}
       triggerClassName={triggerClassName}
     >

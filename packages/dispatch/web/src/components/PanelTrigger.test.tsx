@@ -4,6 +4,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { ControlRow } from "./ControlRow";
 import { filterChips } from "./filter-chips";
 import { holdHandOff } from "./focus-place";
@@ -128,6 +129,51 @@ test("a held trigger closes the panel it has open, and opens none while closed",
   }
 });
 
+/** A trigger in a row that keeps a pointer press on it from moving the focus, as the new issue
+ *  page's view chooser's row does (`keepFocusOnPress`), and leaves a press in the panel, which
+ *  React hands the row too, to the panel. */
+function FocusKeepingRow() {
+  const [open, setOpen] = useState(false);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the trigger inside it from moving the focus, as the view chooser's row does.
+    <div
+      onMouseDown={(event) => {
+        if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <PanelTrigger label="Columns" onOpenChange={setOpen} open={open} pressClosesToTrigger>
+        {(close) => (
+          <button onClick={close} type="button">
+            Done
+          </button>
+        )}
+      </PanelTrigger>
+    </div>
+  );
+}
+
+// INFRA-3135's round-41 tester: where the host keeps a pointer press from moving the focus, a
+// press on the open trigger finds the focus still in the panel, on the control the panel opened
+// on, and a close that puts it nowhere leaves it on the body as the panel goes. A host that asks
+// it (`pressClosesToTrigger`) has that press close the panel as a choice inside does, with the
+// focus back on the trigger.
+test("with pressClosesToTrigger, a press on the open trigger that moves no focus closes the panel with the focus on the trigger", async () => {
+  const user = userEvent.setup();
+  const view = render(<FocusKeepingRow />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Columns" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Done" }), "the panel took no focus").toHaveFocus();
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog"), "the press left the panel open").not.toBeInTheDocument();
+    expect(trigger, "the press left the focus off the trigger").toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a count given is read on the trigger, the way a multi-select counts its picks", () => {
   const view = render(<Host count={2} />);
   try {
@@ -171,6 +217,37 @@ test("with openOnArrow, Down and Up on the closed trigger open the panel, and on
       screen.queryByRole("dialog"),
       "Down opened a panel without openOnArrow"
     ).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// An input method moves between the segments of what it composes with the arrows, marked
+// `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari sends
+// it (WebKit bug 165004): on a trigger with openOnArrow each such Down or Up is the method's and
+// opens nothing, and the plain one after it opens the panel.
+test("with openOnArrow, an input method's Down or Up opens nothing, and the plain one after it opens the panel", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host openOnArrow />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Columns" });
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      act(() => trigger.focus());
+      expect(
+        pressAsInputMethod(trigger, key, {
+          beforePlain: () =>
+            expect(
+              screen.queryByRole("dialog"),
+              `an input method's ${key} opened the panel`
+            ).not.toBeInTheDocument(),
+        })
+      ).toEqual({ composing: true, plain: false, safari: true });
+      expect(
+        screen.queryByRole("dialog", { name: "Columns" }),
+        `the plain ${key} opened no panel`
+      ).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Done" }));
+    }
   } finally {
     view.unmount();
   }
