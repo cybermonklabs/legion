@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -88,7 +89,11 @@ func logsTourSteps() []tourStep {
 // lands between the two fingerprints of unknown-keys would read as the refused request's.
 func (tour *routeTour) document(t *testing.T) string {
 	t.Helper()
-	id := createProjectDocument(t, tour.handler, tour.project(t), "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
+	name := "tour-notes.md"
+	if tour.fixedProject != "" {
+		name = fmt.Sprintf("tour-notes-%d.md", tour.keys.Add(1))
+	}
+	id := createProjectDocument(t, tour.handler, tour.project(t), name, "# Notes\n\nA passage the tour reads.").ID
 	awaitSettled(t, tour.database, id)
 	return id
 }

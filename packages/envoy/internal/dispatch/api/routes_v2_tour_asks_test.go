@@ -82,7 +82,7 @@ func asksTourSteps() []tourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
 			// The asking session follows its own ask, so there is a follower to remove.
-			Setup:   follower(func(*testing.T, *routeTour) string { return tourSession }),
+			Setup:   follower(func(_ *testing.T, tour *routeTour) string { return tour.sessionID() }),
 			Missing: askMissing,
 		},
 		{

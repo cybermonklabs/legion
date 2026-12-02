@@ -193,8 +193,13 @@ func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
 // answered.
 func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
 	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
-		stepWriteOf(issue, run, body), "")
+	var written *httptest.ResponseRecorder
+	if tour.daemonSend != nil {
+		written = tour.daemonSend(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/steps/"+run, body)
+	} else {
+		written = tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
+			stepWriteOf(issue, run, body), "")
+	}
 	if written.Code != http.StatusOK {
 		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
 	}
@@ -205,8 +210,13 @@ func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body
 // answered.
 func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
 	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
-		stepWriteOf(issue, plan, body), "")
+	var written *httptest.ResponseRecorder
+	if tour.daemonSend != nil {
+		written = tour.daemonSend(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/plans/"+plan, body)
+	} else {
+		written = tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
+			stepWriteOf(issue, plan, body), "")
+	}
 	if written.Code != http.StatusOK {
 		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
 	}

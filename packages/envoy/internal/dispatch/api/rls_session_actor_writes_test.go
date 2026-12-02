@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -309,7 +310,15 @@ func (s *actorSweep) as(t *testing.T, session, method, target string, body map[s
 	t.Helper()
 	before := s.refused.count()
 	body["actor"] = map[string]any{"kind": "session", "id": session}
-	response := sessionRequest(t, s.handler, method, target, body)
+	var response *httptest.ResponseRecorder
+	switch {
+	case strings.HasPrefix(session, legionDaemonSessionPrefix) && s.daemonSend != nil:
+		response = s.daemonSend(t, method, target, body)
+	case s.sessionSend != nil:
+		response = s.sessionSend(t, method, target, body)
+	default:
+		response = sessionRequest(t, s.handler, method, target, body)
+	}
 	if response.Code != want {
 		t.Fatalf("%s %s as %s: status=%d body=%s, want %d; refused:\n\t%s",
 			method, target, session, response.Code, cutBody(response.Body.String()), want, s.refused.since(before))
@@ -340,6 +349,9 @@ func (s *actorSweep) issue(t *testing.T) tourIssue {
 // settings, answering its key.
 func (s *actorSweep) newProject(t *testing.T) string {
 	t.Helper()
+	if s.fixedProject != "" {
+		return s.fixedProject
+	}
 	key := fmt.Sprintf("SWP%d", s.next())
 	if created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": key, "name": "The sweep's " + key + " project",
@@ -362,6 +374,9 @@ func (s *actorSweep) document(t *testing.T) string {
 // id; aliceAsk is alice's ask.
 func (s *actorSweep) comment(t *testing.T, issue tourIssue, session string) string {
 	t.Helper()
+	if s.fixedProject != "" {
+		return s.routeTour.comment(t, issue)
+	}
 	return idOf(t, "session comment", s.as(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "A remark of the session's own."}, http.StatusCreated))
 }
@@ -374,8 +389,11 @@ func (s *actorSweep) ask(t *testing.T, issue tourIssue, session string) string {
 
 func (s *actorSweep) message(t *testing.T, issue tourIssue, session string) string {
 	t.Helper()
+	if s.fixedProject != "" {
+		return s.routeTour.targetedMessage(t, issue)
+	}
 	return idOf(t, "session message", s.as(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Is the sweep green?", "target": "session:" + tourRecipient, "delivery": "btw",
+		"body": "Is the sweep green?", "target": "session:" + s.recipientID(), "delivery": "btw",
 	}, http.StatusCreated))
 }
 
@@ -414,6 +432,9 @@ func (s *actorSweep) tie(t *testing.T, session string, projects ...string) {
 // sees that project sees: a session group's member, or the agent whose conversation a file goes in.
 func (s *actorSweep) seenSession(t *testing.T) string {
 	t.Helper()
+	if s.freshGroupSession != nil {
+		return s.freshGroupSession(t)
+	}
 	session := fmt.Sprintf("ses_sweep_seen_%d", s.next())
 	s.tie(t, session, s.project)
 	return session
@@ -668,7 +689,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 			return actorRequest{
 				path:    map[string]string{"id": object(t, sweep, sweep.issue(t))},
 				body:    map[string]any{"attempt": 1, "body": "The sweep can ship."},
-				session: tourRecipient,
+				session: sweep.recipientID(),
 			}
 		}}
 	}
@@ -727,7 +748,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// (delivery_session_groups holds none, and store.RowSecurityClasses classes it machinery), so
 	// no write of a group of the private project can be made: every viewer writes every group.
 	group := sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
-		return actorRequest{body: map[string]any{"name": "sweep group " + uuid.NewString(), "sessions": []string{session, sweep.seenSession(t)}}}
+		members := []string{session, sweep.seenSession(t)}
+		if sweep.freshGroupSession != nil {
+			members = []string{sweep.seenSession(t)}
+		}
+		return actorRequest{body: map[string]any{"name": "sweep group " + uuid.NewString(), "sessions": members}}
 	}}
 	selfAdded := func(session string) map[string]any {
 		return map[string]any{"name": "sweep group " + uuid.NewString(), "add": []string{session}}
@@ -772,8 +797,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// The messages: a message on an issue to a session, the session's own message edited, deleted
 	// and sent again, the answer of the session it reached, and that session's take of a person's
 	// direct message as its own turn, which is a conversation of no project.
-	both(http.MethodPost, "/issues/{key}/messages", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
-		return map[string]any{"body": "A message the sweep's session posts.", "target": "session:" + tourRecipient, "delivery": "btw"}
+	both(http.MethodPost, "/issues/{key}/messages", onIssue(func(_ *testing.T, sweep *actorSweep, _ tourIssue, _ string) map[string]any {
+		return map[string]any{"body": "A message the sweep's session posts.", "target": "session:" + sweep.recipientID(), "delivery": "btw"}
 	}))
 	both(http.MethodPatch, "/messages/{id}", onID(ownMessage, func() map[string]any { return map[string]any{"body": "Is the sweep green yet?"} }))
 	both(http.MethodDelete, "/messages/{id}", onID(ownMessage, none))
@@ -781,10 +806,10 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/messages/{id}/reply", replyTo(targeted))
 	v2(http.MethodPost, "/messages/{id}/replies", replyTo(targeted))
 	v1(http.MethodPost, "/messages/{id}/deliveries/{attempt}/accept", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.directMessage(t), "attempt": "1"}, session: tourRecipient}
+		return actorRequest{path: map[string]string{"id": sweep.directMessage(t), "attempt": "1"}, session: sweep.recipientID()}
 	}})
 	v2(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.directMessage(t), "attempt": "1"}, body: map[string]any{"state": "accepted"}, session: tourRecipient}
+		return actorRequest{path: map[string]string{"id": sweep.directMessage(t), "attempt": "1"}, body: map[string]any{"state": "accepted"}, session: sweep.recipientID()}
 	}})
 
 	// The asks: an ask on an issue and on a document, the session's own ask reworded and
@@ -804,11 +829,13 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v2(http.MethodPut, "/asks/{id}/state", onID(ownAsk, func() map[string]any {
 		return map[string]any{"state": "resolved", "reason": "Settled on the issue."}
 	}))
-	askedOfAlice := func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"text": "Yes."}}
+	askedOfAlice := func(body map[string]any) func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		return func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+			return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: maps.Clone(body)}
+		}
 	}
-	v1(http.MethodPost, "/asks/{id}/answer", scoped(askedOfAlice))
-	v1(http.MethodPost, "/asks/{id}/decline", scoped(askedOfAlice))
+	v1(http.MethodPost, "/asks/{id}/answer", scoped(askedOfAlice(map[string]any{"text": "Yes.", "expected_edited_at": nil})))
+	v1(http.MethodPost, "/asks/{id}/decline", scoped(askedOfAlice(map[string]any{"note": "Decide it yourself."})))
 	both(http.MethodPut, "/asks/{id}/followers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t)), "session_id": session}}
 	}})
@@ -833,7 +860,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// sees or does not by the session rules, which are no part of this test.
 	both(http.MethodPost, "/agents/{session_id}/artifacts", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		name := fmt.Sprintf("sweep-report-%d.txt", sweep.next())
-		return actorRequest{path: map[string]string{"session_id": sweep.seenSession(t)}, body: map[string]any{"name": name}, file: name}
+		session := sweep.seenSession(t)
+		if sweep.fixedRecipient != "" {
+			session = sweep.recipientID()
+		}
+		return actorRequest{path: map[string]string{"session_id": session}, body: map[string]any{"name": name}, file: name}
 	}})
 	both(http.MethodPost, "/artifacts/{id}/edits", onSpec(insertLine()))
 	both(http.MethodPost, "/artifacts/{id}/versions", onSpec(map[string]any{"summary": "The version the sweep names."}))
@@ -877,7 +908,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/issues/{key}/claim", claim)
 	v2(http.MethodPut, "/issues/{key}/claim", claim)
 	both(http.MethodDelete, "/issues/{key}/claim", onIssue(func(t *testing.T, sweep *actorSweep, issue tourIssue, session string) map[string]any {
-		sweep.as(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, http.StatusOK)
+		if sweep.fixedProject != "" {
+			sweep.routeTour.claim(t, issue)
+		} else {
+			sweep.as(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, http.StatusOK)
+		}
 		return map[string]any{}
 	}))
 	v1(http.MethodPost, "/issues/{key}/handoffs/{phase}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
@@ -894,6 +929,9 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPost, "/issues/{key}/results/dry-run", result)
 	ownResult := func(t *testing.T, sweep *actorSweep, session string) string {
 		issue := sweep.issue(t)
+		if sweep.fixedProject != "" {
+			return sweep.routeTour.result(t, issue)
+		}
 		sweep.issueDocument(t, issue.Key, "verification.md", tourChecks)
 		return recordResultAsSession(t, sweep.handler, issue.Key, session, resultBody("k1", "pass", headCommit, nil)).ID
 	}
@@ -941,8 +979,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v2(http.MethodPatch, "/projects/{key}", onProject(func(*testing.T, *actorSweep) map[string]any {
 		return map[string]any{"gated_steps": []string{"decisions", "spec"}}
 	}))
-	v1(http.MethodPut, "/projects/{key}/default-repository", onProject(func(*testing.T, *actorSweep) map[string]any {
-		return map[string]any{"repo": "acme/widgets"}
+	v1(http.MethodPut, "/projects/{key}/default-repository", onProject(func(_ *testing.T, sweep *actorSweep) map[string]any {
+		return map[string]any{"repo": cmp.Or(sweep.fixedRepo, "acme/widgets")}
 	}))
 	v1(http.MethodPut, "/projects/{key}/gated-steps", onProject(func(*testing.T, *actorSweep) map[string]any {
 		return map[string]any{"steps": []string{"spec"}}
@@ -965,14 +1003,25 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodDelete, "/priorities/{id}", onPriority(none))
 	v1(http.MethodPost, "/delivery/session-groups", group)
 	v2(http.MethodPost, "/session-groups", group)
-	v1(http.MethodPatch, "/delivery/session-groups/{id}", onGroup(selfAdded))
-	v2(http.MethodPatch, "/session-groups/{id}", onGroup(selfAdded))
+	onGroupAdd := func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+		add := session
+		if sweep.freshGroupSession != nil {
+			add = sweep.seenSession(t)
+		}
+		return actorRequest{path: map[string]string{"id": sweep.group(t)}, body: selfAdded(add)}
+	}
+	v1(http.MethodPatch, "/delivery/session-groups/{id}", sessionActorWrite{setup: onGroupAdd})
+	v2(http.MethodPatch, "/session-groups/{id}", sessionActorWrite{setup: onGroupAdd})
 	v1(http.MethodDelete, "/delivery/session-groups/{id}", onGroup(noGroupBody))
 	v2(http.MethodDelete, "/session-groups/{id}", onGroup(noGroupBody))
 	both(http.MethodPut, "/settings/delivery", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		owner, name := sourceRepo(t, sweep)
+		repo := sweep.fixedRepo
+		if repo == "" {
+			owner, name := sourceRepo(t, sweep)
+			repo = owner + "/" + name
+		}
 		return actorRequest{body: map[string]any{
-			"deploy_repo": owner + "/" + name, "deploy_workflow_path": ".github/workflows/deploy.yml",
+			"deploy_repo": repo, "deploy_workflow_path": ".github/workflows/deploy.yml",
 			"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 			"population_authors": []string{"octocat"},
 		}}

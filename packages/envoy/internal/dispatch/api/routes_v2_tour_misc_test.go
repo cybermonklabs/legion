@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -126,8 +127,12 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
-				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				body := map[string]any{"words": "Which way does the tour go?"}
+				if tour.fixedProject != "" {
+					body["project"] = tour.fixedProject
+				}
+				return tourRequest{Body: body, As: alice}
 			},
 		},
 		{
@@ -146,9 +151,9 @@ func miscTourSteps() []tourStep {
 			// another send's build again. GitHub answers no installation of the repository, so the
 			// commit is not proven absent and the deploy is recorded.
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{
-					"repo": "acme/widgets", "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
+					"repo": cmp.Or(tour.fixedRepo, "acme/widgets"), "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
 				}, As: alice}
 			},
 		},
@@ -166,9 +171,13 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				member := "session-tour-" + uuid.NewString()
+				if tour.freshGroupSession != nil {
+					member = tour.freshGroupSession(t)
+				}
 				return tourRequest{Body: map[string]any{
-					"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
+					"name": "tour group " + uuid.NewString(), "sessions": []string{member},
 				}, As: alice}
 			},
 		},
@@ -229,8 +238,12 @@ func (tour *routeTour) goingRequest(t *testing.T) string {
 // sessionGroup makes a Delivery session group of one session of its own, answering its id.
 func (tour *routeTour) sessionGroup(t *testing.T) string {
 	t.Helper()
+	member := "session-tour-" + uuid.NewString()
+	if tour.freshGroupSession != nil {
+		member = tour.freshGroupSession(t)
+	}
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
+		"name": "tour group " + uuid.NewString(), "sessions": []string{member},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())

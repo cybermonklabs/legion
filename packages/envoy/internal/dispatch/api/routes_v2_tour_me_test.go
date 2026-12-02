@@ -41,7 +41,7 @@ func meTourSteps() []tourStep {
 		{"issue", func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }, []tourMissing{
 			{Param: "id", Value: "NOPE-1", Code: apicode.IssueNotFound},
 		}},
-		{"agent", func(*testing.T, *routeTour) string { return tourRecipient }, nil},
+		{"agent", func(_ *testing.T, tour *routeTour) string { return tour.recipientID() }, nil},
 		{"document", func(t *testing.T, tour *routeTour) string { return tour.document(t) }, []tourMissing{
 			{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound},
 		}},
@@ -62,12 +62,12 @@ func meTourSteps() []tourStep {
 		},
 		"agent":    func(*testing.T, *routeTour, string) any { return map[string]any{"pinned": true} },
 		"document": func(*testing.T, *routeTour, string) any { return map[string]any{"read_version": 1} },
-		"thread": func(*testing.T, *routeTour, string) any {
-			return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+		"thread": func(_ *testing.T, tour *routeTour, _ string) any {
+			return map[string]any{"read_through": tour.served.clock().Now().UTC().Format(time.RFC3339Nano)}
 		},
 		"message": func(*testing.T, *routeTour, string) any { return map[string]any{"dismissed": false} },
-		"ask": func(*testing.T, *routeTour, string) any {
-			return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		"ask": func(_ *testing.T, tour *routeTour, _ string) any {
+			return map[string]any{"snoozed_until": tour.served.clock().Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 		},
 	}
 	onMark := func(kind string, target func(*testing.T, *routeTour) string, body func(*testing.T, *routeTour, string) any) func(*testing.T, *routeTour) tourRequest {
@@ -82,7 +82,7 @@ func meTourSteps() []tourStep {
 	}
 	thread := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
 	ask := func(t *testing.T, tour *routeTour) string { return tour.ask(t, tour.issue(t)) }
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func(tour *routeTour) string { return tour.served.clock().Now().UTC().Format(time.RFC3339Nano) }
 	steps := []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
@@ -136,9 +136,9 @@ func meTourSteps() []tourStep {
 				comment := thread(t, tour)
 				return tourRequest{Body: map[string]any{"items": []map[string]any{
 					{"kind": "issue", "id": tour.issue(t).Key, "pinned": true},
-					{"kind": "agent", "id": tourRecipient, "read_through": now()},
+					{"kind": "agent", "id": tour.recipientID(), "read_through": now(tour)},
 					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.threadVersion(t, comment)},
-					{"kind": "ask", "id": ask(t, tour), "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+					{"kind": "ask", "id": ask(t, tour), "snoozed_until": tour.served.clock().Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 				}}, As: alice}
 			},
 		},
@@ -146,14 +146,14 @@ func meTourSteps() []tourStep {
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				thread(t, tour)
-				return tourRequest{Body: map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{"read_through": now()}}, As: alice}
+				return tourRequest{Body: map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{"read_through": now(tour)}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing dismissed", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				thread(t, tour)
-				return tourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice}
+				return tourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now(tour)}}, As: alice}
 			},
 		},
 		{

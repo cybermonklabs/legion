@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -53,6 +54,32 @@ type routeTour struct {
 	personToken, scopelessToken string
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
+	// fixedProject, fixedSession, fixedRecipient and fixedRepo, when set, steer the tour's setups
+	// at a private project, session and repository of their own (route_sweep_requests_v2_write_test.go),
+	// instead of creating fresh public projects and naming tourSession, tourRecipient and acme/widgets.
+	fixedProject, fixedSession, fixedRecipient, fixedRepo string
+	// sessionSend and daemonSend, when set, send a setup's session or daemon write in place of the
+	// shared agent token, which cannot see a private project. freshGroupSession, when set, mints a
+	// fresh session tied to fixedProject so repeated session-group writes never hit SESSION_IN_GROUP.
+	sessionSend       func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
+	daemonSend        func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
+	freshGroupSession func(t *testing.T) string
+}
+
+// sessionID is the session a setup writes as: fixedSession when set, else tourSession.
+func (tour *routeTour) sessionID() string { return cmp.Or(tour.fixedSession, tourSession) }
+
+// recipientID is the session a setup delivers to: fixedRecipient when set, else tourRecipient.
+func (tour *routeTour) recipientID() string { return cmp.Or(tour.fixedRecipient, tourRecipient) }
+
+// sendSession sends a setup's session write, through sessionSend when set, else under the shared
+// agent token.
+func (tour *routeTour) sendSession(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	if tour.sessionSend != nil {
+		return tour.sessionSend(t, method, target, body)
+	}
+	return sessionRequest(t, tour.handler, method, target, body)
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
@@ -117,9 +144,12 @@ func (tour *routeTour) requireMounted(t *testing.T, method, pattern string) apiR
 	return route
 }
 
-// project makes a project of the tour's own, answering its key.
+// project makes a project of the tour's own, answering its key, or fixedProject when set.
 func (tour *routeTour) project(t *testing.T) string {
 	t.Helper()
+	if tour.fixedProject != "" {
+		return tour.fixedProject
+	}
 	key := fmt.Sprintf("TOUR%d", tour.keys.Add(1))
 	if created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": key, "name": key + " project",
@@ -140,9 +170,14 @@ type tourIssue struct {
 // between the two fingerprints of unknown-keys would read as the refused request's.
 func (tour *routeTour) issue(t *testing.T) tourIssue {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	body := map[string]any{
 		"project": tour.project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
-	}, "alice")
+	}
+	if tour.fixedProject != "" {
+		body["title"] = fmt.Sprintf("A toured issue %d", tour.keys.Add(1))
+		body["force"] = true
+	}
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", body, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
@@ -158,9 +193,9 @@ const tourSession = "session-tour-0123456789"
 // id.
 func (tour *routeTour) ask(t *testing.T, issue tourIssue) string {
 	t.Helper()
-	created := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := tour.sendSession(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the tour go?",
-		"actor":    map[string]any{"kind": "session", "id": tourSession},
+		"actor":    map[string]any{"kind": "session", "id": tour.sessionID()},
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create ask: %d %s", created.Code, created.Body.String())

@@ -25,7 +25,7 @@ func threadsTourSteps() []tourStep {
 	// The session the tour's listener delivers to, writing under the shared agent token as an
 	// agent's session does, naming itself in actor.
 	recipient := tourBearer("agent-token")
-	asRecipient := map[string]any{"kind": "session", "id": tourRecipient}
+	asRecipient := func(tour *routeTour) map[string]any { return map[string]any{"kind": "session", "id": tour.recipientID()} }
 	commentMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound}}
 	messageMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound}}
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
@@ -85,9 +85,13 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/comments/{id}/replies", Status: http.StatusCreated,
-			Setup: on("id", mentioned, nil, map[string]any{
-				"actor": asRecipient, "attempt": 1, "body": "The tour can ship.",
-			}, recipient),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": mentioned(t, tour)},
+					Body: map[string]any{"actor": asRecipient(tour), "attempt": 1, "body": "The tour can ship."},
+					As:   recipient,
+				}
+			},
 			Missing: commentMissing,
 		},
 		commentState("resolved", comment, map[string]any{"state": "resolved"}),
@@ -141,8 +145,13 @@ func threadsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
 			Status: http.StatusOK,
-			Setup: on("id", func(t *testing.T, tour *routeTour) string { return tour.directMessage(t) },
-				url.Values{"session": {tourRecipient}, "include": {"blocks"}}, nil, recipient),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path:  map[string]string{"id": tour.directMessage(t)},
+					Query: url.Values{"session": {tour.recipientID()}, "include": {"blocks"}},
+					As:    recipient,
+				}
+			},
 			Missing: messageMissing,
 		},
 		{
@@ -154,7 +163,7 @@ func threadsTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"id": tour.directMessage(t), "attempt": "1"},
-					Body: map[string]any{"state": "accepted", "actor": asRecipient}, As: recipient,
+					Body: map[string]any{"state": "accepted", "actor": asRecipient(tour)}, As: recipient,
 				}
 			},
 			Missing: []tourMissing{
@@ -164,13 +173,25 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
-			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": targeted(t, tour)},
+					Body: map[string]any{"actor": asRecipient(tour), "attempt": 1, "body": "Green."},
+					As:   recipient,
+				}
+			},
 			Missing: messageMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Name: "a follow-up", Status: http.StatusCreated,
-			Setup: on("id", func(t *testing.T, tour *routeTour) string { return tour.answeredMessage(t, tour.issue(t)) },
-				url.Values{"follow_up": {"true"}}, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Still green."}, recipient),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path:  map[string]string{"id": tour.answeredMessage(t, tour.issue(t))},
+					Query: url.Values{"follow_up": {"true"}},
+					Body:  map[string]any{"actor": asRecipient(tour), "attempt": 1, "body": "Still green."},
+					As:    recipient,
+				}
+			},
 			Missing: messageMissing,
 		},
 		{
@@ -184,29 +205,33 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/messages", Status: http.StatusCreated,
-			Setup: on("key", issueKey, nil, map[string]any{
-				"body": "A message the tour posts.", "target": "session:" + tourRecipient, "delivery": "btw",
-			}, alice),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": issueKey(t, tour)},
+					Body: map[string]any{"body": "A message the tour posts.", "target": "session:" + tour.recipientID(), "delivery": "btw"},
+					As:   alice,
+				}
+			},
 			Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.directMessage(t)
-				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, As: alice}
+				return tourRequest{Path: map[string]string{"session_id": tour.recipientID()}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice}
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"session_id": tour.recipientID()}, Query: url.Values{"unread": {"true"}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
-					Path: map[string]string{"session_id": tourRecipient},
+					Path: map[string]string{"session_id": tour.recipientID()},
 					Body: map[string]any{"body": "A BTW the tour sends.", "delivery": "btw"}, As: alice,
 				}
 			},
@@ -220,13 +245,12 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/broadcasts", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
-					Body: map[string]any{"body": "The tour passes through.", "delivery": "btw", "session_ids": []string{tourRecipient}},
+					Body: map[string]any{"body": "The tour passes through.", "delivery": "btw", "session_ids": []string{tour.recipientID()}},
 					As:   alice,
 				}
 			},
-			// Each recipient's delivery runs behind the first answer, and a repeat answers its
 			// attempts as they stand (replayBroadcast), the attempt the first answer showed pending
 			// sent by then.
 			ReplayMoves: []string{"recipients.*.message.deliveries"},
@@ -265,7 +289,13 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Status: http.StatusCreated,
-			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": issueKey(t, tour)},
+					Body: map[string]any{"actor": asRecipient(tour), "phase": "plan", "body": `{"plan":"the tour"}`},
+					As:   recipient,
+				}
+			},
 			Missing: issueMissing,
 		},
 	}
@@ -307,7 +337,7 @@ func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) 
 func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "Can the tour ship?", "mentions": []map[string]any{{"target": "session:" + tourRecipient}}, "delivery": "btw",
+		"body": "Can the tour ship?", "mentions": []map[string]any{{"target": "session:" + tour.recipientID()}}, "delivery": "btw",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create mentioned comment: %d %s", created.Code, created.Body.String())
@@ -324,7 +354,7 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Is the tour green?", "target": "session:" + tourRecipient, "delivery": "btw",
+		"body": "Is the tour green?", "target": "session:" + tour.recipientID(), "delivery": "btw",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
@@ -339,8 +369,8 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
-	if replied := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "Green.",
+	if replied := tour.sendSession(t, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": tour.recipientID()}, "attempt": 1, "body": "Green.",
 	}); replied.Code != http.StatusCreated {
 		t.Fatalf("reply to message: %d %s", replied.Code, replied.Body.String())
 	}
@@ -352,7 +382,7 @@ func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 // session takes as its own turn.
 func (tour *routeTour) directMessage(t *testing.T) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages", map[string]any{
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tour.recipientID()+"/messages", map[string]any{
 		"body": "Where does the tour go next?", "delivery": "aside",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -368,7 +398,7 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 func (tour *routeTour) broadcast(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
-		"body": "The tour is passing through.", "delivery": "btw", "session_ids": []string{tourRecipient},
+		"body": "The tour is passing through.", "delivery": "btw", "session_ids": []string{tour.recipientID()},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send broadcast: %d %s", created.Code, created.Body.String())
@@ -382,8 +412,8 @@ func (tour *routeTour) broadcast(t *testing.T) string {
 // handoff records tourRecipient's plan handoff on issue, answering its id.
 func (tour *routeTour) handoff(t *testing.T, issue tourIssue) string {
 	t.Helper()
-	created := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/plan", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": tourRecipient}, "body": `{"plan":"the tour"}`,
+	created := tour.sendSession(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/plan", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": tour.recipientID()}, "body": `{"plan":"the tour"}`,
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("record handoff: %d %s", created.Code, created.Body.String())

@@ -21,25 +21,34 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The sweep's two templates. sweep-full is sweep-visible with the hidden rows added.
@@ -89,6 +98,8 @@ const (
 	sweepTargetSessionToken = "the-sweep-target-session-token"
 	// sweepTargetDaemonToken is sweepTarget's daemon's token: legion-status, named scope [TGT].
 	sweepTargetDaemonToken = "the-sweep-target-daemon-token"
+	// sweepTargetResultsToken is a CI job's results token for sweepTarget on sweepTargetRepo.
+	sweepTargetResultsToken = "the-sweep-target-results-token"
 )
 
 // sweepSessionsJSON is every session the world's listener lists, each with its title, live and
@@ -208,8 +219,16 @@ type sweepWorld struct {
 	embedder *fakeEmbedder
 	visible  sweepVisibleRows
 	hidden   sweepHiddenRows
-	// github is the GitHub the world's server reads through (sweepGitHub).
+	// github is the GitHub the world's server reads through (sweepGitHub), with tourGH overlaid
+	// for repositories created dynamically by the route tour's setups.
 	github *driveGitHub
+	tourGH *tourGitHub
+	// secrets is the fake secrets broker the credential routes relay to (newSweepSecretsBroker).
+	secrets *tourSecretsBroker
+	// listener is the mutable Envoy listener behind sweepListener, for subscriber setups.
+	listener *fakeListener
+	// tour is the routeTour adapter backed by this world, steered at TGT and sweepTargetSession.
+	tour *routeTour
 	// runs is the id of the newest deploy run a GET that writes was made fresh for
 	// (freshGETValue), each above every run a seed stores (sweepFreshRuns).
 	runs atomic.Int64
@@ -218,9 +237,10 @@ type sweepWorld struct {
 	// The control credentials, each a caller that reads its target and may make its operation:
 	// rlsOwner's browser sign-in, which holds person and approve; her personal token listing TGT,
 	// a bearer a handoff admits; sweepTargetSession's broker token, the session a delivery reached
-	// and an own-session route names; and TGT's own Legion daemon's broker token, which holds
-	// legion-status and names TGT. Only a world of sweep-full holds aliceToken.
-	alice, aliceToken, targetSession, targetDaemon sweepCredential
+	// and an own-session route names; TGT's own Legion daemon's broker token, which holds
+	// legion-status and names TGT; and a CI job's results token for TGT on sweepTargetRepo. Only a
+	// world of sweep-full holds aliceToken.
+	alice, aliceToken, targetSession, targetDaemon, targetResults sweepCredential
 }
 
 // newSweepWorld is a world of its own on a clone of sweep-full where full is set, else of
@@ -228,6 +248,18 @@ type sweepWorld struct {
 // sweep-full asks for sweep-visible too, the template storetest.OpenFromTemplate needs made first,
 // and leaves that clone unused.
 func newSweepWorld(t *testing.T, full bool) *sweepWorld {
+	t.Helper()
+	return newSweepWorldConfig(t, full, false)
+}
+
+// newSweepWorldWithHooks is newSweepWorld with Deps.TestHooksEnabled on, so the caller capture
+// (plan A3) and control checks can reach the test-hook mounts too.
+func newSweepWorldWithHooks(t *testing.T, full bool) *sweepWorld {
+	t.Helper()
+	return newSweepWorldConfig(t, full, true)
+}
+
+func newSweepWorldConfig(t *testing.T, full, testHooks bool) *sweepWorld {
 	t.Helper()
 	database := storetest.OpenFrom(t, sweepVisibleTemplate, func(databaseURL string) error {
 		return seedSweepTemplate(t, sweepVisibleTemplate, databaseURL, true, seedSweepVisible)
@@ -237,6 +269,7 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 			return seedSweepTemplate(t, sweepFullTemplate, databaseURL, false, seedSweepHidden)
 		})
 	}
+	fakeListenerURL, listener := newFakeListener(t, nil, nil)
 	world := &sweepWorld{
 		full:     full,
 		clock:    clocktest.New(sweepClockAt()),
@@ -245,6 +278,9 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 		embedder: &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}},
 		visible:  sweepSeeded.visible,
 		github:   sweepGitHub(),
+		tourGH:   &tourGitHub{answers: map[string]http.HandlerFunc{}},
+		secrets:  newSweepSecretsBroker(t),
+		listener: listener,
 	}
 	world.runs.Store(sweepFreshRuns)
 	if full {
@@ -252,8 +288,12 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 	}
 	world.rlsServer = newRLSServer(t, database, rlsServerConfig{
 		embedder: world.embedder, broker: world.broker, clock: world.clock,
-		envoyURL: driveListener(t, sweepSessionsJSON, nil),
-		app:      sweepGitHubApp(), githubAPIBase: world.github.serve(t),
+		envoyURL:        sweepListener(t, sweepSessionsJSON, fakeListenerURL),
+		app:             sweepGitHubApp(),
+		githubAPIBase:   world.serveGitHub(t),
+		agentSecretsURL: world.secrets.server.URL,
+		agentStream:     agentstream.NewMemory(),
+		testHooks:       testHooks,
 	})
 	world.readers = map[string]sweepCredential{
 		sweepReaderRoles[0]: sweepBrowser(rlsMember),
@@ -271,7 +311,77 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 		world.sessionToken(sweepTargetSessionToken, sweepTargetSession, rlsOwner, "dispatch.write", sweepTarget))
 	world.targetDaemon = world.brokered(sweepTargetDaemon+"'s broker token, legion-status, named scope ["+sweepTarget+"]",
 		world.sessionToken(sweepTargetDaemonToken, sweepTargetDaemon, rlsOwner, ciphertoken.ScopeLegionStatus, sweepTarget))
+	world.targetResults = world.brokered("CI results token for "+sweepTarget+" on "+sweepTargetRepo,
+		world.resultsToken(sweepTargetResultsToken, sweepTarget, sweepTargetRepo))
+	world.tour = world.buildRouteTour()
 	return world
+}
+
+// resultsToken says to the world's broker that token is a CI job's results token for project on
+// repo at specResultsCommit (specResultsCheckRun), bound to the world's caller key, and answers token.
+func (w *sweepWorld) resultsToken(token, project, repo string) string {
+	workflowRef := repo + "/" + specResultsWorkflowPath + "@refs/heads/main"
+	w.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: fmt.Sprintf("ci-run:%s#%d", repo, specResultsCheckRun), Person: rlsOwner,
+		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{project},
+		Scope: ciphertoken.ScopeResults, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.caller.jkt,
+		CI: &ciphertoken.CIRun{
+			Repository: repo, WorkflowRef: workflowRef, Ref: "refs/heads/main", SHA: specResultsCommit,
+			JobWorkflowSHA: specResultsCommit, EventName: "push",
+			RunID: "42", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: fmt.Sprintf("%d", specResultsCheckRun),
+		},
+	})
+	return token
+}
+
+// buildRouteTour builds the routeTour adapter backed by w, steered at TGT, sweepTargetSession and
+// sweepTargetRepo so the tour's setups and sessionActorWrites operate on w's hidden project.
+func (w *sweepWorld) buildRouteTour() *routeTour {
+	routes := map[string]apiRoute{}
+	for _, route := range w.served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	send := func(cred sweepCredential) func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return w.serve(t, cred.present(t, sweepSend{method: method, target: target, body: body}))
+		}
+	}
+	tour := &routeTour{
+		handler: w.handler, database: w.database, served: w.served, routes: routes,
+		listener: w.listener, github: w.tourGH, secrets: w.secrets, brokerTokens: w.broker,
+		personToken:    w.hidden.aliceToken,
+		fixedProject:   sweepTarget,
+		fixedSession:   sweepTargetSession,
+		fixedRecipient: sweepTargetSession,
+		fixedRepo:      sweepTargetRepo,
+		sessionSend:    send(w.targetSession),
+		daemonSend:     send(w.targetDaemon),
+	}
+	tour.freshGroupSession = func(t *testing.T) string {
+		t.Helper()
+		session := fmt.Sprintf("ses_%s_group_%d", sweepWord, tour.keys.Add(1))
+		if _, err := w.database.Pool.Exec(t.Context(), `
+			insert into session_projects (session_id, project_key, first_at) values ($1, $2, now()) on conflict do nothing
+		`, session, sweepTarget); err != nil {
+			t.Fatalf("tie %s to %s: %v", session, sweepTarget, err)
+		}
+		if _, err := w.database.Pool.Exec(t.Context(), `
+			insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing
+		`, session, rlsOwner); err != nil {
+			t.Fatalf("tie %s to %s: %v", session, rlsOwner, err)
+		}
+		return session
+	}
+	return tour
+}
+
+// asActorSweep returns an actorSweep backed by w's routeTour, pointed at TGT.
+func (w *sweepWorld) asActorSweep() *actorSweep {
+	return &actorSweep{routeTour: w.tour, refused: &refusedStatements{}, project: sweepTarget}
 }
 
 // sessionToken says to the world's broker that token is session's, acting for person under scope,
@@ -545,6 +655,7 @@ func (w *sweepWorld) controlReads() []sweepControlReads {
 		{w.aliceToken, []sweepItem{target["issue"]}},
 		{w.targetSession, []sweepItem{target["issue"], target["session working a TGT issue"]}},
 		{w.targetDaemon, []sweepItem{target["issue"]}},
+		{w.targetResults, []sweepItem{target["issue"]}},
 	}
 }
 
@@ -992,6 +1103,145 @@ func sweepGitHub() *driveGitHub {
 	return &driveGitHub{installs: []string{sweepTargetRepo}}
 }
 
+// serveGitHub serves GitHub for a sweep world: tourGH's dynamic answers first (for architecture
+// sources added during write setups), then the check-run, spec-files and workflow reads that
+// POST /api/v1/projects/{key}/results makes of sweepTargetRepo, and driveGitHub for everything else.
+func (w *sweepWorld) serveGitHub(t *testing.T) string {
+	t.Helper()
+	baseURL, err := url.Parse(w.github.serve(t))
+	if err != nil {
+		t.Fatalf("parse driveGitHub URL: %v", err)
+	}
+	drive := httputil.NewSingleHostReverseProxy(baseURL)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("owner")+"/"+r.PathValue("repo") == sweepTargetRepo {
+			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+			return
+		}
+		drive.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("owner")+"/"+r.PathValue("repo") == sweepTargetRepo && r.PathValue("id") == fmt.Sprintf("%d", specResultsCheckRun) {
+			fmt.Fprintf(w, `{"id":%d,"name":"go-checks","head_sha":%q,"status":"in_progress"}`, specResultsCheckRun, specResultsCommit)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
+		if r.PathValue("owner")+"/"+r.PathValue("repo") == sweepTargetRepo && commit == specResultsCommit && dir == ".dispatch/spec" {
+			var entries []map[string]any
+			for _, name := range slices.Sorted(maps.Keys(specResultsFiles)) {
+				entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": len(specResultsFiles[name])})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "tree-" + commit, "truncated": false, "tree": entries})
+			return
+		}
+		drive.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("owner")+"/"+r.PathValue("repo") == sweepTargetRepo {
+			commit, name, _ := strings.Cut(strings.TrimPrefix(r.PathValue("sha"), "blob-"), "-")
+			if commit == specResultsCommit {
+				if content, ok := specResultsFiles[name]; ok {
+					_ = json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
+					return
+				}
+			}
+		}
+		drive.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("owner")+"/"+r.PathValue("repo") == sweepTargetRepo && r.URL.Query().Get("ref") == specResultsCommit && r.PathValue("path") == specResultsWorkflowPath {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type": "file", "path": specResultsWorkflowPath, "size": len(specResultsWorkflow),
+				"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(specResultsWorkflow)),
+			})
+			return
+		}
+		drive.ServeHTTP(w, r)
+	})
+	mux.Handle("/", drive)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, r *http.Request) {
+		w.tourGH.mu.Lock()
+		handler, ok := w.tourGH.answers[r.Method+" "+r.URL.Path]
+		w.tourGH.mu.Unlock()
+		if ok {
+			handler(rw, r)
+			return
+		}
+		mux.ServeHTTP(rw, r)
+	}})
+}
+
+// sweepListener wraps fakeListener with the sessions, registry, legion-agents and message-send
+// endpoints driveListener serves, so both delivery writes and subscriber unsubscribes succeed.
+func sweepListener(t *testing.T, sessionsJSON, upstream string) string {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatalf("parse fakeListener URL: %v", err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var sent sync.Mutex
+	sends := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessionsJSON))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+			writeSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+		case r.Method == http.MethodGet && (r.URL.Path == "/v1/legion/agents" || strings.HasPrefix(r.URL.Path, "/v1/legion/agents/roles/")):
+			_, _ = w.Write([]byte(`{"entries":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var request struct {
+				TargetSession string `json:"target_session"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode a send to the sweep listener: %v", err)
+			}
+			sent.Lock()
+			sends++
+			envelope := sends
+			sent.Unlock()
+			fmt.Fprintf(w, `{"event_id":"envelope-%d","recipient":%q,"state":"connected"}`, envelope, request.TargetSession)
+		default:
+			forward.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// newSweepSecretsBroker builds the fake secrets broker for a sweep world, pre-loaded with the
+// answers credentialTourSteps uses for GET lists, machine-login lookup and missing-id refusals.
+func newSweepSecretsBroker(t *testing.T) *tourSecretsBroker {
+	t.Helper()
+	broker := newTourSecretsBroker(t)
+	broker.answer(http.MethodGet, "/v1/grants", http.StatusOK, map[string]any{"grants": []map[string]any{
+		{"grant_id": "tour-grant-1", "granted": "automatic", "names": []string{"TOUR_SECRET"}, "approver": rlsOwner},
+		{"grant_id": "tour-grant-2", "granted": "approval", "names": []string{"TOUR_SECRET"}, "approver": rlsOwner},
+	}})
+	broker.answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []map[string]any{
+		{"record_id": "tour-record", "kind": "launcher_credential", "identifiers": []string{"tour-host"}, "session": map[string]any{}},
+	}})
+	broker.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
+		wire.LauncherCredentialsResponse{Credentials: tourMachineLogins(rlsOwner)})
+	broker.answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, tourLoginRecord("tour-record-lookup", "pending"))
+	for path, kind := range map[string]string{
+		"/v1/grants/no-such-grant/revoke-by-approver":               "grant",
+		"/v1/launcher-credentials/no-such-login/revoke-by-approver": "machine login",
+		"/v1/person-signins/no-such-signin/revoke":                  "sign-in",
+		"/v1/credential-requests/no-such-request/approve":           "credential request",
+		"/v1/credential-requests/no-such-request/deny":              "credential request",
+		"/v1/credential-requests/no-such-request/dismiss":           "credential request",
+	} {
+		broker.answer(http.MethodPost, path, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such " + kind})
+	}
+	return broker
+}
 // sweepGitHubAppKey is the private key of the GitHub App every server of the sweep authenticates
 // as: one for the test binary.
 var sweepGitHubAppKey = sync.OnceValue(func() string {

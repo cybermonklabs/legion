@@ -51,12 +51,28 @@ var sweepDriveWords = strings.NewReplacer(
 // are (driveWorld.seedWrites).
 var sweepDeliveryRuns = map[string]time.Duration{"timelineRun": 10 * time.Hour, "measuresRun": 20 * time.Hour, "pipelineRun": 30 * time.Hour}
 
+// sweepBrokerGETMounts are the seven credential GET mounts whose read drive expects 404
+// FEATURE_OFF because the read-drive rig configures no secrets broker; the sweep world wires
+// newSweepSecretsBroker, so each answers 200 OK here.
+var sweepBrokerGETMounts = map[string]bool{
+	"GET /api/v1/credential-grants":   true,
+	"GET /api/v1/machine-logins":      true,
+	"GET /api/v1/signins":             true,
+	"GET /api/v2/credential-grants":   true,
+	"GET /api/v2/credential-requests": true,
+	"GET /api/v2/machine-logins":      true,
+	"GET /api/v2/me/signins":          true,
+}
+
 // sweepGETRequests is the request builder of every GET row of the table with its test hooks on,
 // read off the read drive's two registries, which TestEveryGETRowHasADrive holds to every such
 // row: a read (readRowDrives), and a GET that writes (getWriteDrives), which is judged as a write.
 func sweepGETRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	for mount, drive := range readRowDrives {
+		if sweepBrokerGETMounts[mount] {
+			drive.status = http.StatusOK
+		}
 		requests[mount] = sweepGET(drive, nil)
 	}
 	for mount, drive := range getWriteDrives {

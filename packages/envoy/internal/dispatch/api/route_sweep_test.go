@@ -34,8 +34,8 @@ type sweepCall struct {
 	// is empty.
 	missing func(t *testing.T) sweepSend
 	// status is the status the control's call answers: the route's success status, or, on a
-	// route this world serves only as the read drive's rig serves it (no secrets broker, a
-	// document service built without its test hooks), the status that drive holds it to.
+	// document test hook that this world serves without docs.Deps.TestHooks, the 404 TEST_HOOKS_OFF
+	// that drive holds it to.
 	status int
 }
 
@@ -52,13 +52,28 @@ type sweepRequest func(t *testing.T, w *sweepWorld) sweepCall
 // sweepRequests is the request builder of each mount a deployment serves, keyed "<METHOD> <whole
 // pattern>" as register mounts it: each mount of the table with the test hooks off, and each test
 // hook, which the caller capture sends too (plan A3). It is built once, when it is first read,
-// from each family's builders (sweepGETRequests), so a family read off another registry reads it
-// whole: readRowDrives is completed by an init of its own (read_class_drive_v2_test.go). The
-// inventory fails for each mount of the table with the test hooks off it does not hold, for each
-// entry whose call names no control credential, no missing-id twin or no status, and for each
-// entry that names a mount neither table serves.
+// from each family's builders (sweepGETRequests, sweepV1WriteRequests, sweepV2WriteRequests,
+// sweepWriteHookRequests), so a family read off another registry reads it whole: readRowDrives is
+// completed by an init of its own (read_class_drive_v2_test.go). The inventory fails for each mount
+// of the table with the test hooks off it does not hold, for each entry whose call names no control
+// credential, no missing-id twin or no status, and for each entry that names a mount neither table
+// serves.
 var sweepRequests = sync.OnceValue(func() map[string]sweepRequest {
-	return sweepGETRequests()
+	all := map[string]sweepRequest{}
+	for _, family := range []map[string]sweepRequest{
+		sweepGETRequests(),
+		sweepV1WriteRequests(),
+		sweepV2WriteRequests(),
+		sweepWriteHookRequests(),
+	} {
+		for mount, builder := range family {
+			if _, dup := all[mount]; dup {
+				panic("sweepRequests registered " + mount + " twice")
+			}
+			all[mount] = builder
+		}
+	}
+	return all
 })
 
 // sweepSocketTarget is one subscription of a socket row: the view a /ws/live subscribe frame
@@ -338,7 +353,7 @@ func sweepInventory(t *testing.T) {
 			t.Errorf("the world holds a reader %q that R2 does not name", role)
 		}
 	}
-	for _, control := range []sweepCredential{world.alice, world.aliceToken, world.targetSession, world.targetDaemon} {
+	for _, control := range []sweepCredential{world.alice, world.aliceToken, world.targetSession, world.targetDaemon, world.targetResults} {
 		if control.present == nil {
 			t.Errorf("the world holds no control credential %q", control.who)
 		}

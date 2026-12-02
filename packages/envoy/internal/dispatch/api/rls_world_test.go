@@ -147,6 +147,13 @@ type rlsServerConfig struct {
 	oidc ServiceTokenVerifier
 	// clock is Deps.Clock, the clock the server's timers and nows run on; nil is clock.Real().
 	clock clock.Clock
+	// agentSecretsURL points Deps' broker relay at a fake secrets broker (newTourSecretsBroker),
+	// presenting credentialTestAccountToken from a file newRLSServer writes; empty leaves the
+	// broker unconfigured.
+	agentSecretsURL string
+	// testHooks mounts the test-only hooks (Deps.TestHooksEnabled); false is a deployment's own
+	// route table.
+	testHooks bool
 }
 
 // rlsServer is one test server and what it was built of.
@@ -236,6 +243,11 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
+	input.TestHooksEnabled = config.testHooks
+	if config.agentSecretsURL != "" {
+		input.AgentSecretsURL = config.agentSecretsURL
+		input.AgentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+	}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)
 	}

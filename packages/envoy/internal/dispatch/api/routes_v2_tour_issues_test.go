@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -362,7 +363,13 @@ func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum strin
 func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
-	recorded := recordResult(t, tour.handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	var recorded *httptest.ResponseRecorder
+	if tour.fixedProject != "" {
+		recorded = dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			resultBody("k1", "pass", headCommit, nil), "alice")
+	} else {
+		recorded = recordResult(t, tour.handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
+	}
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s: %d %s", issue.Key, recorded.Code, recorded.Body.String())
 	}
