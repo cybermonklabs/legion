@@ -112,8 +112,6 @@ type classifier struct {
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).
 	created []rangeVar
-	// rename is the table rename whose source the trusted catalog resolved.
-	rename *tableRename
 }
 
 // always admits every statement of a node as kind.
@@ -568,10 +566,8 @@ type renameStmt struct {
 	NewName      string   `json:"newname"`
 }
 
-// catalogOnlyRename names a rename of a table's column, "rename column", and a rename of a table,
-// "rename table", and answers "" for any other rename. The column must be a table's, as alter
-// table must alter a table (catalogOnlyAlterTable): the census sizes no view, type or foreign
-// table, and it finds nothing by a column's name.
+// catalogOnlyRename admits a table's column rename. tableSizeExemption separately admits a
+// table rename only after resolving its source in the catalog (resolveTableRename).
 //
 // The census now admits a table rename, which it refused before for one reason: it reads every
 // pending migration against the database as it stands before any of them applies, and finds a
@@ -581,8 +577,9 @@ type renameStmt struct {
 // new name against the renamed table, its size and its lock holders, so it refuses that statement
 // wherever it refuses it on a table over the limit. That closes the reason, as
 // TestCensusRefusesAStatementOnARenamedTableByItsNewName shows with its negative control
-// (CensusOptions.renameRefusalOff). TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName
-// and TestCensusSizesATableNamedWithQuotesOrItsSchema hold it to the names Postgres resolves,
+// (CensusOptions.renameRefusalOff). TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName,
+// TestCensusSizesATableNamedWithQuotesOrItsSchema and TestCensusRefusesWritesUnderAnOverlengthPendingRename
+// hold it to the names Postgres resolves,
 // so the kind is no weaker check of what the census protects.
 // ALTER TABLE also renames a view, an index or a sequence with the same parse node, so only the
 // catalog can admit it: the rename is admitted only where the catalog read finds a table, and
@@ -592,26 +589,27 @@ type renameStmt struct {
 // finds an index by its name and records no pending index rename; a constraint rename counts,
 // because Postgres renames a primary key's, a unique constraint's or an exclusion constraint's
 // index with it.
-func (c *classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
+func (*classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
 	var rename renameStmt
-	if json.Unmarshal(node, &rename) != nil {
-		return "", nil
-	}
-	switch {
-	case rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE":
+	if json.Unmarshal(node, &rename) == nil && rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE" {
 		return "rename column", nil
-	case rename.RenameType == "OBJECT_TABLE" && c.catalog != nil:
-		// ALTER TABLE can also rename an index, a sequence or a view. Its parse node does not
-		// distinguish them from tables, so only the catalog can admit the rename.
-		table := tableRename{name: rename.NewName}
-		found, err := c.read(c.catalog, renameTableQuery, []string{rename.Relation.sanitized(), rename.NewName}, &table.source, &table.database, &table.schema, &table.visible)
-		if err != nil || !found {
-			return "", err
-		}
-		c.rename = &table
-		return "rename table", nil
 	}
 	return "", nil
+}
+
+// resolveTableRename reads the one candidate supplied by catalogReadsOff. An ALTER TABLE can
+// name a view, an index or a sequence with the same parse node; the catalog must find a table.
+func (c *classifier) resolveTableRename(s statement, end int) (*tableRename, error) {
+	var rename renameStmt
+	if json.Unmarshal(s.body, &rename) != nil || rename.RenameType != "OBJECT_TABLE" {
+		return nil, nil
+	}
+	table := tableRename{name: rename.NewName, end: end}
+	found, err := c.read(c.catalog, renameTableQuery, []string{rename.Relation.sanitized(), rename.NewName}, &table.source, &table.database, &table.schema, &table.visible)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &table, nil
 }
 
 // renameTableQuery resolves the source only if it is an ordinary or partitioned table, and
@@ -1495,48 +1493,44 @@ func tableSizeExemption(ctx context.Context, census, catalog pgx.Tx, sql string)
 		laterReadsOff: laterReadsOff, laterExemptionsOff: laterExemptionsOff,
 		statements: statements, readsOff: readsThrough < len(statements) || laterReadsOff,
 	}
+	// A table rename can affect later migrations even if another statement has already cost
+	// this one its exemption. The first pass leaves the catalog on through the rename alone.
+	renameAt := readsThrough - 1
+	if catalog != nil && laterReadsOff && renameAt >= 0 && statements[renameAt].node == "RenameStmt" {
+		candidate := statements[renameAt]
+		end := candidate.end
+		if readsThrough == len(statements) {
+			end = len(sql)
+		}
+		answer.rename, err = c.resolveTableRename(candidate, end)
+		if err != nil {
+			return classification{}, err
+		}
+	}
 	var kinds []string
-	allCatalogOnly := true
 	for i, s := range statements {
 		if i == readsThrough {
 			c.catalog = nil
 		}
-		// A table rename can affect the migrations that follow even when another statement
-		// has already cost this migration its own exemption.
-		if !allCatalogOnly {
-			if c.catalog == nil || c.rename != nil {
-				break
+		var kind string
+		if i == renameAt && answer.rename != nil {
+			kind = "rename table"
+		} else {
+			catalogOnly, ok := catalogOnlyStatements[s.node]
+			if !ok {
+				return answer, nil
 			}
-			if s.node != "RenameStmt" {
-				continue
+			kind, err = catalogOnly(c, s.body)
+			if err != nil {
+				return classification{}, err
 			}
-		}
-		catalogOnly, ok := catalogOnlyStatements[s.node]
-		if !ok {
-			allCatalogOnly = false
-			continue
-		}
-		kind, err := catalogOnly(c, s.body)
-		if err != nil {
-			return classification{}, err
-		}
-		if kind == "" {
-			allCatalogOnly = false
-			continue
-		}
-		if kind == "rename table" {
-			c.rename.end = s.end
-			if i+1 == len(statements) {
-				c.rename.end = len(sql)
+			if kind == "" {
+				return answer, nil
 			}
 		}
 		if !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)
 		}
-	}
-	answer.rename = c.rename
-	if !allCatalogOnly {
-		return answer, nil
 	}
 	answer.exemption = strings.Join(kinds, " and ")
 	answer.addsPlainColumns = answer.exemption != "" && addsPlainColumns(statements)

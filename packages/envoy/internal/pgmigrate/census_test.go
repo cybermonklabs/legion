@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -98,23 +99,27 @@ func TestTouchedTablesReadsVerticalTabAsSpace(t *testing.T) {
 // pure DDL migration stays readable when its caller cannot query that catalog.
 func TestCensusTablesSkipsForeignKeysForAMigrationThatDoesNotWriteRows(t *testing.T) {
 	t.Parallel()
-	got, err := CensusTables(context.Background(), refusingCatalogQuerier{}, "alter table things add column note text")
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CensusTables(ctx, refusingForeignKeyQuerier{conn}, "alter table things add column note text")
 	if err != nil {
 		t.Fatalf("CensusTables: %v", err)
 	}
-	if want := []TouchedTable{{Name: "things"}}; !slices.Equal(got, want) {
+	if want := []TouchedTable{{Name: "things", identity: "things"}}; !slices.Equal(got, want) {
 		t.Errorf("CensusTables = %#v, want %#v", got, want)
 	}
 }
 
-type refusingCatalogQuerier struct{}
+type refusingForeignKeyQuerier struct{ *pgx.Conn }
 
-func (refusingCatalogQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errors.New("unexpected catalog query")
-}
-
-func (refusingCatalogQuerier) QueryRow(context.Context, string, ...any) pgx.Row {
-	return nil
+func (q refusingForeignKeyQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "pg_constraint") {
+		return nil, errors.New("unexpected foreign key query")
+	}
+	return q.Conn.Query(ctx, sql, args...)
 }
 
 // A dropped table's own foreign keys go with it, and dropping each takes ACCESS EXCLUSIVE on the
@@ -688,6 +693,64 @@ func TestCensusRefusesAStatementOnARenamedTableByItsNewName(t *testing.T) {
 	size, _ := sizesAbove(entry.Tables[0].Bytes, 1)
 	if !refusalSays(entry, "text_trees_retired is "+size, aboveTheLimit) {
 		t.Errorf("%q: refusals %q, want one naming text_trees_retired and its size %s", deleteSQL, entry.Refusals, size)
+	}
+}
+
+func TestCensusRefusesWritesUnderAnOverlengthPendingRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, textTreesFixture)
+	const prefix = "text_trees_retired_"
+	ascii := prefix + strings.Repeat("a", 69-len(prefix))
+	multibyte := ascii[:62] + "é" + ascii[64:]
+	for _, row := range []struct {
+		name, spelling, catalogName string
+	}{
+		{"bare", ascii, ascii[:63]},
+		{"quoted", `"` + strings.ToUpper(ascii) + `"`, strings.ToUpper(ascii[:63])},
+		{"multibyte character across byte 63", `"` + multibyte + `"`, ascii[:62]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rename := "alter table text_trees rename to " + row.spelling
+			statements, ok := parseStatements(rename)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("libpg_query could not parse %q", rename)
+			}
+			var parsed renameStmt
+			if err := json.Unmarshal(statements[0].body, &parsed); err != nil || parsed.NewName != row.catalogName {
+				t.Fatalf("libpg_query gave NewName %q, want %q (decode error %v)", parsed.NewName, row.catalogName, err)
+			}
+			t.Logf("libpg_query NewName = %q (%d bytes)", parsed.NewName, len(parsed.NewName))
+			deleteSQL := "delete from " + row.spelling
+			if _, err := conn.Exec(ctx, "begin; "+rename+"; "+deleteSQL+"; rollback;"); err != nil {
+				t.Fatalf("Postgres did not resolve the two statements to the same table: %v", err)
+			}
+			pending := censusOf(t, ctx, conn, []string{rename, deleteSQL})
+			entry := pending[1]
+			if pending[0].TableSizeExemption != "rename table" || len(pending[0].Refusals) != 0 {
+				t.Fatalf("census refused the rename, so the row proves nothing: %+v", pending[0])
+			}
+			if !sizesATableAboveTheLimit(entry) || !refusalSays(entry, row.spelling+" is ", aboveTheLimit) {
+				t.Fatalf("census of %q: tables %+v, refusals %q; want a size refusal on the renamed table", deleteSQL, entry.Tables, entry.Refusals)
+			}
+		})
+	}
+}
+
+func TestCensusReportsEachTableAndRefusalOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, "create table big (id integer); insert into big values (1)")
+	for _, row := range []struct{ name, sql string }{
+		{"two spellings", "alter table big alter column id type bigint; alter table public.big alter column id type integer"},
+		{"before and after a rename", "alter table big rename to retired; alter table public.retired alter column id type bigint"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
+			if len(entry.Tables) != 1 || !sizesATableAboveTheLimit(entry) || len(entry.Refusals) != 1 || !refusalSays(entry, aboveTheLimit) {
+				t.Fatalf("census tables %+v, refusals %q; want one table and one refusal on size", entry.Tables, entry.Refusals)
+			}
+		})
 	}
 }
 

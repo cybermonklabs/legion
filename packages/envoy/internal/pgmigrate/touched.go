@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -182,7 +183,8 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []mat
 }
 
 // eachRelationName takes the identifier tokens of a name list. Only dots and commas outside
-// quotes separate parts or names; the lexer has already decoded doubled quotes.
+// quotes separate parts or names; the lexer has already decoded doubled quotes. Postgres
+// truncates each identifier part to NAMEDATALEN-1 bytes, without splitting a character.
 func eachRelationName(text string, yield func(raw, lookup string)) {
 	var parts [3]string
 	n, start, end := 0, 0, 0
@@ -210,6 +212,14 @@ func eachRelationName(text string, yield func(raw, lookup string)) {
 					}
 					return r
 				}, text[token.start:token.end])
+			}
+			const maxIdentifierBytes = 63
+			if len(part) > maxIdentifierBytes {
+				cut := maxIdentifierBytes
+				for cut > 0 && !utf8.RuneStart(part[cut]) {
+					cut--
+				}
+				part = part[:cut]
 			}
 			parts[n] = part
 			n++
@@ -272,6 +282,8 @@ type TouchedTable struct {
 	// lookup follows a pending rename rather than just a different spelling.
 	catalogName string
 	renamed     bool
+	// identity is how the snapshot names the table, even for a pending rename.
+	identity string
 }
 
 // CensusTables is the census's one reading of the tables a migration locks above ACCESS SHARE,
@@ -312,7 +324,7 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 // foreign keys the database holds by the time the migration applies.
 func censusTables(ctx context.Context, q Querier, text migrationText, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]TouchedTable, error) {
 	var identities map[string]string
-	if len(keys) > 0 && writesRows(matches) {
+	if len(matches) > 0 {
 		identities = make(map[string]string, len(matches))
 		for _, touch := range matches {
 			identities[touch.lookup] = ""
@@ -329,7 +341,7 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 		writes[key] |= w
 		table, found := named[key]
 		if !found {
-			table = TouchedTable{Name: name, Conditional: true, renamed: renamed.source != ""}
+			table = TouchedTable{Name: name, Conditional: true, renamed: renamed.source != "", identity: cmp.Or(renamed.source, key)}
 			if catalog := cmp.Or(renamed.source, lookup); catalog != name {
 				table.catalogName = catalog
 			}
@@ -340,14 +352,12 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	for _, touch := range matches {
 		read(touch.name, touch.lookup, touch.writes, touch.offset)
 	}
-	for _, index := range indexMatches(text.code) {
-		table, err := indexTable(ctx, q, index.lookup)
-		if err != nil {
-			return nil, err
-		}
-		if table != "" {
-			read(table, table, 0, index.offset)
-		}
+	indexed, err := indexedTableTouches(ctx, q, text.code)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range indexed {
+		read(table.name, table.lookup, 0, table.offset)
 	}
 	tables := make([]TouchedTable, 0, len(named))
 	for _, table := range named {
@@ -356,7 +366,7 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	for name, through := range reachedByForeignKeys(writes, keys) {
 		if _, direct := named[name]; !direct {
 			renamed := renames[name]
-			tables = append(tables, TouchedTable{Name: name, Through: cmp.Or(named[through].Name, through), catalogName: renamed.source, renamed: renamed.source != ""})
+			tables = append(tables, TouchedTable{Name: name, Through: cmp.Or(named[through].Name, through), catalogName: renamed.source, renamed: renamed.source != "", identity: cmp.Or(renamed.source, name)})
 		}
 	}
 	slices.SortFunc(tables, func(a, b TouchedTable) int { return strings.Compare(a.Name, b.Name) })
@@ -394,29 +404,82 @@ func resolveRelationKeys(ctx context.Context, q Querier, names map[string]string
 	return nil
 }
 
-// mergeCensusTouches combines the tables read before and after a rename. A direct touch wins over
-// one through a foreign key; two equal written names that resolve to different tables stay apart.
+// mergeCensusTouches combines both phases by catalog identity. A direct touch wins over
+// one through a foreign key. When both names are direct, the new name of a rename is reported.
 func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
-	tables := append(before, after...)
-	compare := func(a, b TouchedTable) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.catalogName, b.catalogName))
-	}
-	slices.SortStableFunc(tables, compare)
-	merged := tables[:0]
-	for _, table := range tables {
-		if len(merged) != 0 && compare(merged[len(merged)-1], table) == 0 {
-			last := &merged[len(merged)-1]
-			switch {
-			case last.Through != "" && table.Through == "":
-				*last = table
-			case last.Through == "" && table.Through == "":
-				last.Conditional = last.Conditional && table.Conditional
-			}
-			continue
+	indices := make(map[string]int, len(before)+len(after))
+	merged := before[:0]
+	add := func(table TouchedTable) {
+		i, found := indices[table.identity]
+		if !found {
+			indices[table.identity] = len(merged)
+			merged = append(merged, table)
+			return
 		}
-		merged = append(merged, table)
+		last := &merged[i]
+		if table.Through != "" {
+			return
+		}
+		if last.Through == "" {
+			table.Conditional = table.Conditional && last.Conditional
+		}
+		if last.Through != "" || table.renamed && !last.renamed {
+			*last = table
+		} else {
+			last.Conditional = table.Conditional
+		}
 	}
+	for _, table := range before {
+		add(table)
+	}
+	for _, table := range after {
+		add(table)
+	}
+	slices.SortFunc(merged, func(a, b TouchedTable) int { return strings.Compare(a.Name, b.Name) })
 	return merged
+}
+
+// migrationTouches reads a pending migration and the foreign keys it adds. The part after a
+// rename sees the new name and the keys added before it; first-lock reads use the starting names.
+func (renames pendingTableRenames) migrationTouches(ctx context.Context, q Querier, sql string, text migrationText, matches []touch, keys []foreignKey, rename *tableRename) ([]TouchedTable, []foreignKey, error) {
+	var tables []TouchedTable
+	read := func(text migrationText, matches []touch) error {
+		next, err := censusTables(ctx, q, text, matches, keys, renames)
+		if err != nil {
+			return err
+		}
+		keys, err = appendPendingKeys(ctx, q, keys, text.code, renames)
+		if err != nil {
+			return err
+		}
+		if tables == nil {
+			tables = next
+		} else {
+			tables = mergeCensusTouches(tables, next)
+		}
+		return nil
+	}
+	var after string
+	if rename != nil {
+		after = sql[rename.end:]
+		if after != "" {
+			text = readMigration(sql[:rename.end])
+			matches = matchedTouches(text.code)
+		}
+	}
+	if err := read(text, matches); err != nil {
+		return nil, nil, err
+	}
+	if rename != nil {
+		renames.add(*rename, keys)
+	}
+	if after != "" {
+		text := readMigration(after)
+		if err := read(text, matchedTouches(text.code)); err != nil {
+			return nil, nil, err
+		}
+	}
+	return tables, keys, nil
 }
 
 // indexTable reads the table of the index resolved under q's search_path, or "" for an index
@@ -431,6 +494,22 @@ func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 		return "", fmt.Errorf("resolve index %s: %w", index, err)
 	}
 	return normalizedRelationName(table), nil
+}
+
+// indexedTableTouches replaces each existing index name with the table behind it.
+func indexedTableTouches(ctx context.Context, q Querier, code string) ([]matchedName, error) {
+	indexes := indexMatches(code)
+	tables := indexes[:0]
+	for _, index := range indexes {
+		table, err := indexTable(ctx, q, index.lookup)
+		if err != nil {
+			return nil, err
+		}
+		if table != "" {
+			tables = append(tables, matchedName{name: table, lookup: table, offset: index.offset})
+		}
+	}
+	return tables, nil
 }
 
 func writesRows(matches []touch) bool {

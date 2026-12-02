@@ -126,15 +126,20 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		w.touched = make([][]string, len(w.statements))
 		w.tableKeys = make(map[string]string)
 		for i, s := range w.statements {
-			text := readMigration(s.text)
-			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil, nil)
+			code := readMigration(s.text).code
+			add := func(name string) {
+				w.tableKeys[name] = ""
+				w.touched[i] = append(w.touched[i], name)
+			}
+			for _, touch := range matchedTouches(code) {
+				add(touch.lookup)
+			}
+			indexed, err := indexedTableTouches(ctx, w.c.census, code)
 			if err != nil {
 				return boundedVerdict{}, err
 			}
-			for _, touched := range tables {
-				name := normalizedRelationName(touched.Name)
-				w.tableKeys[name] = ""
-				w.touched[i] = append(w.touched[i], name)
+			for _, touch := range indexed {
+				add(touch.lookup)
 			}
 		}
 		if err := resolveRelationKeys(ctx, w.c.census, w.tableKeys, w.renames); err != nil {

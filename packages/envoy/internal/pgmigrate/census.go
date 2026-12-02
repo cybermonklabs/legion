@@ -440,38 +440,16 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if err != nil {
 			return nil, err
 		}
-		// The runner takes the first locks before any statements run, but the statements
-		// after a rename see the new name. Read the touches and added keys in that order.
-		if rename := classified.rename; rename != nil && rename.end < len(migration.SQL) {
-			text = readMigration(migration.SQL[:rename.end])
-			matches = matchedTouches(text.code)
+		// The runner takes the first locks before any statements run, but statements after a
+		// rename see the new name. Read the touches and added keys in that order.
+		if classified.rename != nil && renames == nil {
+			renames = make(pendingTableRenames)
 		}
-		tables, err := censusTables(ctx, tx, text, matches, keys, renames)
+		tables, keysAfter, err := renames.migrationTouches(ctx, tx, migration.SQL, text, matches, keys, classified.rename)
 		if err != nil {
-			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
+			return nil, fmt.Errorf("census: %s: read touched tables and foreign keys: %w", migration.Name, err)
 		}
-		keys, err = appendPendingKeys(ctx, tx, keys, text.code, renames)
-		if err != nil {
-			return nil, fmt.Errorf("census: %s: resolve its foreign keys: %w", migration.Name, err)
-		}
-		if rename := classified.rename; rename != nil {
-			if renames == nil {
-				renames = make(pendingTableRenames)
-			}
-			renames.add(*rename, keys)
-			if rename.end < len(migration.SQL) {
-				after := readMigration(migration.SQL[rename.end:])
-				afterTables, err := censusTables(ctx, tx, after, matchedTouches(after.code), keys, renames)
-				if err != nil {
-					return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
-				}
-				tables = mergeCensusTouches(tables, afterTables)
-				keys, err = appendPendingKeys(ctx, tx, keys, after.code, renames)
-				if err != nil {
-					return nil, fmt.Errorf("census: %s: resolve its foreign keys after the rename: %w", migration.Name, err)
-				}
-			}
-		}
+		keys = keysAfter
 		for _, table := range tables {
 			if err := l.censusTable(ctx, tx, table, options, bounds, &entry, writes); err != nil {
 				return nil, err

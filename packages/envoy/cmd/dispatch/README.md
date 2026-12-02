@@ -4250,7 +4250,8 @@ and the count the migration's own census answers.
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
 A quoted part of a table name keeps its case, a schema qualifier selects that schema, and an unqualified name follows the reset `search_path`.
-This applies to names given by pending table renames as well as to other table names; the report prints a directly named table as the migration writes it.
+Postgres clips each name part to 63 bytes without splitting a character, and the census uses the same limit.
+The same rules apply to pending rename targets and other table names; the report gives a directly named table once, using a spelling the migration writes.
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
@@ -4378,6 +4379,7 @@ It refuses:
     It refuses that statement wherever it would refuse it on the same table before the rename.
     That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show.
     `TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName` and `TestCensusSizesATableNamedWithQuotesOrItsSchema` check the names Postgres resolves, so the kind is no weaker check of what the census protects.
+    `TestCensusRefusesWritesUnderAnOverlengthPendingRename` checks names that Postgres clips.
     A rename changes what a later name resolves to, so it turns off the catalog reads used to classify the statements after it, both in its own migration and in every later pending migration of the deploy.
     An unrelated added column on a table over 1 GiB in the same deploy is then judged on size, even though it names neither the old nor the new table.
     `ALTER TABLE` also renames a view, an index or a sequence, with the same parse node; the census refuses each of those.
