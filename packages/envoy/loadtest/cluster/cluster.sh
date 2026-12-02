@@ -56,6 +56,11 @@
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA   Dispatch's image only, then a reset.
 #       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
 #       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
+#   cluster.sh rollout --namespace NS --to-commit SHA   Dispatch's image rolled to SHA in place,
+#       with no scale to zero and no reset (dispatch.yaml's RollingUpdate maxSurge 1
+#       maxUnavailable 0), so a replay-mix window keeps its replicas and the clone's database
+#       through the roll (the --rollout-at arm). With LOADTEST_CLUSTER_CHECKER set, that file
+#       becomes the run's stored-order checker for SHA (Prebuilt binaries, below).
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -1703,6 +1708,21 @@ scale_to() {
     kube_for $((seconds + 60)) rollout status "deployment/$d" --timeout="${seconds}s" >/dev/null ||
       die "deployment $d was not ready within $seconds s (kubectl -n $NS describe deployment $d says why)"
   fi
+}
+
+# rollout_image DEPLOYMENT CONTAINER IMAGE [SECONDS]: set the container's image on the running
+# deployment and wait for its RollingUpdate to finish (at most SECONDS, default 900). Unlike
+# scale_to 0 and redeploy, it neither stops the deployment nor resets the database, so the clone's
+# connections and its data live through the roll (dispatch.yaml's RollingUpdate maxSurge 1
+# maxUnavailable 0). Like scale_to, a deployment the lock no longer gives this run, or one the
+# guard could not read the lock for, is not touched, so no command rolls another run's Dispatch.
+rollout_image() {
+  local d=$1 c=$2 image=$3 seconds=${4:-900}
+  copy_is_ours "deployment $d" ||
+    die "refusing to roll deployment $d in $NS to $image: the lock does not give this run that deployment (above), and rolling it would replace another run's copy under it"
+  kube set image "deployment/$d" "$c=$image" >/dev/null || die "kubectl could not set the image of deployment $d to $image"
+  kube_for $((seconds + 60)) rollout status "deployment/$d" --timeout="${seconds}s" >/dev/null ||
+    die "deployment $d did not finish rolling to $image within $seconds s (kubectl -n $NS describe deployment $d says why)"
 }
 
 # wait_dispatch_healthy [SECONDS]: until Dispatch's /healthz reports ok and nats (at most SECONDS,
@@ -3970,6 +3990,11 @@ seed_run() {
   migration=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the seed's migration failed"
   counts=$(psql_at dispatch "$SEED_COUNTS_SQL") || die "counting the seed failed"
   stop_copy
+  # pg_stat_statements goes into the template, so every reset from dispatch_seed already holds it
+  # and loadgen pg-statements reads it without a per-step create. shared_preload_libraries loads it
+  # (manifests/postgres.yaml); on the Cloud SQL clone loadgen copy creates it, which Cloud SQL
+  # preloads.
+  psql_write dispatch 'create extension if not exists pg_stat_statements' >/dev/null || die "create extension pg_stat_statements failed"
   psql_write postgres 'alter database dispatch rename to dispatch_seed' >/dev/null || die "renaming dispatch to dispatch_seed failed"
   jq -n --argjson migration "$migration" --arg commit "$(state .dispatch_commit)" --arg at "$started" \
     --argjson seconds "$(elapsed_since "$t0")" --argjson counts "$counts" \
@@ -4047,6 +4072,36 @@ cmd_redeploy() {
     reset_copy "$RUN_DIR/logs/redeploy-$commit-reset.json"
   else
     start_copy
+  fi
+}
+
+# rollout: Dispatch's image rolled in place to --to-commit's, with no scale to zero and no reset,
+# so a replay-mix window keeps its replicas and the clone's database through the roll (the
+# --rollout-at arm). Unlike redeploy, which stops Dispatch and resets the copy.
+cmd_rollout() {
+  parse "namespace run to-commit" "" "$@"
+  positional 0 "no positional arguments"
+  local commit=${OPT[to-commit]:-} image
+  [ -n "$commit" ] || die "rollout: --to-commit is required: the 40-hex commit whose envoy image Dispatch rolls to"
+  valid commit "$commit" || die "rollout: --to-commit '$commit' is not a full 40-hex commit sha"
+  use_run
+  require_own_issuer
+  prebuilt_valid LOADTEST_CLUSTER_CHECKER rollout
+  image=$(image_for_commit "$commit")
+  ensure_daemons
+  # shellcheck disable=SC2016 # $c and $i are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+  rollout_image dispatch envoy-dispatch "$image"
+  note "Dispatch rolled to $image (commit $commit), keeping its replicas and the clone's database (RollingUpdate maxSurge 1 maxUnavailable 0)"
+  if [ -n "${LOADTEST_CLUSTER_CHECKER:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_CHECKER" "$STORED_ORDER_BIN" ||
+      die "rollout: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
+    # shellcheck disable=SC2016 # $c and $s are jq's variables
+    state_set '.stored_order = {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null,
+      renderer_matches: true, sha256: $s, prebuilt: true}' --arg c "$commit" --arg s "$(sha256_of "$STORED_ORDER_BIN")"
+    note "the stored-order checker is now the prebuilt $LOADTEST_CLUSTER_CHECKER, named as dispatch commit $commit's (sha256 $(state .stored_order.sha256))"
+  elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
+    note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so a later stored-order.json records renderer_matches false"
   fi
 }
 
@@ -4269,6 +4324,7 @@ main() {
     soak) cmd_soak "$@" ;;
     db-size) cmd_db_size "$@" ;;
     redeploy) cmd_redeploy "$@" ;;
+    rollout) cmd_rollout "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;
     replay) cmd_replay "$@" ;;
     collect) cmd_collect "$@" ;;

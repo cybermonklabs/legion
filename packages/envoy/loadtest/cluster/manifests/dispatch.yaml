@@ -80,7 +80,13 @@ metadata:
 spec:
   replicas: 0
   strategy:
-    type: Recreate
+    # RollingUpdate so cluster.sh rollout --to-commit replaces the pod in place (maxSurge 1,
+    # maxUnavailable 0), keeping a replica and the clone's connections through the roll; up and
+    # redeploy still apply this at 0 replicas and scale from there.
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__

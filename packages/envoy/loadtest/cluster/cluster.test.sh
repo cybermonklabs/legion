@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -815,7 +815,7 @@ case $verb in
     dst=$FAKE_DIR/runner${5#runner:}
     mkdir -p "${dst%/*}" && cp "$4" "$dst"
     ;;
-  scale | rollout | wait | patch) ;;
+  scale | rollout | set | wait | patch) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -5579,6 +5579,49 @@ late_left=$(find "$late_dir/child" -mindepth 1 -printf '%P\n')
 ((late_rc == 143)) || fail "the child exited $late_rc after TERM, expected 143: $(<"$late_dir/out")"
 [ -f "$late_dir/term" ] || fail "TERM cleanup did not stop the marked late writer"
 pass "a part that a TERM stops mid-run stops every process that carries its mark and waits for each before it removes its tmp, so a late write leaves nothing behind"
+}
+
+part_rollout() {
+# ---- rollout keeps the replicas and the database ---------------------------------------------------
+
+# The commit the replay-mix --rollout-at arm rolls Dispatch to: a 40-hex commit of its own, whose
+# image the fake registry resolves to a digest.
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+
+reset_fake
+echo '400000 100000' >"$fake/cpu.max"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-rollout
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+# up applies the dispatch Deployment under RollingUpdate maxSurge 1 maxUnavailable 0, so a roll in
+# place keeps a replica and the clone's connections through it, unlike Recreate.
+awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
+  dep && /type: RollingUpdate/ { ru = 1 } dep && /maxSurge: 1/ { ms = 1 } dep && /maxUnavailable: 0/ { mu = 1 }
+  END { exit !(ru && ms && mu) }' "$fake/applied.yaml" ||
+  fail "up's dispatch Deployment is not RollingUpdate maxSurge 1 maxUnavailable 0"
+
+run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
+((RC == 0)) || fail "rollout exited $RC: $(cat "$tmp/out")"
+new_image=$(jq -r .images.dispatch "$run_dir/state.json")
+[ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_roll" ] ||
+  fail "rollout did not record the new dispatch commit: $(jq -c '{dispatch_commit, images}' "$run_dir/state.json")"
+grep -qxF -- "-n $ns set image deployment/dispatch envoy-dispatch=$new_image" "$fake/kubectl.log" ||
+  fail "rollout did not set Dispatch's image in place: $(grep -- ' set image ' "$fake/kubectl.log" || echo none)"
+set_at=$(grep -n -m1 -- 'set image deployment/dispatch' "$fake/kubectl.log" | cut -d: -f1)
+status_at=$(awk -v s="$set_at" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+[ -n "$set_at" ] && [ -n "$status_at" ] ||
+  fail "rollout did not wait for the Deployment to finish rolling after it set the image"
+# Keeps the replicas: rollout never scales Dispatch to zero, unlike redeploy's scale to 0 and reset.
+! grep -q -- 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" ||
+  fail "rollout scaled Dispatch to 0, which drops its replica and the clone's connections"
+# Keeps the database: rollout runs no reset, so it writes no reset log and recreates no database.
+[ -z "$(find "$run_dir/logs" -name 'rollout-*' 2>/dev/null)" ] || fail "rollout wrote a reset log"
+! grep -qiE 'create database|drop database' "$fake/kubectl.log" || fail "rollout reset the copy's database"
+grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
+  fail "rollout did not report the roll: $(cat "$tmp/out")"
+pass "rollout keeps the replicas and the database: it sets Dispatch's image in place and waits for the RollingUpdate, with no scale to zero and no reset"
 }
 
 "part_${cluster_test_part//-/_}"
