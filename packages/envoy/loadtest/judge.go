@@ -424,30 +424,26 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 }
 
 // prioritiesEntryForm reads the API version and form from a replay entry's name, with the same
-// form rules as the two priorities handlers. A non-priorities entry returns neither label.
+// form rules as the two priorities handlers, as the labels the server's series carries
+// (accesslog's Label). A non-priorities entry returns neither label.
 func prioritiesEntryForm(entry string) (api, form string) {
 	route, rawQuery, _ := strings.Cut(entry, "?")
+	query, _ := url.ParseQuery(rawQuery)
 	switch route {
 	case "GET /api/v1/priorities":
-		query, _ := url.ParseQuery(rawQuery)
-		if query.Get("summary") == "true" {
-			return "v1", "summary"
-		}
-		return "v1", "full"
+		summary := query.Get("summary") == "true"
+		return accesslog.PrioritiesV1.Label(), accesslog.PrioritiesForm(summary).Label()
 	case "GET /api/v2/priorities":
-		query, _ := url.ParseQuery(rawQuery)
 		limit, err := strconv.Atoi(query.Get("limit"))
-		if len(query["limit"]) != 1 || err != nil || limit != 0 {
-			return "v2", "full"
-		}
+		summary := len(query["limit"]) == 1 && err == nil && limit == 0
 		for _, value := range query["include"] {
 			for include := range strings.SplitSeq(value, ",") {
 				if include == "fault_issues" {
-					return "v2", "full"
+					summary = false
 				}
 			}
 		}
-		return "v2", "summary"
+		return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesForm(summary).Label()
 	default:
 		return "", ""
 	}

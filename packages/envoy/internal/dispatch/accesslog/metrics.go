@@ -44,6 +44,22 @@ const (
 	PrioritiesSummary PrioritiesForm = true
 )
 
+// Label is the api label of a priorities read's series: "v1" or "v2".
+func (a prioritiesAPI) Label() string {
+	if a == PrioritiesV2 {
+		return "v2"
+	}
+	return "v1"
+}
+
+// Label is the form label of a priorities read's series: "summary" or "full".
+func (f PrioritiesForm) Label() string {
+	if f == PrioritiesSummary {
+		return "summary"
+	}
+	return "full"
+}
+
 // prioritiesLabels holds the version and form a handler chose for its priorities read.
 type prioritiesLabels struct {
 	api  prioritiesAPI
@@ -87,14 +103,14 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 		"The server's time for each priorities read whose form the handler chose, measured at the same boundary as the request duration, by API version, read form and status class.",
 		metrics.LimitBuckets)
 	series := make(map[prioritiesSeriesKey]*metrics.HistogramSeries, 2*2*9)
-	for api, apiLabel := range map[prioritiesAPI]string{PrioritiesV1: "v1", PrioritiesV2: "v2"} {
-		for form, formLabel := range map[PrioritiesForm]string{PrioritiesFull: "full", PrioritiesSummary: "summary"} {
+	for _, api := range []prioritiesAPI{PrioritiesV1, PrioritiesV2} {
+		for _, form := range []PrioritiesForm{PrioritiesFull, PrioritiesSummary} {
 			// net/http accepts three-digit status codes. Bind the labels once; the series
 			// appears on a scrape only after the first observation.
 			for status := 100; status < 1000; status += 100 {
 				code := statusClass(status)
 				series[prioritiesSeriesKey{prioritiesLabels{api, form}, code}] =
-					priorities.Series([2]string{"api", apiLabel}, [2]string{"form", formLabel}, [2]string{"code", code})
+					priorities.Series([2]string{"api", api.Label()}, [2]string{"form", form.Label()}, [2]string{"code", code})
 			}
 		}
 	}
