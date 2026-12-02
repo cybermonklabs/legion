@@ -11,7 +11,7 @@ Read your own issue (`read_record`), its criteria, its children and their handof
 
 Release a child a person created at once and as it is: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
 The answer names `released`, `started` and `held`, each held child with what it waits on.
-A child in `released` alone waits for its design gate or the daemon's next rank read, and starts with no step of yours.
+A child in `released` alone starts with no step of yours, once its design gate opens or a rank decision covering it finds a free slot.
 A release refused with a code in the list below writes nothing: release the rest again without the child it names.
 
 - `CHILD_NOT_ADOPTABLE`: it runs or ran as a tree of its own.

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -24,16 +23,37 @@ type Issue struct {
 	Seq       int64
 }
 
-// Decision orders the exact request by priority, then by board rank for starts. These
-// fixtures have no rank borrowed from blocked issues; tests of that rule use real Dispatch.
-func Decision(project string, returned, starting []string, issue func(string) Issue) *record.RankDecision {
-	d := &record.RankDecision{Project: project, Setting: record.PriorityFirst, ReadAt: time.Now(),
-		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}}, Bands: []record.RankBand{}}
-	var bands [5]record.RankBand
-	for i, label := range [...]string{"P0", "P1", "P2", "P3", "none"} {
-		bands[i] = record.RankBand{Band: label, Returned: []string{}, Starting: []string{}}
+// PriorityDecision returns the default fixture decision with JSON arrays for both parts
+// of each band, as Dispatch does. Tests of borrowed rank use real Dispatch.
+func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.RankDecision {
+	d := Decision(ask, record.PriorityFirst, time.Now(), issue)
+	if d.Bands == nil {
+		d.Bands = []record.RankBand{}
 	}
-	for part, keys := range [][]string{returned, starting} {
+	for i := range d.Bands {
+		if d.Bands[i].Returned == nil {
+			d.Bands[i].Returned = []string{}
+		}
+		if d.Bands[i].Starting == nil {
+			d.Bands[i].Starting = []string{}
+		}
+	}
+	return d
+}
+
+// Decision orders the exact request by the fixture's setting. It keeps the order of returns
+// within each band and sorts starts by board rank, then by key.
+func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
+	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
+		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1}}}
+	bands := [...]record.RankBand{
+		{Band: record.P0.String()}, {Band: record.P1.String()}, {Band: record.P2.String()},
+		{Band: record.P3.String()}, {Band: record.BandNone},
+	}
+	if setting == record.BoardRankAlone {
+		bands[0].Band = record.BandAll
+	}
+	for part, keys := range [][]string{ask.Returned, ask.Starting} {
 		issues := make([]Issue, 0, len(keys))
 		for _, key := range keys {
 			i := Issue{}
@@ -50,9 +70,12 @@ func Decision(project string, returned, starting []string, issue func(string) Is
 			})
 		}
 		for _, i := range issues {
-			band := 4
-			if i.Priority >= record.P0 && i.Priority <= record.P3 {
-				band = int(i.Priority - record.P0)
+			band := 0
+			if setting == record.PriorityFirst {
+				band = len(bands) - 1
+				if level := i.Priority.Level(); level != nil {
+					band = *level
+				}
 			}
 			if part == 0 {
 				bands[band].Returned = append(bands[band].Returned, i.Key)
@@ -73,22 +96,28 @@ func Decision(project string, returned, starting []string, issue func(string) Is
 // the rank fact. It is only for rigs with no Dispatch board of their own.
 func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.RankDecision, error) {
 	return store.ReadOnly(ctx, pool, "read fixture delivery rank", func(ctx context.Context, tx pgx.Tx) (*record.RankDecision, error) {
-		records := record.NewStore()
-		byKey := make(map[string]Issue, len(ask.Starting)+len(ask.Returned))
-		for _, keys := range [][]string{ask.Returned, ask.Starting} {
-			for _, key := range keys {
-				i, err := records.Issue(ctx, tx, key)
-				if err != nil {
-					return nil, err
-				}
-				if i == nil {
-					return nil, fmt.Errorf("fixture has no rank input for %s", key)
-				}
-				byKey[key] = Issue{Rank: i.Rank, Priority: i.AdmissionPriority(), Seq: i.LastDispatchSeq}
+		keys := append(slices.Clip(ask.Returned), ask.Starting...)
+		issues, err := record.NewStore().IssuesByKey(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+		byKey := make(map[string]Issue, len(issues))
+		for _, i := range issues {
+			byKey[i.Key] = Issue{Rank: i.Rank, Priority: i.AdmissionPriority(), Seq: i.LastDispatchSeq}
+		}
+		for _, key := range keys {
+			if _, ok := byKey[key]; !ok {
+				return nil, fmt.Errorf("fixture has no rank input for %s", key)
 			}
 		}
-		return Decision(ask.Project, ask.Returned, ask.Starting, func(key string) Issue { return byKey[key] }), nil
+		return PriorityDecision(ask, func(key string) Issue { return byKey[key] }), nil
 	})
+}
+
+// RankAdmission is the admission handler's side of the rank reader.
+type RankAdmission interface {
+	TakeRankAsk() (intake.RankAsk, bool)
+	RankDecision() (uint64, *record.RankDecision)
 }
 
 // Drain answers the committed asks of the admission handler before a synchronous rig
@@ -96,7 +125,7 @@ func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.R
 func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
 	for _, handler := range handlers {
-		a, ok := handler.(*admit.Admission)
+		a, ok := handler.(RankAdmission)
 		if !ok {
 			continue
 		}
@@ -107,13 +136,21 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 }
 
 // DrainAdmission does the same fixture reads for a rig that reports errors from another goroutine.
-func DrainAdmission(ctx context.Context, pool store.TxPool, a *admit.Admission, handlers ...intake.Handler) error {
+func DrainAdmission(ctx context.Context, pool store.TxPool, a RankAdmission, handlers ...intake.Handler) error {
+	return Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
+		return Read(ctx, pool, ask)
+	}, handlers...)
+}
+
+// Answer drains admission's asks through the supplied reader and applies each decision with
+// the complete handler chain.
+func Answer(ctx context.Context, pool store.TxPool, a RankAdmission, read func(context.Context, intake.RankAsk) (*record.RankDecision, error), handlers ...intake.Handler) error {
 	for {
 		ask, ok := a.TakeRankAsk()
 		if !ok {
 			return nil
 		}
-		decision, err := Read(ctx, pool, ask)
+		decision, err := read(ctx, ask)
 		if err != nil {
 			return fmt.Errorf("read fixture delivery rank: %w", err)
 		}

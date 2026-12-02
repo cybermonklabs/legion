@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -82,7 +84,7 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 				return resp.Request.Context().Err()
 			}
 		}
-		resp.Body = io.NopCloser(strings.NewReader(string(body)))
+		resp.Body = io.NopCloser(bytes.NewReader(body))
 		p.mu.Lock()
 		p.rank = append(p.rank, answer)
 		p.mu.Unlock()
@@ -228,7 +230,7 @@ func (p *deliveryRankProof) lenderEvent() {
 	if band := before.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P1 {
 		p.t.Fatalf("%s did not borrow P1 from %s", d.Key, lender.Key)
 	}
-	p.waitProjectSubject(a, q.cfg.Project)
+	p.waitProjectSubject(workflowJetStream(p.t, p.broker), a, q.cfg.Project)
 	q.setOrder(rankBoard)
 	q.putGates("criteria")
 	after := a.line(rankPriority, e, d)
@@ -415,8 +417,7 @@ func (p *deliveryRankProof) requireUnreadBoot(r *rankProject) api.State {
 	})
 }
 
-func (p *deliveryRankProof) waitProjectSubject(a *rankProject, project string) {
-	js := workflowJetStream(p.t, p.broker)
+func (p *deliveryRankProof) waitProjectSubject(js jetstream.JetStream, a *rankProject, project string) {
 	name := "legion-go-" + a.cfg.Project + "-dispatch"
 	subject := "notifications.dispatch.project." + project + ".project.updated"
 	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "durable "+name+" to hear "+subject, func() bool {
@@ -424,8 +425,7 @@ func (p *deliveryRankProof) waitProjectSubject(a *rankProject, project string) {
 		if err != nil {
 			return false
 		}
-		info, err := consumer.Info(p.t.Context())
-		return err == nil && slices.Contains(info.Config.FilterSubjects, subject)
+		return slices.Contains(consumer.CachedInfo().Config.FilterSubjects, subject)
 	})
 	p.note("%s listens to %s", name, subject)
 }

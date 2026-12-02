@@ -28,10 +28,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,48 +65,60 @@ func (p *deliveryRankProof) buildBase() {
 		if shallow || exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", main).Run() != nil {
 			fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
 			if shallow {
-				fetch = append(fetch, "--unshallow")
-			}
-			fetch = append(fetch, "origin")
-			if shallow {
-				fetch = append(fetch, rankRun(t, p.root, "git", "rev-parse", "HEAD"))
+				fetch = append(fetch, "--unshallow", "origin", rankRun(t, p.root, "git", "rev-parse", "HEAD"))
+			} else {
+				fetch = append(fetch, "origin")
 			}
 			rankRun(t, p.root, append(fetch, "refs/heads/main:"+main)...)
 		}
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
 		if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil {
-			// Walk first parents so a pre-release topic commit is never chosen.
-			for rev = main; exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil; {
-				rev = rankRun(t, p.root, "git", "rev-parse", rev+"^1")
+			// The reader stays on main after its first addition. The parent of
+			// that first path change is therefore the first pre-reader commit
+			// the backward first-parent walk would reach.
+			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", main, "--", reader)
+			added, _, _ := strings.Cut(history, "\n")
+			if added == "" {
+				t.Fatal("main has no first-parent history for the delivery rank reader")
 			}
+			rev = added + "^1"
 		}
 	}
 	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	work := t.TempDir()
-	archive := filepath.Join(work, "base.tar")
-	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "git", "archive", "-o", archive, rev)
 	p.baseRoot = filepath.Join(work, "base")
 	if err := os.Mkdir(p.baseRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
-	rankRun(t, p.baseRoot, "tar", "-xf", archive)
-	if err := os.Remove(archive); err != nil {
-		t.Fatal(err)
-	}
+	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
+		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.baseLegion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
+	p.baseStandin = filepath.Join(work, "omp-standin")
+	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
+
+	// Build the fixture seed without relying on objects in the proof checkout.
+	p.seedRepo = filepath.Join(work, "seed")
+	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
+	git.Run(work, fixturegit.InitWorkTree(p.seedRepo, "main")...)
+	if err := os.WriteFile(filepath.Join(p.seedRepo, "README"), []byte("Delivery rank fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(p.seedRepo, "git", "add", "README")
+	tree := git.Run(p.seedRepo, "git", "write-tree")
+	p.seedSHA = git.Run(p.seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
+	git.Run(p.seedRepo, "git", "update-ref", "refs/heads/main", p.seedSHA)
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
-	t := p.t
-	d := &scratchDispatch{t: t, binary: p.baseDispatch, dir: filepath.Join(p.baseRoot, "packages/envoy"), webDist: filepath.Join(p.baseRoot, "packages/dispatch/web/dist"), database: testdb.PlainDatabase(t, "dispatch_rank_old"), natsURL: p.broker, token: scratchAgentToken, home: t.TempDir(), log: p.dispatchLog}
-	t.Cleanup(d.stop)
-	d.start()
-	return p.withBoard(d)
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	}))
 }
 
 // startBase runs the archived executable with the same daemon database the new build can open
@@ -114,46 +126,42 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
 	home := shortTempDir(t)
-	standin := filepath.Join(t.TempDir(), "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
 	// The RPC stand-in handles the actual claim registration and ready requests.
-	contract := rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	plugins := filepath.Join(home, ".omp/plugins/node_modules/@sjawhar")
 	for _, pkg := range []string{"pi-legion", "pi-envoy"} {
 		dir := filepath.Join(plugins, pkg)
 		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, contract)
+		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, p.baseContract)
 		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wrapper := filepath.Join(filepath.Dir(standin), "omp")
+	wrapper := filepath.Join(t.TempDir(), "omp")
 	standinLog := filepath.Join(home, "omp-standin.log")
-	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
   exit 0
 fi
-export LEGION_STANDIN_PLUGIN_CONTRACT=`+contract+`
-exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
+export LEGION_STANDIN_PLUGIN_CONTRACT=`+p.baseContract+`
+exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
 
-	// An existing commit seeds the temporary bare repository without creating history.
+	// Each base daemon gets its own bare repository with the same fixture seed.
 	gitRoot := filepath.Join(home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	git := fixturegit.Isolated(t, home)
+	git := fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(home, fixturegit.InitBare(local, "main")...)
-	sha := strings.Fields(rankRun(t, p.root, "git", "rev-list", "--max-parents=0", "HEAD"))[0]
-	git.Run(local, "git", "fetch", "--depth=1", p.root, sha+":refs/heads/main")
-	proxy, ca := p.baseGitHub(gitRoot, sha)
+	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
+	proxy, ca := p.baseGitHub(gitRoot, p.seedSHA)
 	ln, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -379,7 +387,7 @@ func (p *deliveryRankProof) upgrade() {
 	p.note("base durable %s created %s, ack floor %+v", name, before.Created, before.AckFloor)
 	stop()
 	a.boot()
-	p.waitProjectSubject(a, a.cfg.Project)
+	p.waitProjectSubject(js, a, a.cfg.Project)
 	after, err := consumer.Info(p.t.Context())
 	if err != nil {
 		p.t.Fatal(err)

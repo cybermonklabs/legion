@@ -186,22 +186,22 @@ func (p *deliveryRankProof) firstRead() {
 	deny.Store(true)
 	// A new todo changes B's waiting line while the first answer is still held.
 	// The changed block also proves the state-message path kept the unread rank object.
-	blocker := b.file("Unresolved prerequisite", 2, nil)
-	member := b.file("Waiting on prerequisite", 2, nil)
-	b.todo(blocker)
+	first := b.file("First start", 2, nil)
+	second := b.file("Second start", 2, nil)
+	b.todo(first)
 	b.stored("state message before B's first decision", func(block rankStoredBlock) bool {
-		return isFirst(block) && slices.Contains(block.Admission.Waiting, blocker.Key)
+		return isFirst(block) && slices.Contains(block.Admission.Waiting, first.Key)
 	})
 	held.open()
-	b.newWinner(blocker)
-	b.todo(member)
-	b.line(rankPriority, member)
+	b.newWinner(first)
+	b.todo(second)
+	b.line(rankPriority, second)
 	b.stored("state message after B's decision", func(block rankStoredBlock) bool {
 		if block.Admission == nil {
 			return false
 		}
 		rank := rankDecode(p, block.Admission.Rank)
-		return rank.Setting == rankPriority && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, []string{member.Key})
+		return string(rank.Setting) == rankPriority && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, []string{second.Key})
 	})
 }
 
@@ -289,7 +289,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 
 func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wantCode int, verdict, counts string, keys ...string) {
 	p.t.Helper()
-	file := rankWriteFile(p.t, "release-token", token+"\n")
+	file := writeSecret(p.t, "release-token", token)
 	cmd := exec.CommandContext(p.t.Context(), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
 	out, err := cmd.CombinedOutput()
 	code := 0

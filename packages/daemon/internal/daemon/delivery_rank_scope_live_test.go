@@ -4,10 +4,10 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -40,18 +40,15 @@ func (p *deliveryRankProof) scopedRankBoard() (*rankBoardRig, func(string) (stri
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	p.t.Cleanup(broker.Close)
-	file := rankWriteFile(p.t, "dispatch-account", rankBrokerAccount+"\n")
+	file := writeSecret(p.t, "dispatch-account", rankBrokerAccount)
 	board := p.board("DISPATCH_AGENT_SECRETS_URL="+broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+file)
 	return board, func(project string) (string, func(*http.Request)) {
-		key, err := cipherclient.MachineKey(func(string) string { return "" })
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		enc := base64.RawURLEncoding
-		jwk := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":%q,"y":%q}`, enc.EncodeToString(key.X.FillBytes(make([]byte, 32))), enc.EncodeToString(key.Y.FillBytes(make([]byte, 32))))
-		sum := sha256.Sum256([]byte(jwk))
 		token := "rank-scope-fixture-" + project
-		answers.Store(token, ciphertest.Introspection{Active: true, Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, ClientID: "dispatch-token-exchange", Scope: "legion-status", Thumbprint: enc.EncodeToString(sum[:]), ExpiresAt: time.Now().Add(time.Hour).Unix()})
+		answers.Store(token, ciphertest.Introspection{Active: true, Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, ClientID: "dispatch-token-exchange", Scope: "legion-status", Thumbprint: keyThumbprint(p.t, key), ExpiresAt: time.Now().Add(time.Hour).Unix()})
 		signer := cipherclient.NewDPoPTransport(key, rankCaptureRequest{})
 		present := func(req *http.Request) {
 			toSign := req.Clone(req.Context())
@@ -115,7 +112,7 @@ func (p *deliveryRankProof) scopeHidden() {
 			sign(req)
 		}
 	})
-	a.cfg.DispatchTokenFile = rankWriteFile(p.t, "scoped-token", token+"\n")
+	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	q.boot()
@@ -149,7 +146,7 @@ func (p *deliveryRankProof) scopeHidden() {
 				Starting []string `json:"starting"`
 			} `json:"bands"`
 		}
-		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden && len(got.Bands) == 2 && got.Bands[0].Band == "P1" && got.Bands[1].Band == "P2" && strings.Join(got.Bands[0].Starting, ",") == d.Key && strings.Join(got.Bands[1].Starting, ",") == e.Key {
+		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden && len(got.Bands) == 2 && got.Bands[0].Band == record.P1.String() && got.Bands[1].Band == record.P2.String() && strings.Join(got.Bands[0].Starting, ",") == d.Key && strings.Join(got.Bands[1].Starting, ",") == e.Key {
 			found = true
 			p.note("scoped rank bytes: %s", answer.body)
 		}

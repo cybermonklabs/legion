@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -32,19 +31,21 @@ import (
 )
 
 const (
-	rankPriority = "priority_first"
-	rankBoard    = "board_rank_alone"
+	rankPriority = string(record.PriorityFirst)
+	rankBoard    = string(record.BoardRankAlone)
 )
 
 type deliveryRankProof struct {
 	liveProof
 	root, broker, legion, baseRoot, baseLegion, baseDispatch string
+	baseStandin, baseContract, seedRepo, seedSHA             string
 	daemonLog, dispatchLog                                   io.Writer
 }
 
 type rankStep struct {
 	name string
 	base bool
+	cli  bool
 	run  func(*deliveryRankProof)
 }
 
@@ -65,33 +66,33 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
 	steps := []rankStep{
-		{"c-order-case-1", false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 2, 2, true) }},
-		{"c-order-case-2", false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 3, 1, false) }},
-		{"c-order-case-3", false, func(p *deliveryRankProof) { p.orderCase(rankBoard, 3, 1, true) }},
-		{"c-order-case-4-priority-first", false, func(p *deliveryRankProof) { p.oldestReturn(rankPriority) }},
-		{"c-order-case-4-board-rank-alone", false, func(p *deliveryRankProof) { p.oldestReturn(rankBoard) }},
-		{"c-own-place-priority-first", false, func(p *deliveryRankProof) { p.ownPlace(rankPriority) }},
-		{"c-own-place-board-rank-alone", false, func(p *deliveryRankProof) { p.ownPlace(rankBoard) }},
-		{"c-chain-priority-first", false, func(p *deliveryRankProof) { p.chain(rankPriority) }},
-		{"c-chain-board-rank-alone", false, func(p *deliveryRankProof) { p.chain(rankBoard) }},
-		{"c-chain-p0", false, (*deliveryRankProof).p0},
-		{"c-event-upgrade", true, (*deliveryRankProof).upgrade},
-		{"c-event-own-project", false, (*deliveryRankProof).ownEvent},
-		{"c-event-lender", false, (*deliveryRankProof).lenderEvent},
-		{"c-unread-refusal", false, (*deliveryRankProof).refusal},
-		{"c-unread-move", false, (*deliveryRankProof).moveDuringRead},
-		{"c-unread-return", false, (*deliveryRankProof).returnDuringRead},
-		{"c-compat-mixed", true, (*deliveryRankProof).mixed},
-		{"c-compat-first-read", false, (*deliveryRankProof).firstRead},
-		{"c-compat-old-dispatch", true, (*deliveryRankProof).oldDispatch},
-		{"c-compat-write", false, (*deliveryRankProof).projectWrite},
-		{"c-scope-refused", false, (*deliveryRankProof).scopeRefused},
-		{"c-scope-hidden", false, (*deliveryRankProof).scopeHidden},
-		{"c-release-read-mixed", true, func(p *deliveryRankProof) { p.releaseRead("mixed") }},
-		{"c-release-read-omitted", true, func(p *deliveryRankProof) { p.releaseRead("omitted") }},
-		{"c-release-read-stale", false, func(p *deliveryRankProof) { p.releaseRead("stale") }},
-		{"c-release-read-clear", false, func(p *deliveryRankProof) { p.releaseRead("clear") }},
-		{"c-release-read-no-list", false, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
+		{"c-order-case-1", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 2, 2, true) }},
+		{"c-order-case-2", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 3, 1, false) }},
+		{"c-order-case-3", false, false, func(p *deliveryRankProof) { p.orderCase(rankBoard, 3, 1, true) }},
+		{"c-order-case-4-priority-first", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankPriority) }},
+		{"c-order-case-4-board-rank-alone", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankBoard) }},
+		{"c-own-place-priority-first", false, false, func(p *deliveryRankProof) { p.ownPlace(rankPriority) }},
+		{"c-own-place-board-rank-alone", false, false, func(p *deliveryRankProof) { p.ownPlace(rankBoard) }},
+		{"c-chain-priority-first", false, false, func(p *deliveryRankProof) { p.chain(rankPriority) }},
+		{"c-chain-board-rank-alone", false, false, func(p *deliveryRankProof) { p.chain(rankBoard) }},
+		{"c-chain-p0", false, false, (*deliveryRankProof).p0},
+		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
+		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
+		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
+		{"c-unread-refusal", false, false, (*deliveryRankProof).refusal},
+		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
+		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
+		{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
+		{"c-compat-first-read", false, true, (*deliveryRankProof).firstRead},
+		{"c-compat-old-dispatch", true, false, (*deliveryRankProof).oldDispatch},
+		{"c-compat-write", false, false, (*deliveryRankProof).projectWrite},
+		{"c-scope-refused", false, false, (*deliveryRankProof).scopeRefused},
+		{"c-scope-hidden", false, false, (*deliveryRankProof).scopeHidden},
+		{"c-release-read-mixed", true, true, func(p *deliveryRankProof) { p.releaseRead("mixed") }},
+		{"c-release-read-omitted", true, true, func(p *deliveryRankProof) { p.releaseRead("omitted") }},
+		{"c-release-read-stale", false, true, func(p *deliveryRankProof) { p.releaseRead("stale") }},
+		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
+		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
 	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
@@ -105,7 +106,10 @@ func TestDeliveryRankLive(t *testing.T) {
 			return !slices.ContainsFunc(picks, func(pick string) bool { return matches(step.name, strings.TrimSpace(pick)) })
 		})
 	}
-	p.legion = buildProofLegion(t, root, t.TempDir())
+	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
+		p.legion = filepath.Join(t.TempDir(), "legion")
+		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()
 	}
@@ -347,9 +351,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 func (r *rankProject) launch(key string, role claim.Role) (string, string) {
 	token := r.roleToken(key, role)
 	r.wait("launch of "+string(token), func(api.State) bool {
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
+		return r.launches(string(token)) > 0
 	})
 	launch := lastLaunch(r.t, r.rt, token)
 	// Registration checks that the worker shim reached the daemon with this launch's boot token.

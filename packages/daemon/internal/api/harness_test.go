@@ -171,14 +171,15 @@ func (s *testSupervisor) refuseStep(err error) {
 }
 
 type harness struct {
-	t            *testing.T
-	ctx          context.Context
-	store        *store.Store
-	runtime      *fake.Runtime
-	conns        *fake.Conns
-	tokens       *BootTokens
-	supervisor   *testSupervisor
-	handler      http.Handler
+	t          *testing.T
+	ctx        context.Context
+	store      *store.Store
+	runtime    *fake.Runtime
+	conns      *fake.Conns
+	tokens     *BootTokens
+	supervisor *testSupervisor
+	handler    http.Handler
+	// rankHandlers is the server's handler chain used to answer rank asks after a request.
 	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.
 	readied *[]supervise.Claim
@@ -313,8 +314,15 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return h
 }
 
+// serveWith installs a server whose rank asks the harness also answers.
+func (h *harness) serveWith(options Options) {
+	h.rankHandlers = options.Handlers
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
 // request sends one request through the server's own handler. A nil body sends none; a string is
 // sent as it is, anything else as its JSON.
+// After the server answers, the harness drains the configured handler chain's rank asks.
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader

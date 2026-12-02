@@ -48,17 +48,16 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	h := newHarness(t)
 	records := record.NewStore()
 	statuses := &statusRecorder{}
-	h.rankHandlers = releaseHandlers()
 	// The server is given both names of the one project, and they differ: the claims it reads are
 	// filed under the claim token, the issues and the mirror under the Dispatch key, and a route
 	// that confuses them reads an empty mirror here.
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken,
 		Controller:    h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: h.rankHandlers, Dispatch: statuses,
-	}).Handler
+		Handlers: releaseHandlers(), Dispatch: statuses,
+	})
 	h.recordIssue(record.Issue{Key: releaseRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: releaseRoot,
 		Project: testDispatchProject, Title: releaseRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
 	gate := record.DesignGate{Issue: releaseRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1}
@@ -174,32 +173,30 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 	return response, body
 }
 
-// A release is accepted whatever its children wait on: every one of them is released, and the
-// answer says which of them this request actually started and which it held, with the unfinished
-// issues each held child waits on. A blocker Dispatch has already finished is no part of the wait.
-// Both lists follow the request's own order, so the architect reads them against the wave it sent.
-func TestWaveReleaseAnswersWhatItStartedAndWhatItHeld(t *testing.T) {
+// The answer lists all released children and names each held child's unfinished blockers in
+// request order. The free child starts at the rank read after the fixture records the response.
+func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
-	held, started, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
+	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[held] = todoChild(held, "LEGION-300")
-	statuses.issues[started] = todoChild(started)
+	statuses.issues[free] = todoChild(free)
 	statuses.issues[waiting] = todoChild(waiting, "LEGION-301", "LEGION-302")
 	seedMirrorRow(t, h, "LEGION-300", "in_progress")
 	seedMirrorRow(t, h, "LEGION-301", "done")
 	seedMirrorRow(t, h, "LEGION-302", "todo")
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
 
-	response, _ := releaseWave(t, h, architect, held, started, waiting)
+	response, _ := releaseWave(t, h, architect, held, free, waiting)
 
 	want := WaveReleaseResponse{
-		Released: []string{held, started, waiting},
+		Released: []string{held, free, waiting},
 		Started:  []string{}, // The fixture answers rank after the wave response.
 		Held:     []HeldChild{{Issue: held, BlockedBy: []string{"LEGION-300"}}, {Issue: waiting, BlockedBy: []string{"LEGION-302"}}},
 	}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
-	for key, wantPhase := range map[string]phase.Phase{held: phase.Admitted, started: phase.Planning, waiting: phase.Admitted} {
+	for key, wantPhase := range map[string]phase.Phase{held: phase.Admitted, free: phase.Planning, waiting: phase.Admitted} {
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Phase != wantPhase {
 			t.Fatalf("the record of %s = %#v, want it at %s", key, recorded, wantPhase)
 		}
@@ -261,9 +258,8 @@ func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
 // Dispatch answered the write with, at that write's sequence: before, it was recorded only when the
 // write's todo event came back through the Dispatch consumer, after the answer, so a consumer
 // running behind left the child unrecorded and unstarted for as long as it ran behind. The blocked
-// one is held at admitted and named with its blocker; the free one is started. The write's todo
-// event, when the consumer delivers it, finds the record already at its sequence and changes
-// nothing: no second record, no second start.
+// one is held at admitted and named with its blocker. The free child starts on the next rank
+// read. When the consumer delivers the write's todo event, it records and starts nothing again.
 func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
 	blocked, free := "LEGION-209", "LEGION-210"
@@ -285,8 +281,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	if wantWrites := []statusWrite{{blocked, "todo", 7}, {free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, wantWrites)
 	}
-	// A child the release starts shows its phase's status, in_progress, from its first phase; one
-	// held at admitted has started nothing and stays todo.
+	// The free child enters planning after the rank read. The child held at admitted stays todo.
 	wantPhase := map[string]phase.Phase{blocked: phase.Admitted, free: phase.Planning}
 	// The held child keeps the todo the release wrote, since admitted has no status of its own;
 	// the free child's entry into planning writes in_progress over it.
@@ -296,13 +291,13 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	for _, key := range []string{blocked, free} {
 		recorded := recordedChild(t, h, key)
 		if recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != wantPhase[key] || recorded.Generation != 1 || recorded.LastDispatchSeq != 8 || recorded.Status != wantStatus[key] {
-			t.Fatalf("the record of %s as the release answered = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
+			t.Fatalf("the record of %s after the release and its rank read = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
 				key, recorded, releaseRoot, wantPhase[key], wantStatus[key])
 		}
 		before[key], rowsBefore[key] = *recorded, outboxRows(t, h, key)
 	}
 	if rowsBefore[free][string(record.OutboxKindSupervise)] == 0 {
-		t.Fatalf("outbox of %s = %v, want its planner's start queued by the release", free, rowsBefore[free])
+		t.Fatalf("outbox of %s = %v, want its planner's start queued by the rank read", free, rowsBefore[free])
 	}
 
 	for _, key := range []string{blocked, free} {
@@ -320,7 +315,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 
 // A parked child — its record at done, Dispatch at backlog — released again is re-entered by the
 // release's own write, as its todo event would re-enter it: a new run, held at admitted while it
-// waits on an unfinished issue (so not started), or started at planning when it waits on nothing.
+// waits on an unfinished issue, or started at planning by the rank read after the response.
 // Before, the record stayed parked at done until that event came back through the consumer. The
 // event itself, delivered later, changes nothing.
 func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
@@ -352,7 +347,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 			}
 			recorded := recordedChild(t, h, child)
 			if recorded == nil || recorded.Phase != tc.phase || recorded.Generation != 2 || recorded.Status != tc.status || recorded.LastDispatchSeq != 8 {
-				t.Fatalf("the record of %s as the release answered = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
+				t.Fatalf("the record of %s after the release and its rank read = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
 			}
 			rows := outboxRows(t, h, child)
 
@@ -462,7 +457,7 @@ func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
@@ -470,7 +465,7 @@ func TestWaveReleaseStandsWhenTheRecordDoesNotTakeALandedWrite(t *testing.T) {
 		PrepareRepository: func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error) {
 			return intake.DispatchIssue{}, errors.New("GitHub did not answer the default branch read")
 		},
-	}).Handler
+	})
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
 
 	response, _ := releaseWave(t, h, architect, child)

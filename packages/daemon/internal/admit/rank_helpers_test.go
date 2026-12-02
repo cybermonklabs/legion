@@ -1,10 +1,8 @@
 package admit
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 // applyRankedFact gives a committed fact the same separate reads as the daemon's reader.
@@ -89,55 +88,21 @@ func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 func buildTestRank(t testing.TB, pool store.TxPool, a *Admission, ask intake.RankAsk, setting record.RankSetting) record.RankDecision {
 	t.Helper()
 	answer, err := store.ReadOnly(context.Background(), pool, "build fixture's rank decision", func(ctx context.Context, tx pgx.Tx) (record.RankDecision, error) {
-		answer := record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: a.now(), ReadSet: record.RankReadSet{
-			Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1},
-		}}
-		var bands [5]record.RankBand
-		for i, name := range [...]string{"P0", "P1", "P2", "P3", "none"} {
-			bands[i].Band = name
-		}
-		if setting == record.BoardRankAlone {
-			bands[0].Band = "all"
-		}
-		for part, keys := range [][]string{ask.Returned, ask.Starting} {
-			issues := make([]record.Issue, 0, len(keys))
+		readAt := a.now()
+		byKey := make(map[string]testrank.Issue, len(ask.Returned)+len(ask.Starting))
+		for _, keys := range [][]string{ask.Returned, ask.Starting} {
 			for _, key := range keys {
 				i, err := a.store.Issue(ctx, tx, key)
 				if err != nil {
-					return answer, err
+					return record.RankDecision{}, err
 				}
 				if i == nil {
-					return answer, fmt.Errorf("no issue %s for the ask", key)
+					return record.RankDecision{}, fmt.Errorf("no issue %s for the ask", key)
 				}
-				answer.ReadSet.Issues[key] = i.LastDispatchSeq
-				issues = append(issues, *i)
-			}
-			if part == 1 {
-				slices.SortFunc(issues, func(a, b record.Issue) int {
-					return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Key, b.Key))
-				})
-			}
-			for _, i := range issues {
-				band := 0
-				if setting == record.PriorityFirst {
-					band = 4
-					if priority := i.AdmissionPriority(); priority >= record.P0 && priority <= record.P3 {
-						band = int(priority - record.P0)
-					}
-				}
-				if part == 0 {
-					bands[band].Returned = append(bands[band].Returned, i.Key)
-				} else {
-					bands[band].Starting = append(bands[band].Starting, i.Key)
-				}
+				byKey[key] = testrank.Issue{Rank: i.Rank, Priority: i.AdmissionPriority(), Seq: i.LastDispatchSeq}
 			}
 		}
-		for _, band := range bands {
-			if len(band.Returned)+len(band.Starting) != 0 {
-				answer.Bands = append(answer.Bands, band)
-			}
-		}
-		return answer, nil
+		return *testrank.Decision(ask, setting, readAt, func(key string) testrank.Issue { return byKey[key] }), nil
 	})
 	if err != nil {
 		t.Fatal(err)

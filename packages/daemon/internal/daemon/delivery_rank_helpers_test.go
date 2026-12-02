@@ -19,10 +19,11 @@ import (
 
 // fixtureRank is the test board's default, with no rank inherited from blocked issues.
 func fixtureRank(project string, returned, starting []string, issue func(string) dispatch.IssueSummary) *record.RankDecision {
+	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting}
 	if issue == nil {
-		return testrank.Decision(project, returned, starting, nil)
+		return testrank.PriorityDecision(ask, nil)
 	}
-	return testrank.Decision(project, returned, starting, func(key string) testrank.Issue {
+	return testrank.PriorityDecision(ask, func(key string) testrank.Issue {
 		i := issue(key)
 		level := i.Priority
 		if i.Resolved != nil {
@@ -52,13 +53,7 @@ func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, s
 // startFixtureRankReader runs the daemon's reader in rigs that start only selected loops.
 func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
-	w.rankWake = make(chan struct{}, 1)
-	w.admission.UseRankReads(func() {
-		select {
-		case w.rankWake <- struct{}{}:
-		default:
-		}
-	})
+	w.useRankWake()
 	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
 	done := make(chan struct{})
 	go func() {
@@ -151,22 +146,16 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
 	ctx := store.ForConcurrentWorker(t.Context())
-	for {
-		ask, ok := a.TakeRankAsk()
-		if !ok {
-			return
-		}
+	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting)
-		if err != nil || answer.Decision == nil {
-			t.Fatalf("read the fixture's delivery rank: %+v, %v", answer, err)
+		if err != nil {
+			return nil, err
 		}
-		id := fmt.Sprintf("rank-fixture:%s:%p:%d", ask.Project, a, ask.ID)
-		fact := intake.RankDecisionRead{Ask: ask, Answer: answer.Decision}
-		if _, err := intake.ApplyFact(ctx, pool, "fixture", id, fact, append(handlers, a)...); err != nil {
-			t.Fatalf("apply the fixture's delivery rank: %v", err)
+		if answer.Decision == nil {
+			return nil, fmt.Errorf("no decision in %+v", answer)
 		}
-		if got, _ := a.RankDecision(); got != ask.ID {
-			t.Fatalf("the fixture's delivery rank for %+v was discarded", ask)
-		}
+		return answer.Decision, nil
+	}, handlers...); err != nil {
+		t.Fatal(err)
 	}
 }
