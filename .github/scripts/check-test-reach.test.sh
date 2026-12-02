@@ -1874,6 +1874,53 @@ check "bun-on-actions: without the Actions term the gate fails" "$(is "$status" 
 check "bun-on-actions: and names the file and its variable" \
   "$(contains "$out" '^check-test-reach: variable: packages/web/binary.test.ts:[0-9]*: FIXTURE_BINARY: its row.s class is prerequisite, and this gate neither calls')"
 
+# platform_gate <root> <condition>: a Bun test of the binary, gated by `skipIf(<condition>)`, whose
+# test throws first where FIXTURE_BINARY is unset, and the prerequisite rows of the two variables
+# its conditions read.
+platform_gate() {
+  cat > "$1/packages/web/binary.test.ts" <<TS
+import { expect, test } from "bun:test";
+
+const notLinux = process.platform !== "linux";
+const binary = process.env.FIXTURE_BINARY;
+const onActions = process.env.GITHUB_ACTIONS === "true";
+
+test.skipIf($2)(
+  "the row that needs the binary",
+  async () => {
+    if (binary === undefined) throw new Error("FIXTURE_BINARY is unset on GitHub Actions");
+    expect(Bun.spawnSync([binary]).exitCode).toBe(0);
+  },
+);
+TS
+  row "$1" FIXTURE_BINARY 'class: prerequisite' 'why: The binary the row runs, which skips off GitHub Actions and fails on it.'
+  row "$1" GITHUB_ACTIONS 'class: prerequisite' 'why: The row skips off GitHub Actions alone.'
+}
+
+# A Bun gate whose condition holds on GitHub Actions only through a term that reads no variable,
+# `skipIf(notLinux || (<missing> && !onActions))`, runs its test there whatever the variable
+# holds, and the test throws where it is missing before it uses it: it fails there without it.
+echo "case: a Bun gate that skips on GitHub Actions only off Linux"
+root=$(fixture bun-on-actions-off-linux)
+platform_gate "$root" 'notLinux || (binary === undefined && !onActions)'
+run_check "$root"
+passes "bun-on-actions-off-linux: on GitHub Actions the gate skips only off Linux, and the test throws without the binary"
+sed -i '/^    if (binary === undefined) throw /d' "$root/packages/web/binary.test.ts"
+run_check "$root"
+check "bun-on-actions-off-linux: with no throw in the test the gate fails" "$(is "$status" 1)"
+check "bun-on-actions-off-linux: and names the file and GITHUB_ACTIONS" \
+  "$(contains "$out" '^check-test-reach: variable: packages/web/binary.test.ts:[0-9]*: GITHUB_ACTIONS: its row.s class is prerequisite, and this gate neither calls')"
+
+# The same gate with a term that skips on GitHub Actions too, on the variable's value, keeps the
+# test out there where the variable is empty, whatever the test throws.
+echo "case: a Bun gate that skips off Linux and, on GitHub Actions too, on an empty variable"
+root=$(fixture bun-on-actions-empty)
+platform_gate "$root" 'notLinux || (binary === undefined && !onActions) || binary === ""'
+run_check "$root"
+check "bun-on-actions-empty: the gate fails" "$(is "$status" 1)"
+check "bun-on-actions-empty: and names the file and GITHUB_ACTIONS" \
+  "$(contains "$out" '^check-test-reach: variable: packages/web/binary.test.ts:[0-9]*: GITHUB_ACTIONS: its row.s class is prerequisite, and this gate neither calls')"
+
 # A test that points a variable at a value of its own (t.Setenv, in a fixture helper of its
 # package) reads its own value back: no job must give it.
 echo "case: a Go test that reads a variable its own helper set"

@@ -34,7 +34,11 @@
 #          to a container (`docker run -e NAME=…`), and a step of a named job runs the script,
 #          itself or through a repository script that runs it from the step's directory;
 #        prerequisite: the gate calls testprereq.Require, requireOrSkip or skipWithout, or reads
-#          GITHUB_ACTIONS and fails there;
+#          GITHUB_ACTIONS and fails there - a Bun `skipIf` among them whose condition holds on
+#          GitHub Actions only through terms that read no variable (`notLinux || (omp ===
+#          undefined && !onActions)`), and whose test throws or asserts where each other
+#          variable the gate reads is missing, before it uses it (`if (omp === undefined)
+#          throw …`);
 #        tool: the gate is in a `Benchmark…` function or a file that carries the tool line;
 #        opt-out: a person's opt-out, a variable whose gate skips where it is set (which way the
 #          gate skips is not read): some required job runs the gate's test, and no required step
@@ -2787,15 +2791,25 @@ def unwrap(term: str) -> str:
     return term
 
 
-def declaration(tree: "TsTree", path: str, name: str) -> tuple[str, str] | None:
-    """The module and the value text `name` is declared with, in the module at `path` or one of
-    its package it imports, or None."""
+def declared_span(tree: "TsTree", path: str, name: str) -> tuple[str, tuple[int, int]] | None:
+    """The module and the span of the value `name` is declared with, in the module at `path` or
+    one of its package it imports, or None."""
     module = tree.module(path)
     if name in module.imports:
         path, name = module.imports[name]
         module = tree.module(path)
     span = module.declarations.get(name)
-    return (path, unwrap(module.text[span[0]:span[1]].strip().rstrip(";"))) if span else None
+    return (path, span) if span else None
+
+
+def declaration(tree: "TsTree", path: str, name: str) -> tuple[str, str] | None:
+    """The module and the value text `name` is declared with, in the module at `path` or one of
+    its package it imports, or None."""
+    declared = declared_span(tree, path, name)
+    if declared is None:
+        return None
+    path, (start, end) = declared
+    return path, unwrap(tree.module(path).text[start:end].strip().rstrip(";"))
 
 
 TS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
@@ -2826,6 +2840,119 @@ def never_skips_on_actions(tree: "TsTree", path: str, condition: str, kind: str,
     if kind == "if":
         return any(on(term) for term in split_operator(condition, "||"))
     return False
+
+
+# The block of the function a `skipIf(…)` call's test runs, `("name", async () => { … })`: an
+# arrow's block or a `function`'s.
+TS_TEST_BLOCK = re.compile(r"=>\s*\{|\bfunction\b[^{]*\{")
+# A statement an `if` guards that throws at once: `throw …`, or a block whose first statement is.
+TS_THROWS = re.compile(r"(?:\{\s*)?throw\b")
+# The rest of an assertion that fails where its value is missing, after the value:
+# `expect(omp).toBeDefined()`.
+TS_EXPECT_DEFINED = re.compile(r"\)\s*\.\s*(?:toBeDefined|toBeTruthy|not\s*\.\s*toBeUndefined)\s*\(\s*\)")
+
+
+def test_block(blank: str, close: int) -> tuple[int, int] | None:
+    """The span, its braces in it, of the block of the test function that the call after a gate
+    call's `)` at `close` hands its test (`test.skipIf(cond)("name", async () => { … })`), or
+    None."""
+    start = skip_space(blank, close + 1)
+    if blank[start:start + 1] != "(":
+        return None
+    match = TS_TEST_BLOCK.search(blank, start, balanced(blank, start))
+    if match is None:
+        return None
+    return match.end() - 1, balanced(blank, match.end() - 1)
+
+
+def bare_span(blank: str, span: tuple[int, int]) -> tuple[int, int]:
+    """A span with its blanks and the parentheses around the whole of it taken off."""
+    start, end = span
+    while True:
+        while start < end and blank[start] in " \t\n\r":
+            start += 1
+        while end > start and blank[end - 1] in " \t\n\r":
+            end -= 1
+        if blank[start:start + 1] != "(" or balanced(blank, start) != end:
+            return start, end
+        start, end = start + 1, end - 1
+
+
+def skips_on_actions_by_no_variable(tree: "TsTree", path: str, span: tuple[int, int], depth: int = 0) -> bool:
+    """Whether a `skipIf` condition, at this span of its module, can hold where GITHUB_ACTIONS is
+    `true` only through `||` terms that read no variable: each of its terms that reads one
+    (tree.chain) is false there (`notLinux || (omp === undefined && !onActions)`), so on GitHub
+    Actions no variable keeps the test out, whatever it holds. A condition that is one name is
+    read through its declaration."""
+    module = tree.module(path)
+    start, end = bare_span(module.blank, span)
+    if TS_NAME.fullmatch(module.blank[start:end]) and depth < 4:
+        declared = declared_span(tree, path, module.blank[start:end])
+        if declared is not None:
+            return skips_on_actions_by_no_variable(tree, declared[0], declared[1], depth + 1)
+    for term in split_operator(module.blank[start:end], "||"):
+        term_span, start = (start, start + len(term)), start + len(term) + 2
+        if tree.chain(path, term_span)[0] and ts_truthy(ts_eval(
+                tree, path, module.text[term_span[0]:term_span[1]], {"GITHUB_ACTIONS": "true"})) is not False:
+            return False
+    return True
+
+
+def at_block_level(blank: str, at: int, block: tuple[int, int]) -> bool:
+    """Whether the statement that starts at `at` is at its block's own level, with no `else`
+    leading it."""
+    back = at - 1
+    while back > block[0] and blank[back] in " \t\n\r":
+        back -= 1
+    return block_end(blank, at) == block[1] - 1 and not blank.endswith("else", 0, back + 1)
+
+
+def fails_where_missing(tree: "TsTree", path: str, block: tuple[int, int], variables: set[str]) -> bool:
+    """Whether a test's block fails where each of these variables is missing, before it uses it.
+    Its first mention of the variable - the read, or a name declared as the read (`const omp =
+    process.env.LEGION_TEST_OMP`, in the file or a module of its package it imports) - is, at the
+    block's own level, in the condition of an `if` that throws at once and that holds with the
+    variable TS_UNDEFINED (`if (omp === undefined) throw …`), or the value of an assertion that
+    fails on a missing value (`expect(omp).toBeDefined()`)."""
+    module = tree.module(path)
+    blank, text = module.blank, module.text
+    start, end = block
+    for variable in variables:
+        mention = next(((m.start(), m.end()) for m in TS_ENV.finditer(text, start, end)
+                        if variable in (m.group(1), m.group(2))), (end, end))
+        for match in TS_WORD.finditer(blank, start, mention[0]):
+            back = match.start() - 1
+            while blank[back] in " \t\n":
+                back -= 1
+            declared = declaration(tree, path, match.group()) if blank[back] != "." else None
+            read = TS_ENV.fullmatch(declared[1]) if declared else None
+            if read and variable in (read.group(1), read.group(2)):
+                mention = (match.start(), match.end())
+                break
+        at, after = mention
+        if at == end:
+            return False
+        guards = [m for m in TS_IF.finditer(blank, start, at) if balanced(blank, m.end() - 1) > at]
+        if guards:
+            guard = guards[-1]
+            close = balanced(blank, guard.end() - 1)
+            if not (at_block_level(blank, guard.start(), block) and TS_THROWS.match(blank, skip_space(blank, close))
+                    and ts_truthy(ts_eval(tree, path, text[guard.end():close - 1], {variable: TS_UNDEFINED})) is True):
+                return False
+            continue
+        back = at - 1
+        while blank[back] in " \t\n":
+            back -= 1
+        name_end = back - 1
+        while blank[name_end] in " \t\n":
+            name_end -= 1
+        called = name_end + 1 - len("expect")
+        if not (blank[back] == "(" and blank.startswith("expect", called)
+                and not (blank[called - 1].isalnum() or blank[called - 1] in "_$.")
+                and at_block_level(blank, called, block)
+                and TS_EXPECT_DEFINED.match(blank, skip_space(blank, after))):
+            return False
+    return True
 
 
 # What a TypeScript condition's operand is where it names no defined value: `undefined`, `null`.
@@ -2959,7 +3086,11 @@ TS_TEST_IMPORT = re.compile(r"""from\s+["'](?:bun:test|@playwright/test)["']""")
 
 def ts_gates(tree: TsTree, files: list[str]) -> list[Gate]:
     """The gates of the test files that read a variable, or import a module of their own that
-    does: no other file can hold one."""
+    does: no other file can hold one. A gate fails on GitHub Actions (Gate.fails_on_actions) where
+    it reads GITHUB_ACTIONS and its chained text throws on it, or its condition cannot hold there
+    (never_skips_on_actions), or, for a `skipIf` call, its condition holds there only through terms
+    that read no variable (skips_on_actions_by_no_variable) and its test's block fails where each
+    other variable the gate reads is missing, before it uses it (fails_where_missing)."""
     gates = []
     # Whether a module a test file imports reads a variable, asked once for each module.
     reads_env: dict[str, bool] = {}
@@ -2981,10 +3112,11 @@ def ts_gates(tree: TsTree, files: list[str]) -> list[Gate]:
             continue
         module = tree.module(path)
         blank = module.blank
-        # Each site: the span of its condition, its line, its kind, and which way the condition
-        # keeps the test (or its assertion) from running: True where it holds, False where it does
-        # not, None where the search does not read which.
-        sites: list[tuple[tuple[int, int], int, str, bool | None]] = []
+        # Each site: the span of its condition, its line, its kind, which way the condition keeps
+        # the test (or its assertion) from running - True where it holds, False where it does
+        # not, None where the search does not read which - and, for a `skipIf` call, the span of
+        # its test function's block, or None.
+        sites: list[tuple[tuple[int, int], int, str, bool | None, tuple[int, int] | None]] = []
         lines = LineCounter(blank)
         for match in TS_GATE_CALL.finditer(blank):
             open_at = match.end() - 1
@@ -2998,7 +3130,8 @@ def ts_gates(tree: TsTree, files: list[str]) -> list[Gate]:
                         or head_text.startswith(("async", "function", "{"))):
                     continue
                 span = (begin, open_at + 1 + len(first))
-            sites.append((span, lines.line_of(match.start()), match.group(1), match.group(1) != "if"))
+            sites.append((span, lines.line_of(match.start()), match.group(1), match.group(1) != "if",
+                          test_block(blank, close) if match.group(1) == "skipIf" else None))
         lines = LineCounter(blank)
         for match in TS_IF.finditer(blank):
             open_at = match.end() - 1
@@ -3014,10 +3147,10 @@ def ts_gates(tree: TsTree, files: list[str]) -> list[Gate]:
                     body += blank[tail:balanced(blank, tail)]
             if TS_GUARDED.search(body):
                 direction = None if otherwise else bool(TS_SKIP_SELF.search(then))
-                sites.append(((open_at + 1, close - 1), lines.line_of(match.start()), "block", direction))
+                sites.append(((open_at + 1, close - 1), lines.line_of(match.start()), "block", direction, None))
             elif not otherwise and returns_at_once(then) and TS_EXPECT.search(blank, end, block_end(blank, end)):
                 # An early return: the rest of its block asserts only where the test goes on.
-                sites.append(((open_at + 1, close - 1), lines.line_of(match.start()), "return", True))
+                sites.append(((open_at + 1, close - 1), lines.line_of(match.start()), "return", True, None))
         # A test chosen between test and test.skip: `const maybe = process.env.X ? test : test.skip`.
         for match in TS_TERNARY.finditer(blank):
             arms = [set(match.group(arm).split(".")) & TS_SKIP_MEMBERS for arm in (1, 2)]
@@ -3025,16 +3158,19 @@ def ts_gates(tree: TsTree, files: list[str]) -> list[Gate]:
                 continue
             begin = expression_start(blank, match.start())
             sites.append(((begin, match.start()), blank.count("\n", 0, match.start()) + 1,
-                          "skipIf" if arms[0] else "if", bool(arms[0])))
+                          "skipIf" if arms[0] else "if", bool(arms[0]), None))
         tool = carries_tool_line(path)
-        for span, line, kind, direction in sites:
+        for span, line, kind, direction, block in sites:
             variables, chained = tree.chain(path, span)
             if not variables:
                 continue
             condition = module.text[span[0]:span[1]]
+            others = variables - {"GITHUB_ACTIONS"}
             on_actions = "GITHUB_ACTIONS" in variables and (
                 bool(TS_THROW_ON_ACTIONS.search(chained))
-                or never_skips_on_actions(tree, path, condition, "skipIf" if kind == "return" else kind))
+                or never_skips_on_actions(tree, path, condition, "skipIf" if kind == "return" else kind)
+                or (block is not None and bool(others) and skips_on_actions_by_no_variable(tree, path, span)
+                    and fails_where_missing(tree, path, block, others)))
             where_set = frozenset(
                 variable for variable in variables if variable in ALWAYS_SET and direction is not None
                 and ts_truthy(ts_eval(tree, path, condition, {variable: ALWAYS_SET[variable]})) is direction)
@@ -3640,9 +3776,11 @@ def class_fails(row: Row, gate: Gate, variable: str, tree: GoTree, go: list[GoRu
     """Why the row's class does not hold for this gate, or "". A gate in a tool (a Benchmark, a
     file that carries the tool line) holds under any row: a tool reads what its runner hands it,
     and the row says what the variable is to the tests that read it too (DISPATCH_TOKEN_CORPUS is
-    a CI job's input of one test and a person's input of two benchmarks). So does a gate that never
-    skips on GitHub Actions - one that fails there, or whose condition cannot hold there
-    (never_skips_on_actions): there the test runs, and fails without what it needs."""
+    a CI job's input of one test and a person's input of two benchmarks). So does a gate that fails
+    on GitHub Actions without what it needs (ts_gates): one that fails there, one whose condition
+    cannot hold there (never_skips_on_actions), and a `skipIf` whose condition holds there only
+    through terms that read no variable and whose test fails where the variable is missing: there
+    the test runs whatever the variable holds, and fails without it."""
     if gate.tool or gate.fails_on_actions:
         return ""
     if row.klass == "opt-out":

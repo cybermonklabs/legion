@@ -330,12 +330,12 @@ packages/envoy:
       - internal/dispatch/cireconcile           # 183 s
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 88 s
+      - internal/dispatch/legionfacts           # ~70 s
       - internal/dispatch/outbox                # 85 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 81 s
       - internal/dispatch/embedqueue            # 73 s
       - internal/dispatch/textversions          # 70 s
-      - internal/dispatch/legionfacts           # ~70 s
       - internal/dispatch/graphstore            # 40 s
       - internal/dispatch/files                 # 40 s
       - internal/dispatch/graphcensus           # 34 s
