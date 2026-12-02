@@ -160,7 +160,7 @@ func leaderless(info *nats.StreamInfo) bool {
 // and nats.go sends it once, so its caller waits out its whole bound for an acknowledgement that
 // never comes and the stream holds nothing: the first publish after a raise to three copies failed
 // so (envoy-go-race job 139083337221). The four releases read for this, v2.11.12, v2.12.4,
-// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits, and the hub's),
+// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits, and the VM hub's),
 // set LeaderSince at that one point and nowhere else; v2.11.8's Raft node keeps no such time. The
 // wait assumes a server that sets it: a program checks its server against that floor only after
 // its bus start has run, so on a server that never reports LeaderSince a wait on a stream of more
@@ -225,7 +225,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
 		case unanswered(err):
 			behind = "the stream's read drew no answer: " + err.Error()
-		case step.awaitsApply() && bucketMissing(err):
+		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
 		case err != nil:
 			return fmt.Errorf("%s %s: read the stream: %w", step, stream, err)
@@ -258,13 +258,13 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 // updateStream). The create of a stream of more than one copy is one the server is still working
 // on until that stream's group elects its first leader, and the server answers it then: how many
 // sends that takes depends on the election, so no count of sends, and no clock of its own, ends
-// this wait. ctx does, which every caller bounds by the start's hang guard (startHangGuard), so a
-// bus that is not serving JetStream at all ends the start at that guard, with an error that says
-// how many sends drew no answer (unansweredUntil). Each send carries the wait of each request it
-// makes, and a send in flight when ctx ends is abandoned and its answer dropped (Bounded): a create
-// that lands after that leaves a stream the next start finds. Between two sends it pauses
-// bucketAppliedInterval, so a request that a context of the send's own ends at once
-// (requestsUnder) is not sent in a loop.
+// this wait. ctx does, which every caller bounds by the start's hang guard (startHangGuard, unless
+// WithStartHangGuard set another), so a bus that is not serving JetStream at all ends the start at
+// that guard, with an error that says how many sends drew no answer (unansweredUntil). Each send
+// carries the wait of each request it makes, and a send in flight when ctx ends is abandoned and
+// its answer dropped (Bounded): a create that lands after that leaves a stream the next start
+// finds. Between two sends it pauses bucketAppliedInterval, so a request that a context of the
+// send's own ends at once (requestsUnder) is not sent in a loop.
 // Any answer, the server's refusal included, is returned at once, so a refused create is sent
 // once. A refusal the server reports on the connection rather than in the request's answer
 // arrives here as an answer too, because every request of a start goes through a JetStream

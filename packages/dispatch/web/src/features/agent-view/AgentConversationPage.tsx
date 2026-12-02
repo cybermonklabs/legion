@@ -1,4 +1,5 @@
-import { DELIVERY_CAPABILITIES, type MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDeliveryMode } from "@legion/contracts";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -12,17 +13,19 @@ import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
-  canvasText,
   connectionDotConnecting,
   connectionDotFailed,
+  textMutedOnCanvas,
+} from "../../theme/classes";
+import {
+  canvasText,
   dangerText,
   inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
@@ -459,11 +462,6 @@ export function AgentConversationPage({
             Could not check the live session list — Envoy listener unreachable.
           </span>
         )}
-        {/* The header holds the session's name and its state (R6); where it runs and what it
-            runs on are the row under the message box. A session that has missed its heartbeats
-            is listed and named as such, and over a connection that stands this is the header's
-            whole word on it (`livePresence`): the difference between waiting for it and giving
-            up on it. */}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
             lastSeen={agent.last_seen}

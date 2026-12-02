@@ -6,7 +6,7 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
