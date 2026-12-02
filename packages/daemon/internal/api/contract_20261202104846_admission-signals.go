@@ -1,6 +1,6 @@
 package api
 
-// 20261127153324 admission-signals: #5603 -- admission by signals: the daemon receives the inputs of
+// 20261202104846 admission-signals: #5603 -- admission by signals: the daemon receives the inputs of
 // the signals that admission below P0 is judged by, keeps them in its store, computes each signal by
 // the one shared definition (internal/signals), shows each in the state, and a person turns
 // admission by signals on and sets each limit while the daemon runs.
@@ -78,7 +78,7 @@ package api
 //
 // admissionSignalsContract is this entry's id, by which every row that admission by signals adds to
 // a table of this package names the entry.
-const admissionSignalsContract = 20261127153324
+const admissionSignalsContract = 20261202104846
 
 func init() {
 	registerEntry(contractEntry{id: admissionSignalsContract, slug: "admission-signals",
