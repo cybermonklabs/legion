@@ -75,8 +75,11 @@ type WaveReleaseRequest struct {
 // started names the children whose first phase this request started, and held each child the
 // request did not start because it waits on an unfinished issue, with the issues it waits on. A
 // child the tree's closed design gate withholds is in released alone: the gate, not a blocker,
-// holds it, its phase starts when the gate opens, and calling it started would be a lie. Both
-// lists follow the request's own order.
+// holds it, its phase starts when the gate opens, and calling it started would be a lie. So is a
+// child that joins a waiting line Dispatch's delivery rank decision no longer covers: the line
+// starts nothing until the daemon reads a decision for it, outside this request's transaction,
+// and the pass that applies that decision starts the child. Both lists follow the request's own
+// order.
 type WaveReleaseResponse struct {
 	Released []string    `json:"released"`
 	Started  []string    `json:"started"`
