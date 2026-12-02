@@ -115,15 +115,15 @@ func (s *phaseReadsByIssue) Phases(ctx context.Context, tx pgx.Tx, issue string)
 	return s.Store.Phases(ctx, tx, issue)
 }
 
-// The read of who is told each told row owed news (readOwedHolders) runs under the fact lock in a
-// settlement (settleNews), and reads each holder's phases rows once. A phase worker is named from
-// its member's rows (phaseHolder), and its entry comes from that same read. The root's architect
-// is named from no rows (rootArchitect), so its rows are read once, for its entry. Here the
-// member's tester stands at entry 1 and the root's architect at entry 2, and the two issues' rows
-// are read once each. The two are each other's control: a read that took each holder's entry from
-// a second read of its rows reads the member's twice, and one that read no rows for the entry
-// names the architect at entry 0.
-func TestTheHoldersOfOwedNewsAreReadWithOneReadOfEachHoldersPhasesRows(t *testing.T) {
+// A phase worker that holds a told row owed news is named, with its entry, by one read of its
+// member's phases rows (phaseHolder), in the read of who is told each such row (readOwedHolders),
+// which a settlement runs under the fact lock (settleNews). The root's architect is named from
+// no rows (rootArchitect), so the root's rows are read for its entry. Here the member's tester
+// stands at entry 1 and the root's architect, which holds one told row, at entry 2, and the two
+// issues' rows are read once each. The two are each other's control: a read that took each
+// holder's entry from a second read of its rows reads the member's twice, and one that read no
+// rows for the entry names the architect at entry 0.
+func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsPhasesRows(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)

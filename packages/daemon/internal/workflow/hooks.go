@@ -78,8 +78,7 @@ func hookCount(hook Hook, counts map[string]int) int {
 // and each row is written under its key. Each prompt names the claim of the worker on its role's
 // step as the move's transaction reads it (workerNamed), where that claim is not the role's own
 // token, so a keyed agent hears the words written for its round; a row naming none goes to the
-// role's own claim (the daemon's hookPrompt, record.ClaimOrOwn), which worked the step when the
-// move read it, whichever claim works the step when the row runs.
+// role's own claim (the daemon's hookPrompt, record.ClaimOrOwn).
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
