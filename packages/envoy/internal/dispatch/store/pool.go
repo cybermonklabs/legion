@@ -1041,10 +1041,10 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 // limiter it holds a slot of that limit from before it takes the connection until the connection
 // is released (WithWriteLimiter), which writeSlotReleaser gives back; a pool whose tracer holds no
 // writeSlotReleaser refuses such a connection rather than hand it out with a slot nothing gives
-// back (errNoWriteSlotRelease). A connection hijacked from the pool (pgxpool.Conn.Hijack, as
-// duty.FreeSessionLock takes one whose session lock it could not free) is never released, so it
-// keeps its slot: no code acquires one on a caller's context today, since nothing in production
-// reaches docs' withRoomLock writers.
+// back (errNoWriteSlotRelease). A connection hijacked from the pool never comes back to it, so a
+// caller that may hijack one gives its slot back first (ReleaseWriteSlot), as docs' freeRoomLock
+// does ahead of duty.FreeSessionLock for the durable writers under a room's lock (withRoomLock,
+// which no production code reaches today).
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -1052,14 +1052,14 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := refuseAtCut(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
-	limiter := owedWriteSlot(ctx)
+	limiter, state := owedWriteSlot(ctx)
 	if limiter == nil {
 		return p.pool.Acquire(ctx)
 	}
 	if !p.releasesWriteSlots {
 		return nil, errNoWriteSlotRelease
 	}
-	slot, err := takeWriteSlot(ctx, limiter)
+	slot, err := takeWriteSlot(ctx, limiter, state)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,8 +1082,8 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 	if err := refuseAtCut(ctx, "AcquireFunc"); err != nil {
 		return err
 	}
-	if limiter := owedWriteSlot(ctx); limiter != nil {
-		slot, err := takeWriteSlot(ctx, limiter)
+	if limiter, state := owedWriteSlot(ctx); limiter != nil {
+		slot, err := takeWriteSlot(ctx, limiter, state)
 		if err != nil {
 			return err
 		}
@@ -1184,10 +1184,12 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		options.AccessMode = pgx.ReadOnly
 	}
 	var slot func()
-	if limiter := owedWriteSlot(ctx); limiter != nil && options.AccessMode != pgx.ReadOnly {
-		var err error
-		if slot, err = takeWriteSlot(ctx, limiter); err != nil {
-			return nil, err
+	if options.AccessMode != pgx.ReadOnly {
+		if limiter, state := owedWriteSlot(ctx); limiter != nil {
+			var err error
+			if slot, err = takeWriteSlot(ctx, limiter, state); err != nil {
+				return nil, err
+			}
 		}
 	}
 	tx, err := p.pool.BeginTx(ctx, options)

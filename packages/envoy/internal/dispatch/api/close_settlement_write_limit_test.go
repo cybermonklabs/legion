@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,20 +57,11 @@ func TestUnkeyedClosesWhoseSettlementsWaitOnOneOwnerLockHoldWriteSlots(t *testin
 	if connections <= apiWriteLimit {
 		t.Fatalf("the server's pool has %d connections, no more than the write limit's %d, so the test proves nothing", connections, apiWriteLimit)
 	}
-	if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
-		t.Fatalf("the limit has %d of its %d slots free before the closes, want all of them", free, apiWriteLimit)
-	}
+	requireFreeWriteSlots(t, &served.writes, apiWriteLimit, "before the closes")
 
 	// The holder and the reads of the lock waits, on two connections outside the server's pool.
 	outside := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns, config.MinConns = 2, 0 })
-	holder, err := outside.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("open the transaction holding %s's owner lock: %v", issueKey, err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := store.LockOwner(context.Background(), holder, store.IssueOwner(issueKey)); err != nil {
-		t.Fatalf("hold %s's owner lock: %v", issueKey, err)
-	}
+	holder := holdIssueOwnerLock(t, outside, issueKey)
 
 	sendClose := func() chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -84,10 +75,8 @@ func TestUnkeyedClosesWhoseSettlementsWaitOnOneOwnerLockHoldWriteSlots(t *testin
 		closes[index] = sendClose()
 		awaitLockWaiters(t, outside, index+1)
 	}
-	if free := freeWriteSlots(&served.writes); free != 0 {
-		t.Errorf("%d unkeyed closes whose settlements wait on %s's owner lock hold %d of the %d slots of the write limit, want all of them",
-			apiWriteLimit, issueKey, apiWriteLimit-free, apiWriteLimit)
-	}
+	requireFreeWriteSlots(t, &served.writes, 0,
+		fmt.Sprintf("while %d unkeyed closes whose settlements wait on %s's owner lock hold every slot", apiWriteLimit, issueKey))
 
 	// The writes past the limit: each is answered, or, where the settlement holds no slot, waits on
 	// the lock and holds a connection, until the pool has none left.
@@ -159,7 +148,5 @@ func TestUnkeyedClosesWhoseSettlementsWaitOnOneOwnerLockHoldWriteSlots(t *testin
 	if status != "done" {
 		t.Errorf("%s is %s once its closes have answered, want done", issueKey, status)
 	}
-	if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
-		t.Errorf("once the closes have answered, the limit has %d of its %d slots free, want all of them", free, apiWriteLimit)
-	}
+	requireFreeWriteSlots(t, &served.writes, apiWriteLimit, "once the closes have answered")
 }

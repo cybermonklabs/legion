@@ -434,7 +434,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // sweepClosedIssueAsksTx), on an unkeyed close's context and on a keyed run's alike, and no
 // caller's bound ends its waits: not docs.WriteRequestBound on its owner lock and its document
 // work (the store's owner lock, Join), and not docs.WriteWaitBound on its wait for a slot of the
-// write limit (writeLimiter.take). Its transaction ends no later than docs.WriteRequestBound after
+// write limit (writeLimiter.Take). Its transaction ends no later than docs.WriteRequestBound after
 // it begins instead (issueAskWriteBound), whatever the caller's bound, so a sweep waiting on the
 // issue's owner lock or a document's lock holds its connection and its slot of the write limit
 // (apiWriteLimit) no longer than that; on a keyed close the keyed run's own limit can end it

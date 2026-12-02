@@ -1431,8 +1431,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		handler = s.drainBeforeAnswer(route, handler)
 	}
 	// The row's request context is made once, with its transaction tracking, its calls to GitHub
-	// tagged as the API's, the mark of a live caller's request and the server's write limiter
-	// (routeContext).
+	// tagged as the API's, the mark of a live caller's request and, on a write, the server's write
+	// limiter (routeContext).
 	handler = s.decideBrokerToken(s.routeContext(route.Method != http.MethodGet, handler))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
@@ -1492,10 +1492,10 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 // trackTransactions marks the request's context for the pool's nested-acquire check
 // (store.WithTransactionTracking), as a live caller's request beginning now
 // (docs.WithCallerRequest) and with the serving server's write limiter beside that mark
-// (store.WithWriteLimiter), as routeContext marks a row's, for a mount beside the route table: the
-// websockets. A socket's own writes go to the document rooms' pools, not the shared one (store's
-// Pool.Rooms and Pool.RoomAppends), so the limiter on its context bounds only a transaction of the
-// shared pool that may write, opened on that context.
+// (store.WithWriteLimiter), as routeContext marks a write's, for a mount beside the route table:
+// the websockets. A socket limits its writes as a write does. Its own writes go to the document
+// rooms' pools, not the shared one (store's Pool.Rooms and Pool.RoomAppends), so the limiter on its
+// context bounds only a transaction of the shared pool that may write, opened on that context.
 func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(s.markCaller(r.Context(), true)))
@@ -1506,36 +1506,36 @@ func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // request: transaction tracking, as trackTransactions marks it, every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, the mark of a live
 // caller's request beginning now (docs.WithCallerRequest), and, on a row that is not a GET
-// (write), the serving server's write limiter beside that mark (store.WithWriteLimiter). The mark
-// is what bounds the time a write of the request may spend waiting for a slot of the write limit
-// (docs.BoundWriteWait, writeLimiter.take), and the owner locks and the project documents' lock it
-// waits for and the document operations it runs on Join's context (store.WithCallerWriteDeadline,
-// which the mark carries, docs.LockProjectArtifacts and docs' Service.Join; docs.WriteRequestBound),
-// each measured from it; the limiter is what each transaction of a write that may write, and each
-// connection it acquires, holds a slot of at the pool's door, whichever code opens it
-// (apiWriteLimit). Every row passes through here, which is why the mark and the limiter are put
-// here rather than in each write's handler. The caller's write keeps both wherever it runs: on the
-// request's context with the client's cancellation taken off, as an unkeyed write's work that
-// must outlive its client does (outlivingTheClient), and in a keyed run under its own limit
-// (keyedWrites). The server's own work takes both off where it starts
-// (store.WithoutCallerWriteDeadline): the work a request hands to the background (detachedFrom)
-// and the close's ask sweep (sweepClosedIssueAsksTx).
-func (s *server) routeContext(write bool, handler http.HandlerFunc) http.HandlerFunc {
+// (limitWrites), the serving server's write limiter beside that mark (store.WithWriteLimiter). The
+// mark is what bounds the time a write of the request may spend waiting for a slot of the write
+// limit (docs.BoundWriteWait, writeLimiter.Take), and the owner locks and the project documents'
+// lock it waits for and the document operations it runs on Join's context
+// (store.WithCallerWriteDeadline, which the mark carries, docs.LockProjectArtifacts and docs'
+// Service.Join; docs.WriteRequestBound), each measured from it; the limiter is what each
+// transaction of a write that may write, and each connection it acquires, holds a slot of at the
+// pool's door, whichever code opens it (apiWriteLimit). Every row passes through here, which is
+// why the mark and the limiter are put here rather than in each write's handler. The caller's
+// write keeps both wherever it runs: on the request's context with the client's cancellation taken
+// off, as an unkeyed write's work that must outlive its client does (outlivingTheClient), and in a
+// keyed run under its own limit (keyedWrites). The server's own work takes both off where it
+// starts (store.WithoutCallerWriteDeadline): the work a request hands to the background
+// (detachedFrom) and the close's ask sweep (sweepClosedIssueAsksTx).
+func (s *server) routeContext(limitWrites bool, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(s.markCaller(r.Context(), write), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(s.markCaller(r.Context(), limitWrites), GitHubCaller)))
 	}
 }
 
 // markCaller is ctx marked as a live caller's request beginning now, as routeContext and
 // trackTransactions mark it: tracked for the pool's nested-acquire check, with the caller's mark,
-// and, for a write (write), the serving server's write limiter beside it. A GET carries no
-// limiter, so a transaction its handler opens on the pool outside server.begin, such as the
-// search's scan (beginSearchScan), takes no slot and is served from the connections the limit
-// leaves for the reads; one it opens through server.begin holds a slot, as every transaction
-// server.begin opens does.
-func (s *server) markCaller(ctx context.Context, write bool) context.Context {
+// and, where it limits its writes (limitWrites), the serving server's write limiter beside it. A
+// GET carries no limiter, so a transaction its handler opens on the pool outside server.begin,
+// such as the search's scan (beginSearchScan), takes no slot and is served from the connections
+// the limit leaves for the reads; one it opens through server.begin holds a slot, as every write
+// transaction server.begin opens does.
+func (s *server) markCaller(ctx context.Context, limitWrites bool) context.Context {
 	marked := docs.WithCallerRequest(store.WithTransactionTracking(ctx))
-	if !write {
+	if !limitWrites {
 		return marked
 	}
 	return store.WithWriteLimiter(marked, &s.writes)
@@ -2960,36 +2960,37 @@ func (s *server) messageClaimFreeSQL() string {
 }
 
 // begin opens one of the API's transactions on a slot of this server's write limit, which the
-// transaction holds until it ends (limitedTx) - a request that opens two in turn holds one at a
-// time. The slot is taken at the pool's door for it (store.HoldWriteSlot), before any connection
-// and before any lock, so a caller the pool has no room for waits holding nothing and the
-// connections the limit leaves stay free for the callers that take one without a write
-// transaction - the room workers' durable appends among them (apiWriteLimit). It is the slot of
-// this server's limiter whoever's work the transaction is, the server's own included, and the
-// request's one slot: a request that holds one already takes no second, and the pool's begin
-// under the slot takes none. A request's entry only probed the limit, holding nothing of it, so a
-// request whose body is still arriving holds no slot (holdWriteLimit).
+// transaction holds until it ends - a request that opens two in turn holds one at a time. The slot
+// is taken at the pool's door for it (store.WithWriteLimiter), before any connection and before
+// any lock, so a caller the pool has no room for waits holding nothing and the connections the
+// limit leaves stay free for the callers that take one without a write transaction - the room
+// workers' durable appends among them (apiWriteLimit). It is a slot of this server's limiter
+// whoever's work the transaction is, the server's own included, and the request's one slot: a
+// request that holds one already takes no second. A request's entry only probed the limit,
+// holding nothing of it, so a request whose body is still arriving holds no slot
+// (holdWriteLimit).
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	return s.beginTx(ctx, pgx.TxOptions{})
 }
 
 // beginTx is begin for a transaction that names its own options, such as the issue PATCH's
-// ReadCommitted isolation (writeIssue): it holds a slot of the write limit as every other
-// transaction of the API does.
+// ReadCommitted isolation (writeIssue): it holds a slot of the write limit as every write
+// transaction of the API does. A read-only transaction takes none, and nor does one under an
+// as-of cut, which the pool opens read-only (store.Pool's begin). A refusal of the slot comes back
+// as the limit gave it (errWriteLimitFull, alone or joined to the caller's end), so the handlers
+// and cutByABound read it as they read the limit; every other failure is wrapped.
 func (s *server) beginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	held, release, err := store.HoldWriteSlot(ctx, &s.writes)
+	tx, err := s.deps.Store.Pool.BeginTx(store.WithWriteLimiter(ctx, &s.writes), options)
 	if err != nil {
-		return nil, err
-	}
-	tx, err := s.deps.Store.Pool.BeginTx(held, options)
-	if err != nil {
-		release()
+		if errors.Is(err, errWriteLimitFull) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	return &limitedTx{Tx: tx, release: release}, nil
+	return tx, nil
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

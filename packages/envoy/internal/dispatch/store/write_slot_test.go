@@ -41,8 +41,9 @@ func requireSlots(t *testing.T, l *countingLimiter, when string, taken, held int
 // then runs the deferred rollback every handler runs, or rolls back; pgx.BeginTxFunc goes through
 // the same door. A connection Acquire hands out on that context holds a slot until its release,
 // and a transaction begun on that connection takes no second one; AcquireFunc's holds one until fn
-// has returned. A begin or an acquire whose slot server.begin's mark says is held
-// (HoldWriteSlot) takes none, nor does one with the caller's mark taken off, the server's own work
+// has returned. A connection that is hijacked gives its slot back first (ReleaseWriteSlot), and
+// holds none once it is closed. A begin or an acquire whose request holds a slot already takes
+// none, nor does one with the caller's mark taken off, the server's own work
 // (WithoutCallerWriteDeadline), nor a read-only transaction, which is a reader's. A refusal of the
 // slot is the begin's and the acquire's error as the limiter gave it. Each row runs on a limiter
 // and a request of its own.
@@ -82,25 +83,20 @@ func TestAPoolTransactionOnACallersContextHoldsAWriteSlot(t *testing.T) {
 			}
 			requireSlots(t, limiter, "once the transaction has committed", 1, 0)
 		}},
-		{"a begin whose slot server.begin's mark holds takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
-			held, release, err := HoldWriteSlot(ctx, limiter)
-			if err != nil {
-				t.Fatalf("hold the request's slot: %v", err)
+		{"a begin whose request holds a slot already takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
+			if err := database.Pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
+				requireSlots(t, limiter, "once the request holds its slot", 1, 1)
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				requireSlots(t, limiter, "while a transaction under the request's slot is open", 1, 1)
+				return nil
+			}); err != nil {
+				t.Fatalf("acquire: %v", err)
 			}
-			defer release()
-			requireSlots(t, limiter, "once the request's slot is held", 1, 1)
-			tx, err := database.Pool.Begin(held)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(held)
-			requireSlots(t, limiter, "while the transaction under the held slot is open", 1, 1)
-			if err := tx.Rollback(held); err != nil {
-				t.Fatalf("roll back: %v", err)
-			}
-			requireSlots(t, limiter, "once the transaction has ended, the slot still held", 1, 1)
-			release()
-			requireSlots(t, limiter, "once the request's slot is given back", 1, 0)
+			requireSlots(t, limiter, "once fn has returned", 1, 0)
 		}},
 		{"a begin with the caller's mark taken off takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
 			own := WithoutCallerWriteDeadline(ctx)
@@ -147,22 +143,37 @@ func TestAPoolTransactionOnACallersContextHoldsAWriteSlot(t *testing.T) {
 			}
 			requireSlots(t, limiter, "once fn has returned", 1, 0)
 		}},
-		{"an acquire whose slot server.begin's mark holds takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
-			held, release, err := HoldWriteSlot(ctx, limiter)
-			if err != nil {
-				t.Fatalf("hold the request's slot: %v", err)
+		{"an acquire whose request holds a slot already takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
+			if err := database.Pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
+				conn, err := database.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatalf("acquire under the request's slot: %v", err)
+				}
+				defer conn.Release()
+				requireSlots(t, limiter, "while a connection under the request's slot is held", 1, 1)
+				conn.Release()
+				requireSlots(t, limiter, "once that connection is released, the request's slot still held", 1, 1)
+				return nil
+			}); err != nil {
+				t.Fatalf("acquire: %v", err)
 			}
-			defer release()
-			conn, err := database.Pool.Acquire(held)
+			requireSlots(t, limiter, "once fn has returned", 1, 0)
+		}},
+		{"an acquire whose connection is hijacked after ReleaseWriteSlot holds no slot", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
+			conn, err := database.Pool.Acquire(ctx)
 			if err != nil {
 				t.Fatalf("acquire: %v", err)
 			}
 			defer conn.Release()
-			requireSlots(t, limiter, "while the connection under the held slot is held", 1, 1)
-			conn.Release()
-			requireSlots(t, limiter, "once the connection is released, the slot still held", 1, 1)
-			release()
-			requireSlots(t, limiter, "once the request's slot is given back", 1, 0)
+			requireSlots(t, limiter, "while the connection is held", 1, 1)
+			ReleaseWriteSlot(conn.Conn())
+			requireSlots(t, limiter, "once its slot is given back ahead of the hijack", 1, 0)
+			hijacked := conn.Hijack()
+			if err := hijacked.Close(context.Background()); err != nil {
+				t.Fatalf("close the hijacked connection: %v", err)
+			}
+			ReleaseWriteSlot(hijacked)
+			requireSlots(t, limiter, "once the hijacked connection is closed and its slot asked for again", 1, 0)
 		}},
 		{"an acquire with the caller's mark taken off takes none", func(t *testing.T, limiter *countingLimiter, ctx context.Context) {
 			conn, err := database.Pool.Acquire(WithoutCallerWriteDeadline(ctx))

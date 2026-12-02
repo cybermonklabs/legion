@@ -174,12 +174,16 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 // through duty.FreeSessionLock, which returns it only once Postgres answers that the unlock freed
 // the lock and closes it otherwise, so a pooled connection that may still hold a lock of the step's
 // serves no later caller and keeps no other process's boot waiting. Its lines go to logger (logTo).
+// A write slot the connection holds is given back before the free, since a connection it closes is
+// hijacked and never released (store.ReleaseWriteSlot); the step acquires on a context of its own,
+// which carries no write limiter, so there is none today.
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
 	if c.held == 0 {
 		c.conn.Release()
 		return
 	}
+	store.ReleaseWriteSlot(c.conn.Conn())
 	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
 	switch {
 	case err == nil:

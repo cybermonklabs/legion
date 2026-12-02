@@ -998,7 +998,8 @@ var callerCodes = []apicode.Code{
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, the drain's 413 for a body past the route's bound, and the write
-//     limit's SERVICE_BUSY (holdWriteLimit, server.begin), a write that reads no body among them;
+//     limit's SERVICE_BUSY (holdWriteLimit, and store.Pool's door for the write's transactions), a
+//     write that reads no body among them;
 //   - a write whose body a layer or its handler reads (a body it declares, or the keyed layer's
 //     spool): BODY_STALLED and BODY_TOO_SLOW, the refusals of a read its deadline cut
 //     (deadlinedBody);
@@ -1023,8 +1024,9 @@ var callerCodes = []apicode.Code{
 // route meets beside its own refusals: DOC_SERVICE_UNAVAILABLE on a route that declares no
 // document refusal, which it answers only a call whose own context ended - its client gone, or
 // the server shutting down (endedWithACancelledContext) - and SERVICE_BUSY on a read whose handler
-// opens a transaction and finds no slot of the write limit free within docs.WriteWaitBound of its
-// request's start (writeLimiter.take). A read whose handler ends that wait by a deadline of its
+// opens a transaction through server.begin and finds no slot of the write limit free within
+// docs.WriteWaitBound of its request's start (writeLimiter.Take); a read's other transactions take
+// no slot, since a GET carries no limiter. A read whose handler ends that wait by a deadline of its
 // own first answers that deadline's refusal instead: the references read waits at most its
 // closure's context, referencesClosureBound and a second, and answers the REFERENCES_TIMEOUT its
 // row declares (boundedClosure, closureBoundHit).

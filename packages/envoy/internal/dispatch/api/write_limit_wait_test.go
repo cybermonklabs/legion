@@ -18,7 +18,7 @@ import (
 // ways. A write whose caller does not resolve takes nothing and is answered its own 401
 // (holdWriteLimit). A transaction of a caller's request waits for a slot only while the request
 // is inside docs.WriteWaitBound from its start, and is then refused 503 SERVICE_BUSY
-// (writeLimiter.take), so the caller has its patience left for the retry rather than being left
+// (writeLimiter.Take), so the caller has its patience left for the retry rather than being left
 // waiting until its client gives up. Work of the server's own that a request hands on takes the
 // caller's mark off where it starts (store.WithoutCallerWriteDeadline) and waits on its own
 // context alone, so it takes the first slot given back however far past the bound its request is.

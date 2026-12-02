@@ -466,7 +466,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 
 // With every slot of the write limit held, an issue's references read waits for a slot at its
 // transaction (boundedClosure's server.begin) until the closure's own context ends the wait, and
-// answers that bound's 503 REFERENCES_TIMEOUT, not the limit's SERVICE_BUSY: writeLimiter.take
+// answers that bound's 503 REFERENCES_TIMEOUT, not the limit's SERVICE_BUSY: writeLimiter.Take
 // joins the context's deadline to its refusal, and closureBoundHit reads it there. The closure's
 // context ends referencesClosureBound and a second after the read starts, well inside the
 // docs.WriteWaitBound the request has from its start, so only that context can end the wait, and

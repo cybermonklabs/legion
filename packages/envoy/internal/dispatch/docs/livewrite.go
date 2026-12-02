@@ -1095,11 +1095,11 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // Fifteen seconds is a quarter of that client deadline, so a refused caller has three quarters of
 // its patience left to retry with, and the figure is held against the whole request rather than
 // against each wait: the deadline is taken from when the request began (WithCallerRequest), so a
-// wait at the API's write limiter (api's writeLimiter.take) is answered within fifteen seconds of
+// wait at the API's write limiter (api's writeLimiter.Take) is answered within fifteen seconds of
 // the request's arrival, and a wait that starts past the bound is refused at once where every slot
 // is held. A free slot is no wait at all: the API's limiter takes one without waiting before it
 // reads this bound, so a request's later transaction is served while slots are free however long
-// the request has run, which is what a bound on waiting means (api's writeLimiter.take). It
+// the request has run, which is what a bound on waiting means (api's writeLimiter.Take). It
 // bounds the WAITS alone: once the write holds what it waited for, this
 // bound is done with it, so no apply and no commit is cut short by this; what bounds its document
 // work, and the owner locks and the project documents' lock its write waits for before that work,
@@ -1140,7 +1140,7 @@ func markCallerRequest(ctx context.Context, began time.Time) context.Context {
 }
 
 // BoundWriteWait is ctx with the server's bound on what a caller's write may spend waiting at the
-// API's write limiter (api's writeLimiter.take), for every context that carries a caller's mark,
+// API's write limiter (api's writeLimiter.Take), for every context that carries a caller's mark,
 // with a Done or without one, and ctx as it is for the server's own work, which carries no mark or
 // has taken it off (store.WithoutCallerWriteDeadline, above).
 func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {

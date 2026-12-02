@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -19,8 +18,8 @@ import (
 )
 
 // This file holds the API's write limit, which every write request and every socket carries on its
-// context to the pool's door for it (store.WithWriteLimiter), and the transaction server.begin
-// wraps so that the limit is given back exactly when the connection is (server.begin).
+// context to the pool's door for it (store.WithWriteLimiter), as server.begin does for every
+// transaction it opens.
 
 // apiWriteLimit is how many of the write transactions a server's callers open may be open at
 // once, out of the store.sharedPoolSize connections every request reads and writes through. A
@@ -29,33 +28,35 @@ import (
 // durable appends (docs' PgVersioned.withRoomLock), the pooled reads a document's text and version
 // are answered from (getArtifactText, latestVersionNumber), and every other request's reads.
 //
-// The limit has one door, the pool's begin (store.WithWriteLimiter). Every write the API serves (a
-// row that is not a GET) and every socket carries the serving server's limiter beside its caller's
-// mark (routeContext, trackTransactions), so each transaction such a request opens on the pool
-// that may write holds a slot, whichever code opens it: server.begin's; one opened on
-// s.deps.Store.Pool directly; one of a package handed the pool, such as a deploy's record
-// (delivery.RecordDeploy) or an architecture source's sync (Architecture.Sync); and a close's
-// document settlement in docs (settleRoomWithin), which then waits on the issue's owner lock. So
-// does each connection the request takes with the pool's Acquire or AcquireFunc. A request holds
-// one slot at a time, and server.begin takes its slot through the same door (store.HoldWriteSlot),
-// so nothing counts twice.
+// The limit has one door, store.Pool (its begin, Acquire and AcquireFunc; store.WithWriteLimiter).
+// Every write the API serves (a row that is not a GET) and every socket carries the serving
+// server's limiter beside its caller's mark (routeContext, trackTransactions), so each transaction
+// such a request opens on the pool that may write holds a slot, whichever code opens it:
+// server.begin's; one opened on s.deps.Store.Pool directly; one of a package handed the pool,
+// such as a deploy's record (delivery.RecordDeploy); and a close's document settlement in docs
+// (settleRoomWithin), which then waits on the issue's owner lock. So does each connection the
+// request takes with the pool's Acquire or AcquireFunc. A request holds one slot at a time, and
+// server.begin takes its slot through the same door, putting its own server's limiter on the
+// context of the transaction it opens, so nothing counts twice.
 //
 // A GET carries no limiter, so a transaction its handler opens outside server.begin, such as the
 // search's scan (beginSearchScan), holds no slot and is served from the connections the limit
-// leaves for the reads; one it opens through server.begin holds one, as every transaction
+// leaves for the reads; one it opens through server.begin holds one, as every write transaction
 // server.begin opens does.
 //
 // Three kinds of transaction hold no slot at the door. A read-only one, such as the reads of an
 // issue's Legion state (readLegionIssue) and of the Legion board (readRecorded): the readers are
 // what the rest of the pool is kept for. One of the server's own work, which takes the limiter off
 // with the caller's mark where it starts (store.WithoutCallerWriteDeadline: detachedFrom, the
-// mention lanes, the delivery sweep), except where it opens its transaction through server.begin,
-// which holds a slot of its server's limit for every transaction it opens, the close's ask sweep's
-// and a detached delivery's included. And one of a pass that runs on a server built apart from
-// the serving one (&server{deps: deps}, as RepairIssueAsks, RunIssueAskRepair and
-// RunParentStatusFixAtBoot build): its requests are no caller's, and its server.begin takes a slot
-// of its own limiter, of as many slots. So the 48 bound the write transactions of the serving
-// server's callers and its server.begin, and not every connection a request or a pass takes.
+// mention lanes, the delivery sweep, and an architecture source's sync, whose flight takes the
+// mark off for every caller it serves, architecture's Importer.flight), except where it opens its
+// transaction through server.begin, which holds a slot of its server's limit for every write
+// transaction it opens, the close's ask sweep's and a detached delivery's included. And one of a
+// pass that runs on a server built apart from the serving one (&server{deps: deps}, as
+// RepairIssueAsks, RunIssueAskRepair and RunParentStatusFixAtBoot build): its requests are no
+// caller's, and its server.begin takes a slot of its own limiter, of as many slots. So the 48
+// bound the write transactions of the serving server's callers and its server.begin, and not every
+// connection a request or a pass takes.
 //
 // It is 48 of the pool's 64, leaving 16. The figure is measured rather than apportioned.
 // Instrumented over a burst of 320 concurrent API writes to documents of a mebibyte on the
@@ -89,8 +90,8 @@ func (l *writeLimiter) semaphore() *semaphore.Weighted {
 	return l.free
 }
 
-// take holds one of the limit for a caller about to open a transaction and answers what gives it
-// back.
+// Take holds one of the limit for a caller about to open a transaction and answers what gives it
+// back (store.WriteLimiter): the pool's door takes it, and runs what it answers once.
 //
 // A free slot is no wait: the first attempt is TryAcquire, which takes a slot when one is free
 // and no caller is queued ahead of this one, so it refuses nobody the pod has room for and jumps
@@ -117,7 +118,7 @@ func (l *writeLimiter) semaphore() *semaphore.Weighted {
 // taken off included, so its wait is bounded there too; a write of the server's own, which
 // carries no caller's mark or has taken it off (store.WithoutCallerWriteDeadline), waits on its
 // own context alone (docs.BoundWriteWait).
-func (l *writeLimiter) take(ctx context.Context) (func(), error) {
+func (l *writeLimiter) Take(ctx context.Context) (func(), error) {
 	free := l.semaphore()
 	if !free.TryAcquire(1) {
 		waiting, cancel := docs.BoundWriteWait(ctx)
@@ -129,13 +130,8 @@ func (l *writeLimiter) take(ctx context.Context) (func(), error) {
 			return nil, errWriteLimitFull
 		}
 	}
-	return sync.OnceFunc(func() { free.Release(1) }), nil
+	return func() { free.Release(1) }, nil
 }
-
-// Take is take for the pool's door (store.WriteLimiter): the pool takes a slot of the request's
-// limiter for each transaction that may write and each connection it acquires on the request's
-// context, and server.begin a slot of its own server's (store.HoldWriteSlot).
-func (l *writeLimiter) Take(ctx context.Context) (func(), error) { return l.take(ctx) }
 
 // probe reports whether the limit has a slot free for a write about to begin, and holds nothing:
 // it takes one and gives it straight back, so the answer is what the limit stood at a moment ago
@@ -160,8 +156,8 @@ var errWriteLimitFull = errorf(apicode.ServiceBusy,
 // handler resolves its artifact or opens anything - and bounds the arrival of the body the
 // handler reads. routeHandler wraps every route that is not a GET in it. It probes the serving
 // server's limit, the one its request's transactions hold (apiWriteLimit): a read passes no entry
-// probe, and a read that opens a transaction that may write meets the limit at that transaction
-// alone.
+// probe, carries no limiter, and meets the limit only at a transaction it opens through
+// server.begin.
 //
 // The entry is where shedding is cheap. Met only at the transaction, the limit refuses a write
 // after its handler has read the request's artifact, and that read is not free: measured over 320
@@ -395,28 +391,4 @@ func (b *deadlinedBody) cutBy() *apiError {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.cut
-}
-
-// limitedTx is a transaction server.begin opened, holding the request's slot of the API's write
-// limit, which it gives back as it ends (store.HoldWriteSlot's release, which gives nothing back
-// where the request held its slot already). Commit and Rollback are the only two ways a
-// transaction ends, and every caller of server.begin defers one of them, so the limit is held
-// exactly as long as the connection beneath it is. Giving it back twice gives back nothing: a
-// caller that rolls back a committed transaction - which every handler's deferred Rollback does -
-// releases once (take).
-type limitedTx struct {
-	pgx.Tx
-	release func()
-}
-
-func (t *limitedTx) Commit(ctx context.Context) error {
-	err := t.Tx.Commit(ctx)
-	t.release()
-	return err
-}
-
-func (t *limitedTx) Rollback(ctx context.Context) error {
-	err := t.Tx.Rollback(ctx)
-	t.release()
-	return err
 }

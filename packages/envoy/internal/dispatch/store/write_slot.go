@@ -22,16 +22,18 @@ type WriteLimiter interface {
 
 type writeLimiterKey struct{}
 
-// WithWriteLimiter puts l on ctx, the context of a caller's request, beside the caller's mark
-// (WithCallerWriteDeadline): api's routeContext and trackTransactions put the serving server's
-// limiter there with the mark. From then on this pool is the limit's one door. Each transaction it
-// opens under ctx, or a context made from it, holds a slot of l from before it takes a connection
-// until it commits or rolls back: Begin and BeginTx, and so pgx.BeginFunc and pgx.BeginTxFunc,
-// which call them. So does each connection Acquire and AcquireFunc hand out under it, until the
-// connection is released, so a transaction a caller begins on that connection (conn.Begin) counts
-// once. The package that opens the transaction does not matter: an API handler's, a close's
-// document settlement in docs (settleRoomWithin), the durable writers under a room's lock
-// (withRoomLock) all go through the door.
+// WithWriteLimiter puts l on ctx. api's routeContext puts the serving server's limiter on a write's
+// request context beside the caller's mark (WithCallerWriteDeadline), trackTransactions on a
+// socket's, and server.begin its own server's on the context of every transaction it opens. From
+// then on this pool is the limit's one door. Each transaction it opens under ctx, or a context made
+// from it, holds a slot of l from before it takes a connection until it commits or rolls back:
+// Begin and BeginTx, and so pgx.BeginFunc and pgx.BeginTxFunc, which call them. So does each
+// connection Acquire and AcquireFunc hand out under it, until the connection is released, or until
+// its slot is given back ahead of a hijack (ReleaseWriteSlot), so a transaction a caller begins on
+// that connection (conn.Begin) counts once. The code that opens the transaction does not matter:
+// an API handler's, a close's document settlement in docs (settleRoomWithin), and the durable
+// writers under a room's lock, which take their connection with Acquire (docs' withRoomLock; no
+// production code reaches them today), all go through the door.
 //
 // Three rules keep the door to the caller's writes, one slot at a time:
 //
@@ -47,17 +49,14 @@ type writeLimiterKey struct{}
 //     slot while it holds one.
 //   - The server's own work takes the limiter off with the caller's mark where it starts
 //     (WithoutCallerWriteDeadline), so its transactions take no slot here, as its owner-lock waits
-//     meet no caller's bound (lockOwnersAt).
-//
-// api's server.begin, which holds a slot of its own server's limit for every transaction it opens
-// whoever's work it is, takes it through the same door (HoldWriteSlot), so a request never holds
-// two.
+//     meet no caller's bound (lockOwnersAt), except those it opens through api's server.begin,
+//     which puts its own server's limiter back on.
 func WithWriteLimiter(ctx context.Context, l WriteLimiter) context.Context {
 	return context.WithValue(ctx, writeLimiterKey{}, l)
 }
 
 // writeLimiterOf is the limiter ctx carries (WithWriteLimiter), and nil for one that carries none
-// or whose limiter was taken off (WithoutCallerWriteDeadline, HoldWriteSlot).
+// or whose limiter was taken off (WithoutCallerWriteDeadline).
 func writeLimiterOf(ctx context.Context) WriteLimiter {
 	l, _ := ctx.Value(writeLimiterKey{}).(WriteLimiter)
 	return l
@@ -73,32 +72,30 @@ func withoutWriteLimiter(ctx context.Context) context.Context {
 	return context.WithValue(ctx, writeLimiterKey{}, WriteLimiter(nil))
 }
 
-// holdsWriteSlot reports whether ctx's request holds a slot of its write limiter now, by its hold
-// mark (WithWriteLimiter); a context the pool cannot see holds none it knows of.
-func holdsWriteSlot(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.slot.Load()
-}
-
-// owedWriteSlot is the limiter a begin or an acquire on ctx takes a slot of, and nil where it takes
-// none: ctx carries no limiter, or its request holds a slot already.
-func owedWriteSlot(ctx context.Context) WriteLimiter {
-	if holdsWriteSlot(ctx) {
-		return nil
+// owedWriteSlot is the limiter a begin or an acquire on ctx takes a slot of, with the request's
+// hold mark that records it, nil where ctx carries none; and a nil limiter where it takes none: ctx
+// carries no limiter, or its request holds a slot already.
+func owedWriteSlot(ctx context.Context) (WriteLimiter, *holding) {
+	l := writeLimiterOf(ctx)
+	if l == nil {
+		return nil, nil
 	}
-	return writeLimiterOf(ctx)
+	state, _ := ctx.Value(holdingKey{}).(*holding)
+	if state != nil && state.slot.Load() {
+		return nil, nil
+	}
+	return l, state
 }
 
-// takeWriteSlot holds a slot of l for ctx's request and answers what gives it back, once. The
-// request's hold mark records the slot until then; a context with no mark records nothing, and
+// takeWriteSlot holds a slot of l for ctx's request and answers what gives it back, once. state,
+// the request's hold mark, records the slot until then; a context with no mark records nothing, and
 // each begin on it takes a slot of its own, as it takes a connection of its own unguarded.
-func takeWriteSlot(ctx context.Context, l WriteLimiter) (func(), error) {
+func takeWriteSlot(ctx context.Context, l WriteLimiter, state *holding) (func(), error) {
 	give, err := l.Take(ctx)
 	if err != nil {
 		return nil, err
 	}
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok {
+	if state == nil {
 		return sync.OnceFunc(give), nil
 	}
 	state.slot.Store(true)
@@ -106,28 +103,6 @@ func takeWriteSlot(ctx context.Context, l WriteLimiter) (func(), error) {
 		state.slot.Store(false)
 		give()
 	}), nil
-}
-
-// HoldWriteSlot holds a slot of l for ctx's caller, unless its request holds one already, and
-// answers ctx marked as holding it, so this pool's begin and acquire under the answer take none,
-// with what gives the slot back (which gives nothing back where nothing was taken). l's refusal is
-// answered as it is, and holds nothing. api's server.begin opens every transaction it opens this
-// way, on a slot of its own server's limit and not of the limiter ctx carries: its transactions
-// hold a slot whoever's work they are, the server's own included (api's detachedFrom, the close's
-// ask sweep), and that slot is the request's one.
-func HoldWriteSlot(ctx context.Context, l WriteLimiter) (context.Context, func(), error) {
-	if holdsWriteSlot(ctx) {
-		return ctx, func() {}, nil
-	}
-	release, err := takeWriteSlot(ctx, l)
-	if err != nil {
-		return ctx, nil, err
-	}
-	if _, tracked := ctx.Value(holdingKey{}).(*holding); tracked {
-		return ctx, release, nil
-	}
-	// No mark records the slot, so the limiter goes off the context the slot was taken for.
-	return withoutWriteLimiter(ctx), release, nil
 }
 
 // writeSlotKey is where a connection Acquire handed out holding a write slot keeps what gives the
@@ -142,6 +117,24 @@ var errNoWriteSlotRelease = errors.New(
 	"this pool cannot give a write slot back when a connection is released (its tracer holds no writeSlotReleaser, which store.Open installs), so it hands out no connection on a context that carries a write limiter",
 )
 
+// ReleaseWriteSlot gives back the write slot conn, a connection Acquire handed out, holds, and does
+// nothing for one that holds none or has given its slot back already. A hijacked connection
+// (pgxpool.Conn.Hijack) never comes back to its pool, so writeSlotReleaser never sees it: every path
+// that may hijack a connection of this pool acquired on a limited context calls this first, while
+// the caller still owns the connection, as docs' freeRoomLock and the decision step's release do
+// ahead of duty.FreeSessionLock, which hijacks a connection whose session lock it could not free.
+// Called then, it gives the slot back one bounded unlock statement before the connection comes
+// back, which is safe: the connection holds no transaction by then, only a session lock its
+// caller is giving up, so the slot bounds nothing the next writer could wait behind. Called after
+// the connection is back, it could give back the slot of the next caller that took it.
+func ReleaseWriteSlot(conn *pgx.Conn) {
+	custom := conn.PgConn().CustomData()
+	if release, held := custom[writeSlotKey].(func()); held {
+		delete(custom, writeSlotKey)
+		release()
+	}
+}
+
 // writeSlotReleaser gives a connection's write slot back when the connection returns to its pool:
 // pgxpool runs a ReleaseTracer at the start of every Release, on the releasing caller's goroutine
 // (argumentReleaser says why that and not AfterRelease), and a connection that holds no slot costs
@@ -149,10 +142,16 @@ var errNoWriteSlotRelease = errors.New(
 // slot comes back after argumentReleaser's overwrite, the last statement the connection sends.
 type writeSlotReleaser struct{}
 
-// withWriteSlotRelease is tracer with writeSlotReleaser after it.
+// withWriteSlotRelease is tracer with writeSlotReleaser after it. A multitracer takes it as one
+// more release tracer of its own, which it changes, so no statement runs a query hook of it; any
+// other tracer goes into a multitracer beside it.
 func withWriteSlotRelease(tracer pgx.QueryTracer) pgx.QueryTracer {
-	if tracer == nil {
+	switch t := tracer.(type) {
+	case nil:
 		return writeSlotReleaser{}
+	case *multitracer.Tracer:
+		t.PoolReleaseTracers = append(t.PoolReleaseTracers, writeSlotReleaser{})
+		return t
 	}
 	return multitracer.New(tracer, writeSlotReleaser{})
 }
@@ -164,11 +163,7 @@ func (writeSlotReleaser) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx
 func (writeSlotReleaser) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (writeSlotReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
-	custom := data.Conn.PgConn().CustomData()
-	if release, held := custom[writeSlotKey].(func()); held {
-		delete(custom, writeSlotKey)
-		release()
-	}
+	ReleaseWriteSlot(data.Conn)
 }
 
 // releasesWriteSlots reports whether tracer, a pool's, runs writeSlotReleaser at each release:

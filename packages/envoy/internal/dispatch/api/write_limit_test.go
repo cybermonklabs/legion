@@ -518,7 +518,8 @@ func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 }
 
 // The slot a write holds is the one its transaction takes: server.begin takes
-// one for every transaction it opens, and limitedTx gives it back as that transaction ends, so a
+// one for every transaction it opens, at the pool's door, and the pool gives it back as that
+// transaction ends (store's trackedTx), so a
 // request that opens two in turn holds one at a time and never none while one of them is open. A
 // release kept in the request's context would be spent by the first transaction's commit and leave
 // every later transaction of that request outside the limit - adviceReadTx on an issue create, and
@@ -529,14 +530,12 @@ func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 // The limit's free slots are counted around each transaction. Ending one gives its slot back
 // exactly once: the rollback every handler defers after a commit that landed releases nothing
 // further, where a second release, with every other slot free as here, would panic, as the
-// semaphore's Release of more than it holds does (limitedTx, writeLimiter.take).
+// semaphore's Release of more than it holds does (store's trackedTx, writeLimiter.Take).
 func TestEachTransactionOfARequestHoldsOneSlotAndGivesItBackOnce(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := t.Context()
-	if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
-		t.Fatalf("the limit has %d of its %d slots free before the request has a transaction, want all of them", free, apiWriteLimit)
-	}
+	requireFreeWriteSlots(t, &served.writes, apiWriteLimit, "before the request has a transaction")
 	for _, transaction := range []struct {
 		name string
 		// end is how the request ends this transaction: a commit, or the rollback a handler
@@ -567,17 +566,11 @@ func TestEachTransactionOfARequestHoldsOneSlotAndGivesItBackOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", transaction.name, err)
 		}
-		if free := freeWriteSlots(&served.writes); free != apiWriteLimit-1 {
-			t.Fatalf("%s holds %d of the %d slots while it is open, want exactly one",
-				transaction.name, apiWriteLimit-free, apiWriteLimit)
-		}
+		requireFreeWriteSlots(t, &served.writes, apiWriteLimit-1, "while "+transaction.name+" is open")
 		if err := transaction.end(tx); err != nil {
 			t.Fatalf("ending %s: %v", transaction.name, err)
 		}
-		if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
-			t.Fatalf("once %s has ended the limit has %d of its %d slots free, want all of them",
-				transaction.name, free, apiWriteLimit)
-		}
+		requireFreeWriteSlots(t, &served.writes, apiWriteLimit, "once "+transaction.name+" has ended")
 	}
 }
 
@@ -594,10 +587,20 @@ func freeWriteSlots(limiter *writeLimiter) int {
 	return taken
 }
 
+// requireFreeWriteSlots fails t unless want slots of limiter stand free when it is called, which
+// when names (freeWriteSlots). It goes on with the test, so a later check that names the cause
+// of a wrong count still runs.
+func requireFreeWriteSlots(t *testing.T, limiter *writeLimiter, want int, when string) {
+	t.Helper()
+	if free := freeWriteSlots(limiter); free != want {
+		t.Errorf("%s, the write limit has %d of its %d slots free, want %d", when, free, apiWriteLimit, want)
+	}
+}
+
 // A caller whose request ends while its transaction waits for a slot of the write limit, every
 // slot held, is answered the 503 SERVICE_BUSY the server's own wait bound answers, and its request
 // line reads 499 where that one's reads 503: the caller gave up, and the server shed nothing.
-// writeLimiter.take joins the request's own end to the refusal, which accesslog.ClosedByClient
+// writeLimiter.Take joins the request's own end to the refusal, which accesslog.ClosedByClient
 // reads, and the refusal it joins is still the one writeHandlerError answers. Each row is a read
 // whose handler opens a transaction through server.begin, as boundedClosure does: a GET passes no
 // entry probe (holdWriteLimit), so it meets the limit at its transaction alone.
