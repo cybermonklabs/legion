@@ -25,7 +25,7 @@ import (
 // the six legion/metrics folds the evals' source names.
 //
 // A project's Legion rows of a day are, for each eval with input that day, every series its
-// builder builds in each of its cuts (metrics.CutSeries; every series of the catalogue but the
+// builder builds in each of its cuts (seriescut.CutSeries; every series of the catalogue but the
 // root figures' children cut, which no day holds): the all-repositories row (repo ''),
 // built from every issue and filing of the day, and one row per repository the eval's input is
 // in, built from that repository's alone, where it counts something: a repository's part that is

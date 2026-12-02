@@ -308,6 +308,7 @@ packages/envoy:
       - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/dashboard             # 5 s
       - internal/dispatch/legion/metrics        # 5 s
+      - internal/dispatch/legion/seriescut      # under 1 s
       - internal/dispatch/startup               # 5 s
       - internal/dispatch/embed                 # 5 s
       - internal/dispatch/prioritystore         # 5 s

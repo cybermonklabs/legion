@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // mergedThenReopened is review round 32's probe, with observations: an issue implementing from
@@ -155,7 +156,7 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 			if got := timelineOf(population, each.issue); !reflect.DeepEqual(got, each.timeline) {
 				t.Errorf("the timeline is %v, want %v", got, each.timeline)
 			}
-			w := windowOf(population, ScopeAll)
+			w := windowOf(population, seriescut.ScopeAll)
 			row := w.fact(t, each.issue.Key)
 			// The hours out of the workflow are no stored fact (no Legion eval reads them), so they
 			// are read off the timeline the work time takes them out of (outOfWorkflowSpans).
@@ -265,12 +266,12 @@ func TestARootWaitsOnNoChildOutOfTheWorkflow(t *testing.T) {
 				observeString(legion.FieldPhase, hour(7), "done")
 			child := each.child.under("INFRA-1")
 			population := fixture(hour(-24), hour(24), root, child)
-			bar := barOf(t, windowOf(population, ScopeRoots), "planner")
+			bar := barOf(t, windowOf(population, seriescut.ScopeRoots), "planner")
 			if bar.Hours != 7 || bar.Segments.WaitingOnChildren != each.waiting || bar.Segments.Idle != each.idle {
 				t.Errorf("the root's planner bar = %g h, %+v, want %g h waiting on the child and %g h idle",
 					bar.Hours, bar.Segments, each.waiting, each.idle)
 			}
-			if work := windowOf(population, ScopeChildren).fact(t, child.Key).WorkHours; work != each.waiting {
+			if work := windowOf(population, seriescut.ScopeChildren).fact(t, child.Key).WorkHours; work != each.waiting {
 				t.Errorf("the child's work time = %g h, want the %g h its root waits on it", work, each.waiting)
 			}
 		})

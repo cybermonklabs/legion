@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1021,9 +1022,9 @@ func TestTheEvalReadsFoldTheStoredDayRows(t *testing.T) {
 		}
 		checked++
 		for scope, report := range golden.Reports {
-			cut := metrics.Scope(scope)
+			cut := seriescut.Scope(scope)
 			legionStat := func(slug, series, name string) *float64 {
-				return seriesValues(t, findEval(t, legion.Items, project, slug), metrics.CutSeries(series, cut)).Window[name]
+				return seriesValues(t, findEval(t, legion.Items, project, slug), seriescut.CutSeries(series, cut)).Window[name]
 			}
 			where := fmt.Sprintf("%s %s..%s %s", project, golden.Window.From.Format(time.DateOnly), golden.Window.To.Format(time.DateOnly), scope)
 			// within compares a figure the eval reads over that many issues with the base head's: a

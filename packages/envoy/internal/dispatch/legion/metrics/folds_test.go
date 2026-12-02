@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // sampleDay is a hand-built sample part of series on day 2026-11-<day>: values, and their sum.
@@ -45,22 +46,22 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 	parts := []measures.DayPart{
 		sampleDay(3, SeriesHours, 4, 0),
 		sampleDay(4, SeriesHours, 10),
-		sampleDay(3, CutSeries(SeriesHours, ScopeRoots), 4),
-		sampleDay(4, CutSeries(SeriesHours, ScopeRoots)),
+		sampleDay(3, seriescut.CutSeries(SeriesHours, seriescut.ScopeRoots), 4),
+		sampleDay(4, seriescut.CutSeries(SeriesHours, seriescut.ScopeRoots)),
 		// Another eval's series, which a caller that hands over a mixed set must not see counted.
 		sampleDay(3, "architect", 100),
 	}
 	for _, one := range []struct {
 		name  string
 		parts []measures.DayPart
-		cut   Scope
+		cut   seriescut.Scope
 		want  string
 	}{
-		{"every issue of both days", parts, ScopeAll, "n=3 sum=14 median=4 p90=8.8"},
-		{"the roots, one of them on a zero day", parts, ScopeRoots, "n=1 sum=4 median=4 p90=4"},
-		{"the children, whom no part holds", parts, ScopeChildren, "no value"},
-		{"a zero part alone", []measures.DayPart{sampleDay(5, SeriesHours)}, ScopeAll, "n=0 sum=0 median=none p90=none"},
-		{"no part at all", nil, ScopeAll, "no value"},
+		{"every issue of both days", parts, seriescut.ScopeAll, "n=3 sum=14 median=4 p90=8.8"},
+		{"the roots, one of them on a zero day", parts, seriescut.ScopeRoots, "n=1 sum=4 median=4 p90=4"},
+		{"the children, whom no part holds", parts, seriescut.ScopeChildren, "no value"},
+		{"a zero part alone", []measures.DayPart{sampleDay(5, SeriesHours)}, seriescut.ScopeAll, "n=0 sum=0 median=none p90=none"},
+		{"no part at all", nil, seriescut.ScopeAll, "no value"},
 	} {
 		if got := showFold(FoldSlotWait(measures.EveryPart(one.parts), one.cut)); got != one.want {
 			t.Errorf("%s: FoldSlotWait = %s, want %s", one.name, got, one.want)
@@ -78,10 +79,10 @@ func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 		sampleDay(3, "architect", 2, 0, 5),
 		sampleDay(4, "architect", 1),
 		sampleDay(3, "implementer", 0, 3),
-		sampleDay(3, CutSeries("implementer", ScopeChildren), 3),
+		sampleDay(3, seriescut.CutSeries("implementer", seriescut.ScopeChildren), 3),
 		sampleDay(3, barNoRole, 7),
 	}
-	idle := FoldIdleTime(measures.EveryPart(parts), ScopeAll)
+	idle := FoldIdleTime(measures.EveryPart(parts), seriescut.ScopeAll)
 	want := map[string]string{
 		"architect":   "n=4 sum=8 median=1.5 p90=4.1",
 		"implementer": "n=2 sum=3 median=1.5 p90=2.7",
@@ -104,14 +105,14 @@ func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 			t.Errorf("the %s's idle time = %s, want no entry: no part of its series is in the set", absent, showFold(&fold))
 		}
 	}
-	children := FoldIdleTime(measures.EveryPart(parts), ScopeChildren)
+	children := FoldIdleTime(measures.EveryPart(parts), seriescut.ScopeChildren)
 	if got := showFold(new(children["implementer"])); len(children) != 1 || got != "n=1 sum=3 median=3 p90=3" {
 		t.Errorf("the children cut = %v, want the implementer alone, n=1 sum=3", children)
 	}
-	if got := FoldIdleTime(measures.EveryPart(parts), ScopeRoots); got != nil {
+	if got := FoldIdleTime(measures.EveryPart(parts), seriescut.ScopeRoots); got != nil {
 		t.Errorf("the roots cut, which no part holds, = %v, want no value", got)
 	}
-	if got := FoldIdleTime(measures.EveryPart(nil), ScopeAll); got != nil {
+	if got := FoldIdleTime(measures.EveryPart(nil), seriescut.ScopeAll); got != nil {
 		t.Errorf("FoldIdleTime of no part = %v, want no value", got)
 	}
 }
@@ -129,12 +130,12 @@ func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 	}
 	slot := SlotWaitDay(day, finished)
 	for _, one := range []struct {
-		cut  Scope
+		cut  seriescut.Scope
 		want string
 	}{
-		{ScopeAll, "n=3 sum=7 median=1 p90=5"},
-		{ScopeRoots, "n=1 sum=6 median=6 p90=6"},
-		{ScopeChildren, "n=2 sum=1 median=0.5 p90=0.9"},
+		{seriescut.ScopeAll, "n=3 sum=7 median=1 p90=5"},
+		{seriescut.ScopeRoots, "n=1 sum=6 median=6 p90=6"},
+		{seriescut.ScopeChildren, "n=2 sum=1 median=0.5 p90=0.9"},
 	} {
 		if got := showFold(FoldSlotWait(measures.EveryPart(slot), one.cut)); got != one.want {
 			t.Errorf("slot wait, %s = %s, want %s", one.cut, got, one.want)
@@ -145,22 +146,22 @@ func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 		t.Errorf("IdleTimeDay built %d parts, want one for each of six roles in three cuts", len(idle))
 	}
 	for _, one := range []struct {
-		cut  Scope
+		cut  seriescut.Scope
 		role string
 		want string
 	}{
-		{ScopeAll, "implementer", "n=3 sum=6 median=2 p90=3.6"},
-		{ScopeRoots, "architect", "n=1 sum=2 median=2 p90=2"},
-		{ScopeChildren, "architect", "n=2 sum=0 median=0 p90=0"},
-		{ScopeChildren, "tester", "n=2 sum=0.5 median=0.25 p90=0.45"},
-		{ScopeAll, "merger", "n=3 sum=0 median=0 p90=0"},
+		{seriescut.ScopeAll, "implementer", "n=3 sum=6 median=2 p90=3.6"},
+		{seriescut.ScopeRoots, "architect", "n=1 sum=2 median=2 p90=2"},
+		{seriescut.ScopeChildren, "architect", "n=2 sum=0 median=0 p90=0"},
+		{seriescut.ScopeChildren, "tester", "n=2 sum=0.5 median=0.25 p90=0.45"},
+		{seriescut.ScopeAll, "merger", "n=3 sum=0 median=0 p90=0"},
 	} {
 		fold := FoldIdleTime(measures.EveryPart(idle), one.cut)[one.role]
 		if got := showFold(&fold); got != one.want {
 			t.Errorf("idle time, %s, %s = %s, want %s", one.cut, one.role, got, one.want)
 		}
 	}
-	for _, cut := range []Scope{ScopeAll, ScopeRoots, ScopeChildren} {
+	for _, cut := range seriescut.Cuts {
 		if got := showFold(FoldSlotWait(measures.EveryPart(SlotWaitDay(day, nil)), cut)); got != "n=0 sum=0 median=none p90=none" {
 			t.Errorf("slot wait of a day with no issue, %s = %s, want a zero part", cut, got)
 		}
@@ -183,9 +184,9 @@ func TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts(t *testing.T) {
 		built[part.Series] = true
 	}
 	for _, figure := range RootFigures {
-		for _, cut := range Cuts {
-			series := CutSeries(figure, cut)
-			if want := cut != ScopeChildren; built[series] != want {
+		for _, cut := range seriescut.Cuts {
+			series := seriescut.CutSeries(figure, cut)
+			if want := cut != seriescut.ScopeChildren; built[series] != want {
 				t.Errorf("SplittingDay builds %s: %t, want %t", series, built[series], want)
 			}
 		}

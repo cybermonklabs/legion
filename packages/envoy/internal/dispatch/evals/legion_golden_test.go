@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
@@ -49,7 +50,7 @@ type goldenReports struct {
 		From time.Time `json:"from"`
 		To   time.Time `json:"to"`
 	} `json:"window"`
-	Scopes  []metrics.Scope         `json:"scopes"`
+	Scopes  []seriescut.Scope       `json:"scopes"`
 	Reports map[string]goldenReport `json:"reports"`
 }
 
@@ -373,7 +374,7 @@ func compareLegionWindows(t *testing.T, r rig, project string, windows []goldenR
 				t.Fatalf("%s holds no report of scope %s", window.Window.Name, cut)
 			}
 			check.where = fmt.Sprintf("%s to %s, %s", window.Window.From.Format(time.DateOnly), window.Window.To.Format(time.DateOnly), cut)
-			if cut == metrics.ScopeAll {
+			if cut == seriescut.ScopeAll {
 				for _, issue := range report.Rework.Issues {
 					check.issues[issue.Key] = true
 				}
@@ -388,7 +389,7 @@ func compareLegionWindows(t *testing.T, r rig, project string, windows []goldenR
 }
 
 // compareFolds compares every number of report with the folds of parts in cut.
-func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut metrics.Scope, report goldenReport) {
+func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut seriescut.Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
 	work := metrics.FoldWorkTime(measures.EveryPart(parts[SlugLegionWorkTime]), cut)
@@ -488,7 +489,7 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	}
 	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
 	// carries the same, and the children cut none.
-	all := metrics.FoldSplitting(measures.EveryPart(parts[SlugLegionSplitting]), metrics.ScopeAll)
+	all := metrics.FoldSplitting(measures.EveryPart(parts[SlugLegionSplitting]), seriescut.ScopeAll)
 	roots := &metrics.RootsFold{}
 	if all != nil && all.Roots != nil {
 		roots = all.Roots
@@ -499,9 +500,9 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	check.optional("roots with children's median", orEmpty(roots.HoursWithChildren).Median, report.Splitting.MedianHoursRootsWithChildren, goldenHours, report.Splitting.FinishedRoots > 0)
 	check.optional("roots with no children's median", orEmpty(roots.HoursWithoutChildren).Median, report.Splitting.MedianHoursRootsNoChildren, goldenHours, false)
 	switch {
-	case cut == metrics.ScopeChildren && split.Roots != nil:
+	case cut == seriescut.ScopeChildren && split.Roots != nil:
 		check.exact("the children cut's root figures", "a value", "no value")
-	case cut == metrics.ScopeRoots && all != nil && all.Roots != nil:
+	case cut == seriescut.ScopeRoots && all != nil && all.Roots != nil:
 		check.exact("the roots cut's finished roots", orRoots(split.Roots).FinishedRoots, all.Roots.FinishedRoots)
 		check.exact("the roots cut's children", orRoots(split.Roots).Children, all.Roots.Children)
 	}
@@ -517,7 +518,7 @@ type splittingWeek struct {
 // splittingWeeks is legion-splitting over parts in cut week by week: parts grouped by the UTC
 // Monday their day's week begins on, each group folded (metrics.FoldSplitting), oldest first, a
 // week kept where it holds a filing or a finished issue.
-func splittingWeeks(parts []measures.DayPart, cut metrics.Scope) []splittingWeek {
+func splittingWeeks(parts []measures.DayPart, cut seriescut.Scope) []splittingWeek {
 	byWeek := map[time.Time][]measures.DayPart{}
 	for _, part := range parts {
 		day := part.Day.UTC().Truncate(24 * time.Hour)
@@ -559,7 +560,7 @@ func orRoots(fold *metrics.RootsFold) *metrics.RootsFold {
 // the work-time and rework rows with the issue_facts rows of the issues that closed in it, and the
 // splitting rows with the issue_filings rows of the filings made in it. A table's title and
 // priority are the issue's own columns, which no stored row holds, so they are left out.
-func compareTables(check *legionCheck, closed []legionfacts.Row, filed []legionfacts.Filing, cut metrics.Scope, report goldenReport) {
+func compareTables(check *legionCheck, closed []legionfacts.Row, filed []legionfacts.Filing, cut seriescut.Scope, report goldenReport) {
 	rows := map[string]legionfacts.Row{}
 	timed := 0
 	for _, row := range closed {
@@ -621,11 +622,11 @@ func compareTables(check *legionCheck, closed []legionfacts.Row, filed []legionf
 
 // inCutOf is whether an item counts in cut, by the rule the items route reads the stored root by:
 // root_key = issue_key is a root.
-func inCutOf(cut metrics.Scope, root bool) bool {
+func inCutOf(cut seriescut.Scope, root bool) bool {
 	switch cut {
-	case metrics.ScopeRoots:
+	case seriescut.ScopeRoots:
 		return root
-	case metrics.ScopeChildren:
+	case seriescut.ScopeChildren:
 		return !root
 	}
 	return true

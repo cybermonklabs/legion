@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // TestReviewRoundsAndSendBacksComeFromThePhaseTimeline: metric 3 over an observed issue that was
@@ -21,7 +22,7 @@ func TestReviewRoundsAndSendBacksComeFromThePhaseTimeline(t *testing.T) {
 		observeString(legion.FieldPhase, hour(4), "testing").
 		observeString(legion.FieldPhase, hour(5), "reviewing").
 		observeString(legion.FieldPhase, hour(6), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	row := w.fact(t, "INFRA-1")
 	if row.ReviewRounds != 2 || !row.SentBack {
 		t.Fatalf("the issue has %d review rounds and sent_back=%t, want two rounds and a send-back", row.ReviewRounds, row.SentBack)
@@ -51,7 +52,7 @@ func TestASendBackThatWaitedOnChildrenIsCounted(t *testing.T) {
 		observeString(legion.FieldPhase, hour(6), "testing").
 		observeString(legion.FieldPhase, hour(7), "reviewing").
 		observeString(legion.FieldPhase, hour(8), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if row := w.fact(t, "INFRA-1"); !row.SentBack {
 		t.Fatalf("sent_back = %t, want the move from reviewing at hour 2 to implementing at hour 5, across the wait on children, counted", row.SentBack)
 	}
@@ -72,7 +73,7 @@ func TestAReviewStillRunningAtTheFirstObservationIsOneRound(t *testing.T) {
 		statusAt(hour(2), "needs_review").
 		observeString(legion.FieldPhase, hour(3), "reviewing").
 		observeString(legion.FieldPhase, hour(4), "accepting")
-	row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1")
+	row := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll).fact(t, "INFRA-1")
 	if rounds := row.ReviewRounds; rounds != 1 {
 		t.Fatalf("the issue has %d review rounds, want the one its needs_review opened at hour 2, which Dispatch observed go on from hour 3", rounds)
 	}
@@ -100,7 +101,7 @@ func TestASendBackOutOfRetroIsCountedOnTheObservedTimeline(t *testing.T) {
 		observeString(legion.FieldPhase, hour(3), "retro").
 		observeString(legion.FieldPhase, hour(6), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), fromRetro, straight), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), fromRetro, straight), seriescut.ScopeAll)
 
 	for _, key := range w.finished {
 		want := key == "INFRA-1"
@@ -125,7 +126,7 @@ func TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline(t *t
 		// The tester failed the change.
 		observeString(legion.FieldPhase, hour(2), "implementing").
 		observeString(legion.FieldPhase, hour(3), "testing")
-	if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
+	if row := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
 		t.Fatalf("sent_back = %t, want the move from testing back to implementing at hour 2 counted", row.SentBack)
 	}
 }
@@ -144,7 +145,7 @@ func TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack(t *testing.T) {
 				observeString(legion.FieldPhase, hour(0), "implementing").
 				observeString(legion.FieldPhase, hour(1), phase).
 				observeString(legion.FieldPhase, hour(2), "implementing")
-			if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
+			if row := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
 				t.Fatalf("sent_back = %t, want the move from %s back to implementing at hour 2 counted", row.SentBack, phase)
 			}
 		})
@@ -167,7 +168,7 @@ func TestASendBackWhereTheEventLogMeetsTheObservationsIsCounted(t *testing.T) {
 		t.Fatalf("the timeline is %v, want %v: the event log's phases up to the first observation at hour 2 and the daemon's from it on",
 			got, want)
 	}
-	if row := windowOf(population, ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
+	if row := windowOf(population, seriescut.ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
 		t.Fatalf("sent_back = %t, want the move from the event log's testing into the implementing first observed at hour 2 counted",
 			row.SentBack)
 	}
@@ -184,7 +185,7 @@ func TestBeforeObservationsReviewRoundsAreEntriesIntoNeedsReview(t *testing.T) {
 		statusAt(hour(3), "in_progress").
 		statusAt(hour(5), "needs_review").
 		statusAt(hour(8), "done")
-	row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1")
+	row := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll).fact(t, "INFRA-1")
 	if row.ReviewRounds != 2 || !row.SentBack {
 		t.Fatalf("the issue has %d review rounds and sent_back=%t, want two rounds and the one send-back its statuses record", row.ReviewRounds, row.SentBack)
 	}

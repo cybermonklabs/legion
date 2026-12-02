@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // TestEachClassOfFiledIssue is metric 4: a child filed before the filer's first implementer event,
@@ -29,7 +30,7 @@ func TestEachClassOfFiledIssue(t *testing.T) {
 		{Key: "CORE-9", At: hour(7), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}},
 		{Key: "INFRA-4", At: hour(8), Filer: legion.SessionTitle{Role: "controller", Project: "INFRA", Controller: true}},
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	classOf := map[string]string{}
 	phaseOf := map[string]string{}
 	for _, row := range w.filed {
@@ -89,7 +90,7 @@ func TestAFilingUnderAnotherTreeIsOutOfTheFilersTree(t *testing.T) {
 	population.Filed = []Filed{
 		{Key: "INFRA-6", At: hour(6), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}, Parent: "INFRA-5", Ancestors: []string{"INFRA-5"}},
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	if len(w.filed) != 1 || w.filed[0].Class != ClassOutOfTree {
 		t.Fatalf("the filings are %+v, want INFRA-6 out of the filer's tree: its parent INFRA-5 tops a tree of its own", w.filed)
 	}
@@ -122,13 +123,13 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 	}
 	filingsWeek := mondayOf(hour(6))
 	for _, one := range []struct {
-		scope  Scope
+		scope  seriescut.Scope
 		filed  []string
 		counts map[string]int
 	}{
-		{ScopeAll, []string{"INFRA-2", "INFRA-7"}, map[string]int{ClassInTreeLater: 1, ClassOutOfTree: 1}},
-		{ScopeRoots, []string{"INFRA-7"}, map[string]int{ClassOutOfTree: 1}},
-		{ScopeChildren, []string{"INFRA-2"}, map[string]int{ClassInTreeLater: 1}},
+		{seriescut.ScopeAll, []string{"INFRA-2", "INFRA-7"}, map[string]int{ClassInTreeLater: 1, ClassOutOfTree: 1}},
+		{seriescut.ScopeRoots, []string{"INFRA-7"}, map[string]int{ClassOutOfTree: 1}},
+		{seriescut.ScopeChildren, []string{"INFRA-2"}, map[string]int{ClassInTreeLater: 1}},
 	} {
 		t.Run(string(one.scope), func(t *testing.T) {
 			w := windowOf(population, one.scope)
@@ -164,9 +165,9 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 					one.scope, with, without)
 			}
 			switch own := w.splitting(t).Roots; {
-			case one.scope == ScopeChildren && own != nil:
+			case one.scope == seriescut.ScopeChildren && own != nil:
 				t.Errorf("the children cut carries the root figures %+v, want none: they count roots alone", *own)
-			case one.scope != ScopeChildren && (own == nil || own.FinishedRoots != 1 || own.Children != 2):
+			case one.scope != seriescut.ScopeChildren && (own == nil || own.FinishedRoots != 1 || own.Children != 2):
 				t.Errorf("cut %s carries the root figures %+v, want the one root with its two children", one.scope, own)
 			}
 		})
@@ -182,12 +183,12 @@ func TestEachWeeksFinishedCountFollowsTheScope(t *testing.T) {
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(8))
 	population := fixture(hour(-24), hour(24), root, child)
 	for _, one := range []struct {
-		scope    Scope
+		scope    seriescut.Scope
 		finished int
 	}{
-		{ScopeAll, 2},
-		{ScopeRoots, 1},
-		{ScopeChildren, 1},
+		{seriescut.ScopeAll, 2},
+		{seriescut.ScopeRoots, 1},
+		{seriescut.ScopeChildren, 1},
 	} {
 		t.Run(string(one.scope), func(t *testing.T) {
 			weeks := windowOf(population, one.scope).weeks()
@@ -212,7 +213,7 @@ func TestAWeekRunsFromMondayToMondayInUTC(t *testing.T) {
 		{Key: "INFRA-13", At: time.Date(2026, 10, 5, 0, 30, 0, 0, time.UTC), Filer: controller},
 	}
 	filed := map[string]int{}
-	for _, week := range windowOf(population, ScopeAll).weeks() {
+	for _, week := range windowOf(population, seriescut.ScopeAll).weeks() {
 		filed[week.start.Format(time.RFC3339)] = week.fold.Filed[ClassByTheController]
 	}
 	want := map[string]int{"2026-09-28T00:00:00Z": 2, "2026-10-05T00:00:00Z": 1}
@@ -231,7 +232,7 @@ func TestChildrenPerRootCountsEveryIssueOfTheTreeUnderItsRoot(t *testing.T) {
 	// The child carries Legion phase work, so the walk from the grandchild climbs through it.
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1))
 	grandchild := newIssue("INFRA-3").under("INFRA-2")
-	roots := windowOf(fixture(hour(-24), hour(24), root, child, grandchild), ScopeAll).roots(t)
+	roots := windowOf(fixture(hour(-24), hour(24), root, child, grandchild), seriescut.ScopeAll).roots(t)
 	if perRoot := valueOf(roots.ChildrenPerRoot); roots.FinishedRoots != 1 || perRoot != 2 {
 		t.Fatalf("%d finished roots with %g children each, want the one root with its child and its grandchild",
 			roots.FinishedRoots, perRoot)
@@ -263,7 +264,7 @@ func TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables(t *testing.T) {
 		{Key: "INFRA-8", At: hour(15), Filer: merger, Parent: "INFRA-1", Ancestors: []string{"INFRA-1"}},
 	}
 
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 
 	phaseOf := map[string]string{}
 	for _, row := range w.filed {

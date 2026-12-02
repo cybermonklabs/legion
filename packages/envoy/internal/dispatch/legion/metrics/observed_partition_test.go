@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // TestTheSevenBarsPartitionTheWorkTimeOnAnObservedTimeline: the spec's "Parked and pre-work hours
@@ -172,7 +173,7 @@ func TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue(t *testing.T) {
 		observe(legion.FieldSlot, hour(2), "0").
 		observeString(legion.FieldPhase, hour(4), "planning")
 
-	w := windowOf(fixture(hour(-24), hour(24), root), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), root), seriescut.ScopeAll)
 
 	row := w.fact(t, "INFRA-1")
 	if row.WorkHours != 6 {
@@ -228,7 +229,7 @@ func TestANullPhaseMarkEndsNoPhase(t *testing.T) {
 		t.Run(each.name, func(t *testing.T) {
 			partitionsItsWorkTime(t, each.issue)
 			population := fixture(hour(-24), hour(24), each.issue)
-			if work := windowOf(population, ScopeAll).fact(t, "INFRA-1").WorkHours; work != 6 {
+			if work := windowOf(population, seriescut.ScopeAll).fact(t, "INFRA-1").WorkHours; work != 6 {
 				t.Errorf("work time = %g h, want 6: hours 0 to 6", work)
 			}
 			if got := timelineOf(population, each.issue); !reflect.DeepEqual(got, each.timeline) {
@@ -249,7 +250,7 @@ func TestANullPhaseMarkEndsNoWaitOnAPerson(t *testing.T) {
 		observeString(legion.FieldPhase, hour(0), "awaiting_person").
 		observe(legion.FieldPhase, hour(2), "null")
 	partitionsItsWorkTime(t, root)
-	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root), ScopeAll), barNoRole)
+	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root), seriescut.ScopeAll), barNoRole)
 	if bar.Hours != 4 || bar.Segments.WaitingOnPerson != 4 {
 		t.Errorf("the no-role bar = %g hours, %+v, want all four waiting on a person: a null phase mark ends no wait",
 			bar.Hours, bar.Segments)
@@ -346,7 +347,7 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 			if got := timelineOf(population, each.issue); !reflect.DeepEqual(got, each.timeline) {
 				t.Errorf("the timeline is %v, want %v", got, each.timeline)
 			}
-			w := windowOf(population, ScopeAll)
+			w := windowOf(population, seriescut.ScopeAll)
 			if row := w.fact(t, each.issue.Key); row.WorkHours != each.work || row.QueuedHours != each.queued {
 				t.Errorf("work time = %g h with %g h queued, want %g h with %g h queued",
 					row.WorkHours, row.QueuedHours, each.work, each.queued)
@@ -362,7 +363,7 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 // work-time row, and its five segments add up to its seven bars.
 func partitionsItsWorkTime(t *testing.T, issue *Issue) {
 	t.Helper()
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if timed := w.timed(); len(timed) != 1 {
 		t.Fatalf("issues with a work time = %v, want the one issue", timed)
 	}

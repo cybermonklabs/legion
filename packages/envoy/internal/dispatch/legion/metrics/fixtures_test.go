@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // base is the moment every fixture's hour is counted from, and `hour` is a whole number of hours
@@ -136,7 +137,7 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 // issues and the filings the cut keeps, in the population's order, which the eval items route
 // lists beside the numbers.
 type window struct {
-	cut      Scope
+	cut      seriescut.Scope
 	finished []string
 	facts    map[string]IssueFacts
 	filed    []IssueFiling
@@ -145,7 +146,7 @@ type window struct {
 }
 
 // windowOf is population's window in cut.
-func windowOf(population *Population, cut Scope) window {
+func windowOf(population *Population, cut seriescut.Scope) window {
 	w := window{cut: cut, facts: map[string]IssueFacts{}}
 	dayOf := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	closedOn := map[time.Time][]IssueFacts{}
@@ -158,13 +159,13 @@ func windowOf(population *Population, cut Scope) window {
 		}
 		w.facts[key] = issue
 		closedOn[dayOf(*issue.ClosedAt)] = append(closedOn[dayOf(*issue.ClosedAt)], issue)
-		if InCut(cut, issue.Root) {
+		if seriescut.InCut(cut, issue.Root) {
 			w.finished = append(w.finished, key)
 		}
 	}
 	for _, filing := range ProjectFilings(population) {
 		filedOn[dayOf(filing.At)] = append(filedOn[dayOf(filing.At)], filing)
-		if InCut(cut, filing.Root == filing.Key) {
+		if seriescut.InCut(cut, filing.Root == filing.Key) {
 			w.filed = append(w.filed, filing)
 		}
 	}
@@ -281,7 +282,7 @@ func (w window) weeks() []splitWeek {
 // always counted by: the parts grouped by the UTC Monday their day's week begins on (mondayOf),
 // each group folded (FoldSplitting), oldest first, a week kept where it holds a filing or a
 // finished issue.
-func splittingWeeks(parts []measures.DayPart, cut Scope) []splitWeek {
+func splittingWeeks(parts []measures.DayPart, cut seriescut.Scope) []splitWeek {
 	byWeek := map[time.Time][]measures.DayPart{}
 	for _, part := range parts {
 		byWeek[mondayOf(part.Day)] = append(byWeek[mondayOf(part.Day)], part)
@@ -313,7 +314,7 @@ func mondayOf(at time.Time) time.Time {
 // cut and which its all cut carries.
 func (w window) roots(t *testing.T) RootsFold {
 	t.Helper()
-	fold := FoldSplitting(measures.EveryPart(w.splittingParts), ScopeAll)
+	fold := FoldSplitting(measures.EveryPart(w.splittingParts), seriescut.ScopeAll)
 	if fold == nil || fold.Roots == nil {
 		t.Fatalf("legion-splitting over the window holds no root figures")
 	}

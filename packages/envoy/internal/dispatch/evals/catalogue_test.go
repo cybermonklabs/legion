@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // dispatchSource is the directory every catalogue source's package path is under.
@@ -244,7 +245,7 @@ func TestTheCatalogueSeriesAreTheSeriesTheDayBuildersBuild(t *testing.T) {
 	}
 	unwritten := 0
 	for _, figure := range metrics.RootFigures {
-		children := metrics.CutSeries(figure, metrics.ScopeChildren)
+		children := seriescut.CutSeries(figure, seriescut.ScopeChildren)
 		if slices.Contains(built[SlugLegionSplitting], children) {
 			t.Errorf("the zero day writes %s, which holds no root and so no issue", children)
 		}

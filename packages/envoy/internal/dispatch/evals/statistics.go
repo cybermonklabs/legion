@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // An eval read states each listed series' statistics for a range of days: the figures a card
@@ -589,7 +590,7 @@ func WindowStatistics(series []SeriesValues) map[string]Statistics {
 func HeadlineStatistic(definition Definition, series Series) string {
 	if definition.Computed() {
 		if source, held := computedSources[definition.Source]; held {
-			base, _ := metrics.SplitCutSeries(series.Series)
+			base, _ := seriescut.SplitCutSeries(series.Series)
 			return source.headline(base)
 		}
 	}
@@ -627,15 +628,15 @@ func oneSeries(series string, fold func(parts []measures.DayPart, days Range) St
 	}
 }
 
-// byCut is the fold of a Legion eval, whose every series is stored in its cuts (metrics.CutSeries):
+// byCut is the fold of a Legion eval, whose every series is stored in its cuts (seriescut.CutSeries):
 // fold runs once per cut the names hold, and read states one series, by its name before the cut,
 // from that cut's fold.
-func byCut[F any](fold func(measures.SeriesParts, metrics.Scope) F, read func(F, string) Statistics) seriesFold {
+func byCut[F any](fold func(measures.SeriesParts, seriescut.Scope) F, read func(F, string) Statistics) seriesFold {
 	return func(parts measures.SeriesParts, _ Range, names []string) map[string]Statistics {
-		cuts := map[metrics.Scope]F{}
+		cuts := map[seriescut.Scope]F{}
 		folded := make(map[string]Statistics, len(names))
 		for _, name := range names {
-			base, cut := metrics.SplitCutSeries(name)
+			base, cut := seriescut.SplitCutSeries(name)
 			answer, done := cuts[cut]
 			if !done {
 				answer = fold(parts, cut)

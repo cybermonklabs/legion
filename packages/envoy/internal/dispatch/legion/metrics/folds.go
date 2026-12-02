@@ -2,10 +2,10 @@ package metrics
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // The six Legion evals (dispatch://INFRA-2916, R6 and R12) are each one rule split in two, as
@@ -23,7 +23,7 @@ import (
 // deployment defines whose step it worked), its idle hours in each role, its slot wait, its
 // rework row and its children. A filing is an IssueFiling, which issue_filings stores.
 //
-// Every series is stored in three cuts (R6, D5), which CutSeries names: every issue
+// Every series is stored in three cuts (R6, D5), which seriescut.CutSeries names: every issue
 // (`<series>`), the roots of their trees (`<series>:roots`, an issue whose tree root is itself)
 // and the rest (`<series>:children`). A filing is cut by the filed issue's tree. The splitting
 // eval's root figures (RootFigures) count roots alone whatever the cut, as metric 4 counts them:
@@ -39,7 +39,7 @@ import (
 // no part of a fold's series reads no value (nil), never 0; a part built for a cut no issue of the
 // day is in is a zero part, and reads as zero counts and no quantile.
 
-// The series of the six Legion evals before their cut (CutSeries). legion-phase-time's series
+// The series of the six Legion evals before their cut (seriescut.CutSeries). legion-phase-time's series
 // are its bars' roles: the seven bars' (architect, planner, implementer, tester, reviewer, merger
 // and no_role), and the role of each step of a role the deployment defines that a finished issue
 // worked (barsOf). legion-idle-time's are the six roles, and legion-splitting's filings
@@ -83,29 +83,6 @@ const (
 	CountChildren = "children"
 )
 
-// Cuts are the three cuts every Legion series is stored in, the all cut first.
-var Cuts = []Scope{ScopeAll, ScopeRoots, ScopeChildren}
-
-// CutSeries is series as cut stores it: series itself for the all cut, `<series>:roots` and
-// `<series>:children` for the other two.
-func CutSeries(series string, cut Scope) string {
-	if cut == ScopeAll {
-		return series
-	}
-	return series + ":" + string(cut)
-}
-
-// SplitCutSeries is CutSeries the other way: a stored Legion series' name before its cut, and
-// the cut, which is how the eval folds and the items route read a series name.
-func SplitCutSeries(name string) (string, Scope) {
-	for _, cut := range [...]Scope{ScopeRoots, ScopeChildren} {
-		if base, found := strings.CutSuffix(name, ":"+string(cut)); found {
-			return base, cut
-		}
-	}
-	return name, ScopeAll
-}
-
 // FilingSeriesPrefix begins the name of each of legion-splitting's filing series before its cut
 // (FilingSeries), which is how a reader of the name tells a filing series and its class.
 const FilingSeriesPrefix = "filed:"
@@ -116,30 +93,17 @@ func FilingSeries(class string) string {
 	return FilingSeriesPrefix + class
 }
 
-// InCut is whether an item counts in cut: every item in the all cut, a root in the roots cut and
-// any other item in the children cut. It is the one statement of the eval's cuts, which the day
-// builders cut their parts by and the eval items route answers the issues of a cut by.
-func InCut(cut Scope, root bool) bool {
-	switch cut {
-	case ScopeRoots:
-		return root
-	case ScopeChildren:
-		return !root
-	}
-	return true
-}
-
 // perIssue is one sample part of series per cut: value of every finished issue in the cut.
 func perIssue(day time.Time, series string, finished []IssueFacts, value func(IssueFacts) float64) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts))
-	for _, cut := range Cuts {
+	parts := make([]measures.DayPart, 0, len(seriescut.Cuts))
+	for _, cut := range seriescut.Cuts {
 		values := make([]float64, 0, len(finished))
 		for _, facts := range finished {
-			if InCut(cut, facts.Root) {
+			if seriescut.InCut(cut, facts.Root) {
 				values = append(values, value(facts))
 			}
 		}
-		parts = append(parts, measures.SamplesPart(day, CutSeries(series, cut), values, nil))
+		parts = append(parts, measures.SamplesPart(day, seriescut.CutSeries(series, cut), values, nil))
 	}
 	return parts
 }
@@ -148,15 +112,15 @@ func perIssue(day time.Time, series string, finished []IssueFacts, value func(Is
 // finished on it: in each cut, the work time of each issue that has one (an issue with no first
 // worker event has none, and metric 1 leaves it out).
 func WorkTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts))
-	for _, cut := range Cuts {
+	parts := make([]measures.DayPart, 0, len(seriescut.Cuts))
+	for _, cut := range seriescut.Cuts {
 		hours := make([]float64, 0, len(finished))
 		for _, facts := range finished {
-			if InCut(cut, facts.Root) && facts.StartedAt != nil {
+			if seriescut.InCut(cut, facts.Root) && facts.StartedAt != nil {
 				hours = append(hours, facts.WorkHours)
 			}
 		}
-		parts = append(parts, measures.SamplesPart(day, CutSeries(SeriesHours, cut), hours, nil))
+		parts = append(parts, measures.SamplesPart(day, seriescut.CutSeries(SeriesHours, cut), hours, nil))
 	}
 	return parts
 }
@@ -171,11 +135,11 @@ func WorkTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 // which no issue of the cut worked such a step builds no part of the role's bar, and the fold
 // counts that day's issues on it as zeros (FoldPhaseTime).
 func PhaseTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts)*len(bars))
-	for _, cut := range Cuts {
+	parts := make([]measures.DayPart, 0, len(seriescut.Cuts)*len(bars))
+	for _, cut := range seriescut.Cuts {
 		var roles []string
 		for _, facts := range finished {
-			if InCut(cut, facts.Root) {
+			if seriescut.InCut(cut, facts.Root) {
 				roles = stepRolesIn(roles, facts.Bars)
 			}
 		}
@@ -184,7 +148,7 @@ func PhaseTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 			var segments Segments
 			holding := 0
 			for _, facts := range finished {
-				if !InCut(cut, facts.Root) {
+				if !seriescut.InCut(cut, facts.Root) {
 					continue
 				}
 				part := facts.Bars[bar.Role]
@@ -194,7 +158,7 @@ func PhaseTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 					holding++
 				}
 			}
-			parts = append(parts, measures.SamplesPart(day, CutSeries(bar.Role, cut), values, barCounts(segments, holding)))
+			parts = append(parts, measures.SamplesPart(day, seriescut.CutSeries(bar.Role, cut), values, barCounts(segments, holding)))
 		}
 	}
 	return parts
@@ -235,7 +199,7 @@ func segmentsOf(counts map[string]float64) Segments {
 // finished on it: in each cut, one part per role holding every issue's idle hours in that role
 // (IssueFacts.IdleByRole, idleByRole), zero where it had none.
 func IdleTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts)*(len(bars)-1))
+	parts := make([]measures.DayPart, 0, len(seriescut.Cuts)*(len(bars)-1))
 	for _, bar := range bars {
 		if bar.Role == barNoRole {
 			continue
@@ -259,10 +223,10 @@ func ReworkDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 	parts = append(parts, perIssue(day, SeriesHoursAfterFirstReview, finished, func(facts IssueFacts) float64 {
 		return facts.ImplementingHoursAfterFirstReview + facts.TestingHoursAfterFirstReview
 	})...)
-	for _, cut := range Cuts {
+	for _, cut := range seriescut.Cuts {
 		sentBack, issues := 0, 0
 		for _, facts := range finished {
-			if !InCut(cut, facts.Root) {
+			if !seriescut.InCut(cut, facts.Root) {
 				continue
 			}
 			issues++
@@ -270,7 +234,7 @@ func ReworkDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 				sentBack++
 			}
 		}
-		parts = append(parts, measures.RatioPart(day, CutSeries(SeriesSentBack, cut), sentBack, issues, nil))
+		parts = append(parts, measures.RatioPart(day, seriescut.CutSeries(SeriesSentBack, cut), sentBack, issues, nil))
 	}
 	return parts
 }
@@ -281,24 +245,24 @@ func ReworkDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 // finished with their children, and the work time of each of those roots that has one, those
 // with children apart from those with none (metric 4).
 func SplittingDay(day time.Time, finished []IssueFacts, filed []IssueFiling) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts)*(len(classes)+1)+3*2)
-	for _, cut := range Cuts {
+	parts := make([]measures.DayPart, 0, len(seriescut.Cuts)*(len(classes)+1)+3*2)
+	for _, cut := range seriescut.Cuts {
 		byClass := make(map[string]int, len(classes))
 		for _, filing := range filed {
-			if InCut(cut, filing.Root == filing.Key) {
+			if seriescut.InCut(cut, filing.Root == filing.Key) {
 				byClass[filing.Class]++
 			}
 		}
 		for _, class := range classes {
-			parts = append(parts, measures.CountPart(day, CutSeries(FilingSeries(class), cut), byClass[class], nil))
+			parts = append(parts, measures.CountPart(day, seriescut.CutSeries(FilingSeries(class), cut), byClass[class], nil))
 		}
 		count := 0
 		for _, facts := range finished {
-			if InCut(cut, facts.Root) {
+			if seriescut.InCut(cut, facts.Root) {
 				count++
 			}
 		}
-		parts = append(parts, measures.CountPart(day, CutSeries(SeriesFinished, cut), count, nil))
+		parts = append(parts, measures.CountPart(day, seriescut.CutSeries(SeriesFinished, cut), count, nil))
 	}
 	roots, children := 0, 0
 	withChildren, withoutChildren := []float64{}, []float64{}
@@ -317,11 +281,11 @@ func SplittingDay(day time.Time, finished []IssueFacts, filed []IssueFiling) []m
 			withoutChildren = append(withoutChildren, facts.WorkHours)
 		}
 	}
-	for _, cut := range []Scope{ScopeAll, ScopeRoots} {
+	for _, cut := range []seriescut.Scope{seriescut.ScopeAll, seriescut.ScopeRoots} {
 		parts = append(parts,
-			measures.CountPart(day, CutSeries(SeriesRoots, cut), roots, map[string]float64{CountChildren: float64(children)}),
-			measures.SamplesPart(day, CutSeries(SeriesHoursWithChildren, cut), withChildren, nil),
-			measures.SamplesPart(day, CutSeries(SeriesHoursWithoutChildren, cut), withoutChildren, nil),
+			measures.CountPart(day, seriescut.CutSeries(SeriesRoots, cut), roots, map[string]float64{CountChildren: float64(children)}),
+			measures.SamplesPart(day, seriescut.CutSeries(SeriesHoursWithChildren, cut), withChildren, nil),
+			measures.SamplesPart(day, seriescut.CutSeries(SeriesHoursWithoutChildren, cut), withoutChildren, nil),
 		)
 	}
 	return parts
@@ -363,8 +327,8 @@ func sampleFoldOf(parts []measures.DayPart, series string, folded measures.Folde
 // the work time of every finished issue of the cut that has one, as series `hours` (statistics
 // `n`, `median`, `p90`); nil when parts hold no part of the cut's series. parts are the eval's
 // own: legion-slot-wait's series has the same name.
-func FoldWorkTime(parts measures.SeriesParts, cut Scope) *SampleFold {
-	return foldSamples(parts, CutSeries(SeriesHours, cut))
+func FoldWorkTime(parts measures.SeriesParts, cut seriescut.Scope) *SampleFold {
+	return foldSamples(parts, seriescut.CutSeries(SeriesHours, cut))
 }
 
 // FoldSlotWait is legion-slot-wait over parts, cut by cut (computed:legion/metrics.FoldSlotWait):
@@ -372,8 +336,8 @@ func FoldWorkTime(parts measures.SeriesParts, cut Scope) *SampleFold {
 // hours left out (slotWaitHours), as series `hours` (statistics `hours` the sum, `n`, `median`,
 // `p90`); nil when parts hold no part of the cut's series. parts are the eval's own:
 // legion-work-time's series has the same name.
-func FoldSlotWait(parts measures.SeriesParts, cut Scope) *SampleFold {
-	return foldSamples(parts, CutSeries(SeriesHours, cut))
+func FoldSlotWait(parts measures.SeriesParts, cut seriescut.Scope) *SampleFold {
+	return foldSamples(parts, seriescut.CutSeries(SeriesHours, cut))
 }
 
 // FoldIdleTime is legion-idle-time over parts, cut by cut (computed:legion/metrics.FoldIdleTime):
@@ -381,13 +345,13 @@ func FoldSlotWait(parts measures.SeriesParts, cut Scope) *SampleFold {
 // role's bar with the role out of a turn (idleByRole), as series `<role>` (statistics `hours` the
 // sum, `n`, `median`, `p90`). A role whose series parts hold no part of has no entry, and the
 // answer is nil when no role has one.
-func FoldIdleTime(parts measures.SeriesParts, cut Scope) map[string]SampleFold {
+func FoldIdleTime(parts measures.SeriesParts, cut seriescut.Scope) map[string]SampleFold {
 	var roles map[string]SampleFold
 	for _, bar := range bars {
 		if bar.Role == barNoRole {
 			continue
 		}
-		fold := foldSamples(parts, CutSeries(bar.Role, cut))
+		fold := foldSamples(parts, seriescut.CutSeries(bar.Role, cut))
 		if fold == nil {
 			continue
 		}
@@ -434,12 +398,12 @@ type PhaseTimeFold struct {
 // finished issue of the cut they hold no sample of, up to the N of the no-role bar, which holds
 // every one (paddedParts): a bar whose samples left those issues out would read its median and
 // its N over fewer issues than its peers.
-func FoldPhaseTime(parts measures.SeriesParts, cut Scope) *PhaseTimeFold {
+func FoldPhaseTime(parts measures.SeriesParts, cut seriescut.Scope) *PhaseTimeFold {
 	roles, finished := stepBarsIn(parts, cut)
 	fold := &PhaseTimeFold{Bars: map[string]BarFold{}}
 	var whole, idle float64
 	for _, bar := range barsOf(roles) {
-		series := CutSeries(bar.Role, cut)
+		series := seriescut.CutSeries(bar.Role, cut)
 		own := parts.Of(series)
 		added := measures.FoldSeries(own, series)
 		sampled := own
@@ -472,16 +436,16 @@ func FoldPhaseTime(parts measures.SeriesParts, cut Scope) *PhaseTimeFold {
 // series that name none of the seven bars (ownBar), each once, and how many samples the cut's
 // no-role bar holds: every finished issue of the cut, since a day builds that bar in every cut
 // (PhaseTimeDay).
-func stepBarsIn(parts measures.SeriesParts, cut Scope) ([]string, int) {
+func stepBarsIn(parts measures.SeriesParts, cut seriescut.Scope) ([]string, int) {
 	var roles []string
 	for series := range parts.Series() {
-		role, of := SplitCutSeries(series)
+		role, of := seriescut.SplitCutSeries(series)
 		if of == cut && !ownBar(role) && !slices.Contains(roles, role) {
 			roles = append(roles, role)
 		}
 	}
 	finished := 0
-	noRole := CutSeries(barNoRole, cut)
+	noRole := seriescut.CutSeries(barNoRole, cut)
 	for _, part := range parts.Of(noRole) {
 		if part.Series == noRole {
 			finished += len(part.Samples)
@@ -531,12 +495,12 @@ type ReworkFold struct {
 // FoldRework is legion-rework over parts, cut by cut (computed:legion/metrics.FoldRework): metric
 // 3's review rounds, share sent back and hours after the first review (reworkOf); nil when parts
 // hold no part of any of its three series in the cut.
-func FoldRework(parts measures.SeriesParts, cut Scope) *ReworkFold {
+func FoldRework(parts measures.SeriesParts, cut seriescut.Scope) *ReworkFold {
 	fold := ReworkFold{
-		ReviewRounds:          foldSamples(parts, CutSeries(SeriesReviewRounds, cut)),
-		HoursAfterFirstReview: foldSamples(parts, CutSeries(SeriesHoursAfterFirstReview, cut)),
+		ReviewRounds:          foldSamples(parts, seriescut.CutSeries(SeriesReviewRounds, cut)),
+		HoursAfterFirstReview: foldSamples(parts, seriescut.CutSeries(SeriesHoursAfterFirstReview, cut)),
 	}
-	if sent := measures.FoldSeries(parts.Of(CutSeries(SeriesSentBack, cut)), CutSeries(SeriesSentBack, cut)); sent.Parts > 0 {
+	if sent := measures.FoldSeries(parts.Of(seriescut.CutSeries(SeriesSentBack, cut)), seriescut.CutSeries(SeriesSentBack, cut)); sent.Parts > 0 {
 		fold.SentBack = &ShareFold{Num: int(sent.Num), Den: int(sent.Den)}
 		if sent.Den > 0 {
 			fold.SentBack.Share = new(round(sent.Num / sent.Den))
@@ -575,12 +539,12 @@ type SplittingFold struct {
 // FoldSplitting is legion-splitting over parts, cut by cut
 // (computed:legion/metrics.FoldSplitting): metric 4's filings by class and the issues that
 // finished, and the root figures; nil when parts hold no part of any of its series in the cut.
-func FoldSplitting(parts measures.SeriesParts, cut Scope) *SplittingFold {
+func FoldSplitting(parts measures.SeriesParts, cut seriescut.Scope) *SplittingFold {
 	fold := &SplittingFold{Filed: make(map[string]int, len(classes))}
 	held := false
 	for _, class := range classes {
 		fold.Filed[class] = 0
-		series := CutSeries(FilingSeries(class), cut)
+		series := seriescut.CutSeries(FilingSeries(class), cut)
 		for _, part := range parts.Of(series) {
 			if part.Series != series {
 				continue
@@ -591,7 +555,7 @@ func FoldSplitting(parts measures.SeriesParts, cut Scope) *SplittingFold {
 			}
 		}
 	}
-	finished := CutSeries(SeriesFinished, cut)
+	finished := seriescut.CutSeries(SeriesFinished, cut)
 	for _, part := range parts.Of(finished) {
 		if part.Series != finished {
 			continue
@@ -601,13 +565,13 @@ func FoldSplitting(parts measures.SeriesParts, cut Scope) *SplittingFold {
 			fold.Finished += count
 		}
 	}
-	if roots := measures.FoldSeries(parts.Of(CutSeries(SeriesRoots, cut)), CutSeries(SeriesRoots, cut)); roots.Parts > 0 {
+	if roots := measures.FoldSeries(parts.Of(seriescut.CutSeries(SeriesRoots, cut)), seriescut.CutSeries(SeriesRoots, cut)); roots.Parts > 0 {
 		held = true
 		fold.Roots = &RootsFold{
 			FinishedRoots:        int(roots.Sum),
 			Children:             int(roots.Counts[CountChildren]),
-			HoursWithChildren:    foldSamples(parts, CutSeries(SeriesHoursWithChildren, cut)),
-			HoursWithoutChildren: foldSamples(parts, CutSeries(SeriesHoursWithoutChildren, cut)),
+			HoursWithChildren:    foldSamples(parts, seriescut.CutSeries(SeriesHoursWithChildren, cut)),
+			HoursWithoutChildren: foldSamples(parts, seriescut.CutSeries(SeriesHoursWithoutChildren, cut)),
 		}
 		if roots.Sum > 0 {
 			fold.Roots.ChildrenPerRoot = new(round(roots.Counts[CountChildren] / roots.Sum))

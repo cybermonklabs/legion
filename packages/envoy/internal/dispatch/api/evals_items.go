@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/charts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/prodevents"
 )
@@ -1028,7 +1029,7 @@ func evalItemsPath(project, slug string) string {
 // closed in it (legionfacts.ReadClosedIn), and for legion-splitting the filings its sessions made
 // in it (legionfacts.ReadFilingsIn), the filings first; a `filed:<class>` series reads the filings
 // of that class alone, and any other series of legion-splitting the closed issues alone. A series'
-// cut keeps the issues of that cut, by the stored root (metrics.InCut), and row keeps the issue it
+// cut keeps the issues of that cut, by the stored root (seriescut.InCut), and row keeps the issue it
 // names. An issue the range both filed and closed answers one row (R24), its closed row, which
 // states its filing beside its facts (legionfacts.ItemRows), so its filing makes no row of its
 // own and each number the rows stand behind still finds its issue once. The repository each issue
@@ -1043,7 +1044,7 @@ func evalItemsPath(project, slug string) string {
 // built, where a read of every page made all three over every issue of the range. A repo filter
 // resolves every issue's repository, which the total then counts by.
 func (s *server) legionItemSource(ctx context.Context, read evalItemsRead) (evalItemSource, error) {
-	base, cut := metrics.SplitCutSeries(read.request.series)
+	base, cut := seriescut.SplitCutSeries(read.request.series)
 	class, filedSeries := strings.CutPrefix(base, metrics.FilingSeriesPrefix)
 	splitting := read.entry.Definition.Slug == evals.SlugLegionSplitting
 	var filings []legionfacts.Filing
@@ -1054,7 +1055,7 @@ func (s *server) legionItemSource(ctx context.Context, read evalItemsRead) (eval
 			return nil, err
 		}
 		filings = slices.DeleteFunc(filed, func(filing legionfacts.Filing) bool {
-			return (filedSeries && filing.Class != class) || !metrics.InCut(cut, filing.Root == filing.Key) ||
+			return (filedSeries && filing.Class != class) || !seriescut.InCut(cut, filing.Root == filing.Key) ||
 				(read.request.row != "" && filing.Key != read.request.row)
 		})
 	}
@@ -1064,7 +1065,7 @@ func (s *server) legionItemSource(ctx context.Context, read evalItemsRead) (eval
 			return nil, err
 		}
 		closed = slices.DeleteFunc(stored, func(row legionfacts.Row) bool {
-			return !metrics.InCut(cut, row.Root) || (read.request.row != "" && row.Issue != read.request.row)
+			return !seriescut.InCut(cut, row.Root) || (read.request.row != "" && row.Issue != read.request.row)
 		})
 	}
 	// closedFilings is the filing of each issue the range both filed and closed, by issue: its

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // The seeded catalogue (dispatch://INFRA-2916/artifact/plan-md, "The seeded catalogue", the
@@ -115,15 +116,15 @@ func control(series Series) Series {
 	return series
 }
 
-// inCuts is each of series in each of the cuts every Legion series is stored in (metrics.Cuts),
+// inCuts is each of series in each of the cuts every Legion series is stored in (seriescut.Cuts),
 // named as the cut stores it; only the all cut of a primary series is primary.
 func inCuts(series ...Series) []Series {
-	cut := make([]Series, 0, len(series)*len(metrics.Cuts))
+	cut := make([]Series, 0, len(series)*len(seriescut.Cuts))
 	for _, one := range series {
-		for _, scope := range metrics.Cuts {
+		for _, scope := range seriescut.Cuts {
 			stored := one
-			stored.Series = metrics.CutSeries(one.Series, scope)
-			stored.IsPrimary = one.IsPrimary && scope == metrics.ScopeAll
+			stored.Series = seriescut.CutSeries(one.Series, scope)
+			stored.IsPrimary = one.IsPrimary && scope == seriescut.ScopeAll
 			cut = append(cut, stored)
 		}
 	}

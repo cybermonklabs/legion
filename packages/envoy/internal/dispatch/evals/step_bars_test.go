@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -91,8 +91,8 @@ func TestTheSeedKeepsTheBarsOfARoleTheDeploymentDefinesListed(t *testing.T) {
 			series.EvalID, series.Version = id, 1
 			current[series.Series], seeded[series.Series] = series, series
 		}
-		for _, cut := range metrics.Cuts {
-			bar := stepBar(id, metrics.CutSeries("checker", cut))
+		for _, cut := range seriescut.Cuts {
+			bar := stepBar(id, seriescut.CutSeries("checker", cut))
 			current[bar.Series] = bar
 		}
 		stray := stepBar(id, "stray_series")
@@ -177,8 +177,8 @@ func TestARoleBarPastTheSeriesBoundIsRefusedLoggedAndItsRowsWritten(t *testing.T
 		t.Fatalf("make room for a third series of %s: %v", id, err)
 	}
 	write()
-	for _, cut := range metrics.Cuts {
-		name := metrics.CutSeries("checker", cut)
+	for _, cut := range seriescut.Cuts {
+		name := seriescut.CutSeries("checker", cut)
 		got, err := scanSeries(r.database.Pool.QueryRow(ctx, `select `+seriesColumns+` from eval_series_current where eval_id = $1 and series = $2`, id, name))
 		if err != nil {
 			t.Errorf("with room for three, %s holds no series %s: %v", id, name, err)

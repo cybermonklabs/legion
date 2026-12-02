@@ -246,7 +246,7 @@ func (c *computation) factsOf(issue *Issue) IssueFacts {
 // IssueFiling is one issue a Legion session of the population's project filed, as the stored
 // filings hold it (dispatch://INFRA-2916, R17): the filing as metric 4 classes it (classify) and
 // the filed issue's tree root as it stands now, which is what the roots and children cuts read a
-// filing by (InCut). A filed issue the project does not hold is the root of a tree of its own
+// filing by (seriescut.InCut). A filed issue the project does not hold is the root of a tree of its own
 // here, as metric 4 counts it.
 type IssueFiling struct {
 	FiledIssue

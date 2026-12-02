@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // seriesFoldCase is one eval and cut whose stored figures the two tests below fold: slug's eval
@@ -81,8 +82,8 @@ func seriesFoldGroups(t *testing.T) []seriesFoldGroup {
 			}
 		}
 		if one.slug == SlugLegionPhaseTime {
-			for _, cut := range metrics.Cuts {
-				names = append(names, metrics.CutSeries("deployer", cut))
+			for _, cut := range seriescut.Cuts {
+				names = append(names, seriescut.CutSeries("deployer", cut))
 			}
 		}
 		pool := pools[random.IntN(len(pools))]

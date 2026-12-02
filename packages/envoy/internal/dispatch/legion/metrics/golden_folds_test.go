@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -45,7 +46,7 @@ type goldenReports struct {
 		From time.Time `json:"from"`
 		To   time.Time `json:"to"`
 	} `json:"window"`
-	Scopes  []Scope                 `json:"scopes"`
+	Scopes  []seriescut.Scope       `json:"scopes"`
 	Reports map[string]goldenReport `json:"reports"`
 }
 
@@ -141,7 +142,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", fixture.Project, err)
 	}
-	built := windowOf(population, ScopeAll)
+	built := windowOf(population, seriescut.ScopeAll)
 
 	check := compareGoldenWindows(built, windows, nil)
 	for _, differ := range check.differ {
@@ -307,7 +308,7 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 				continue
 			}
 			check.where = fmt.Sprintf("%s to %s, %s", window.Window.From.Format(time.DateOnly), window.Window.To.Format(time.DateOnly), cut)
-			if cut == ScopeAll {
+			if cut == seriescut.ScopeAll {
 				for _, key := range closed {
 					check.finished[key] = struct{}{}
 				}
@@ -322,7 +323,7 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 }
 
 // compareGoldenFolds compares every number of report with the folds of parts in cut.
-func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report goldenReport) {
+func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut seriescut.Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
 	work := FoldWorkTime(measures.EveryPart(parts.workTime), cut)
@@ -413,7 +414,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	}
 	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
 	// carries the same, and the children cut none.
-	all := FoldSplitting(measures.EveryPart(parts.splitting), ScopeAll)
+	all := FoldSplitting(measures.EveryPart(parts.splitting), seriescut.ScopeAll)
 	roots := &RootsFold{}
 	if all != nil && all.Roots != nil {
 		roots = all.Roots
@@ -423,9 +424,9 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("roots with children's median", goldenSamples(roots.HoursWithChildren).Median, report.Splitting.MedianHoursRootsWithChildren)
 	check.hours("roots with no children's median", goldenSamples(roots.HoursWithoutChildren).Median, report.Splitting.MedianHoursRootsNoChildren)
 	switch {
-	case cut == ScopeChildren && split.Roots != nil:
+	case cut == seriescut.ScopeChildren && split.Roots != nil:
 		check.exact("the children cut's root figures", "a value", "no value")
-	case cut == ScopeRoots && all != nil && all.Roots != nil:
+	case cut == seriescut.ScopeRoots && all != nil && all.Roots != nil:
 		check.exact("the roots cut's finished roots", goldenRoots(split.Roots).FinishedRoots, all.Roots.FinishedRoots)
 		check.exact("the roots cut's children", goldenRoots(split.Roots).Children, all.Roots.Children)
 	}
@@ -449,11 +450,11 @@ func goldenRoots(fold *RootsFold) *RootsFold {
 // closed in the window in cut (closed, keys of facts) and the filings made in it: the work-time and
 // rework rows with IssueFacts, and the splitting rows with IssueFiling. A table's title and
 // priority are the issue's own columns, which the facts do not hold, so they are left out.
-func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed []string, filed []IssueFiling, cut Scope, report goldenReport) {
+func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed []string, filed []IssueFiling, cut seriescut.Scope, report goldenReport) {
 	rows := map[string]IssueFacts{}
 	timed := 0
 	for _, key := range closed {
-		if issue := facts[key]; InCut(cut, issue.Root) {
+		if issue := facts[key]; seriescut.InCut(cut, issue.Root) {
 			rows[key] = issue
 			if issue.StartedAt != nil {
 				timed++
@@ -490,7 +491,7 @@ func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed
 	}
 	filings := map[string]IssueFiling{}
 	for _, filing := range filed {
-		if InCut(cut, filing.Root == filing.Key) {
+		if seriescut.InCut(cut, filing.Root == filing.Key) {
 			filings[filing.Key] = filing
 		}
 	}

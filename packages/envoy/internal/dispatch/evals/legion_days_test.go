@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
@@ -332,8 +333,8 @@ func TestTheZeroLegionDayIsTheBuildersDayWithNoInput(t *testing.T) {
 	}
 	splitting := seriesNames(entryOf(t, SlugLegionSplitting))
 	for _, figure := range metrics.RootFigures {
-		if !slices.Contains(splitting, metrics.CutSeries(figure, metrics.ScopeRoots)) ||
-			!slices.Contains(splitting, metrics.CutSeries(figure, metrics.ScopeChildren)) {
+		if !slices.Contains(splitting, seriescut.CutSeries(figure, seriescut.ScopeRoots)) ||
+			!slices.Contains(splitting, seriescut.CutSeries(figure, seriescut.ScopeChildren)) {
 			t.Errorf("legion-splitting's series %v, want %s in all three cuts", splitting, figure)
 		}
 	}

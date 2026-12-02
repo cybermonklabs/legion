@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -1001,7 +1002,7 @@ func TestEverySeriesTheLegionDaysWriteIsInTheCatalogue(t *testing.T) {
 	storedSeries(project, ZeroLegionDay(project, last, legionDaySlugs...).Rows, written)
 	var rootChildren []string
 	for _, figure := range metrics.RootFigures {
-		rootChildren = append(rootChildren, metrics.CutSeries(figure, metrics.ScopeChildren))
+		rootChildren = append(rootChildren, seriescut.CutSeries(figure, seriescut.ScopeChildren))
 	}
 	unwritten := map[string][]string{SlugLegionSplitting: rootChildren}
 	compared := requireCatalogueHolds(t, written, legionDaySlugs, unwritten)
@@ -1024,9 +1025,9 @@ func TestEverySeriesTheLegionDaysWriteIsInTheCatalogue(t *testing.T) {
 			continue
 		}
 		delete(stepWritten[SlugLegionPhaseTime], series)
-		role, _ := metrics.SplitCutSeries(series)
-		for _, cut := range metrics.Cuts {
-			name := metrics.CutSeries(role, cut)
+		role, _ := seriescut.SplitCutSeries(series)
+		for _, cut := range seriescut.Cuts {
+			name := seriescut.CutSeries(role, cut)
 			held, err := scanSeries(r.database.Pool.QueryRow(t.Context(), `select `+seriesColumns+` from eval_series_current where eval_id = $1 and series = $2`, phaseID, name))
 			if err != nil || !isStepBar(name) || !held.SeriesComputation.same(stepBar(phaseID, name).SeriesComputation) {
 				t.Errorf("%s: day rows of series %s are written, and the catalogue holds no such series, nor the registry %s as a bar of a role the deployment defines (%+v, %v)",

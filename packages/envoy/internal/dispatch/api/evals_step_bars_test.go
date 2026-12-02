@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
@@ -49,8 +50,8 @@ func TestTheBarOfARoleTheDeploymentDefinesIsCountedAndStated(t *testing.T) {
 	phaseID := evals.EvalID(project, evals.SlugLegionPhaseTime)
 	const role = "checker"
 
-	for _, cut := range metrics.Cuts {
-		name := metrics.CutSeries(role, cut)
+	for _, cut := range seriescut.Cuts {
+		name := seriescut.CutSeries(role, cut)
 		var series, unit, seriesRole, agg string
 		var listed, primary bool
 		if err := database.Pool.QueryRow(ctx, `
@@ -107,7 +108,7 @@ func TestTheBarOfARoleTheDeploymentDefinesIsCountedAndStated(t *testing.T) {
 				parts = append(parts, metrics.PhaseTimeDay(day, facts)...)
 			}
 		}
-		folded := metrics.FoldPhaseTime(measures.EveryPart(parts), metrics.ScopeAll)
+		folded := metrics.FoldPhaseTime(measures.EveryPart(parts), seriescut.ScopeAll)
 		if folded == nil || folded.Bars[role].Issues == 0 {
 			t.Fatalf("main's metrics fold no checker bar over %s, so there is nothing to compare", days)
 		}

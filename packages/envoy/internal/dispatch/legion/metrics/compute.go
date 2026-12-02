@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// Scope is which of a project's Legion issues a series counts: the cut every series of the Legion
-// evals is stored in (CutSeries), every issue, the roots of their trees or the rest.
-type Scope string
-
-const (
-	ScopeAll      Scope = "all"
-	ScopeRoots    Scope = "roots"
-	ScopeChildren Scope = "children"
-)
-
 // The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for
 // each role the deployment defines that worked a step of an issue, holding that role's spans of
 // `step` (barsOf), and the bar for the phases no role works. "A seventh bar, 'no role', holds the

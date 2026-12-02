@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // TestNoQueueOrParkedHourEntersTheWorkTime: the work time runs from the issue's first worker
@@ -21,7 +22,7 @@ func TestNoQueueOrParkedHourEntersTheWorkTime(t *testing.T) {
 		observeString(legion.FieldPhase, hour(5), "admitted").
 		observeString(legion.FieldPhase, hour(6), "implementing").
 		observeString(legion.FieldPhase, hour(10), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if len(w.finished) != 1 || len(w.timed()) != 1 {
 		t.Fatalf("the window finished %d issues and timed %d, want one of each", len(w.finished), len(w.timed()))
 	}
@@ -52,7 +53,7 @@ func TestTimeInIceboxIsParkedAndOutOfTheWorkTime(t *testing.T) {
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "icebox").
 		statusAt(hour(5), "in_progress")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if timed := w.timed(); len(timed) != 1 {
 		t.Fatalf("work-time rows = %d, want the one issue", len(timed))
 	}
@@ -114,7 +115,7 @@ func TestTheSevenBarsOfAnIssueAddUpToItsWorkTime(t *testing.T) {
 		}},
 	} {
 		t.Run(one.issue.Key, func(t *testing.T) {
-			w := windowOf(fixture(hour(-24), hour(24), one.issue), ScopeAll)
+			w := windowOf(fixture(hour(-24), hour(24), one.issue), seriescut.ScopeAll)
 			row := w.fact(t, one.issue.Key)
 			if row.WorkHours != one.workHours || row.ParkedHours != one.parked || row.QueuedHours != one.queued {
 				t.Fatalf("the work time = %g hours (parked %g, queued %g), want %g (%g, %g)",
@@ -143,7 +144,7 @@ func TestAnIssueThatClosedWithNoLegionWorkIsNotCounted(t *testing.T) {
 	bare := newIssue("INFRA-3").closedAt(hour(4))
 	early := newIssue("INFRA-4").worked("implementer", hour(-100)).closedAt(hour(-50))
 	reported := newIssue("INFRA-5").observeString(legion.FieldPhase, hour(1), "implementing").closedAt(hour(5))
-	w := windowOf(fixture(hour(-24), hour(24), worked, handedOff, bare, early, reported), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), worked, handedOff, bare, early, reported), seriescut.ScopeAll)
 	// The finished issues are every measure's population. The work-time rows below are not: an
 	// issue with no worker event has none, whether or not it is counted.
 	if !reflect.DeepEqual(w.finished, []string{"INFRA-1", "INFRA-2"}) {
@@ -169,7 +170,7 @@ func TestAHandoffBeforeTheFirstWorkerEventDoesNotStartTheWorkTime(t *testing.T) 
 		handedOff("plan", hour(0)).
 		worked("implementer", hour(5)).
 		closedAt(hour(10))
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if timed := w.timed(); len(timed) != 1 {
 		t.Fatalf("work-time rows = %d, want the one issue", len(timed))
 	}
@@ -194,12 +195,12 @@ func TestEachCutCountsRootsOrChildren(t *testing.T) {
 	free := newIssue("INFRA-3").under("INFRA-9").worked("implementer", hour(2)).closedAt(hour(7))
 	population := fixture(hour(-24), hour(24), root, child, tracking, free)
 	for _, one := range []struct {
-		scope Scope
+		scope seriescut.Scope
 		want  []string
 	}{
-		{ScopeAll, []string{"INFRA-1", "INFRA-2", "INFRA-3"}},
-		{ScopeRoots, []string{"INFRA-1", "INFRA-3"}},
-		{ScopeChildren, []string{"INFRA-2"}},
+		{seriescut.ScopeAll, []string{"INFRA-1", "INFRA-2", "INFRA-3"}},
+		{seriescut.ScopeRoots, []string{"INFRA-1", "INFRA-3"}},
+		{seriescut.ScopeChildren, []string{"INFRA-2"}},
 	} {
 		t.Run(string(one.scope), func(t *testing.T) {
 			w := windowOf(population, one.scope)
@@ -236,7 +237,7 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 	if got := timelineOf(population, root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, _ := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 2, "planner": 1, "implementer": 3, "tester": 2, "reviewer": 1, "merger": 1, barNoRole: 0,
@@ -290,7 +291,7 @@ func TestRetroIsOnTheImplementersBar(t *testing.T) {
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the timeline is %v, want %v", got, one.timeline)
 			}
-			w := windowOf(population, ScopeAll)
+			w := windowOf(population, seriescut.ScopeAll)
 			implementer, merger := barOf(t, w, "implementer").Hours, barOf(t, w, "merger").Hours
 			if implementer != one.implementer || merger != one.merger {
 				t.Fatalf("the implementer's bar = %g hours and the merger's %g, want %g and %g: retro's hours are the implementer's",
@@ -365,10 +366,10 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 	}
 	// The child with its own architect holds a design hour and two accepting ones; the one
 	// without holds its two accepting hours and no design hour at all.
-	if bar := barOf(t, windowOf(population, ScopeChildren), "architect"); bar.Hours != 5 {
+	if bar := barOf(t, windowOf(population, seriescut.ScopeChildren), "architect"); bar.Hours != 5 {
 		t.Fatalf("the two children's architect bar = %g hours, want 5: one design hour and two accepting of INFRA-2, and the two accepting of INFRA-3", bar.Hours)
 	}
-	if bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root, plain), ScopeChildren), "architect"); bar.Hours != 2 {
+	if bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root, plain), seriescut.ScopeChildren), "architect"); bar.Hours != 2 {
 		t.Fatalf("the architect bar of a child with no architect events = %g hours, want its two accepting hours", bar.Hours)
 	}
 }
@@ -391,7 +392,7 @@ func TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem(t *testing.T) {
 	if got := timelineOf(population, root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v: each handoff starts the next phase", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 0, "planner": 0, "implementer": 2, "tester": 3, "reviewer": 5, "merger": 0, barNoRole: 0,
@@ -470,7 +471,7 @@ func TestTheNoRoleBarHoldsAwaitingPersonAndHeld(t *testing.T) {
 		observeString(legion.FieldPhase, hour(2), "held").
 		observeString(legion.FieldPhase, hour(3), "implementing").
 		observeString(legion.FieldPhase, hour(6), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	bar := barOf(t, w, barNoRole)
 	if bar.Hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the awaiting_person hour and the held one", bar.Hours)
@@ -497,7 +498,7 @@ func TestTheNoRoleBarHoldsAParentsWaitOnItsChildren(t *testing.T) {
 		observeString(legion.FieldPhase, hour(3), "testing").
 		observeString(legion.FieldPhase, hour(6), "done")
 	partitionsItsWorkTime(t, issue)
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 	if hours := barOf(t, w, barNoRole).Hours; hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the two hours the parent waited on its children", hours)
 	}
@@ -517,7 +518,7 @@ func TestARolesMedianCountsAnIssueItNeverWorkedAsZero(t *testing.T) {
 	tested := newIssue("INFRA-1").worked("implementer", hour(0)).worked("tester", hour(1)).closedAt(hour(4))
 	untested := newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(4))
 	alsoUntested := newIssue("INFRA-3").worked("implementer", hour(0)).closedAt(hour(4))
-	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), tested, untested, alsoUntested), ScopeAll), "tester")
+	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), tested, untested, alsoUntested), seriescut.ScopeAll), "tester")
 	if bar.Hours != 3 || valueOf(bar.MedianPerIssue) != 0 {
 		t.Fatalf("the tester's bar = %g hours with a median of %g per issue, want 3 hours and a median of 0: two of the three finished issues held no testing hour",
 			bar.Hours, valueOf(bar.MedianPerIssue))
@@ -557,7 +558,7 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
 	// The hour before the first worker event is on no bar, whatever phase named it.
 	want2 := map[string]float64{
@@ -682,7 +683,7 @@ func TestAfterASendBackARolesFirstEventStartsNoPhase(t *testing.T) {
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the fallback timeline is %v, want %v", got, one.timeline)
 			}
-			w := windowOf(population, ScopeAll)
+			w := windowOf(population, seriescut.ScopeAll)
 			hoursPerBar, whole := w.hoursPerBar(t)
 			if !reflect.DeepEqual(hoursPerBar, one.bars) {
 				t.Fatalf("the bars are %v, want %v", hoursPerBar, one.bars)
@@ -712,7 +713,7 @@ func TestPlanningStartsAtTheFirstPlannerEventAndNotTheAdmissionWrite(t *testing.
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 0, "planner": 2, "implementer": 2, "tester": 0, "reviewer": 0, "merger": 0, barNoRole: 0,
@@ -748,7 +749,7 @@ func TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar(t *testing.T) {
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 0, "planner": 0, "implementer": 3, "tester": 2, "reviewer": 0, "merger": 0, barNoRole: 0,
@@ -784,7 +785,7 @@ func TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar(t *testing.T) {
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 0, "planner": 0, "implementer": 4, "tester": 2, "reviewer": 0, "merger": 0, barNoRole: 0,
@@ -835,7 +836,7 @@ func TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents(t *testi
 		t.Fatalf("the timeline is %v, want %v: the event log's phases up to the first observation at hour 4 and the daemon's from it on",
 			got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	hoursPerBar, _ := w.hoursPerBar(t)
 	want2 := map[string]float64{
 		"architect": 1, "planner": 0, "implementer": 3, "tester": 2, "reviewer": 2, "merger": 0, barNoRole: 0,
@@ -869,7 +870,7 @@ func TestAnAdmittedIssueHoldingASlotIsDesignAndOneHoldingNoneIsQueue(t *testing.
 	if got := timelineOf(population, root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	if bar := barOf(t, w, "architect"); bar.Hours != 2 {
 		t.Fatalf("the architect bar = %g hours, want the two design hours and no queue hour", bar.Hours)
 	}
@@ -895,7 +896,7 @@ func TestAnObservedStepIsOnItsRolesBar(t *testing.T) {
 	if got, want := timelineOf(population, issue), []string{"implementing 0-2", "step:checker 2-4", "retro 4-5"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	if bar := barOf(t, w, "checker"); bar.Hours != 2 {
 		t.Errorf("the checker's bar = %g hours, want its step's two", bar.Hours)
 	}
@@ -948,7 +949,7 @@ func TestAnObservedStepIsASendBackOnlyWhenItsRunReturned(t *testing.T) {
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the observed timeline is %v, want %v", got, one.timeline)
 			}
-			if row := windowOf(population, ScopeAll).fact(t, "INFRA-1"); row.SentBack != one.sentBack {
+			if row := windowOf(population, seriescut.ScopeAll).fact(t, "INFRA-1"); row.SentBack != one.sentBack {
 				t.Errorf("sent back = %t, want %t", row.SentBack, one.sentBack)
 			}
 		})
@@ -997,7 +998,7 @@ func TestAStepBeforeObservationsIsOnItsRolesBar(t *testing.T) {
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the fallback timeline is %v, want %v", got, one.timeline)
 			}
-			w := windowOf(population, ScopeAll)
+			w := windowOf(population, seriescut.ScopeAll)
 			for role, hours := range one.bars {
 				if bar := barOf(t, w, role); bar.Hours != hours {
 					t.Errorf("the %s bar = %g hours, want %g", role, bar.Hours, hours)
@@ -1039,7 +1040,7 @@ func TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow(t *testing.T) {
 		newIssue("INFRA-4").worked("implementer", hour(24)).closedAt(hour(27)).
 			observeString(legion.FieldPhase, hour(24), "implementing"),
 	)
-	for _, cut := range []Scope{ScopeAll, ScopeRoots} {
+	for _, cut := range []seriescut.Scope{seriescut.ScopeAll, seriescut.ScopeRoots} {
 		t.Run(string(cut), func(t *testing.T) {
 			w := windowOf(population, cut)
 			if len(w.finished) != 4 {

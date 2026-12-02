@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -29,11 +29,11 @@ import (
 // bar of them, and the log says why.
 
 // isStepBar reports whether name, a series of legion-phase-time, is the bar of a role the
-// deployment defines in one of its cuts (metrics.SplitCutSeries): a role of an issue
+// deployment defines in one of its cuts (seriescut.SplitCutSeries): a role of an issue
 // (legionclaim.IsRole) that names none of the seven bars (phaseTimeBars). The bar a step no read
 // named the role of stands on (metrics.barsOf's role "") is none, since a series has a name.
 func isStepBar(name string) bool {
-	role, _ := metrics.SplitCutSeries(name)
+	role, _ := seriescut.SplitCutSeries(name)
 	return legionclaim.IsRole(role) && !slices.Contains(phaseTimeBars, role)
 }
 
@@ -54,7 +54,7 @@ const StepBarsRefusedLine = "dispatch: legion-phase-time holds as many series as
 
 // registerStepBars registers, in tx, before tx writes the rows of days, each series of the bar of
 // a role the deployment defines that a row of legion-phase-time among them names and its eval does
-// not hold: for each such role, its series in each cut (metrics.Cuts), each version 1 of stepBar,
+// not hold: for each such role, its series in each cut (seriescut.Cuts), each version 1 of stepBar,
 // so a role whose step only children worked has its roots cut too, as every Legion series has its
 // three. It sends no statement where no row names such a bar, which is every day of a deployment
 // that defines no role. It reads which of those series the evals hold first, with no lock, and
@@ -70,7 +70,7 @@ func registerStepBars(ctx context.Context, tx pgx.Tx, days []ProjectDay) error {
 			if slugOf(row.ProjectKey, row.EvalID) != SlugLegionPhaseTime || !isStepBar(row.Series) {
 				continue
 			}
-			if role, _ := metrics.SplitCutSeries(row.Series); !slices.Contains(roles[row.EvalID], role) {
+			if role, _ := seriescut.SplitCutSeries(row.Series); !slices.Contains(roles[row.EvalID], role) {
 				roles[row.EvalID] = append(roles[row.EvalID], role)
 			}
 		}
@@ -84,8 +84,8 @@ func registerStepBars(ctx context.Context, tx pgx.Tx, days []ProjectDay) error {
 	for _, evalID := range ids {
 		slices.Sort(roles[evalID])
 		for _, role := range roles[evalID] {
-			for _, cut := range metrics.Cuts {
-				name := metrics.CutSeries(role, cut)
+			for _, cut := range seriescut.Cuts {
+				name := seriescut.CutSeries(role, cut)
 				wanted[evalID] = append(wanted[evalID], name)
 				if !slices.Contains(names, name) {
 					names = append(names, name)
@@ -167,8 +167,8 @@ func stepBarFirstDays(entries []Entry, firsts map[string]map[string]time.Time) {
 			if !isStepBar(series) {
 				continue
 			}
-			_, cut := metrics.SplitCutSeries(series)
-			if noRole, found := held[metrics.CutSeries(phaseTimeNoRole, cut)]; found && noRole.Before(first) {
+			_, cut := seriescut.SplitCutSeries(series)
+			if noRole, found := held[seriescut.CutSeries(phaseTimeNoRole, cut)]; found && noRole.Before(first) {
 				held[series] = noRole
 			}
 		}
