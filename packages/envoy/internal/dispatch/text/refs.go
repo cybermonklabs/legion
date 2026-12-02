@@ -103,10 +103,10 @@ type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
-	// block or a code span, the three codeRanges reads - where it names nobody: a party
-	// reference there is delivered to no one and joins no party set
-	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
-	// one is.
+	// block or a code span, the three codeRanges reads - where it names nobody and is cited by
+	// nobody: a party reference there is delivered to no one and joins no party set
+	// (api.commentPartiesOf), and no index holds such a reference, since the text shows it
+	// rather than writes it (Indexed, which every indexer reads its scan through).
 	InCode bool
 }
 
@@ -127,6 +127,37 @@ func Refs(located []Located) []Ref {
 		refs[index] = item.Ref
 	}
 	return refs
+}
+
+// Indexed is the references of located an index holds: every one written outside a code context
+// (Located.InCode), in the order and with the offsets the scan gave them. A key or an address in
+// a code span, a fenced block or an indented block is shown rather than written, so it makes no
+// edge, no backlink and no block mention, and every writer of an edge reads its scan through
+// this: refs.Reader.Mentions, which every indexer of the server reads a text through, and the
+// seed's own writes (cmd/dispatch-seed). What still reads the whole scan is delivery, which
+// tells a party in code from one in prose by the fact itself (api.readBodyParties), and the
+// readers of a text that index nothing: Extract, ExtractAt and Mentions answer every reference,
+// marked.
+//
+// It answers located itself where the body writes none in code, which is the common text, so no
+// write copies a scan it keeps whole.
+func Indexed(located []Located) []Located {
+	kept := 0
+	for _, mention := range located {
+		if !mention.InCode {
+			kept++
+		}
+	}
+	if kept == len(located) {
+		return located
+	}
+	indexed := make([]Located, 0, kept)
+	for _, mention := range located {
+		if !mention.InCode {
+			indexed = append(indexed, mention)
+		}
+	}
+	return indexed
 }
 
 // ExtractAt is Extract with each reference's byte offset into body, so a caller can find the

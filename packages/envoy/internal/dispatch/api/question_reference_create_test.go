@@ -9,9 +9,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,6 +61,74 @@ func questionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID 
 		t.Fatalf("count the `#q1` edges of %s %s: %v", fromKind, fromID, err)
 	}
 	return edges
+}
+
+// questionBlockEdges is how many of the document's blocks hold an edge to the settled
+// question's ask: where a `#q1` written inside an ask block of that document is indexed, the
+// block being the one source of a mention it holds (refs.AskIndexedText).
+func questionBlockEdges(t *testing.T, database *store.Store, artifactID, askID string) int {
+	t.Helper()
+	var edges int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from block_refs
+		where artifact_id = $1::uuid and to_kind = 'ask' and to_id = $2
+	`, artifactID, askID).Scan(&edges); err != nil {
+		t.Fatalf("count the `#q1` edges of the blocks of document %s: %v", artifactID, err)
+	}
+	return edges
+}
+
+// askEdgeRows is every stored edge pointing at the ask, each as "<table> <source>", so a
+// failure names what holds the `#id` edge rather than only how many do.
+func askEdgeRows(t *testing.T, database *store.Store, askID string) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select 'refs ' || from_kind || ' ' || from_id from refs where to_kind = 'ask' and to_id = $1
+		union all
+		select 'block_refs ' || artifact_id::text || '#' || block_id from block_refs where to_kind = 'ask' and to_id = $1
+		union all
+		select 'comment_block_refs ' || comment_id::text || '#' || block_id
+		from comment_block_refs where to_kind = 'ask' and to_id = $1
+		union all
+		select 'ask_block_refs ' || ask_id::text || '#' || block_id from ask_block_refs where to_kind = 'ask' and to_id = $1
+		order by 1
+	`, askID)
+	if err != nil {
+		t.Fatalf("read the edges pointing at ask %s: %v", askID, err)
+	}
+	defer rows.Close()
+	listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the edges pointing at ask %s: %v", askID, err)
+	}
+	if len(listed) == 0 {
+		return "no stored edge"
+	}
+	return strings.Join(listed, "; ")
+}
+
+// documentEdgeRows is every edge the document writes, its own and its blocks', with the number
+// of versions it holds: what a failure of a `#id` edge needs to say which version was indexed.
+func documentEdgeRows(t *testing.T, database *store.Store, artifactID string) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select 'refs -> ' || to_kind || ' ' || to_id from refs where from_kind = 'artifact' and from_id = $1
+		union all
+		select 'block_refs ' || block_id || ' -> ' || to_kind || ' ' || to_id
+		from block_refs where artifact_id = $1::uuid
+		union all
+		select 'version ' || number::text from artifact_versions where artifact_id = $1::uuid
+		order by 1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the edges of document %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the edges of document %s: %v", artifactID, err)
+	}
+	return strings.Join(listed, "; ")
 }
 
 // A `#q1` in the question of an ask this route creates names the question block of the issue's
@@ -168,25 +238,37 @@ func TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec(t *te
 
 // Settlement opens the ask of a new question block with that ask's insert queued, and the
 // document the block is on - the one that declares every question a `#q1` in it can name - is
-// the ask's own scope. A second question block citing the first stores that edge.
+// the ask's own scope. The `#q1` a second question block writes is the document's edge, from
+// the block holding it: the document is the one source of a mention inside an ask block, and
+// the ask's own refs rows hold nothing (refs.AskIndexedText).
 func TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "An ask block citing a question")
 
 	addAskBlock(t, handler, issue.PrimaryArtifactID, "q2", "Does #q1 settle this?")
 	citing := blockAskID(t, handler, issue.Key, "q2")
-	if edges := questionEdges(t, database, "ask", citing, question); edges != 1 {
-		t.Fatalf("the new ask block's `#q1` edges to %s = %d, want 1", question, edges)
+	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
+		t.Fatalf("the new ask block's own `#q1` edges to %s = %d, want none: the document holds them", question, edges)
+	}
+	if edges := questionBlockEdges(t, database, issue.PrimaryArtifactID, question); edges != 1 {
+		t.Fatalf("the blocks of the document hold %d `#q1` edges to %s, want the one the ask block writes", edges, question)
 	}
 }
 
 // Settlement opens the ask of every new question block of one edit in one transaction, each
 // insert queued and no read of the asks table answering for it. A `#q2` written in the question
-// of a block that same edit declares still names the ask of that block, because the question
-// map is the document's as the transaction leaves it (refs.QuestionMap).
+// of a block that same edit declares names the ask of that block, and the edges are the
+// document's, from the two blocks writing them - the paragraph and the second ask block - while
+// the citing ask's own refs rows hold none (refs.AskIndexedText).
+//
+// The version that declares the block was written before this settlement opened the block's
+// ask, and a settlement that opens one writes no version of its own where the stored markdown
+// is unchanged, so the settlement owes the document a block index (reconcileAskBlocks) and the
+// reconciliation that drains it writes those edges, reading the latest version with the ask
+// stored.
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
-	handler, database := blockAskHandler(t)
+	handler, database, documentService := blockAskHandlerWithDocuments(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Two question blocks in one edit", "Context\n")
 	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -197,20 +279,28 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 		t.Fatalf("write the two ask blocks: status=%d body=%s", written.Code, written.Body.String())
 	}
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "q3", "Does #q2 settle this?")
+	awaitSettled(t, database, issue.PrimaryArtifactID)
+	drainBlockIndexes(t, database, documentService)
 	question := blockAskID(t, handler, issue.Key, "q2")
 	citing := blockAskID(t, handler, issue.Key, "q3")
-	if edges := questionEdges(t, database, "ask", citing, question); edges != 1 {
-		t.Fatalf("the second new ask block's `#q2` edges to %s = %d, want 1", question, edges)
+	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
+		t.Fatalf("the second new ask block's own `#q2` edges to %s = %d, want none: the document holds them", question, edges)
+	}
+	if edges := questionBlockEdges(t, database, issue.PrimaryArtifactID, question); edges != 2 {
+		t.Fatalf("the blocks of the document hold %d `#q2` edges to %s, want the paragraph's and the ask block's; the edges at that ask are %s; the document holds %s",
+			edges, question, askEdgeRows(t, database, question), documentEdgeRows(t, database, issue.PrimaryArtifactID))
 	}
 }
 
-// The edge is only half of what the write owes: the ask.opened of the citing block names the
-// ask it moved, so a reader refreshes that ask's cards and its panel by name rather than
-// falling back. The target's row is one this very transaction queued, and a read of the asks
+// The edge the document holds is written by the reconciliation that drains the block index the
+// settlement owed, not by a write of the citing ask: the ask.opened of that block names no
+// target at all, since an ask a document block holds writes no reference of its own
+// (refs.AskIndexedText), and the drain appends no event, as refs.RebuildAll's re-index appends
+// none. The target's row is one the settlement's transaction queued, and a read of the asks
 // table answers for none of it (refs.Pending).
 func TestANewAskBlocksEventNamesTheAskOfTheSameEdit(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
+	handler, database, documentService := blockAskHandlerWithDocuments(t)
 	issue := createInteractionIssue(t, handler, "TEST", "An event naming a question of the same edit", "Context\n")
 	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -221,10 +311,13 @@ func TestANewAskBlocksEventNamesTheAskOfTheSameEdit(t *testing.T) {
 		t.Fatalf("write the two ask blocks: status=%d body=%s", written.Code, written.Body.String())
 	}
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "q3", "Does #q2 settle this?")
+	awaitSettled(t, database, issue.PrimaryArtifactID)
 	question := blockAskID(t, handler, issue.Key, "q2")
 	citing := blockAskID(t, handler, issue.Key, "q3")
-	requireReferencesChanged(t, handler, issue.Key, "ask.opened", citing, []model.ChangedReference{
-		{Kind: "ask", ID: question, IssueKey: &issue.Key},
-		{Kind: "issue", ID: issue.Key},
-	})
+	requireReferencesChanged(t, handler, issue.Key, "ask.opened", citing, nil)
+	drainBlockIndexes(t, database, documentService)
+	if edges := questionBlockEdges(t, database, issue.PrimaryArtifactID, question); edges != 2 {
+		t.Fatalf("after the drain the blocks of the document hold %d `#q2` edges to %s, want the paragraph's and the ask block's; the document holds %s",
+			edges, question, documentEdgeRows(t, database, issue.PrimaryArtifactID))
+	}
 }

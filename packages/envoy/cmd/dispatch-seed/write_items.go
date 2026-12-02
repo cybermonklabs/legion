@@ -139,7 +139,12 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
-			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
+			// The ask's own refs rows hold the references of the text its row is indexed by
+			// (refs.AskIndexedText): its question, and nothing at all for an ask a document
+			// block holds, whose question the document's own index holds. A reference written
+			// in code is shown rather than written, so no index holds it (text.Indexed).
+			indexed := refs.AskIndexedText(model.Ask{BlockID: blockID, Question: question})
+			mentions.add(ask.ID, text.Refs(text.Indexed(text.ExtractAt(indexed.Question, seedOrigins))), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
 				followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt})
 				if _, written := followed[ask.Follower]; !written {
@@ -277,7 +282,7 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return err
 	}
-	found := text.Refs(reader.Mentions(ask.Question))
+	found := text.Refs(reader.Mentions(refs.AskIndexedText(ask).Question))
 	held, _ := partIndex.HeldRefs()
 	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -428,7 +433,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				// the dropped block with a null position.
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, longer, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					comment.CreatedAt, text.Indexed(text.ExtractAt(longer, seedOrigins)), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
 			}
@@ -436,7 +441,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			// A reference the body writes in code is shown rather than written, so neither the
+			// comment's own refs rows nor its blocks' hold it (text.Indexed), as the server's
+			// own write of a comment reads it (refs.Reader.Mentions).
+			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -564,11 +572,12 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if message.Reindexed {
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, longer, seedOrigins,
-					message.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					message.CreatedAt, text.Indexed(text.ExtractAt(longer, seedOrigins)), nil); err != nil {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			// A reference in code is shown rather than written, as the comments above read it.
+			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
 				message.CreatedAt, located, nil); err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)

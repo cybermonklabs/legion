@@ -83,3 +83,75 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 		})
 	}
 }
+
+// AnswerAttributeSpans gives the byte range of the `selected` and `answer` value of every ask
+// opener the same block scan opens, in byte order, so a reader of the markdown can drop each
+// mention written in one of them (refs.DocumentIndexed). A value of no bytes writes no range,
+// no mention falling in one; a block of another type writes none whatever it carries; and an
+// opener a fence or indented code swallows is no opener at all. An id the document declares
+// twice writes a range for each of its openers, where QuestionBlocks keeps the first alone.
+func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
+	for _, test := range []struct {
+		name, markdown string
+		want           []string
+	}{
+		{
+			name:     "both of an answered block's words, in the order the line writes them",
+			markdown: ":::ask{#q1 state=\"answered\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship CORE-1 first.\"}\nWhich?\n:::\n",
+			want:     []string{"[&#x22;REST&#x22;]", "Ship CORE-1 first."},
+		},
+		{
+			name:     "the answer written before the selection",
+			markdown: ":::ask{#q1 answer=\"Ship CORE-1.\" selected=\"[]\"}\nWhich?\n:::\n",
+			want:     []string{"Ship CORE-1.", "[]"},
+		},
+		{
+			name:     "an empty value, which no mention falls in",
+			markdown: ":::ask{#q1 answer=\"\" selected=\"[&#x22;A&#x22;]\"}\nWhich?\n:::\n",
+			want:     []string{"[&#x22;A&#x22;]"},
+		},
+		{
+			name:     "an opener after front matter, whose lines open nothing",
+			markdown: "---\ntitle: A plan\n---\n\n:::ask{#q1 answer=\"After CORE-1.\"}\nWhich?\n:::\n",
+			want:     []string{"After CORE-1."},
+		},
+		{
+			name:     "an opener inside a quote, then one at the document's level",
+			markdown: "> :::ask{#q1 answer=\"First CORE-1.\"}\n> Which?\n> :::\n\n:::ask{#q2 answer=\"Second CORE-2.\"}\nWhich?\n:::\n",
+			want:     []string{"First CORE-1.", "Second CORE-2."},
+		},
+		{
+			name:     "one id declared twice, each opener writing its own range",
+			markdown: ":::ask{#q1 answer=\"One CORE-1.\"}\nA\n:::\n\n:::ask{#q1 answer=\"Two CORE-2.\"}\nB\n:::\n",
+			want:     []string{"One CORE-1.", "Two CORE-2."},
+		},
+		{
+			name:     "a block of another type carrying the same attributes",
+			markdown: ":::plan_task{#t1 answer=\"Not an ask.\" selected=\"[]\"}\nText\n:::\n",
+		},
+		{
+			name:     "an opener written inside a fence, which is code",
+			markdown: "```\n:::ask{#q1 answer=\"Shown, not written.\"}\n```\n",
+		},
+		{
+			name:     "a line of indented code",
+			markdown: "Intro.\n\n    :::ask{#q1 answer=\"Shown, not written.\"}\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var read []string
+			for _, span := range AnswerAttributeSpans(test.markdown) {
+				if span.Block || span.Fenced {
+					t.Errorf("the range %d-%d is marked a code block or a fence, want neither", span.Start, span.End)
+				}
+				if span.Start < 0 || span.End > len(test.markdown) || span.Start >= span.End {
+					t.Fatalf("the range %d-%d is no range of the markdown, whose length is %d", span.Start, span.End, len(test.markdown))
+				}
+				read = append(read, test.markdown[span.Start:span.End])
+			}
+			if !slices.Equal(read, test.want) {
+				t.Fatalf("AnswerAttributeSpans reads %q, want %q", read, test.want)
+			}
+		})
+	}
+}

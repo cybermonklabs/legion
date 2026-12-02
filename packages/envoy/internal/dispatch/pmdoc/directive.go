@@ -259,6 +259,17 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
+	return parseTypedDirectiveOpenAt(line, nil)
+}
+
+// parseTypedDirectiveOpenAt is ParseTypedDirectiveOpen, filling spans, where the caller hands a
+// map over, with the byte range of each attribute's value in line: the raw text between the
+// quotes of a `name="value"` and of an `id="value"`, the characters a `#id` shortcut holds, and
+// the empty range after a name written alone, whose value is the empty string. A class (`.name`)
+// is no value and writes none. The ranges index line as the parser passes it - past its
+// indentation and its containers' markers - so a reader of the whole markdown adds the offset of
+// the line itself (AnswerAttributeSpans). A line this refuses fills nothing.
+func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, Attrs, bool) {
 	colons := colonRun([]byte(line))
 	if colons < 3 {
 		return "", nil, false
@@ -272,14 +283,25 @@ func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
 		return "", nil, false
 	}
 	name := rest[:nameEnd]
-	attrs, err := parseDirectiveAttributes(rest[nameEnd+1 : len(rest)-1])
+	var found map[string][2]int
+	if spans != nil {
+		found = map[string][2]int{}
+	}
+	attrs, err := parseDirectiveAttributes(rest[nameEnd+1:len(rest)-1], found)
 	if err != nil {
 		return "", nil, false
+	}
+	at := colons + nameEnd + 1
+	for attribute, span := range found {
+		spans[attribute] = [2]int{at + span[0], at + span[1]}
 	}
 	return name, attrs, true
 }
 
-func parseDirectiveAttributes(value string) (Attrs, error) {
+// parseDirectiveAttributes reads the attributes between a typed block opener's braces, and
+// records the byte range of each value it reads in spans, where the caller holds one
+// (parseTypedDirectiveOpenAt). The ranges are into value.
+func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, error) {
 	attrs := Attrs{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
@@ -303,6 +325,7 @@ func parseDirectiveAttributes(value string) (Attrs, error) {
 				return nil, fmt.Errorf("invalid id attribute")
 			}
 			attrs[BlockIDAttr] = value[start:offset]
+			recordAttributeSpan(spans, BlockIDAttr, start, offset)
 		case '.':
 			start := offset + 1
 			offset = start
@@ -335,6 +358,9 @@ func parseDirectiveAttributes(value string) (Attrs, error) {
 				if attrs[BlockIDAttr] != nil {
 					return nil, fmt.Errorf("invalid id attribute")
 				}
+				// The raw value stands between the quotes the read passed: `="` opens it at the
+				// name's end, and the quote before end closes it.
+				recordAttributeSpan(spans, BlockIDAttr, offset+len(`="`), end-1)
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}
@@ -351,6 +377,7 @@ func parseDirectiveAttributes(value string) (Attrs, error) {
 			// to a space, so a tab after one is part of it.
 			if offset == len(value) || value[offset] == ' ' {
 				attrs[name] = ""
+				recordAttributeSpan(spans, name, offset, offset)
 				continue
 			}
 			if value[offset] != '=' {
@@ -375,6 +402,7 @@ func parseDirectiveAttributes(value string) (Attrs, error) {
 				return nil, fmt.Errorf("unterminated value for %q", name)
 			}
 			attrs[name] = html.UnescapeString(value[start:offset])
+			recordAttributeSpan(spans, name, start, offset)
 			offset++
 		}
 		if offset < len(value) && !unicode.IsSpace(rune(value[offset])) {
@@ -382,6 +410,14 @@ func parseDirectiveAttributes(value string) (Attrs, error) {
 		}
 	}
 	return attrs, nil
+}
+
+// recordAttributeSpan records the byte range [start, end) of one attribute's value in spans,
+// which is nil for a caller that reads no range (parseTypedDirectiveOpenAt).
+func recordAttributeSpan(spans map[string][2]int, name string, start, end int) {
+	if spans != nil {
+		spans[name] = [2]int{start, end}
+	}
 }
 
 // typedBlockIDShortcutExcluded is each character a typed block's written `#id` cannot hold. The

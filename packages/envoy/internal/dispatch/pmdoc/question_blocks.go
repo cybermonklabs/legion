@@ -58,16 +58,63 @@ type QuestionBlock struct {
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
+	return scanBlocks(markdown, false).blocks
+}
+
+// AnswerAttributeSpans is the byte range in markdown of the value of each `selected` and
+// `answer` attribute an ask block's opening line carries, in the order the lines write them.
+// Those two attributes hold the words a person's answer was given in
+// (docs' answerWords), which a version stored before dispatch://INFRA-5570's build served alone
+// keeps in its opener and only a new write of the document takes off: the ask is the one source
+// of its own answer, so a document's index reads no reference written in one of them
+// (refs.DocumentIndexed, refs.Reader.Mentions of an artifact), as it reads none written in code.
+// Every other attribute of the line stays read: `answered_by` holds a login, and
+// `copied_from` names the ask a block was copied from.
+//
+// It reads the document's blocks with the block scan QuestionBlocks reads them with, so it finds
+// exactly the ask openers that scan's parser opens, and reads each opener's attributes with the
+// one reader of that grammar (ParseTypedDirectiveOpen's tokenizer, which records each value's
+// range). A range is of the raw text between the value's quotes, so a caller compares it with
+// the offset of a mention into the same markdown. An opener whose attribute holds the empty
+// string writes no range, since no mention falls in one. An id the document declares twice
+// writes a range for each of its openers, where QuestionBlocks keeps the first alone: a mention
+// in either opener is the answer's all the same.
+//
+// Block and Fenced are false on every range: a code context is what text.CodeRange was made for,
+// and this is the same shape for the same use, a reader dropping each mention that falls inside
+// one (text.Indexed).
+func AnswerAttributeSpans(markdown string) []text.CodeRange {
+	return scanBlocks(markdown, true).answers
+}
+
+// scanBlocks reads markdown's blocks line by line, as QuestionBlocks describes, and answers the
+// scan it leaves: the question blocks it found always, and the ranges of the answer attributes
+// of every ask opener where answers (AnswerAttributeSpans), which costs the scan the byte offset
+// of each line and a map per opener and is paid by that reader alone.
+func scanBlocks(markdown string, answers bool) *blockScan {
 	lines := strings.Split(markdown, "\n")
+	var starts []int
+	if answers {
+		starts = make([]int, len(lines))
+		at := 0
+		for index, line := range lines {
+			starts[index] = at
+			at += len(line) + 1
+		}
+	}
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
 	start, unclosed := frontMatterEnd(lines)
-	scan := blockScan{
+	scan := &blockScan{
 		lines:               lines[start:],
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
+		readAnswers:         answers,
+	}
+	if answers {
+		scan.starts = starts[start:]
 	}
 	document := &scanBlock{kind: scanDocument}
 	var line scanLine
@@ -76,7 +123,7 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 		line = scanLine{text: text}
 		scan.readLine(document, &line)
 	}
-	return scan.blocks
+	return scan
 }
 
 // frontMatterEnd is the index of the first of lines past the front matter they open with, as
@@ -105,9 +152,12 @@ func frontMatterFence(line string) bool {
 // blockScan is what QuestionBlocks carries from line to line, as goldmark's parser context
 // carries it.
 type blockScan struct {
-	// lines is the markdown's lines past its front matter, and index the one being read.
-	lines []string
-	index int
+	// lines is the markdown's lines past its front matter, and index the one being read. starts
+	// is the byte offset of each of them in the markdown, which only a scan that records the
+	// answer attributes' ranges holds (scanBlocks).
+	lines  []string
+	starts []int
+	index  int
 	// opened is the blocks open, outermost first, as goldmark's pc.OpenedBlocks(). The document
 	// is not among them.
 	opened []*scanBlock
@@ -120,6 +170,10 @@ type blockScan struct {
 	// blocks is each question block found so far, and seen holds their ids.
 	blocks []QuestionBlock
 	seen   map[string]struct{}
+	// readAnswers is that this scan records the byte range of each answer attribute of an ask
+	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
+	readAnswers bool
+	answers     []text.CodeRange
 }
 
 // scanKind is the kind of a block that blockScan holds open.
@@ -509,7 +563,8 @@ func (scan *blockScan) openItem(parent *scanBlock, line *scanLine) (*scanBlock, 
 // (unsupportedDirectiveReason) opens a leaf; a stored document holds none. A typed block's opening
 // line is read by the one parser of that line (ParseTypedDirectiveOpen), so an id written
 // either way (`#id` and `id="…"`, TypedBlockIDAttribute) is read as the document's own parse
-// reads it. An ask block's id and copied_from are recorded (record).
+// reads it. An ask block's id and copied_from are recorded (record), and its answer
+// attributes' ranges where this scan reads them (recordAnswerSpans).
 func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width int, text string) (*scanBlock, bool) {
 	if !strings.HasPrefix(text, ":::") {
 		// A leaf directive (`::name`), and a text directive (`:name{…}`) opening the line.
@@ -522,7 +577,11 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	if text == ":::" {
 		return nil, false
 	}
-	name, attrs, ok := ParseTypedDirectiveOpen(text)
+	var spans map[string][2]int
+	if scan.readAnswers {
+		spans = map[string][2]int{}
+	}
+	name, attrs, ok := parseTypedDirectiveOpenAt(text, spans)
 	if !ok {
 		return scan.leaf(parent, line), true
 	}
@@ -531,6 +590,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	}
 	if name == "ask" {
 		scan.record(attrs)
+		scan.recordAnswerSpans(line, len(line.text)-len(text), spans)
 	}
 	line.takeAll()
 	typed := scan.block(scanTyped, parent)
@@ -559,6 +619,38 @@ func (scan *blockScan) record(attrs Attrs) {
 		}
 	}
 	scan.blocks = append(scan.blocks, block)
+}
+
+// askAnswerAttributes are the two attributes of an ask block's opening line that carry the words
+// a person's answer was given in, in the order the browser editor writes them: the labels it
+// selected and the text it was written with. They are docs' answerWords, the pair that only a
+// version stored before one build served writes (docs' rollWindowAskWrite), read here so that a
+// document's index leaves the answer to the ask (AnswerAttributeSpans).
+var askAnswerAttributes = [...]string{"selected", "answer"}
+
+// recordAnswerSpans records the byte range in the markdown of each answer attribute of the ask
+// opener the scan just read: spans holds each value's range in the line as the parser passed it,
+// at is where that text starts in the line, and the line's own offset is the scan's
+// (blockScan.starts). An empty value writes nothing, no mention falling in a range of no bytes.
+// The two ranges of one line go in the order the line writes them, so the whole list is in byte
+// order, as a reader that walks it beside a body's mentions needs.
+func (scan *blockScan) recordAnswerSpans(line *scanLine, at int, spans map[string][2]int) {
+	if !scan.readAnswers {
+		return
+	}
+	found := make([]text.CodeRange, 0, len(askAnswerAttributes))
+	start := scan.starts[scan.index] + at
+	for _, attribute := range askAnswerAttributes {
+		span, held := spans[attribute]
+		if !held || span[0] == span[1] {
+			continue
+		}
+		found = append(found, text.CodeRange{Start: start + span[0], End: start + span[1]})
+	}
+	if len(found) == 2 && found[0].Start > found[1].Start {
+		found[0], found[1] = found[1], found[0]
+	}
+	scan.answers = append(scan.answers, found...)
 }
 
 // interruptsOpenBlock is the package's interruptsOpenBlock for the scan: whether a list opening in

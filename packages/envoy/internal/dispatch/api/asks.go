@@ -701,7 +701,13 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	// The ask's own references are read from the text its refs rows hold, before the reword and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this route wrote into the document itself
+	// (docs.SetAskBlockText above) and whose index is the document's.
+	indexed := refs.AskIndexedText(ask)
+	askChanges, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID,
+		indexed.Before(previous.Question), indexed.Question)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

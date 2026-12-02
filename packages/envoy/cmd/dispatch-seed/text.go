@@ -115,6 +115,7 @@ func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes
 		return builder.String()
 	}
 	mentions := p.documentMentions(index)
+	code := p.documentCodeMention(index, mentions)
 	for paragraph := range paragraphsPerVersion {
 		if paragraph > 0 {
 			builder.WriteString("\n\n")
@@ -124,6 +125,11 @@ func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes
 			builder.WriteByte(' ')
 		}
 		p.vocabulary.paragraph(&builder, random, bytes/paragraphsPerVersion)
+		if paragraph == 0 && code != "" {
+			builder.WriteString(" `")
+			builder.WriteString(code)
+			builder.WriteString("`")
+		}
 	}
 	for range tablesPerVersion {
 		builder.WriteString("\n\n| ")
@@ -156,6 +162,22 @@ func (p *seedPlan) documentMentions(index int) []string {
 		return nil
 	}
 	return []string{p.mentionText(index%len(mentionKinds), index)}
+}
+
+// documentCodeMention is the reference the latest version of document index writes inside a code
+// span, at the end of its first paragraph, and "" where it writes none: a document that writes
+// mentions writes one in code too, naming the kind after its own in the cycle, so the target it
+// names is of another kind than any the document writes in prose. A reference in code is shown
+// rather than written, so no index of the document holds it (text.Indexed, refs.DocumentIndexed,
+// which write_docs.go reads the version through): the seeded database holds a reference of that
+// shape for every reader that must leave it alone, the load test's reads among them. A document
+// that writes no mention writes none in code either, so the share of documents that cite
+// anything stays the plan's (sizes.DocumentMentions).
+func (p *seedPlan) documentCodeMention(index int, mentions []string) string {
+	if len(mentions) == 0 {
+		return ""
+	}
+	return p.mentionText((index+1)%len(mentionKinds), index)
 }
 
 // itemBody is the body of a comment or a message: blocks paragraphs, the first of them opening

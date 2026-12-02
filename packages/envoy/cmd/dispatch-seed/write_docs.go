@@ -94,7 +94,11 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 
 	versionAt := created.Add(time.Duration(document.Versions-1) * versionStep)
-	located := text.ExtractAt(latest, seedOrigins)
+	// The one reading of the version's mentions, for the document's own references and for its
+	// blocks', as the server's version write reads them (refs.Reader.Mentions of an artifact):
+	// a reference the markdown writes in code, or inside an ask opener's answer attributes, is
+	// shown rather than written, so no index of this document holds it (refs.DocumentIndexed).
+	located := refs.DocumentIndexed(latest, text.ExtractAt(latest, seedOrigins))
 	// No block pointers: a typed block's `block[]` attribute is what carries one, and every
 	// document this tool writes is plain markdown with no typed block in it, so the list the
 	// server builds from a document's block tree is empty here.

@@ -747,6 +747,17 @@ func (s *Service) reconcileAskBlocks(
 				return settlementReconciliation{}, err
 			}
 			reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
+			// The document is the one source of a mention inside an ask block
+			// (refs.AskIndexedText), and a `#id` naming this new block resolves only once the
+			// block's ask has a row: the version that declares the block was written before
+			// this settlement opened that ask, and a settlement that opens one writes no
+			// version of its own where the stored markdown is unchanged (commitVersion). So the
+			// document is owed a block index here, and the reconciliation that drains it
+			// re-reads the latest version with the ask stored and writes the document's own
+			// edges and its blocks' (indexOwedDocument).
+			if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+				return settlementReconciliation{}, err
+			}
 			// The question and the parts through one reader: the ask's parts hold its question,
 			// so the database answers once per kind for the write (refs.NewReaderInScope). The
 			// ask's row is queued (createAskBlock), so the document its `#id`s resolve against -
@@ -754,7 +765,7 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
+			changes, index, err := planAskReferences(ctx, tx, reader, ask)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -862,7 +873,7 @@ func (s *Service) reconcileAskBlocks(
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
 			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
-			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
+			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask, previous.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}

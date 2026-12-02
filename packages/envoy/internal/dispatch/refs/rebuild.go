@@ -277,13 +277,22 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 // the text's short ids resolve for (NewReader). It locks nothing: a caller that orders itself
 // against the edits of that text holds the source's owner lock and runs this statement after it
 // (replaceInTx, ReindexOwed).
+//
+// An ask a document block holds reads as the empty text, because its refs rows are nothing:
+// its question and its options belong to the block, which the document's own index holds, and
+// only its answer is the ask's own, which its parts index rather than its refs rows. That is
+// AskIndexedText's rule for an ask's refs rows, written in SQL for the readers that take this
+// statement's text alone (sourceText, SourceText, replaceInTx, ReindexOwed,
+// ReindexScopeSource), so a rebuild and a re-index converge on what every write of such an ask
+// leaves.
 func sourceRead(kind, id string) (string, error) {
 	switch kind {
 	case "artifact":
 		return `select markdown, authors->0, created_at from artifact_versions
 			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
 	case "ask":
-		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
+		return `select case when block_id is null then question else '' end, author, coalesce(edited_at, created_at)
+			from asks where id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
 	case "message":
@@ -680,9 +689,11 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		plan.indexed = true
 	case ItemAsk:
 		// An ask's parts are its question, its options and its answer, where sourceRead reads
-		// the question alone, which is what the ask's own refs are written from. They are read
-		// from the row the owner lock guards, in the read phase, and planned as every other
-		// item's blocks are.
+		// the text the ask's own refs are written from: the question alone for an ask no
+		// document block holds, and the empty text for one a block holds, whose parts index its
+		// answer alone (AskIndexedText). They are read from the row the owner lock guards, in
+		// the read phase, with the block that row records (askPartColumns), and planned as every
+		// other item's blocks are.
 		ask, _, held, err := askForParts(ctx, tx, id)
 		if err != nil {
 			return reindexPlan{}, err

@@ -315,11 +315,24 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	for _, wording := range restored {
 		planned = append(planned, wording.ask)
 		answers = append(answers, wording.answerText)
+		// The restored ask as the row leaves it: its restored wording, the answer the decision
+		// was given on, which the restore leaves as it is, and the block a document holds it as,
+		// which the plan read with the wording (decidedWordingPlan). The block decides what each
+		// of the ask's own indexes reads of that text (refs.AskIndexedText): a decided wording
+		// restored into a block ask is the block's question, which the document indexes, so the
+		// ask writes no reference of its own and only its answer's part pairs links.
+		ask := model.Ask{
+			ID:       wording.ask,
+			BlockID:  wording.block,
+			Question: wording.wording.Question,
+			Options:  wording.wording.Options,
+			Answer:   wording.answer,
+		}
 		// The question and the parts of the restored ask through one reader, which holds what
 		// the database answered for the first of them and resolves their short ids for the ask's
 		// author.
 		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
-		_, step, err := planAskReferences(ctx, tx, reader, wording.ask, wording.wording.Question)
+		_, step, err := planAskReferences(ctx, tx, reader, ask)
 		if err != nil {
 			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
 		}
@@ -330,12 +343,6 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// already run when this index clears it, and after the question's, so the statement that
 		// ends the parts' index settles the ask's row of the forms queue after both deletes
 		// (refs.ItemIndexing.SettlingForms).
-		ask := model.Ask{
-			ID:       wording.ask,
-			Question: wording.wording.Question,
-			Options:  wording.wording.Options,
-			Answer:   wording.answer,
-		}
 		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, at)
 		if err != nil {
 			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)

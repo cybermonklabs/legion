@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -1235,4 +1236,107 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+// A seeded database holds the one rule for a mention: a reference a text writes in code is
+// shown rather than written, so no index holds it (text.Indexed, refs.DocumentIndexed), and an
+// ask a document block holds indexes its answer alone, its question and its options belonging
+// to the block (refs.AskIndexedText). The seed writes both shapes - every latest version that
+// cites anything writes one reference inside a code span (documentCodeMention), and the plan
+// gives some asks a block - so this reads the seeded edges for each.
+//
+// It is one seed of its own: the checks below read every document's markdown and every ask's
+// row, which the pair of TestSeedAtASmallScale's databases is not needed for.
+func TestSeedIndexesNoKeyInCodeAndNoAskBlockQuestion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedAtOnce(t, database)
+	ctx := context.Background()
+
+	// An ask a document block holds: its question is the block's, so the ask writes no edge of
+	// its own and no part of it but its answer pairs a link.
+	var blockAsks, citing, own, parts int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*)::int from asks where block_id is not null),
+		       (select count(*)::int from asks where block_id is not null and question like '%dispatch://%'),
+		       (select count(*)::int from refs r join asks a on a.id::text = r.from_id
+		        where r.from_kind = 'ask' and a.block_id is not null),
+		       (select count(*)::int from ask_block_refs r
+		        join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		        join asks a on a.id = r.ask_id
+		        where a.block_id is not null and b.type <> 'answer')
+	`).Scan(&blockAsks, &citing, &own, &parts); err != nil {
+		t.Fatalf("count the edges of the seeded block asks: %v", err)
+	}
+	if blockAsks == 0 || citing == 0 {
+		t.Fatalf("the seed wrote %d asks a document block holds, %d of them citing anything: the rule above is tested by nothing",
+			blockAsks, citing)
+	}
+	if own != 0 || parts != 0 {
+		t.Fatalf("the seeded block asks hold %d edges of their own and %d at a part that is no answer, want none: the document indexes their question and their options",
+			own, parts)
+	}
+	t.Logf("%d seeded asks a document block holds, %d of them citing something, none indexed by the ask", blockAsks, citing)
+
+	// Every reference a latest version writes only in code: no edge of the document and none of
+	// its blocks names it. A target the same version also writes outside code is left out, since
+	// that writing is its edge.
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, v.markdown from artifacts a
+		join lateral (
+			select markdown from artifact_versions
+			where artifact_id = a.id and markdown is not null order by number desc limit 1
+		) v on true
+		where a.kind = 'doc'
+	`)
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	type seededDocument struct{ id, markdown string }
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (seededDocument, error) {
+		var document seededDocument
+		return document, row.Scan(&document.id, &document.markdown)
+	})
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	inCode := 0
+	for _, document := range documents {
+		written, shown := map[refs.Target]bool{}, map[refs.Target]bool{}
+		for _, located := range text.ExtractAt(document.markdown, seedOrigins) {
+			target, ok := refs.TargetOf(located.Ref)
+			if !ok {
+				continue
+			}
+			if located.InCode {
+				shown[target] = true
+			} else {
+				written[target] = true
+			}
+		}
+		for target := range shown {
+			if written[target] {
+				continue
+			}
+			inCode++
+			var own, blocks int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*)::int from refs
+				        where from_kind = 'artifact' and from_id = $1 and to_kind = $2 and to_id = $3),
+				       (select count(*)::int from block_refs
+				        where artifact_id = $1::uuid and to_kind = $2 and to_id = $3)
+			`, document.id, target.Kind, target.ID).Scan(&own, &blocks); err != nil {
+				t.Fatalf("count the edges of document %s to %s %s: %v", document.id, target.Kind, target.ID, err)
+			}
+			if own != 0 || blocks != 0 {
+				t.Fatalf("document %s writes %s %s in code alone, and holds %d edges of its own and %d of its blocks to it, want none",
+					document.id, target.Kind, target.ID, own, blocks)
+			}
+		}
+	}
+	if inCode == 0 {
+		t.Fatalf("no seeded document writes a reference in code alone over %d documents: the rule above is tested by nothing",
+			len(documents))
+	}
+	t.Logf("%d references written in code alone over %d seeded documents, none of them indexed", inCode, len(documents))
 }

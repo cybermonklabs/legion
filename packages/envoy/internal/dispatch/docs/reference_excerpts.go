@@ -448,17 +448,20 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 	return indexing, index, nil
 }
 
-// planAskQuestionAfterParts plans the reconciliation of the ask's question's references that a
-// write of its parts alone queues after them, a new edge dated at, settling the forms queue in
+// planAskQuestionAfterParts plans the reconciliation of the ask's own references that a write of
+// its parts alone queues after them, a new edge dated at, settling the forms queue in
 // the statement that settles the whole grammar's (refs.Replacement.SettlingForms): the question
 // is the rest of the ask's text, so with it the write has indexed the whole of it, after every
-// delete that index made. It plans against the question's edges as the transaction's own queued
-// reconciliation of them leaves them, when there is one, else as the read of the ask's part index
-// found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own, else as read in
-// tx (planReplacementOver).
+// delete that index made. It reads the text the ask's own refs rows hold
+// (refs.AskIndexedText): its question, and nothing for an ask a document block holds, whose
+// question the document indexes. It plans against the question's edges as the transaction's own
+// queued reconciliation of them leaves them, when there is one, else as the read of the ask's
+// part index found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own,
+// else as read in tx (planReplacementOver).
 func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, error) {
 	held, read := index.HeldRefs()
-	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
+	found := text.Refs(r.Mentions(refs.AskIndexedText(ask).Question))
+	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
 	if err != nil {
 		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
@@ -521,18 +524,25 @@ func planAskPartsCounted(
 	}, nil
 }
 
-// planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
-// question cites, read with the whole grammar through r (refs.Reader.Mentions).
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+// planAskReferences is planReplaceCounted for the ask's own references: the ones the text its
+// refs rows are written from cites (refs.AskIndexedText), read with the whole grammar through r
+// (refs.Reader.Mentions). An ask a document block holds writes none: its question is the
+// block's, which the document's own index holds.
+func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask) (model.ReferenceChanges, WriteStep, error) {
+	found := text.Refs(r.Mentions(refs.AskIndexedText(ask).Question))
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
 // it also counts every target the question still cites when the edit moves the head of its text,
-// which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets).
-func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+// which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets). Both
+// texts are read by the one rule, so an edit of an ask a document block holds moves nothing at
+// all (refs.AskText.Before).
+func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, previous string) (model.ReferenceChanges, WriteStep, error) {
+	indexed := refs.AskIndexedText(ask)
+	found := text.Refs(r.Mentions(indexed.Question))
+	moved := refs.EditedTargets(indexed.Before(previous), indexed.Question, r.Origins(), found)
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, moved)
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an

@@ -1923,9 +1923,10 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 
 // A spec seeded at issue creation that cites an issue in bold, another project's issue in a code
 // span and a third project's issue as an autolink, which the spec stores as a link whose text is
-// its target, mentions all three. The source of each mention is the spec document, not the issue
-// that owns it: the issue node writes no mention, and each target's backlink names the spec's
-// block holding it.
+// its target, mentions the two it writes outside code. The source of each mention is the spec
+// document, not the issue that owns it: the issue node writes no mention, and each target's
+// backlink names the spec's block holding it. The citation in the code span is shown rather than
+// written, so no index holds it and its target has no backlink at all (text.Indexed).
 func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1945,7 +1946,7 @@ func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T
 	}
 	citing := decodeBody[model.Issue](t, response)
 	specRef := "dispatch://" + citing.Key + "/spec"
-	targets := []model.Issue{sameProject, otherProject, autolinked}
+	targets := []model.Issue{sameProject, autolinked}
 
 	mentioned := map[string]bool{}
 	for _, edge := range graphEdges(t, handler, url.Values{"from": {specRef}, "kind": {"mentions"}}).Edges {
@@ -1966,6 +1967,11 @@ func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T
 		if len(backlinks) != 1 || backlinks[0].Node.Kind != "block" || backlinks[0].Node.Document != specRef {
 			t.Fatalf("%s backlinks = %#v; want one mention from a block of %s", target.Key, backlinks, specRef)
 		}
+	}
+	if backlinks := graphEdges(t, handler, url.Values{
+		"to": {"dispatch://" + otherProject.Key}, "kind": {"mentions"},
+	}).Edges; len(backlinks) != 0 {
+		t.Fatalf("%s, cited in a code span, has the backlinks %#v; want none", otherProject.Key, backlinks)
 	}
 }
 
