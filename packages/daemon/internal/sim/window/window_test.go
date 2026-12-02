@@ -131,7 +131,7 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 		PathSets: intern.PathSets,
 		Signals: SignalSeries{
 			Recorded: map[string][]Span{"provider": {{From: at(t, "2001-03-05T10:00:00Z"), To: at(t, "2001-03-05T16:00:00Z")}}},
-			Provider: []ProviderMinute{{Minute: at(t, "2001-03-05T10:00:00Z"), Uncached: 120000, Limit: new(int64(6000000)), LimitSource: new("gateway"), LimitScope: new("Claude"), Own: 0, Provider: 1}},
+			Provider: []ProviderMinute{{Minute: at(t, "2001-03-05T10:00:00Z"), Uncached: 120000, Limit: new(int64(6000000)), LimitSource: new("deployment-log"), LimitScope: new("Claude"), Own: 0, Provider: 1}},
 			Kills:    []GuardKill{{At: at(t, "2001-03-05T10:20:00Z"), Pod: "legion-acme-acme-1", Role: "implementer", PID: 4242, Source: "both"}},
 			KillMatch: &KillMatchSummary{
 				Both: 1,

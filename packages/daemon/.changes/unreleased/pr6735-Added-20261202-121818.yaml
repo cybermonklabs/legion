@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    `legion-sim` runs a recorded window of a Legion project's work again under one admission rule, one
+    merge rule and one priority rule, each picked by name, so that a rule change is measured on the
+    record before it runs live. It is a development tool of its own under `cmd/legion-sim`, not a
+    command of the `legion` CLI. All of its state is in memory: a run starts no agent, runs no daemon,
+    opens no database and changes nothing live. `legion-sim collect` reads a window from Dispatch,
+    GitHub, the gathered logs and local clones, and sends GET requests alone. `build` writes the
+    window file, and `score` reads each measure from the record with no simulation. `run` runs the
+    window under rules named as `main+cap=150+p0bound=20`, and `rules` lists every rule with the
+    parameters it takes. `fit` and `forecast` hold one window out and forecast it from models fitted
+    on the other windows. Each run names the assumptions its measures rest on, and the new page "The
+    simulator" says how to collect a window, how to run, fit and forecast it, what each measure means,
+    and what each assumption is, with the evidence for it, the direction it moves each measure in if
+    it is wrong, and the reading of a window that would test it.
+time: 2026-12-02T12:18:18.246887294Z
+custom:
+    Issue: pr6735

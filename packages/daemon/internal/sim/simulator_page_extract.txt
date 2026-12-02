@@ -1,0 +1,207 @@
+# A copy of the two regions of docs/site/src/content/docs/legion/simulator.md that this package's
+# page_doc_test.go holds to the measures of R4 (MeasureGroups) and the assumptions of R3
+# (Assumptions), in the page's own bytes: the list of what each measure means, under "What each
+# measure means", and the list of what a run assumes, under "What a run assumes".
+#
+# The page still answers for the simulator, in two halves. This package's page_doc_test.go reads
+# each region out of this copy through internal/testdoc and holds it to Assumptions and
+# MeasureGroups; packages/daemon/internal/textcheck's TestTheSimulatorPageExtractIsThePagesOwnLines
+# holds it to the page's own lines between the same two markers. Splitting it that way is what lets
+# an edit to the page alone start the text-check run rather than the daemon's Go lane: the product
+# test does not read the page.
+#
+# So this file is changed only when a region changes, in the same commit as the page. The format is
+# internal/testdoc's (ExtractRegions): a `from: ` line and its start marker, a `to: ` line and its
+# end marker, then the region's lines.
+
+from: **`done`**: the issues that reach
+to: given apart from the slots (assumption 11).
+- **`done`**: the issues that reach `done` in the window.
+  `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
+
+- **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+
+- **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
+  The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
+
+- **`pastReview`**: the issues past their review, counted apart: those that hold a slot (`pastReview.holding`) and those that hold none (`pastReview.notHolding`), each as an average, a maximum and total hours.
+
+- **`lineWait`**: the time an issue waits in the admission line, before its first start (`lineWait.firstStart`) and before a return (`lineWait.return`), as a median and a 90th percentile in minutes.
+  The `cut` beside each is how many of those waits the window's end cut short.
+
+- **`priorityTaken`**: the share of pairs of a holder and an issue that waits for a slot in which the holder ranks below the waiting issue, as an average over time, in the line's own order under the run's priority rule.
+  A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
+
+- **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
+
+- **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, and `window_end` for a wait still standing at the window's end.
+
+- **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
+
+- **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
+
+- **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
+
+- **`firstDay`**: each measure above over the window's first day, given apart, because the issues in flight at its start enter in their recorded state (assumption 6).
+
+- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
+
+from: **1.** A work segment takes the length
+to: against the same work in the window beside it.
+- **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
+  Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
+  If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
+  If it is wrong, `slotHours`: Slot-hours and the issues in flight are understated under a rule that starts more work at once.
+  If it is wrong, `done`: The issues done are overstated under that rule.
+  The reading that would test it: Read the length of the same phase's segments in each range of 20 issues in flight over a window whose cap moved, and fit the factor on it.
+
+- **2.** A stretch past the review keeps its recorded or modelled length and outcome.
+  Evidence: The record holds the length of each stretch in accepting, retro and merging as its own segments; no window shows an architect or a merger slowing as more work waits past the review.
+  If it is wrong, every measure: If architects and mergers are slower with more issues past review, a rule that keeps slots past review is favoured.
+  If it is wrong, `pastReview`: The issues past their review are understated under such a rule, holding a slot or not.
+  The reading that would test it: Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.
+
+- **3.** Send-backs keep their recorded count and cause, or those of their model.
+  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).
+  If it is wrong, every measure: A send-back a rule would have caused and the record does not hold favours that rule.
+  If it is wrong, `loops`: The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again.
+  The reading that would test it: Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.
+
+- **4.** A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.
+  Evidence: Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (`window.BlockLink`, `window.GateEvent`).
+  If it is wrong, every measure: Doubtful, and the direction is unknown: a person who takes a link off sooner under another rule would shorten every wait on it.
+  If it is wrong, `waits`: The count and hours of the waits on another issue are the record's, whatever the rule does to the work they hold.
+  The reading that would test it: Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.
+
+- **5.** A person answers at the recorded time, or at the recorded offset.
+  Evidence: Each ask of a recorded window carries the moment it was opened and the moment it was answered (`window.Ask`), and no window shows an answer waiting on the rule the daemon ran.
+  If it is wrong, every measure: Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner.
+  If it is wrong, `waits`: A wait on a person keeps its recorded length under every rule.
+  The reading that would test it: Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.
+
+- **6.** The issues in flight at the window's start enter in their recorded state.
+  Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
+  If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
+  If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
+  The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
+
+- **7.** An issue may start once its `todo`, its links, its gate, its ancestors and its tree allow it, at the times recorded.
+  Evidence: The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (`run.waitingOn`).
+  If it is wrong, every measure: A hold the window misses starts an issue early, which favours a rule that starts more issues.
+  If it is wrong, `lineWait`: The waits in the admission line are shortened by each hold the window does not hold.
+  The reading that would test it: Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).
+
+- **8.** The work of an issue that never started in the window is unknown.
+  Evidence: A window holds no work segment of an issue the daemon never started in it, and the run counts those issues apart (`Scorecard.NeverStarted`).
+  If it is wrong, every measure: A scenario that gives such an issue work that finishes favours a rule that starts more issues, and the scenario that gives it none disfavours that rule.
+  If it is wrong, `done`: The issues done move with the scenario, which the output names and never calls a bound.
+  The reading that would test it: Run the window under each scenario and read how far the measures move between them.
+
+- **9.** A link or a child has the lifetime that its events give it.
+  Evidence: Dispatch's events give each `blocked_by` link and each parent link a start and an end, which the reader keeps as the link's own span.
+  If it is wrong, every measure: A lifetime merged over the window lengthens each wait on it, which favours a rule under which a wait gives its slot back.
+  If it is wrong, `waits`: The waits on another issue are as long as the links the window holds.
+  The reading that would test it: Read each link's events against the daemon's own wait lines of the same span.
+
+- **10.** A slot that comes free is given out in the same pass.
+  Evidence: In the record the time from a slot coming free to the next start was a median of 18 microseconds and at most 88 seconds.
+  If it is wrong, every measure: Sound: a slower hand-out would lengthen every rule's waits for a slot alike.
+  If it is wrong, `lineWait`: The waits in the admission line are shorter by the time a hand-out takes, under every rule.
+  The reading that would test it: Read the time from each slot release to the next start in the daemon's admission lines (R9).
+
+- **11.** A waiting issue costs no pod after the idle release.
+  Evidence: On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.
+  If it is wrong, every measure: Doubtful: a rule that leaves more work waiting costs more pods than the run charges it.
+  If it is wrong, `waitingPods`: The pod-hours of waiting issues are given apart for this reason, beside the slots.
+  The reading that would test it: Read the pod of each waiting issue against its last role turn, over a day of the record.
+
+- **12.** An issue that stops working at the window's end would not have finished.
+  Evidence: A window's last facts are its own; the record shows no outcome of the work still under way at its end.
+  If it is wrong, every measure: Reading the end of the window as a stop disfavours a rule that leaves more work under way at the end.
+  If it is wrong, `done`: The work left at the end is given apart from the issues done for this reason.
+  The reading that would test it: Read the window against the one after it, and see which of the issues left in flight finished there.
+
+- **13.** An issue that reopens keeps its later work.
+  Evidence: The record shows each reopen as an entry of its own, and the work after it as that entry's segments, which the reader keeps as a stage of the issue's work (`stagesOf`).
+  If it is wrong, every measure: Dropping the later work understates the issues finished and the slots held under every rule.
+  If it is wrong, `slotHours`: The slot-hours of a reopened issue are the hours of both of its runs.
+  The reading that would test it: Read the work of each reopened issue of a window before and after its reopen.
+
+- **14.** A child's filing moves with its parent's start.
+  Evidence: A planner files its children inside its own work segment, which the reader holds as a mark of that segment (`mark.child`), so a rule that moves the parent's start moves the filing.
+  If it is wrong, every measure: Children filed at their recorded times instead would favour a rule that starts parents later.
+  If it is wrong, `done`: The issues done move with each child's own arrival in the line.
+  The reading that would test it: Read the offset of each child's filing from its parent's start, over a window with many trees.
+
+- **15.** Arrivals, priorities and ranks are the same under every rule.
+  Evidence: A window's arrivals, priorities and ranks are Dispatch's own events, which no rule of the daemon writes.
+  If it is wrong, every measure: Doubtful: agents asked for more P0 once P0 skipped the cap, so a rule that changes what P0 does may change the arrivals.
+  If it is wrong, `urgent`: The wait of urgent work is read over the issues the record made urgent, and over no other.
+  The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
+
+- **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
+  If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
+  If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.
+  The reading that would test it: Read each signal's rate in each range of 20 issues in flight, over two windows whose work in flight differs.
+
+- **17.** The merge queue's entries of other projects arrive as recorded, and its settings are those in force in the window.
+  Evidence: The window holds each stay of another project's pull request in the queue at its recorded moments, and the queue's settings with the moment each came into force.
+  If it is wrong, every measure: Another project's entries holding their recorded places charges every rule the same queue, so a rule that brings more of its own work to the queue is charged too little.
+  If it is wrong, `queue`: The queue's waits are as long as the entries of other projects make them in the record.
+  The reading that would test it: Read the share of each queue's entries that belong to other projects, over the window's own span.
+
+- **18.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+  Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
+  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
+  If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
+  The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
+
+- **19.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
+  Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.
+  If it is wrong, every measure: If the work started again from the beginning, a rule that stops a phase for a wait would be charged the work twice, which disfavours it.
+  If it is wrong, `loops`: A stopped phase counts no round of a send-back loop, since no move takes the work back.
+  The reading that would test it: Read the work segments that hold a wait on children, before and after the wait, over a window recorded under a rule that stops the phase.
+
+- **20.** An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.
+  Evidence: Dispatch began to record a resolved priority part way through the recorded windows; before that the reader walks each issue's parent chain, as Dispatch's own rule does (`window.ResolvedAt.Recorded`).
+  If it is wrong, every measure: An issue counted at a priority it did not have starts outside the cap under a rule with the new P0 start, which favours that rule.
+  If it is wrong, `urgent`: The wait of urgent work counts each such issue at the priority the walk gave it.
+  If it is wrong, `priorityTaken`: The banded order of the line reads each such issue at that priority too.
+  The reading that would test it: Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.
+
+- **21.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
+  Evidence: GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
+  If it is wrong, every measure: A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure.
+  If it is wrong, `queue`: The removals by cause are the classifier's, and the output counts how many of them it named.
+  The reading that would test it: Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.
+
+- **22.** A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.
+  Evidence: GitHub refuses a ruleset's history to the review App's token, so a window whose history could not be read names its settings as taken, with the largest number of the queue's group runs in progress at once beside them.
+  If it is wrong, every measure: Settings read later than the window move the queue's group size and build limit, which moves the queue's waits under every rule alike.
+  If it is wrong, `queue`: The queue's waits and rebuilt groups rest on the settings the window names.
+  The reading that would test it: Read the ruleset history of the window's span against the settings read at the collection.
+
+- **23.** Two heads whose path sets share no path merge clean.
+  Evidence: The collection reads the paths each head changes, and git's own merge of two heads that change no path in common has nothing to conflict over.
+  If it is wrong, every measure: A conflict between two heads that share no path would be missed, which favours a rule that brings more heads to one queue at once.
+  If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
+  The reading that would test it: Read git's merge of each pair of heads of one queue that share no path, over a window's own pairs.
+
+- **24.** A pull request's checks are its Actions runs, and no check outside Actions holds its merge.
+  Evidence: The collection reads each pull request's checks from the repository's Actions runs of its head, and the recorded windows' repositories run their required checks there.
+  If it is wrong, every measure: A required check outside Actions would hold a merge that the run lets through, which favours every rule alike.
+  If it is wrong, `queue`: The queue's waits hold only the Actions runs of each group.
+  The reading that would test it: Read the required checks of the base branch's rules against the Actions runs the window holds.
+
+- **25.** A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.
+  Evidence: The collection reads each first-parent commit of the base branch with the moment GitHub merged it, which is the only moment the record gives for a commit entering the base.
+  If it is wrong, every measure: A commit read into the base late makes a conflict with it late, which moves the conflict loops of every rule alike.
+  If it is wrong, `loops`: The rounds of the conflict loops move with the moment each base commit lands.
+  The reading that would test it: Read each base commit's merge time against the first read of a head that meets it.
+
+- **26.** A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.
+  Evidence: A window's collection ends at its own reach, so a segment that runs past the end has no end in the record (`window.WorkSegment.End`).
+  If it is wrong, every measure: A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges.
+  If it is wrong, `done`: An issue whose last segment the edge cuts is counted as work left and not as done.
+  The reading that would test it: Read the length of the segments cut at a window's edge against the same work in the window beside it.

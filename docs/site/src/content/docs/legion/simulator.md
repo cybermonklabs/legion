@@ -1,0 +1,552 @@
+---
+title: The simulator
+description: legion-sim, the dev tool that runs a recorded window of a project's work again under admission, merge and priority rules picked by name, with how to collect a window, how to build, score, run, fit and forecast it, what each measure means, and what each run assumes.
+sidebar:
+  order: 7
+---
+
+`legion-sim` runs a recorded window of a Legion project's work again on a simulated clock, under one admission rule, one merge rule and one priority rule that you pick by name.
+It is how a rule change is measured on the record before it runs live.
+
+This page is for the person who collects a window and runs it: it gives every step as a command, says what each measure of a run means, and lists what each run assumes.
+
+## What it is, and what it is not
+
+`legion-sim` is a development tool of its own.
+It is not a command of the `legion` CLI, and the CLI neither holds it nor imports it.
+
+A run changes nothing.
+It starts no agent, runs no daemon, opens no database and reaches no network.
+All of its state is in memory, and it reads one window file.
+The one part that reads a network is the collection, and every request it sends is a GET.
+
+A run is not a prediction of what a rule would have done.
+It is the record played again under another rule, under the assumptions this page lists, and a measure is only as good as the assumption it rests on.
+
+## Build it
+
+From the repository root:
+
+```sh
+cd packages/daemon
+go build -o "$TMPDIR/legion-sim" ./cmd/legion-sim
+"$TMPDIR/legion-sim" --help
+```
+
+## Collect a window
+
+A window is one file: everything a run reads about a span of a project's work.
+Seven steps make one window.
+Five gather what the tool reads and give each read its token, and the last two run the tool.
+
+The export, the fetch and the read of the removal reasons stand outside the tool because each sends a POST to the system it reads: reading Cloud Logging is a POST, a git fetch sends `POST …/git-upload-pack`, and GitHub serves a merge queue removal's own reason over GraphQL alone, which is a POST.
+`legion-sim collect` sends Dispatch and GitHub GET requests only, and every git command it runs reads a local clone with no transport at all (`protocol.allow=never`, `GIT_NO_LAZY_FETCH=1`).
+
+Each command below names a repository, an owner, a cloud project, a namespace and a container as `<placeholders>`.
+Fill in your deployment's own.
+Work in a directory under `$TMPDIR`, never in a checkout, since a window's inputs are gigabytes:
+
+```sh
+mkdir -p "$TMPDIR/window" && cd "$TMPDIR/window"
+```
+
+### 1. Export the daemon's and the launcher's lines
+
+The collection reads the daemon's lines from local files, one JSON object a line or one JSON array a file, gzipped or not.
+Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
+
+The daemon's own lines:
+
+```sh
+filter='resource.type="k8s_container" AND resource.labels.namespace_name="<namespace>" AND resource.labels.container_name="<daemon container>"'
+for day in 2026-11-21 2026-11-22; do
+  mkdir -p "logs/$day"
+  for hour in $(seq -w 0 23); do
+    next=$(date -u -d "$day $hour:00:00 UTC + 1 hour" +%Y-%m-%dT%H:%M:%SZ)
+    gcloud logging read "$filter AND timestamp>=\"${day}T${hour}:00:00Z\" AND timestamp<\"$next\"" \
+      --project '<project>' --order asc --format json | jq -c '.[]' | gzip -9 > "logs/$day/$hour.jsonl.gz"
+  done
+  (cd logs && sha256sum "$day"/*.jsonl.gz > "manifest-$day.sha256")
+done
+```
+
+The launcher's memory guard lines, which carry the kills signal, go to a prefix of their own, with the same two loops and `textPayload=~"^launcher: memory guard: "` added to the filter.
+A manifest names each file by its path from the manifest's own directory, which is what `sha256sum` writes above.
+An hour with no line leaves a file with no line in it, and that is how a reader tells a quiet hour from a missing one.
+
+An export of several days is slow and can stop part way.
+Run the loop again for the day it stopped on: an hour exported twice is the same bytes, and the manifest is written last.
+
+### 2. Give each read its token
+
+The collection reads Dispatch at the base URL `--dispatch-url` names, which `DISPATCH_URL` sets.
+It sends the token in the file `--dispatch-token-file` names, which `DISPATCH_TOKEN_FILE` sets.
+
+It reads GitHub with one token for each owner whose repositories the window touches.
+The secrets broker releases the token of one owner in a run, so each owner takes a run of its own, nested around the command.
+Write one script for each level, so that no token is ever an argument and none is printed:
+
+```sh
+mkdir -p scripts
+cat > scripts/tokens-outer.sh <<'SH'
+#!/bin/sh
+# Run a legion-sim command with one GitHub read token for each owner, each from its own
+# agent-secrets run. No token is printed.
+# Usage: tokens-outer.sh <binary> <reason> <legion-sim arguments...>
+bin=$1 reason=$2; shift 2
+exec agent-secrets GITHUB_READ --target '<owner-1>' --wait 120s --reason "$reason (<owner-1>)" -- \
+  sh "$(dirname "$0")/tokens-mid.sh" "$bin" "$reason" "$@"
+SH
+cat > scripts/tokens-mid.sh <<'SH'
+#!/bin/sh
+bin=$1 reason=$2; shift 2
+GH_1=$GITHUB_READ; export GH_1; unset GITHUB_READ
+exec agent-secrets GITHUB_READ --target '<owner-2>' --wait 120s --reason "$reason (<owner-2>)" -- \
+  sh "$(dirname "$0")/tokens-inner.sh" "$bin" "$@"
+SH
+cat > scripts/tokens-inner.sh <<'SH'
+#!/bin/sh
+bin=$1; shift
+GH_2=$GITHUB_READ; export GH_2; unset GITHUB_READ
+exec "$bin" "$@" --github-token-env '<owner-1>=GH_1' --github-token-env '<owner-2>=GH_2'
+SH
+chmod +x scripts/tokens-outer.sh scripts/tokens-mid.sh scripts/tokens-inner.sh
+```
+
+Add one middle script for each further owner, each holding its token in a variable of its own.
+A repository whose owner no flag names is one the collection reads nothing of: it prints `not read: <owner>/<repo> (no GitHub token of <owner> was given)` and lists the repository among the inputs the window lacks.
+
+### 3. Clone each repository the window's pull requests live in
+
+The collection reads git from local bare clones, one for each repository, and fetches nothing itself.
+Clone each repository and fetch the heads of its pull requests:
+
+```sh
+mkdir -p git
+git clone --bare "https://github.com/<owner>/<repo>.git" "git/<owner>__<repo>.git"
+git -C "git/<owner>__<repo>.git" fetch origin '+refs/pull/*/head:refs/pull/*/head'
+```
+
+`git clone --bare` writes no fetch refspec, so the second command names the refspec itself.
+
+Then ask the tool which commits are still missing.
+It takes the window's own flags, reads Dispatch and GitHub, and writes nothing:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read the heads a recorded window needs' collect git-wants \
+  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git'
+```
+
+It prints one line for each commit the window needs that no clone holds: the repository, the commit, and the pull request whose head it is.
+Fetch each of those pull requests by number, and run the command again until it prints nothing:
+
+```sh
+git -C "git/<owner>__<repo>.git" fetch origin "+refs/pull/<n>/head:refs/pull/<n>/head"
+```
+
+A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
+It is no failure of the collection.
+
+### 4. Write the provider record
+
+The deployment's record of the model provider is one JSON object a minute, with these members and no others:
+
+```json
+{"minute": "2026-11-21T19:26:00Z", "uncached": 2825036, "limit": 5500000, "limit_source": "deployment-log", "limit_scope": "a-model", "own": 23, "provider": 0}
+```
+
+`uncached` is the project's uncached input tokens in the minute that starts at `minute`, and it may be below zero where a counter was reset.
+`limit` is the uncached input tokens a minute the limit in force allows, `limit_source` where that value was observed and `limit_scope` what it limits, each `null` before the first observation.
+`own` is the refusals the project's own limit gave in the minute, and `provider` the refusals the provider gave.
+Write the file from your deployment's own record of the provider, one line for each whole minute of the window's reach.
+The collection reads it and checks it against a manifest where one names it.
+
+### 5. Read each merge queue removal's own reason (optional)
+
+GitHub serves the reason a pull request left a merge queue over GraphQL alone.
+The collection cannot read it, so it classifies each removal from the pull request's timeline and the window's merge group runs (assumption 21).
+To measure that classifier, read the reasons once, outside the collection, and give the file to `build`:
+
+```sh
+query='query($q:String!,$cursor:String){search(query:$q,type:ISSUE,first:50,after:$cursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
+gh api graphql -f query="$query" -F q='repo:<owner>/<repo> is:pr created:2026-11-21..2026-11-21' \
+  | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
+      | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
+  >> reasons.jsonl
+jq -s '.' reasons.jsonl > reasons.json
+```
+
+GitHub's search answers at most 1,000 results for one query, so read one day at a time, and follow `endCursor` while `hasNextPage` is true.
+The reasons never reach a run.
+`build` keeps them apart, as the window's validation, and every run reads the classifier's own cause.
+
+### 6. Run the collection
+
+Run the collection through the scripts of step 2, so that it holds every owner's token at once:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'collect a recorded window for the simulator' collect \
+  --project '<PROJECT>' \
+  --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --part '2026-11-21T19:26:24Z,<release>,<the daemon commit>,<the rule that release ran>' \
+  --tick-interval 1h --gate-step spec --default-assignee '<the project default assignee>' \
+  --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --github-rate 2 --skip-repository '<owner>/<a repository to read nothing of>' \
+  --log logs --log-manifest logs/manifest-2026-11-21.sha256 --log-manifest logs/manifest-2026-11-22.sha256 \
+  --launcher-log kills --log-manifest kills/manifest-2026-11-21.sha256 \
+  --provider provider/minutes.jsonl \
+  --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' \
+  --out raw/w1
+```
+
+What each flag of the window means:
+
+- `--from` and `--to` bound the window the measures are read over.
+
+- `--before` and `--after` are how far the inputs reach before it and past it: `--before` gives the state the window opens in, and `--after` the run-out in which its last work ends.
+
+- `--part` names each stretch the window ran under one release of the daemon, as `<start>,<release>,<commit>,<rule>`: the rule is the admission rule that release ran, which a forecast of the window runs under.
+
+- `--tick-interval` is the deployment's controller wake interval, `--gate-step` a step of its design gate, and `--default-assignee` the project's default assignee where the record names none.
+
+- `--collector` is the commit the collection runs from, which the window records.
+
+- `--github-rate` paces the requests, and `--github-reserve` (3,000 by default) is the share of GitHub's quota the collection leaves the daemon and everything else.
+
+- `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.
+
+The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
+It takes hours on a window of several days, mostly waiting on GitHub's quota.
+
+### 7. Build the window file
+
+```sh
+"$TMPDIR/legion-sim" build --raw raw/w1 --out w1.json.gz --removal-reasons reasons.json
+```
+
+`build` checks every file of the raw directory against its manifest, rebuilds the recorded timeline, the resolved priorities, the merge queue stays and the git verdicts, and writes one gzip-compressed window file.
+It prints that file's sha256 and its size.
+`run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
+
+## Read a window's own measures
+
+`score` reads each measure from the record alone.
+It runs no simulation, takes no rule and no seed, and is the window's own scorecard:
+
+```sh
+"$TMPDIR/legion-sim" score --window w1.json.gz --sha256 '<the digest build printed>'
+"$TMPDIR/legion-sim" score --window w1.json.gz --json
+```
+
+## Run a window under a rule
+
+```sh
+"$TMPDIR/legion-sim" rules
+"$TMPDIR/legion-sim" run --window w1.json.gz --admission main --merge recorded --priority priority-first --seeds 1-100
+```
+
+`rules` lists every rule a run can pick, by kind, each with the parameters it takes.
+A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
+
+### The admission rules
+
+- `main` is the daemon's own rule, read from the value the daemon is built with.
+
+- `legion-v19.57.3` is release 19.57.3: a slot kept in every phase until the merger's ready mark, no wait giving it back, red checks for a conflicting head.
+
+- `legion-v20.42.5` is releases 20.25.1 and 20.42.5: no slot past the review, a link or children wait giving it back, a conflicting head moved back to implementing.
+
+- `legion-v22.14.1` is release 22.14.1: those slot choices, and a conflicting head whose implementer merges the base forward at once in every phase.
+
+Each takes the same parameters:
+
+- `cap=<n>` is the most slots below P0 the rule gives at once, in place of the window's own cap.
+
+- `p0bound=<n>` is the most P0 issues holding a slot outside the cap, in place of the window's own bound.
+
+- `waits=<value>` is which waits on another issue give the slot back: `none`, `link`, `children` or `link,children`.
+
+- `signals=<value>` is how a start below P0 is admitted by the signals: `off`, or `ceiling` for a rule that holds a start while a signal stands at or above its limit.
+
+- `limit.idle`, `limit.queue`, `limit.provider`, `limit.kills` and `limit.approvals` are those limits, one for each signal.
+  A limit with `signals=off` is refused, so a run that sets one says `signals=ceiling` too.
+
+Under `main` a link wait gives the slot back and the work goes on.
+Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.
+
+### The merge rules
+
+- `recorded` leaves each entry of a queue at the moment the record shows it leaving.
+
+- `github-queue` is GitHub's merge queue: entries in order, each group built on the entries ahead of it, merges in batches.
+
+- `merge-window` is the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, or an explicit predecessor, holds entry.
+  It follows the merge window's spec, version 25.
+
+`github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
+
+### The priority rules
+
+- `priority-first` is the daemon's line, banded by the priority admission reads, P0 first and the issues with no priority last.
+
+- `rank` is the recorded releases' line: the work that came back oldest first, then new work by its tree root's board rank and its own.
+
+- `delivery-rank` is the delivery rank decision: priority first, then each issue's own board place, with a prerequisite at the rank of the work it blocks.
+
+- `board-rank-alone` is that decision with board rank alone: one band by each issue's own board place, apart from priority.
+  Both it and `delivery-rank` follow the delivery rank setting's spec, version 8.
+
+In every band the line offers the work that came back before new work.
+
+### Seeds, scenarios and the slowdown factor
+
+- `--seed <n>` runs one seed, and `--seeds 1-100`, `--seeds 7` or `--seeds 1,4,9` runs one run for each seed named.
+  A run of one seed draws the same lengths every time, so two runs of one seed are one result.
+
+- `--scenario` is the work a run gives an issue the record never started in the window: `none` keeps it out of the run, `drawn` gives it the work of a started issue of the window, drawn by the seed, and `drawn-done` the work of an issue of the window that finished.
+  The output names the scenario, and calls none of them a bound (assumption 8).
+
+- `--slowdown <f>` is the slowdown factor of the spec's R3.
+  A segment that starts with `n` issues in flight in the run and `m` in the record takes its recorded time times `f` to the power `(n − m) / 42`, so `f` is the slowdown for 42 more issues in flight, and a segment at the recorded number keeps its time.
+  It stands at 1, which charges every rule the record's own lengths (assumption 1).
+
+## Fit and forecast
+
+Before any comparison of rules, the forecast shows how well the rule a window ran forecasts that window when the window is held out.
+`fit` reads only the events inside each window's own span, and writes the models with a manifest naming every window it read:
+
+```sh
+"$TMPDIR/legion-sim" fit --window w2.json.gz --window w3.json.gz --out models-for-w1.json
+"$TMPDIR/legion-sim" forecast --window w1.json.gz --models models-for-w1.json --seeds 1-100 --doc forecast-w1.md
+```
+
+`fit` fits the length of each work segment by phase and outcome, the chance of each send-back and its cause, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
+`forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies and its queues' entries of other projects.
+It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
+The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
+
+`expect` is for the hand-written windows committed with the tool: it runs each under every rule and seed the file names and prints each value that differs from the one its author worked out by hand.
+
+## What a run's output names
+
+A run prints, before its measures:
+
+- the rule of each kind it took, with every parameter the name carried.
+
+- the seed or the seeds, the scenario and the slowdown factor.
+
+- the assumptions its measures rest on, by number, which the list below gives.
+
+- each distribution a length was drawn from, with where those lengths came from and how many draws it made.
+
+- each repository's merge queue settings, with the moment they came into force and whether they are the ruleset's own history or settings read at the collection (assumption 22).
+
+- each choice of the recorded rule that the loop does not act on, so that a reader knows which choice the window's own moves were recorded under.
+
+- the count of each kind of conflict decision, and how many removals the classifier named.
+
+- each signal the window holds no reading of.
+
+- one line for each issue: when it started, every slot it held with the moments it took and gave each back, and when it reached `done`.
+
+Then it prints each measure, by the name this page gives it, with its mean over the seeds, its 95% interval — the 2.5th to the 97.5th percentile of the seeds' own values — and the standard error of that mean.
+`--json` writes the same output as one JSON object, with the scorecard of each seed beside the summary.
+
+## What each measure means
+
+These are the measures of the spec's R4, each over the window, in a run's output and in a window's own scorecard.
+
+- **`done`**: the issues that reach `done` in the window.
+  `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
+
+- **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+
+- **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
+  The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
+
+- **`pastReview`**: the issues past their review, counted apart: those that hold a slot (`pastReview.holding`) and those that hold none (`pastReview.notHolding`), each as an average, a maximum and total hours.
+
+- **`lineWait`**: the time an issue waits in the admission line, before its first start (`lineWait.firstStart`) and before a return (`lineWait.return`), as a median and a 90th percentile in minutes.
+  The `cut` beside each is how many of those waits the window's end cut short.
+
+- **`priorityTaken`**: the share of pairs of a holder and an issue that waits for a slot in which the holder ranks below the waiting issue, as an average over time, in the line's own order under the run's priority rule.
+  A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
+
+- **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
+
+- **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, and `window_end` for a wait still standing at the window's end.
+
+- **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
+
+- **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
+
+- **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
+
+- **`firstDay`**: each measure above over the window's first day, given apart, because the issues in flight at its start enter in their recorded state (assumption 6).
+
+- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
+
+## What a run assumes
+
+A run of a window under a rule other than the one that made it rests on the assumptions below, and its output names the ones it rests on by number.
+Each gives the assumption, the evidence for it in a recorded window, the direction it moves each measure in if it is wrong, and the reading of a window that would test it.
+
+- **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
+  Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
+  If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
+  If it is wrong, `slotHours`: Slot-hours and the issues in flight are understated under a rule that starts more work at once.
+  If it is wrong, `done`: The issues done are overstated under that rule.
+  The reading that would test it: Read the length of the same phase's segments in each range of 20 issues in flight over a window whose cap moved, and fit the factor on it.
+
+- **2.** A stretch past the review keeps its recorded or modelled length and outcome.
+  Evidence: The record holds the length of each stretch in accepting, retro and merging as its own segments; no window shows an architect or a merger slowing as more work waits past the review.
+  If it is wrong, every measure: If architects and mergers are slower with more issues past review, a rule that keeps slots past review is favoured.
+  If it is wrong, `pastReview`: The issues past their review are understated under such a rule, holding a slot or not.
+  The reading that would test it: Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.
+
+- **3.** Send-backs keep their recorded count and cause, or those of their model.
+  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).
+  If it is wrong, every measure: A send-back a rule would have caused and the record does not hold favours that rule.
+  If it is wrong, `loops`: The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again.
+  The reading that would test it: Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.
+
+- **4.** A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.
+  Evidence: Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (`window.BlockLink`, `window.GateEvent`).
+  If it is wrong, every measure: Doubtful, and the direction is unknown: a person who takes a link off sooner under another rule would shorten every wait on it.
+  If it is wrong, `waits`: The count and hours of the waits on another issue are the record's, whatever the rule does to the work they hold.
+  The reading that would test it: Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.
+
+- **5.** A person answers at the recorded time, or at the recorded offset.
+  Evidence: Each ask of a recorded window carries the moment it was opened and the moment it was answered (`window.Ask`), and no window shows an answer waiting on the rule the daemon ran.
+  If it is wrong, every measure: Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner.
+  If it is wrong, `waits`: A wait on a person keeps its recorded length under every rule.
+  The reading that would test it: Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.
+
+- **6.** The issues in flight at the window's start enter in their recorded state.
+  Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
+  If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
+  If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
+  The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
+
+- **7.** An issue may start once its `todo`, its links, its gate, its ancestors and its tree allow it, at the times recorded.
+  Evidence: The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (`run.waitingOn`).
+  If it is wrong, every measure: A hold the window misses starts an issue early, which favours a rule that starts more issues.
+  If it is wrong, `lineWait`: The waits in the admission line are shortened by each hold the window does not hold.
+  The reading that would test it: Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).
+
+- **8.** The work of an issue that never started in the window is unknown.
+  Evidence: A window holds no work segment of an issue the daemon never started in it, and the run counts those issues apart (`Scorecard.NeverStarted`).
+  If it is wrong, every measure: A scenario that gives such an issue work that finishes favours a rule that starts more issues, and the scenario that gives it none disfavours that rule.
+  If it is wrong, `done`: The issues done move with the scenario, which the output names and never calls a bound.
+  The reading that would test it: Run the window under each scenario and read how far the measures move between them.
+
+- **9.** A link or a child has the lifetime that its events give it.
+  Evidence: Dispatch's events give each `blocked_by` link and each parent link a start and an end, which the reader keeps as the link's own span.
+  If it is wrong, every measure: A lifetime merged over the window lengthens each wait on it, which favours a rule under which a wait gives its slot back.
+  If it is wrong, `waits`: The waits on another issue are as long as the links the window holds.
+  The reading that would test it: Read each link's events against the daemon's own wait lines of the same span.
+
+- **10.** A slot that comes free is given out in the same pass.
+  Evidence: In the record the time from a slot coming free to the next start was a median of 18 microseconds and at most 88 seconds.
+  If it is wrong, every measure: Sound: a slower hand-out would lengthen every rule's waits for a slot alike.
+  If it is wrong, `lineWait`: The waits in the admission line are shorter by the time a hand-out takes, under every rule.
+  The reading that would test it: Read the time from each slot release to the next start in the daemon's admission lines (R9).
+
+- **11.** A waiting issue costs no pod after the idle release.
+  Evidence: On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.
+  If it is wrong, every measure: Doubtful: a rule that leaves more work waiting costs more pods than the run charges it.
+  If it is wrong, `waitingPods`: The pod-hours of waiting issues are given apart for this reason, beside the slots.
+  The reading that would test it: Read the pod of each waiting issue against its last role turn, over a day of the record.
+
+- **12.** An issue that stops working at the window's end would not have finished.
+  Evidence: A window's last facts are its own; the record shows no outcome of the work still under way at its end.
+  If it is wrong, every measure: Reading the end of the window as a stop disfavours a rule that leaves more work under way at the end.
+  If it is wrong, `done`: The work left at the end is given apart from the issues done for this reason.
+  The reading that would test it: Read the window against the one after it, and see which of the issues left in flight finished there.
+
+- **13.** An issue that reopens keeps its later work.
+  Evidence: The record shows each reopen as an entry of its own, and the work after it as that entry's segments, which the reader keeps as a stage of the issue's work (`stagesOf`).
+  If it is wrong, every measure: Dropping the later work understates the issues finished and the slots held under every rule.
+  If it is wrong, `slotHours`: The slot-hours of a reopened issue are the hours of both of its runs.
+  The reading that would test it: Read the work of each reopened issue of a window before and after its reopen.
+
+- **14.** A child's filing moves with its parent's start.
+  Evidence: A planner files its children inside its own work segment, which the reader holds as a mark of that segment (`mark.child`), so a rule that moves the parent's start moves the filing.
+  If it is wrong, every measure: Children filed at their recorded times instead would favour a rule that starts parents later.
+  If it is wrong, `done`: The issues done move with each child's own arrival in the line.
+  The reading that would test it: Read the offset of each child's filing from its parent's start, over a window with many trees.
+
+- **15.** Arrivals, priorities and ranks are the same under every rule.
+  Evidence: A window's arrivals, priorities and ranks are Dispatch's own events, which no rule of the daemon writes.
+  If it is wrong, every measure: Doubtful: agents asked for more P0 once P0 skipped the cap, so a rule that changes what P0 does may change the arrivals.
+  If it is wrong, `urgent`: The wait of urgent work is read over the issues the record made urgent, and over no other.
+  The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
+
+- **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
+  If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
+  If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.
+  The reading that would test it: Read each signal's rate in each range of 20 issues in flight, over two windows whose work in flight differs.
+
+- **17.** The merge queue's entries of other projects arrive as recorded, and its settings are those in force in the window.
+  Evidence: The window holds each stay of another project's pull request in the queue at its recorded moments, and the queue's settings with the moment each came into force.
+  If it is wrong, every measure: Another project's entries holding their recorded places charges every rule the same queue, so a rule that brings more of its own work to the queue is charged too little.
+  If it is wrong, `queue`: The queue's waits are as long as the entries of other projects make them in the record.
+  The reading that would test it: Read the share of each queue's entries that belong to other projects, over the window's own span.
+
+- **18.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+  Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
+  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
+  If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
+  The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
+
+- **19.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
+  Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.
+  If it is wrong, every measure: If the work started again from the beginning, a rule that stops a phase for a wait would be charged the work twice, which disfavours it.
+  If it is wrong, `loops`: A stopped phase counts no round of a send-back loop, since no move takes the work back.
+  The reading that would test it: Read the work segments that hold a wait on children, before and after the wait, over a window recorded under a rule that stops the phase.
+
+- **20.** An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.
+  Evidence: Dispatch began to record a resolved priority part way through the recorded windows; before that the reader walks each issue's parent chain, as Dispatch's own rule does (`window.ResolvedAt.Recorded`).
+  If it is wrong, every measure: An issue counted at a priority it did not have starts outside the cap under a rule with the new P0 start, which favours that rule.
+  If it is wrong, `urgent`: The wait of urgent work counts each such issue at the priority the walk gave it.
+  If it is wrong, `priorityTaken`: The banded order of the line reads each such issue at that priority too.
+  The reading that would test it: Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.
+
+- **21.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
+  Evidence: GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
+  If it is wrong, every measure: A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure.
+  If it is wrong, `queue`: The removals by cause are the classifier's, and the output counts how many of them it named.
+  The reading that would test it: Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.
+
+- **22.** A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.
+  Evidence: GitHub refuses a ruleset's history to the review App's token, so a window whose history could not be read names its settings as taken, with the largest number of the queue's group runs in progress at once beside them.
+  If it is wrong, every measure: Settings read later than the window move the queue's group size and build limit, which moves the queue's waits under every rule alike.
+  If it is wrong, `queue`: The queue's waits and rebuilt groups rest on the settings the window names.
+  The reading that would test it: Read the ruleset history of the window's span against the settings read at the collection.
+
+- **23.** Two heads whose path sets share no path merge clean.
+  Evidence: The collection reads the paths each head changes, and git's own merge of two heads that change no path in common has nothing to conflict over.
+  If it is wrong, every measure: A conflict between two heads that share no path would be missed, which favours a rule that brings more heads to one queue at once.
+  If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
+  The reading that would test it: Read git's merge of each pair of heads of one queue that share no path, over a window's own pairs.
+
+- **24.** A pull request's checks are its Actions runs, and no check outside Actions holds its merge.
+  Evidence: The collection reads each pull request's checks from the repository's Actions runs of its head, and the recorded windows' repositories run their required checks there.
+  If it is wrong, every measure: A required check outside Actions would hold a merge that the run lets through, which favours every rule alike.
+  If it is wrong, `queue`: The queue's waits hold only the Actions runs of each group.
+  The reading that would test it: Read the required checks of the base branch's rules against the Actions runs the window holds.
+
+- **25.** A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.
+  Evidence: The collection reads each first-parent commit of the base branch with the moment GitHub merged it, which is the only moment the record gives for a commit entering the base.
+  If it is wrong, every measure: A commit read into the base late makes a conflict with it late, which moves the conflict loops of every rule alike.
+  If it is wrong, `loops`: The rounds of the conflict loops move with the moment each base commit lands.
+  The reading that would test it: Read each base commit's merge time against the first read of a head that meets it.
+
+- **26.** A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.
+  Evidence: A window's collection ends at its own reach, so a segment that runs past the end has no end in the record (`window.WorkSegment.End`).
+  If it is wrong, every measure: A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges.
+  If it is wrong, `done`: An issue whose last segment the edge cuts is counted as work left and not as done.
+  The reading that would test it: Read the length of the segments cut at a window's edge against the same work in the window beside it.

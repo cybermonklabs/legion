@@ -258,7 +258,7 @@ func TestTheWindowsOfK1CoverEveryRow(t *testing.T) {
 // A run takes any combination of one registered admission rule, one merge rule and one
 // priority rule: every combination over one fixture window completes and its output names the
 // three rules it took. The combination of board rank alone, admission by signals and the merge
-// window — the candidate of R7 that INFRA-3199's spec adds — is one of them.
+// window — the candidate of R7 that the simulator's parent spec adds — is one of them.
 func TestOneRunTakesARuleOfEachKindInAnyCombination(t *testing.T) {
 	w := readFixture(t, filepath.Join(windowsDir, "one-rule-of-each-kind.json"))
 	// The rule that admits by signals is the same rule value under another name, so the

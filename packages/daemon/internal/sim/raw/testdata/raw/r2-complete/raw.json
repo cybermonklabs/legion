@@ -34,7 +34,7 @@
     "runs/acme__repo-1/pull_request.jsonl": "2bddd91a4ef6bd87dfa4d2ebd79f88533919b6f714eaa58b7852a1c7c687e102",
     "runs/acme__repo-2/merge_group.jsonl": "5e4ff01018f0854d73edb782a3fa9747e84ff4ee9a33ad6bf926fb41204ad045",
     "settings/events.jsonl": "87404fa6d4a5ccef22ab83de96320e0cfc5c8a08a7c668df2c2f2a3b37a7149c",
-    "signals/provider.jsonl": "74459ba4c9b3f0702b84496f2da0f9dbec030af211a3819617ab2752f0f68be0",
+    "signals/provider.jsonl": "3832b78dd4b7d65895cde1917902c201ba4fd8922b6ec2b4089c6efde2f9ba3d",
     "timelines/acme__repo-1/10.jsonl": "0a0244269ba83b699c58a6c3a38f6a14a7e26f4b62398e98994113ce39d33ad2",
     "timelines/acme__repo-1/20.jsonl": "d5a16f66dc37d503a339b71019eb966c37f47ceeca8f232ef16cc174a93a7f2a"
   }

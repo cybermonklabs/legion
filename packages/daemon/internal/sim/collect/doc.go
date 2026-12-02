@@ -7,7 +7,9 @@
 //
 // The daemon's and the launcher's lines, the provider's minutes and git's objects are not the
 // command's to gather: a log export is made with a POST to Cloud Logging and a fetch sends a POST
-// to GitHub, so an operator gathers both outside the command and gives the files and the clones
-// to it (the simulator's page gives each as a command of its own). GitWants prints the heads a
-// window needs that the clones given hold none of, so that gathering is one fetch.
+// to GitHub, so an operator gathers all three outside the command and gives the files and the
+// clones to it. The simulator's page gives the export and the fetch as commands of their own, and
+// the provider's minutes as the shape of the file a deployment writes from its own record, which
+// no command of this repository makes. GitWants prints the heads a window needs that the clones
+// given hold none of, so that gathering is one fetch.
 package collect
