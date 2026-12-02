@@ -438,9 +438,9 @@ type Notice struct {
 	// Claim is the claim a controller notice of a kind that stands per claim speaks for
 	// (NoticePerClaim), where it is not Role's own token (SuperviseClaimNamed): the
 	// provider-errors notice of a keyed agent's claim on a step of Role. A notice that names none
-	// speaks for Role's own claim, as every row the release before wrote does, and every other
-	// kind names none. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields).
+	// speaks for Role's own claim, as every row the release before wrote does. Every other kind
+	// names none, and so does every architect's notice, which is refused with one. A release
+	// before this field refuses a row that carries it (DisallowUnknownFields).
 	Claim   claim.Token `json:"claim,omitempty"`
 	Phase   phase.Phase `json:"phase,omitempty"`
 	Summary string      `json:"summary,omitempty"`
@@ -3437,6 +3437,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
+		}
+		if value.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)

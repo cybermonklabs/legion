@@ -64,8 +64,10 @@ type roleForReader struct {
 // the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro after a
 // close by the retro's phase alone, the implementer, never the architect, even for an issue that
 // closes at admitted), or answers RoleFor's role for every phase but step to the readers this
-// list holds (record.RunningOf, read through record.Issue.RunningAt), or never reads admitted at
-// all because a check before it refuses that
+// list holds (record.RunningOf, read through record.Issue.RunningAt), or reads the phase a held
+// issue's retry restores only past the refusal of a plan's own hold, which is the one hold an
+// issue at admitted takes (Engine.retryOrEscalate, for the retry of a named claim), or never reads
+// admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
@@ -126,6 +128,9 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
+	// The role of the held phase a retry naming a claim restarts, read past the refusal of a
+	// plan's own hold.
+	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, test: "TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
