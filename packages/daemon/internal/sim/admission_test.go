@@ -102,7 +102,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			name: "main",
 			want: slotRule{
 				name: "main", order: lineByPriorityFirst, keepsSlotIn: today,
-				linkWaitGivesBack: true, childrenWaitGivesBack: true, waitStopsPhase: true,
+				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
 				openChildHoldsAcceptance: true, conflict: conflictMergeForward, startsNow: true,
 				retroAfterClose: true, conflictDefersForRound: true,
 			},
@@ -430,11 +430,12 @@ func TestALinkWaitGivesTheSlotBackUnderARuleThatSaysSo(t *testing.T) {
 		want      map[string]IssueResult
 	}{
 		{
-			// The daemon's own rule: the slot comes back at the pass that finds the wait, ACME-3
-			// takes it, and the work left starts again at 13:00 from where it stopped.
+			// The daemon's own rule: the slot comes back at the pass that finds the wait and
+			// ACME-3 takes it. The planning goes on through the wait, and ACME-1 takes a slot
+			// again at 13:00, when the link comes off, with no start of its own.
 			name: "the daemon's own rule", admission: "main+cap=1",
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-16:00"}, "16:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-14:00"}, "14:00"),
 				"ACME-2": ran(t, "", nil, ""),
 				"ACME-3": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
 			},
@@ -450,14 +451,14 @@ func TestALinkWaitGivesTheSlotBackUnderARuleThatSaysSo(t *testing.T) {
 			},
 		},
 		{
-			// The daemon's own rule with the link wait alone taken out of the waits that give the
-			// slot back: the phase still stops, so the work resumes at 13:00, but the slot is
-			// held through the wait and ACME-3 waits for it until 16:00.
+			// The daemon's own rule with the link wait alone taken out of the waits that give
+			// the slot back: the planning runs its four hours as it does under every rule, and
+			// the slot is held through the wait, so ACME-3 waits for it until 14:00.
 			name: "only a children wait gives it back", admission: "main+cap=1+waits=children",
 			want: map[string]IssueResult{
-				"ACME-1": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:00"),
 				"ACME-2": ran(t, "", nil, ""),
-				"ACME-3": ran(t, "16:00", []string{"16:00-17:00"}, "17:00"),
+				"ACME-3": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
 			},
 		},
 	} {
@@ -771,4 +772,24 @@ func TestASignalWithNoReadingHoldsNoStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Under the daemon's own rule a link wait gives the slot back and leaves the phase running: the
+// issue goes on working through the wait, as the daemon's own release says it does (admit's
+// releaseSlotsForWaits, "an issue this one frees goes on working and keeps its place in the
+// line"), and the pass that finds the wait over hands it a slot again with no start of its own.
+// Only an open child stops a started issue's phase, by the move into awaiting_children.
+func TestALinkWaitLeavesThePhaseRunningAndGivesTheSlotBackToWorkUnderWay(t *testing.T) {
+	t.Parallel()
+	got := runFixture(t, linkWaitFixture(t), Options{
+		Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1,
+	})
+	// ACME-1's four hours of planning run from 10:00 to 14:00 through the wait. Its slot comes
+	// back at 11:00, ACME-3 takes it and is done at 12:00, and ACME-1 takes a slot again at
+	// 13:00, when the link comes off, without starting anything.
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-14:00"}, "14:00"),
+		"ACME-2": ran(t, "", nil, ""),
+		"ACME-3": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+	})
 }

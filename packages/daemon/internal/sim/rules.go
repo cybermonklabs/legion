@@ -114,7 +114,8 @@ type IssueState struct {
 // Start is one issue of the line that a rule starts, and whether its start takes one of the
 // cap's slots. An issue that already holds a slot keeps it, whatever Slot says; the slot of an
 // issue that holds one comes back only where the rule releases it (Decision.Release) or where
-// the issue leaves the workflow.
+// the issue leaves the workflow. An issue whose work goes on while it holds no slot starts
+// nothing: naming it hands it the slot it waits for and leaves its work running.
 type Start struct {
 	Key  string
 	Slot bool
@@ -129,15 +130,19 @@ type Decision struct {
 }
 
 // Pass is one admission pass: the moment it runs at, why it runs, the cap and the P0 bound the
-// window gives at that moment, the issues that hold a slot and the line of issues whose next
-// start is due, in the order the run's priority rule put them.
+// window gives at that moment, the issues that hold a slot and the line of issues that wait for
+// one, in the order the run's priority rule put them.
 type Pass struct {
 	At      time.Time
 	Kind    PassKind
 	Cap     int
 	P0Bound int
 	Holding []IssueState
-	Line    []IssueState
+	// Line is every issue that waits for one of the cap's slots: each whose next start is due,
+	// and each whose work goes on while it holds none, which the daemon's own line holds too
+	// (record.LineWaitingOnIssue). A rule that starts the second takes nothing of its work: it
+	// hands it the slot it waits for and the work runs on.
+	Line []IssueState
 	// Draw is the run's source of admission draws, seeded by the run's seed on a stream of its
 	// own: a draw here moves no draw of another kind.
 	Draw *rand.Rand
@@ -154,11 +159,11 @@ type AdmissionRule interface {
 	// Pass answers the slots that come back and the issues that start at p. A key that stands
 	// in neither p.Holding nor p.Line is passed over: a rule starts an issue of the line alone.
 	Pass(p Pass) Decision
-	// WaitStopsPhase answers whether a wait on another issue, on children or on a person stops
-	// the work under way. Where it does not, the work goes on through the wait and only the
-	// next start waits; where it does, what is left of the work starts again from where it
-	// stopped when the issue comes back.
-	WaitStopsPhase() bool
+	// WaitStopsPhase answers whether a wait of the kind wait — WaitLink, WaitChildren or
+	// WaitPerson, the words of IssueState.WaitKind — stops the work under way. Where it does
+	// not, the work goes on through the wait and only the next start waits; where it does,
+	// what is left of the work starts again from where it stopped when the issue comes back.
+	WaitStopsPhase(wait string) bool
 	// NextDeadline answers the next moment at which the rule wants a pass of kind deadline, the
 	// zero time for none: the next moment a signal it reads would cross its limit. The loop
 	// asks it after each pass and runs a pass of kind deadline at the moment it names, where

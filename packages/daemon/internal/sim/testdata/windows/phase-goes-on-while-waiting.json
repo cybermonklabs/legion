@@ -110,16 +110,16 @@
         "measures": {
           "done": 1,
           "neverStarted": 1,
-          "inFlight.average": 0.75,
+          "inFlight.average": 0.625,
           "inFlight.max": 1,
-          "inFlight.hours": 3,
+          "inFlight.hours": 2.5,
           "startedWithoutSlot.average": 0.25,
           "startedWithoutSlot.max": 1,
           "startedWithoutSlot.hours": 1,
-          "slotHours.inTurn": 2,
-          "waitingPods.hours": 1,
+          "slotHours.inTurn": 1.5,
+          "waitingPods.hours": 0.5,
           "lineWait.return.medianMinutes": 30,
-          "lineWait.return.p90Minutes": 60,
+          "lineWait.return.p90Minutes": 30,
           "waits[link_removed].count": 1,
           "waits[link_removed].hours": 1
         }

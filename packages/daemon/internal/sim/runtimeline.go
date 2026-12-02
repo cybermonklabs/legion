@@ -239,7 +239,7 @@ func (r *run) recordWait(iss *issueRun, kind string, since time.Time) {
 // blocked_by link, an open child, and the design gate of the issue's tree, which its root's
 // design holds.
 func waitOnAnIssue(kind string) bool {
-	return kind == waitLink || kind == waitChildren || kind == waitGate
+	return kind == WaitLink || kind == WaitChildren || kind == WaitGate
 }
 
 // endedBy is the word that ended the wait of kind standing over the issue at the run's moment:
@@ -247,14 +247,14 @@ func waitOnAnIssue(kind string) bool {
 // parent link coming off for a children wait, and the gate closing for a gate wait.
 func (r *run) endedBy(iss *issueRun, kind string) string {
 	switch kind {
-	case waitGate:
+	case WaitGate:
 		return EndedByGateClosed
-	case waitLink:
+	case WaitLink:
 		if slices.ContainsFunc(iss.in.BlockedBy, func(l window.BlockLink) bool { return standing(l.From, l.To, r.now) }) {
 			return EndedByBlockerDone
 		}
 		return EndedByLinkRemoved
-	case waitChildren:
+	case WaitChildren:
 		if slices.ContainsFunc(r.children[iss.key], func(l childLink) bool { return standing(l.from, l.to, r.now) }) {
 			return EndedByChildrenClosed
 		}
@@ -270,6 +270,20 @@ func (r *run) recordStart(iss *issueRun) {
 	from := maxTime(iss.ended, iss.arrived())
 	if from.IsZero() || from.After(r.now) {
 		from = r.now
+	}
+	iss.course.LineWaits = append(iss.course.LineWaits, LineWaited{
+		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0,
+	})
+}
+
+// recordReturn puts the wait of an issue whose work went on while it held no slot into its
+// course: the time from the moment the slot it gave back for a wait was taken away to the
+// moment it took one again. It is a wait before a return and never before a first start: the
+// issue was at work through the whole of it.
+func (r *run) recordReturn(iss *issueRun) {
+	from := r.now
+	if last := len(iss.slots) - 1; last >= 0 && !iss.slots[last].Given.IsZero() {
+		from = iss.slots[last].Given
 	}
 	iss.course.LineWaits = append(iss.course.LineWaits, LineWaited{
 		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0,

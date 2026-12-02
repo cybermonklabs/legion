@@ -18,19 +18,21 @@ const (
 	candidateLabel  = "legion"
 )
 
-// The words a run names a wait by: what holds an issue where it cannot start.
+// The words a run names a wait by (IssueState.WaitKind): what holds an issue where it cannot
+// start. A rule reads them to say which of them stops the work under way
+// (AdmissionRule.WaitStopsPhase).
 const (
-	// waitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
+	// WaitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
 	// it.
-	waitHeld = "held"
-	// waitGate is a design gate of the issue's tree standing closed.
-	waitGate = "gate"
-	// waitLink is a blocked_by link of the issue whose blocker the run has not finished.
-	waitLink = "link"
-	// waitChildren is a child of the issue that is still open.
-	waitChildren = "children"
-	// waitPerson is an ask of the issue that stands unanswered.
-	waitPerson = "person"
+	WaitHeld = "held"
+	// WaitGate is a design gate of the issue's tree standing closed.
+	WaitGate = "gate"
+	// WaitLink is a blocked_by link of the issue whose blocker the run has not finished.
+	WaitLink = "link"
+	// WaitChildren is a child of the issue that is still open.
+	WaitChildren = "children"
+	// WaitPerson is an ask of the issue that stands unanswered.
+	WaitPerson = "person"
 )
 
 // ancestorLevels is how far up a chain of parents a run reads, as Dispatch's own walk does.
@@ -88,6 +90,10 @@ type issueRun struct {
 	in  *window.Issue
 	// recArrival is the arrival the record shows, which a filing moves with its parent's work.
 	recArrival time.Time
+	// filed says the issue's arrival waits on a filing of its parent's own work
+	// (run.readFilings): such a child comes into being when the run places that filing, and
+	// holds its parent from then on (run.childOpen).
+	filed bool
 	// stages is the issue's recorded work and stage the one it stands in; stage past the last
 	// is an issue with no work left.
 	stages []*stage
@@ -125,9 +131,13 @@ type issueRun struct {
 	// ready says the merger has marked the work the issue runs in merging ready: the mark the
 	// record holds inside that work, placed where the run's own work puts it.
 	ready bool
-	// slot says the issue holds one of the cap's slots and slotSince when it took it.
+	// slot says the issue holds one of the cap's slots and slotSince when it took it; forWait
+	// says the run took its slot back while a wait on another issue stood over it, as the
+	// daemon marks such a release (record.Issue.ReleasedForWaitAt), so that an issue whose
+	// work goes on stands in the line for a slot again (run.pass).
 	slot      bool
 	slotSince time.Time
+	forWait   bool
 	// firstStart, slots and done are what the run answers of the issue.
 	firstStart time.Time
 	slots      []SlotSpan

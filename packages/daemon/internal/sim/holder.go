@@ -73,11 +73,11 @@ func (r *run) holderFacts(iss *issueRun) holderFacts {
 	}
 	kind, since := r.waitingOn(iss)
 	switch kind {
-	case waitHeld:
+	case WaitHeld:
 		facts.held = since
-	case waitGate, waitPerson:
+	case WaitGate, WaitPerson:
 		facts.person = since
-	case waitLink, waitChildren:
+	case WaitLink, WaitChildren:
 		facts.issue = since
 	}
 	return facts

@@ -23,7 +23,7 @@ func (startEveryIssueRule) Pass(p sim.Pass) sim.Decision {
 	return decision
 }
 
-func (startEveryIssueRule) WaitStopsPhase() bool            { return false }
+func (startEveryIssueRule) WaitStopsPhase(string) bool      { return false }
 func (startEveryIssueRule) NextDeadline(sim.Pass) time.Time { return time.Time{} }
 
 func init() {

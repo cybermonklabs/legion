@@ -234,8 +234,8 @@ type run struct {
 	admission AdmissionRule
 	merge     MergeRule
 	priority  PriorityRule
-	// stops is the admission rule's answer to whether a wait stops the phase under way, which
-	// no run asks twice.
+	// stops says the admission rule stops the work under way for a wait of some kind, which
+	// no run asks twice: a rule that stops it for none is asked of no issue at any pass.
 	stops bool
 	draws draws
 	// conflicts is the run's conflict oracle: the answer to each conflict question it meets,
@@ -307,14 +307,15 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		admission: admission,
 		merge:     merge,
 		priority:  priority,
-		stops:     admission.WaitStopsPhase(),
-		draws:     newDraws(opts.Seed),
-		issues:    make(map[string]*issueRun, len(w.Issues)),
-		queues:    make(map[string]*queueRun, len(w.Repositories)),
-		children:  map[string][]childLink{},
-		blocking:  map[string][]blockLink{},
-		scenario:  opts.Scenario,
-		slowdown:  slowdownOf(opts),
+		stops: admission.WaitStopsPhase(WaitLink) || admission.WaitStopsPhase(WaitChildren) ||
+			admission.WaitStopsPhase(WaitPerson),
+		draws:    newDraws(opts.Seed),
+		issues:   make(map[string]*issueRun, len(w.Issues)),
+		queues:   make(map[string]*queueRun, len(w.Repositories)),
+		children: map[string][]childLink{},
+		blocking: map[string][]blockLink{},
+		scenario: opts.Scenario,
+		slowdown: slowdownOf(opts),
 	}
 	if r.scenario == "" {
 		r.scenario = ScenarioNone
@@ -440,7 +441,7 @@ func (r *run) readFilings() {
 				continue
 			}
 			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
-			child.stages[0].arrive, child.dueAt = time.Time{}, time.Time{}
+			child.stages[0].arrive, child.dueAt, child.filed = time.Time{}, time.Time{}, true
 		}
 	}
 	for _, key := range r.keys {
@@ -618,11 +619,17 @@ func (r *run) placed(ev event) bool {
 }
 
 // pass runs one admission pass: the rule is given the cap and the P0 bound in force, the issues
-// holding a slot and the line of issues whose next start is due, in the priority rule's order,
-// and the run does what it answers, releases first. A down span of the daemon holds the pass
-// whole, so it holds every start the pass would make (assumption 18). The piece of work whose
-// end a rule held and holds no longer ends first, so that the pass reads where its issue
-// stands now (endHeldPieces).
+// holding a slot and the line of issues that wait for one, in the priority rule's order, and
+// the run does what it answers, releases first. A down span of the daemon holds the pass whole,
+// so it holds every start the pass would make (assumption 18). The piece of work whose end a
+// rule held and holds no longer ends first, so that the pass reads where its issue stands now
+// (endHeldPieces).
+//
+// The line holds two kinds of issue, as the daemon's own does: one whose next start has fallen
+// due, and one whose work goes on while it holds none of the cap's slots, which gave its slot
+// back for a wait that stopped nothing of its work (admit's releaseSlotsForWaits,
+// record.LineWaitingOnIssue). A pass that names the second hands it a slot and leaves its work
+// where it stands.
 func (r *run) pass(kind PassKind) {
 	r.endHeldPieces()
 	if r.downAt(r.now) {
@@ -639,7 +646,8 @@ func (r *run) pass(kind PassKind) {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		due := r.due(iss)
-		if !iss.slot && !due {
+		working := iss.running && !iss.slot && iss.forWait
+		if !iss.slot && !due && !working {
 			continue
 		}
 		waiting, _ := r.waitingOn(iss)
@@ -647,7 +655,7 @@ func (r *run) pass(kind PassKind) {
 		if iss.slot {
 			p.Holding = append(p.Holding, state)
 		}
-		if due && waiting == "" {
+		if (due || working) && waiting == "" {
 			p.Line = append(p.Line, state)
 		}
 	}
@@ -655,7 +663,12 @@ func (r *run) pass(kind PassKind) {
 
 	decision := r.admission.Pass(p)
 	for _, key := range decision.Release {
-		r.releaseSlot(r.issues[key])
+		iss := r.issues[key]
+		if iss == nil {
+			continue
+		}
+		kind, _ := r.waitingOn(iss)
+		r.releaseSlot(iss, kind != "")
 	}
 	for _, start := range decision.Start {
 		r.startIssue(start.Key, start.Slot)
@@ -768,8 +781,12 @@ func (r *run) due(iss *issueRun) bool {
 // or on an ancestor of it, a design gate of its tree standing closed, a blocked_by link whose
 // blocker is not finished, a child of it that is still open, or an ask of it that stands
 // unanswered; "" where nothing does. The holds and the gates stand at the moments the record
-// gives them; the links, the children and the asks are read against the run's own work, so a
-// children wait begins at the later of the link and the child's own arrival in the run.
+// gives them, and the links, the children and the asks are read against the run's own work.
+//
+// A tree's own root that the run has not started is held by no gate of its own: the daemon
+// admits a root that never ran wherever its gate stands (record.QueuedRoot, record.ran), and
+// the gate holds the first phase of an issue standing at admitted only from then on (record's
+// firstPhaseStartsNow). An ancestor's gate holds a member's start whatever the member has run.
 //
 // It answers the first wait it meets, in that order. Two of them standing at once is one issue
 // that both a rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by
@@ -781,37 +798,55 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 			break
 		}
 		if since, held := heldSince(in, r.now); held {
-			return waitHeld, since
+			return WaitHeld, since
 		}
-		if since, closed := gateClosedSince(in, r.now); closed {
-			return waitGate, since
+		own := at == iss.key && r.rootOf(iss.key) == iss.key && !iss.started
+		if since, closed := gateClosedSince(in, r.now); closed && !own {
+			return WaitGate, since
 		}
 	}
 	for _, link := range iss.in.BlockedBy {
 		if standing(link.From, link.To, r.now) && !r.finished(link.Blocker) {
-			return waitLink, link.From
+			return WaitLink, link.From
 		}
 	}
 	for _, link := range r.children[iss.key] {
 		child, held := r.issues[link.child]
-		if !standing(link.from, link.to, r.now) || !held || !child.exists(r.now) {
-			continue
-		}
-		if r.finished(link.child) {
+		if !standing(link.from, link.to, r.now) || !held || !r.childOpen(child) {
 			continue
 		}
 		since := link.from
-		if len(child.stages) > 0 && child.stages[0].arrive.After(since) {
+		if child.filed && len(child.stages) > 0 && child.stages[0].arrive.After(since) {
 			since = child.stages[0].arrive
 		}
-		return waitChildren, since
+		return WaitChildren, since
 	}
 	for place, ask := range iss.in.Asks {
 		if standing(ask.Opened, r.answeredAt(iss.key, place, ask), r.now) {
-			return waitPerson, ask.Opened
+			return WaitPerson, ask.Opened
 		}
 	}
 	return "", time.Time{}
+}
+
+// childOpen says whether the child holds its parent at the run's moment, as the daemon reads an
+// open Dispatch child of a parent (record.ChildOpen): the run has not taken it out of the
+// workflow and the window does not show Dispatch holding it done or in icebox. A child the
+// architect has filed and not released yet holds its parent like any other, since it is work of
+// the parent that has still to happen; a child whose arrival its parent's own work places
+// (run.readFilings) comes into being at that filing and holds nothing before it.
+func (r *run) childOpen(child *issueRun) bool {
+	if child.filed && !child.exists(r.now) {
+		return false
+	}
+	if r.finished(child.key) {
+		return false
+	}
+	switch inForce(child.in.Status, r.now, func(s window.StatusAt) (time.Time, string) { return s.At, s.Status }) {
+	case "done", "icebox":
+		return false
+	}
+	return true
 }
 
 // finished says whether the run has taken key out of the workflow: an issue of the window whose
@@ -850,14 +885,27 @@ func (r *run) parentOf(key string) string {
 // start at this pass. A start that takes one of the cap's slots takes it where the issue holds
 // none; an issue that holds one keeps it until the rule releases it or the issue leaves the
 // workflow.
+//
+// An issue whose work is under way starts nothing: the rule named it because it waits for a
+// slot while its work goes on, so it takes the slot and the work runs on where it stands. The
+// wait it stood in goes into its course as the wait before a return (recordReturn).
 func (r *run) startIssue(key string, slot bool) {
 	iss := r.issues[key]
-	if iss == nil || !r.startable(iss) {
+	if iss == nil {
+		return
+	}
+	if iss.running {
+		if slot && !iss.slot {
+			r.recordReturn(iss)
+			r.takeSlot(iss)
+		}
+		return
+	}
+	if !r.startable(iss) {
 		return
 	}
 	if slot && !iss.slot {
-		iss.slot, iss.slotSince = true, r.now
-		iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
+		r.takeSlot(iss)
 	}
 	if iss.firstStart.IsZero() {
 		iss.firstStart = r.now
@@ -959,10 +1007,12 @@ func (r *run) nextPiece(iss *issueRun) {
 	r.schedule(event{at: iss.dueAt, kind: PassDue, issue: iss.key})
 }
 
-// stopWork stops the work of each issue that waits on another issue, on its children or on a
-// person, under a rule that says a wait stops the phase: what is left of the work starts again
-// from where it stopped when the issue comes back (assumption 19). A hold and a design gate
-// hold a start alone, whatever the rule says, so neither stops work under way.
+// stopWork stops the work of each issue that waits on something the rule stops the phase for:
+// what is left of the work starts again from where it stopped when the issue comes back
+// (assumption 19). Under the daemon's own rule that is a wait on open children alone, which
+// moves the parent out of its phase; the work of an issue that waits on a link or on a person
+// goes on. A hold and a design gate hold a start alone, whatever the rule says, so neither
+// stops work under way.
 func (r *run) stopWork() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
@@ -970,8 +1020,10 @@ func (r *run) stopWork() {
 			continue
 		}
 		switch kind, _ := r.waitingOn(iss); kind {
-		case waitLink, waitChildren, waitPerson:
-			r.cutPiece(iss)
+		case WaitLink, WaitChildren, WaitPerson:
+			if r.admission.WaitStopsPhase(kind) {
+				r.cutPiece(iss)
+			}
 		}
 	}
 }
@@ -1283,7 +1335,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	if iss.inQueue > 0 || !iss.workOver() || iss.current() == nil {
 		return
 	}
-	r.releaseSlot(iss)
+	r.releaseSlot(iss, false)
 	iss.done = r.now
 	iss.out = true
 	iss.stage++
@@ -1300,12 +1352,22 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	}
 }
 
-// releaseSlot gives back the slot an issue holds.
-func (r *run) releaseSlot(iss *issueRun) {
+// takeSlot gives the issue one of the cap's slots: the wait it stood in for one is over.
+func (r *run) takeSlot(iss *issueRun) {
+	iss.slot, iss.slotSince, iss.forWait = true, r.now, false
+	iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
+}
+
+// releaseSlot gives back the slot an issue holds. forWait says a wait on another issue stood
+// over it when the pass took the slot, which the daemon marks on the issue
+// (record.Issue.ReleasedForWaitAt): an issue released so goes on working and stands in the line
+// for a slot again, and one released for anything else — a phase that keeps none, the merger's
+// ready mark — stands in it for nothing.
+func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 	if iss == nil || !iss.slot {
 		return
 	}
-	iss.slot = false
+	iss.slot, iss.forWait = false, forWait
 	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
 		iss.slots[last].Given = r.now
 	}

@@ -268,7 +268,7 @@ type capRule struct {
 }
 
 func (r capRule) Pass(p Pass) Decision        { return startInOrder(p, r.slots, nil) }
-func (r capRule) WaitStopsPhase() bool        { return r.stops }
+func (r capRule) WaitStopsPhase(string) bool  { return r.stops }
 func (r capRule) NextDeadline(Pass) time.Time { return time.Time{} }
 
 // p0RankRule starts the P0 issues of the line alone, in the line's order, up to a cap: the
@@ -278,7 +278,7 @@ type p0RankRule struct{ slots int }
 func (r p0RankRule) Pass(p Pass) Decision {
 	return startInOrder(p, r.slots, func(state IssueState) bool { return state.Priority == "P0" })
 }
-func (p0RankRule) WaitStopsPhase() bool        { return false }
+func (p0RankRule) WaitStopsPhase(string) bool  { return false }
 func (p0RankRule) NextDeadline(Pass) time.Time { return time.Time{} }
 
 // drawRule starts the issues of the line up to a cap, each drawn from the line by the run's
@@ -308,7 +308,7 @@ func (r drawRule) Pass(p Pass) Decision {
 	}
 	return decision
 }
-func (drawRule) WaitStopsPhase() bool        { return false }
+func (drawRule) WaitStopsPhase(string) bool  { return false }
 func (drawRule) NextDeadline(Pass) time.Time { return time.Time{} }
 
 // arrivalRule orders the line by arrival, the oldest first, and by issue key where two issues
@@ -594,7 +594,7 @@ func (r *deadlineRule) Pass(p Pass) Decision {
 	return startInOrder(p, 1, nil)
 }
 
-func (*deadlineRule) WaitStopsPhase() bool { return false }
+func (*deadlineRule) WaitStopsPhase(string) bool { return false }
 
 func (r *deadlineRule) NextDeadline(p Pass) time.Time {
 	if p.At.Before(r.deadline) {

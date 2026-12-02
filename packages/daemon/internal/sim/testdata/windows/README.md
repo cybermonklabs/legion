@@ -78,9 +78,8 @@ It is in flight from 10:00 to 12:30, two and a half hours, holding a slot in a t
 It holds no slot from 10:30 to 11:30 and stands before its review, so `startedWithoutSlot.hours` is 1, and of that hour it runs no turn only from 11:00, so `waitingPods.hours` is 0.5.
 Its wait on another issue ran from 10:30 to 11:30 and the link's removal ended it, so `waits[link_removed]` is one wait of one hour.
 Its second start waited from the end of the planning work at 11:00 to 11:30, half an hour, so `lineWait.return` is 30 minutes.
-Under `main` a wait stops the phase: the planning is cut at 10:30 with half an hour left, it starts again at 11:30 and runs to 12:00, and the implementing follows at once to 13:00.
-It is then in flight for three hours, holds a slot in a turn for half an hour and then for an hour and a half, two slot-hours in all, and waits for a slot with its pod for the whole hour of the wait.
-Its two later starts waited 60 minutes (11:30 after the work ended at 10:30) and no time (12:00, as the cut work ended there), so the median of the returns is 30 and the 90th percentile is 60.
+Under `main` the link wait gives the slot back and leaves the phase running too: no rule stops a phase for a link, since the daemon's own release leaves the issue working (admit's `releaseSlotsForWaits`), so `main` runs this window exactly as `legion-v20.42.5` does.
+These values were worked out again when that defect of the simulator's reading of `main` was fixed: before it, `main` cut the planning at 10:30, and the window gave three hours in flight, two slot-hours in a turn, an hour of waiting pods and a 90th percentile of 60 minutes for the returns.
 The record is the run of `legion-v20.42.5`, the rule the window's part names, so the record's scorecard is that run's.
 
 ## wait-stops-the-phase
@@ -122,9 +121,10 @@ ACME-1 reaches the line at 10:00 and the record, written under `legion-v19.57.3`
 ACME-9 stands at `in_progress` with no recorded work, so it counts in `neverStarted`.
 Under `legion-v19.57.3` no wait gives a slot back and no wait stops the phase: ACME-1 keeps its slot and its turn through the link, ends at 12:00 and is done then.
 It is in flight for two hours and holds its slot in a turn for the same two, and its wait on another issue, which the link's removal ended, is one wait of one hour.
-Under `main` the link wait gives the slot back and stops the phase: the work is cut at 10:30 with an hour and a half left, starts again at 11:30 and ends at 13:00.
-It is then in flight for three hours, holds a slot in a turn for half an hour and then an hour and a half, two in all, holds no slot for the hour of the wait, and waits with its pod for that hour.
-Its one later start waited the hour from the cut at 10:30 to 11:30, so `lineWait.return` is 60 minutes.
+Under `main` the link wait gives the slot back and leaves the phase running: the implementing runs its two hours to 12:00 as it does under `legion-v19.57.3`, and ACME-1 holds no slot from 10:30 to 11:30.
+It is in flight for two hours, holds a slot in a turn for half an hour and then another half hour, one in all, and runs its turn through the whole wait, so no pod of it waits for a slot.
+The slot it took again at 11:30, when the link came off, ended a wait of the hour from 10:30, so `lineWait.return` is 60 minutes; it started nothing there, since its work was already running.
+These values were worked out again when that defect of the simulator's reading of `main` was fixed: before it, `main` cut the work at 10:30, and the window gave three hours in flight, two slot-hours in a turn and an hour of waiting pods.
 The record is the run of the rule its part names, so the record's scorecard is the `legion-v19.57.3` run's.
 
 ## child-filed-after-parent-start

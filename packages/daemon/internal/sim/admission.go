@@ -59,11 +59,16 @@ const (
 	// gives its slot back for the wait, whatever rule it runs under; blockers' waitsOf adds
 	// each open child of record.LineFacts.ChildWaits with no field to read.
 	alwaysChildrenWaitGivesBack = true
-	// alwaysStopsPhase: an open Dispatch child of a started parent stops the phase under way and
-	// moves the parent into awaiting_children, which keeps no slot, in place of each start the
-	// child holds; the parent comes back as the step its return takes (admit's childrenWaits,
-	// record's StartedParents and ReturnStep).
-	alwaysStopsPhase = true
+	// alwaysChildrenWaitStopsPhase: an open Dispatch child of a started parent stops the phase
+	// under way and moves the parent into awaiting_children, which keeps no slot, in place of
+	// each start the child holds; the parent comes back as the step its return takes (admit's
+	// childrenWaits, record's StartedParents and ReturnStep). No other wait stops a phase. A
+	// blocked_by link stops none under any rule: the issue whose slot that wait frees "goes on
+	// working and keeps its place in the line" (admit's releaseSlotsForWaits). An ask stops
+	// none either: the daemon moves the issue into awaiting_person, a phase move the record
+	// holds, so the work the run plays already ends where the ask opened (workflow's ask.go,
+	// record.StandsAt).
+	alwaysChildrenWaitStopsPhase = true
 	// alwaysOpenChildHoldsAcceptance: an open Dispatch child of an issue, and a root of any tree
 	// resting on its approval, hold the issue's acceptance (record's acceptanceHeld, read by
 	// workflow's close_root.go and retro_hold.go).
@@ -113,10 +118,11 @@ type slotRule struct {
 	// waits on its open children does.
 	linkWaitGivesBack     bool
 	childrenWaitGivesBack bool
-	// waitStopsPhase says whether a wait on another issue, on children or on a person stops the
-	// work under way: where it does, what is left of the work starts again from where it
-	// stopped when the issue comes back.
-	waitStopsPhase bool
+	// childrenWaitStopsPhase says whether a started parent's wait on its open children stops
+	// the work under way: where it does, the parent moves out of its phase and what is left of
+	// its work starts again from where it stopped when it comes back. A wait on a link and a
+	// wait on a person stop the work of no rule (alwaysChildrenWaitStopsPhase).
+	childrenWaitStopsPhase bool
 	// openChildHoldsAcceptance says whether a child of an issue that is still open holds the
 	// issue's acceptance. The run reads the acceptance the record shows, so the field says which
 	// of the two the window's own moves were recorded under.
@@ -162,9 +168,13 @@ func (r slotRule) LineOrder() string { return r.order }
 // keepsSlot says whether an issue standing at at keeps one of the cap's slots under r.
 func (r slotRule) keepsSlot(at phase.Phase) bool { return slices.Contains(r.keepsSlotIn, at) }
 
-// WaitStopsPhase answers whether a wait on another issue, on children or on a person stops the
-// work under way under r.
-func (r slotRule) WaitStopsPhase() bool { return r.waitStopsPhase }
+// WaitStopsPhase answers whether a wait of the kind wait stops the work under way under r. An
+// open child of a started parent does under a rule that says so, by the move into
+// awaiting_children; no other wait of any rule does, because the daemon stops no work for them
+// (alwaysChildrenWaitStopsPhase).
+func (r slotRule) WaitStopsPhase(wait string) bool {
+	return wait == WaitChildren && r.childrenWaitStopsPhase
+}
 
 // Pass answers the slots that come back at p and the issues of the line that start, in the
 // daemon's own order: each holder is judged first and the slots that come back are named, then
@@ -266,9 +276,9 @@ func (r slotRule) givesBack(state IssueState) bool {
 		return true
 	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
 		return true
-	case state.WaitKind == waitLink:
+	case state.WaitKind == WaitLink:
 		return r.linkWaitGivesBack
-	case state.WaitKind == waitChildren:
+	case state.WaitKind == WaitChildren:
 		return r.childrenWaitGivesBack
 	}
 	return false
@@ -368,7 +378,7 @@ func windowTwoRule() slotRule {
 		keepsSlotIn:              everyWorkflowPhase(),
 		linkWaitGivesBack:        false,
 		childrenWaitGivesBack:    false,
-		waitStopsPhase:           false,
+		childrenWaitStopsPhase:   false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictChecksRed,
 		releaseAtReady:           true,
@@ -390,7 +400,7 @@ func windowOneRule() slotRule {
 		keepsSlotIn:              beforeTheStepPhase(),
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
-		waitStopsPhase:           false,
+		childrenWaitStopsPhase:   false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictMovesBack,
 		releaseAtReady:           false,
@@ -413,7 +423,7 @@ func windowThreeRule() slotRule {
 		keepsSlotIn:              beforeTheStepPhase(),
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
-		waitStopsPhase:           false,
+		childrenWaitStopsPhase:   false,
 		openChildHoldsAcceptance: false,
 		conflict:                 conflictImplementerMergesForward,
 		releaseAtReady:           false,
@@ -442,7 +452,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		keepsSlotIn:              slices.Clone(main.KeepsSlotIn),
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
-		waitStopsPhase:           alwaysStopsPhase,
+		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
 		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,
 		conflict:                 alwaysMergesForward,
 		releaseAtReady:           neverReleasesAtReady,
@@ -519,9 +529,9 @@ func waitsGivingBack(value string) (link, children bool, err error) {
 	}
 	for part := range strings.SplitSeq(value, ",") {
 		switch part {
-		case waitLink:
+		case WaitLink:
 			link = true
-		case waitChildren:
+		case WaitChildren:
 			children = true
 		default:
 			return false, false, fmt.Errorf("waits is %q; it names none, link, children or link,children", value)

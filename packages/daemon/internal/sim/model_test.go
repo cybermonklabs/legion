@@ -242,3 +242,51 @@ func TestAChildFiledBetweenTwoPiecesOfWorkArrives(t *testing.T) {
 		"ACME-2": ran(t, "10:45", []string{"10:45-10:55"}, "10:55"),
 	})
 }
+
+// An open child holds its parent from the moment the record shows it hanging under the parent,
+// whatever its Dispatch status, and until it is closed or moved to icebox: the daemon reads
+// every open Dispatch child of a parent, a child the architect has filed and not released yet
+// among them (record.ChildOpen, record.OpenChildWaits). A child whose arrival its parent's own
+// work places comes into being at that filing, which TestAChildsFilingMovesWithItsParentsStart
+// holds.
+func TestAnOpenChildHoldsItsParentFromItsFilingAndNotItsArrival(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+	child := fixtureIssue(t, "ACME-2", "11:00", work(t, phase.Planning, "11:00", "11:30"))
+	child.Status = []window.StatusAt{{At: at(t, "10:30"), Status: "backlog"}, {At: at(t, "11:00"), Status: "todo"}}
+	child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:30")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
+		Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1,
+	})
+	// The child hangs under its parent from 10:30, in backlog: the parent's wait begins there,
+	// its slot comes back and its planning stops with an hour and a half left. The child reaches
+	// the line at 11:00 and is done at 11:30, and the parent runs the rest to 13:00.
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-10:30", "11:30-13:00"}, "13:00"),
+		"ACME-2": ran(t, "11:00", []string{"11:00-11:30"}, "11:30"),
+	})
+}
+
+// A tree's own root starts whatever its own design gate says: the daemon admits a root that
+// never ran wherever its gate stands (record.QueuedRoot, record.ran), and the gate holds the
+// first phase of an issue standing at admitted only after that (record's firstPhaseStartsNow).
+// A member of the tree is held by its tree root's gate all the same, which
+// TestADesignGateHoldsAStart holds.
+func TestARootThatNeverRanStartsWhateverItsOwnGateSays(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Admitted, "10:00", "11:00"), work(t, phase.Planning, "12:00", "13:00"))
+	root.Gates = []window.GateEvent{
+		{At: at(t, "09:00"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1},
+		{At: at(t, "12:00"), Kind: "opened", Artifact: "art-1", Version: 1, Open: true},
+	}
+	got := runFixture(t, fixtureWindow(t, 2, root), Options{
+		Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1,
+	})
+	// The root takes a slot at 10:00 and its architect writes the design to 11:00; the closed
+	// gate then holds its first phase, which starts when the gate opens at 12:00. A gate gives
+	// no slot back, so it holds one from its start to its done.
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+	})
+}

@@ -163,21 +163,20 @@ func (r *run) holdsAcceptance(iss *issueRun, running piece) bool {
 	if recorded, known := r.recordedAt(running.recStart); !known || recorded.openChildHoldsAcceptance {
 		return false
 	}
-	return r.childOpen(iss)
+	return r.hasOpenChild(iss)
 }
 
-// childOpen says whether a child of the issue stands open at the run's moment, by the parent
-// links standing then.
-func (r *run) childOpen(iss *issueRun) bool {
+// hasOpenChild says whether a child of the issue stands open at the run's moment, by the
+// parent links standing then and the one reading of an open child (run.childOpen).
+func (r *run) hasOpenChild(iss *issueRun) bool {
 	for _, link := range r.children[iss.key] {
 		child, held := r.issues[link.child]
-		switch {
-		case !standing(link.from, link.to, r.now), !held, !child.exists(r.now):
-			continue
-		case r.finished(link.child):
+		if !standing(link.from, link.to, r.now) || !held {
 			continue
 		}
-		return true
+		if r.childOpen(child) {
+			return true
+		}
 	}
 	return false
 }

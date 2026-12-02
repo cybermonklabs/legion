@@ -22,21 +22,25 @@ import (
 // reads it on the other — and after each step the two are compared on what each did with the
 // cap's slots: which issues took one and whose came back.
 //
-// The trace holds, in one tree of work each: three roots that reach todo with the `legion`
-// label, one of them P0; a root that moves through planning, implementing, testing and
-// reviewing into accepting, where its slot comes back; a root that takes a blocked_by link on
-// an unfinished issue while it implements and returns when that issue is done; a parent at
-// admitted whose children are filed under it, which waits for them and gives its slot back; a
-// child with no priority of its own under the P0 root, which starts outside the cap; two more
-// children that the cap holds, whose order the line decides; and a merge that closes an issue.
+// The trace holds: three roots that reach todo with the `legion` label, one of them P0; a root
+// that moves through planning, implementing, testing and reviewing into accepting, where its
+// slot comes back; a root that takes a blocked_by link on an unfinished issue while it
+// implements, goes on working through the wait and takes a slot again when that issue is done;
+// a parent at admitted whose children are filed under it, which waits for them and gives its
+// slot back; a child with no priority of its own under the P0 root, which starts outside the
+// cap; two more children that the cap holds, whose order the line decides; a child the
+// architect files in backlog and releases only later, which holds its parent all the while; a
+// root that reaches todo while its own design gate stands closed, which is admitted all the
+// same; and a merge that closes an issue.
 //
 // Differences the trace allows are the list traceAllows, each tied to one assumption of R3 by
 // number (sim.Assumptions). Any other difference fails the test, naming the step, the issue and
 // what each side did.
 
-// The issues of the trace. The three roots reach todo with the `legion` label; the children are
-// filed under the P0 root and carry no label, which a child needs none of; and traceBlocker is
-// the issue the second root waits on, which the daemon runs no work of and a merge closes.
+// The issues of the trace. The three roots and the late one reach todo with the `legion` label;
+// the children are filed under the P0 root and carry no label, which a child needs none of; and
+// traceBlocker is the issue the second root waits on, which the daemon runs no work of and a
+// merge closes.
 const (
 	traceRootPhases = "LEGION-10"
 	traceRootLink   = "LEGION-20"
@@ -44,15 +48,19 @@ const (
 	traceChildP0    = "LEGION-31"
 	traceChildP1    = "LEGION-32"
 	traceChildP3    = "LEGION-33"
+	traceChildLate  = "LEGION-34"
+	traceRootGated  = "LEGION-40"
 	traceBlocker    = "LEGION-90"
 )
 
 // traceCap is the trace's admission cap, traceRepo the repository its issues stand on, which is
-// one of testRepositories, and traceArtifact the design artifact of the P0 root's gate.
+// one of testRepositories, and traceSpec and traceGatedSpec the design artifacts of the two
+// gates it holds.
 const (
-	traceCap      = 2
-	traceRepo     = "acme/widgets"
-	traceArtifact = "artifact-30"
+	traceCap       = 2
+	traceRepo      = "acme/widgets"
+	traceSpec      = "artifact-30"
+	traceGatedSpec = "artifact-40"
 )
 
 // traceAt is the moment hours into the trace. The trace begins at the package's own fixed now,
@@ -94,39 +102,52 @@ func traceSteps() []traceStep {
 		},
 		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
 	}, {
-		name: "the architects of the first two roots end their work and each root plans",
+		name: "a root whose own design gate stands closed reaches todo, and the first two roots plan",
 		at:   traceAt(2),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			standsIn(t, pool, traceRootPhases, phase.Planning, "in_progress")
 			standsIn(t, pool, traceRootLink, phase.Planning, "in_progress")
-			tick(t, pool, admission, "the-first-phases")
+			seedWaiting(t, pool, traceRootGated, "d")
+			seedMirror(t, pool, traceRootGated, "todo")
+			seedGate(t, pool, record.DesignGate{Issue: traceRootGated, ArtifactID: traceGatedSpec, LatestVersion: 1})
+			tick(t, pool, admission, "the-gated-root")
 		},
 		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
 	}, {
-		name: "the P0 root's architect registers its design gate and files three children, and the second root implements",
+		name: "the P0 root's architect registers its design gate and files a child in backlog, and the second root implements",
 		at:   traceAt(3),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			seedGate(t, pool, record.DesignGate{Issue: traceRootP0, ArtifactID: traceArtifact, LatestVersion: 1})
+			seedGate(t, pool, record.DesignGate{Issue: traceRootP0, ArtifactID: traceSpec, LatestVersion: 1})
+			// The child the architect has filed and not released: Dispatch shows it in backlog
+			// under the root, and the daemon holds no record of it at all.
+			seedMirrorChild(t, pool, traceChildLate, "backlog", traceRootP0)
+			standsIn(t, pool, traceRootLink, phase.Implementing, "in_progress")
+			tick(t, pool, admission, "the-gate-and-the-filed-child")
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+	}, {
+		name: "a person approves the spec, the P0 root's design gate opens and its filed child holds it",
+		at:   traceAt(4),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyFact(t, pool, admission, "the-gate-opens", intake.DispatchArtifact{Key: traceRootP0,
+				ArtifactID: traceSpec, Kind: intake.DispatchArtifactApproved, Version: 1,
+				Mark: record.EventMark{Seq: 4, At: traceAt(4)}})
+		},
+		holds: []string{traceRootPhases, traceRootLink},
+	}, {
+		name: "the architect releases three more children of the P0 root",
+		at:   traceAt(5),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			traceChild(t, pool, traceChildP0, "ca", record.NoPriority,
 				record.Resolved{Priority: record.P0, From: traceRootP0, Known: true})
 			traceChild(t, pool, traceChildP1, "cc", record.P1, record.Resolved{})
 			traceChild(t, pool, traceChildP3, "cb", record.P3, record.Resolved{})
-			standsIn(t, pool, traceRootLink, phase.Implementing, "in_progress")
-			tick(t, pool, admission, "the-gate-and-the-children")
-		},
-		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
-	}, {
-		name: "a person approves the spec and the P0 root's design gate opens",
-		at:   traceAt(4),
-		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyFact(t, pool, admission, "the-gate-opens", intake.DispatchArtifact{Key: traceRootP0,
-				ArtifactID: traceArtifact, Kind: intake.DispatchArtifactApproved, Version: 1,
-				Mark: record.EventMark{Seq: 4, At: traceAt(4)}})
+			tick(t, pool, admission, "the-released-children")
 		},
 		holds: []string{traceRootPhases, traceRootLink, traceChildP0},
 	}, {
 		name: "the second root takes a blocked_by link on an issue that is not done",
-		at:   traceAt(5),
+		at:   traceAt(6),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			seedMirror(t, pool, traceBlocker, "in_progress")
 			applyAsTheDaemon(t, pool, admission, "dispatch", "the-link",
@@ -135,44 +156,35 @@ func traceSteps() []traceStep {
 		holds: []string{traceRootPhases, traceChildP0, traceChildP1},
 	}, {
 		name: "the P0 child's work ends and Dispatch closes it",
-		at:   traceAt(6),
+		at:   traceAt(7),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			moveChild(t, pool, admission, "the-p0-child-closes", traceChildP0, traceRootP0, "done", 2)
 		},
 		holds: []string{traceRootPhases, traceChildP1},
 	}, {
 		name: "the P1 child's work ends and Dispatch closes it, and the first root implements",
-		at:   traceAt(7),
+		at:   traceAt(8),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			standsIn(t, pool, traceRootPhases, phase.Implementing, "in_progress")
 			moveChild(t, pool, admission, "the-p1-child-closes", traceChildP1, traceRootP0, "done", 2)
 		},
 		holds: []string{traceRootPhases, traceChildP3},
 	}, {
-		name: "the last child's work ends and Dispatch closes it, and the first root tests",
-		at:   traceAt(8),
-		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Testing, "testing")
-			moveChild(t, pool, admission, "the-last-child-closes", traceChildP3, traceRootP0, "done", 2)
-		},
-		holds: []string{traceRootPhases, traceRootP0},
-	}, {
-		name: "the blocker's pull request merges and Dispatch closes it, and the first root is reviewed",
+		name: "the P3 child's work ends and Dispatch closes it, and the first root tests",
 		at:   traceAt(9),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			standsIn(t, pool, traceRootPhases, phase.Reviewing, "needs_review")
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
-				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
+			standsIn(t, pool, traceRootPhases, phase.Testing, "testing")
+			moveChild(t, pool, admission, "the-p3-child-closes", traceChildP3, traceRootP0, "done", 2)
 		},
-		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+		holds: []string{traceRootPhases, traceRootGated},
 	}, {
-		name: "the second root's work ends and Dispatch closes it",
+		name: "the architect releases the child it filed in backlog, and the first root is reviewed",
 		at:   traceAt(10),
 		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyAsTheDaemon(t, pool, admission, "dispatch", "the-second-root-closes",
-				traceEvent(traceRootLink, "b", "issue.closed", "done", 3), admission.engine)
+			standsIn(t, pool, traceRootPhases, phase.Reviewing, "needs_review")
+			releaseChild(t, pool, admission, "the-late-child", traceChildLate, traceRootP0, 2)
 		},
-		holds: []string{traceRootPhases, traceRootP0},
+		holds: []string{traceRootPhases, traceRootGated},
 	}, {
 		name: "the first root's reviewer approves and it moves into accepting",
 		at:   traceAt(11),
@@ -180,7 +192,7 @@ func traceSteps() []traceStep {
 			standsIn(t, pool, traceRootPhases, phase.Accepting, "needs_review")
 			tick(t, pool, admission, "the-acceptance")
 		},
-		holds: []string{traceRootP0},
+		holds: []string{traceRootGated, traceChildLate},
 	}, {
 		name: "the first root's acceptance ends and Dispatch closes it",
 		at:   traceAt(12),
@@ -188,7 +200,22 @@ func traceSteps() []traceStep {
 			applyAsTheDaemon(t, pool, admission, "dispatch", "the-first-root-closes",
 				traceEvent(traceRootPhases, "a", "issue.closed", "done", 2), admission.engine)
 		},
-		holds: []string{traceRootP0},
+		holds: []string{traceRootGated, traceChildLate},
+	}, {
+		name: "the last child's work ends and Dispatch closes it",
+		at:   traceAt(13),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			moveChild(t, pool, admission, "the-late-child-closes", traceChildLate, traceRootP0, "done", 3)
+		},
+		holds: []string{traceRootGated, traceRootP0},
+	}, {
+		name: "the blocker's pull request merges and Dispatch closes it",
+		at:   traceAt(14),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
+				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
+		},
+		holds: []string{traceRootGated, traceRootLink, traceRootP0},
 	}}
 }
 
@@ -203,10 +230,10 @@ func standsIn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, stat
 	putIssue(t, pool, stands)
 }
 
-// traceChild records one child of the P0 root as the architect's filing leaves it: its record at
-// admitted in todo under that root, with its own priority and the priority Dispatch resolves for
-// it, and the mirror row Dispatch's listing writes. It is p0Member with a resolved priority,
-// which is what makes a child with no priority of its own P0 (R10).
+// traceChild records one released child of the P0 root as the architect's filing leaves it: its
+// record at admitted in todo under that root, with its own priority and the priority Dispatch
+// resolves for it, and the mirror row Dispatch's listing writes. It is p0Member with a resolved
+// priority, which is what makes a child with no priority of its own P0 (R10).
 func traceChild(t *testing.T, pool *pgxpool.Pool, key, rank string, priority record.Priority, resolved record.Resolved) {
 	t.Helper()
 	parent := traceRootP0
@@ -234,10 +261,10 @@ func traceWindow() window.Window {
 		Format:       window.Format,
 		Project:      testProject,
 		From:         traceAt(0),
-		To:           traceAt(13),
+		To:           traceAt(15),
 		TickInterval: window.Duration(time.Hour),
 		GateSteps:    []string{"spec"},
-		Parts: []window.Part{{From: traceAt(0), To: traceAt(13), Release: "fixture",
+		Parts: []window.Part{{From: traceAt(0), To: traceAt(15), Release: "fixture",
 			Commit: "0000000", Rule: record.MainRule.Name}},
 		Caps: []window.CapAt{{At: traceAt(-1), Cap: traceCap}},
 		Issues: map[string]*window.Issue{
@@ -246,81 +273,108 @@ func traceWindow() window.Window {
 			traceRootPhases: traceRoot(traceRootPhases, "a", "", 0, window.IssueTimeline{
 				Segments: []window.WorkSegment{
 					traceWork(phase.Admitted, 0, 2),
-					traceWork(phase.Planning, 2, 7),
-					traceWork(phase.Implementing, 7, 8),
-					traceWork(phase.Testing, 8, 9),
-					traceWork(phase.Reviewing, 9, 11),
+					traceWork(phase.Planning, 2, 8),
+					traceWork(phase.Implementing, 8, 9),
+					traceWork(phase.Testing, 9, 10),
+					traceWork(phase.Reviewing, 10, 11),
 					traceWork(phase.Accepting, 11, 12),
 				},
 				Slots:  []window.SlotSpan{{Start: traceAt(0), End: traceAt(11)}},
 				Leaves: []window.Leave{{At: traceAt(12), Status: "done"}},
 			}),
 			// The root that waits on another issue while it implements. Its slot comes back at
-			// the link and it takes one again when the blocker is done.
+			// the link, its implementing goes on through the wait, and it takes a slot again
+			// when the blocker is done.
 			traceRootLink: func() *window.Issue {
 				in := traceRoot(traceRootLink, "b", "", 0, window.IssueTimeline{
 					Segments: []window.WorkSegment{
 						traceWork(phase.Admitted, 0, 2),
 						traceWork(phase.Planning, 2, 3),
-						traceWork(phase.Implementing, 3, 10),
+						traceWork(phase.Implementing, 3, -1),
 					},
 					Slots: []window.SlotSpan{
-						{Start: traceAt(0), End: traceAt(5), Kind: "wait", Reason: "blocked_by", ForWait: true},
-						{Start: traceAt(9), End: traceAt(10)},
+						{Start: traceAt(0), End: traceAt(6), Kind: "wait", Reason: "blocked_by", ForWait: true},
+						{Start: traceAt(14)},
 					},
-					Waits: []window.Wait{{Kind: "blockers", Start: traceAt(5), End: traceAt(9),
+					Waits: []window.Wait{{Kind: "blockers", Start: traceAt(6), End: traceAt(14),
 						EndedBy: "blocker_done", On: []string{traceBlocker}}},
-					Leaves: []window.Leave{{At: traceAt(10), Status: "done"}},
 				})
-				in.BlockedBy = []window.BlockLink{{Blocker: traceBlocker, From: traceAt(5)}}
+				in.BlockedBy = []window.BlockLink{{Blocker: traceBlocker, From: traceAt(6)}}
 				return in
 			}(),
-			// The P0 root. Its architect writes the design, its gate opens with three children
-			// filed under it, and it waits for them, which gives its slot back; it plans when
-			// the last of them closes.
+			// The P0 root. Its architect writes the design, its gate opens with the child it
+			// filed in backlog hanging under it, and it waits for that child and the three it
+			// releases next, which gives its slot back; it plans when the last of them closes.
 			traceRootP0: func() *window.Issue {
 				in := traceRoot(traceRootP0, "c", "P0", 1, window.IssueTimeline{
 					Segments: []window.WorkSegment{
 						traceWork(phase.Admitted, 1, 4),
-						traceWork(phase.Planning, 8, -1),
+						traceWork(phase.Planning, 13, -1),
 					},
 					Slots: []window.SlotSpan{
 						{Start: traceAt(1), End: traceAt(4), Kind: "wait", Reason: "children", ForWait: true},
-						{Start: traceAt(8)},
+						{Start: traceAt(13)},
 					},
-					Waits: []window.Wait{{Kind: "children", Start: traceAt(4), End: traceAt(8),
-						EndedBy: "children_closed", On: []string{traceChildP0, traceChildP1, traceChildP3}}},
+					Waits: []window.Wait{{Kind: "children", Start: traceAt(4), End: traceAt(13),
+						EndedBy: "children_closed",
+						On:      []string{traceChildP0, traceChildP1, traceChildP3, traceChildLate}}},
 				})
 				in.Gates = []window.GateEvent{
-					{At: traceAt(3), Kind: "registered", Artifact: traceArtifact, Step: "spec", Version: 1},
-					{At: traceAt(4), Kind: "opened", Artifact: traceArtifact, Step: "spec", Version: 1, Open: true},
+					{At: traceAt(3), Kind: "registered", Artifact: traceSpec, Step: "spec", Version: 1},
+					{At: traceAt(4), Kind: "opened", Artifact: traceSpec, Step: "spec", Version: 1, Open: true},
+				}
+				return in
+			}(),
+			// The root whose own design gate stands registered and unopened when it reaches the
+			// line: the daemon admits a root that never ran whatever its gate says, and its
+			// architect writes the design on the slot it takes.
+			traceRootGated: func() *window.Issue {
+				in := traceRoot(traceRootGated, "d", "", 2, window.IssueTimeline{
+					Segments: []window.WorkSegment{traceWork(phase.Admitted, 9, -1)},
+					Slots:    []window.SlotSpan{{Start: traceAt(9)}},
+				})
+				in.Gates = []window.GateEvent{
+					{At: traceAt(2), Kind: "registered", Artifact: traceGatedSpec, Step: "spec", Version: 1},
 				}
 				return in
 			}(),
 			// The child with no priority of its own: Dispatch resolves P0 for it, so it starts
-			// outside the cap at the gate's opening, while the other two wait for a slot.
-			traceChildP0: traceMember(traceChildP0, "ca", "", "P0", 3, window.IssueTimeline{
-				Segments: []window.WorkSegment{traceWork(phase.Planning, 4, 6)},
-				Slots:    []window.SlotSpan{{Start: traceAt(4), End: traceAt(6)}},
-				Leaves:   []window.Leave{{At: traceAt(6), Status: "done"}},
-			}),
-			// The P1 child, which takes the slot the link gives back before the P3 child, whose
-			// board rank stands higher: the line bands by priority first.
-			traceChildP1: traceMember(traceChildP1, "cc", "P1", "", 3, window.IssueTimeline{
+			// outside the cap when the architect releases it, while the others wait for a slot.
+			traceChildP0: traceMember(traceChildP0, "ca", "", "P0", 5, 7, window.IssueTimeline{
 				Segments: []window.WorkSegment{traceWork(phase.Planning, 5, 7)},
 				Slots:    []window.SlotSpan{{Start: traceAt(5), End: traceAt(7)}},
 				Leaves:   []window.Leave{{At: traceAt(7), Status: "done"}},
 			}),
-			traceChildP3: traceMember(traceChildP3, "cb", "P3", "", 3, window.IssueTimeline{
-				Segments: []window.WorkSegment{traceWork(phase.Planning, 7, 8)},
-				Slots:    []window.SlotSpan{{Start: traceAt(7), End: traceAt(8)}},
+			// The P1 child, which takes the slot the link gives back before the P3 child, whose
+			// board rank stands higher: the line bands by priority first.
+			traceChildP1: traceMember(traceChildP1, "cc", "P1", "", 5, 8, window.IssueTimeline{
+				Segments: []window.WorkSegment{traceWork(phase.Planning, 6, 8)},
+				Slots:    []window.SlotSpan{{Start: traceAt(6), End: traceAt(8)}},
 				Leaves:   []window.Leave{{At: traceAt(8), Status: "done"}},
 			}),
+			traceChildP3: traceMember(traceChildP3, "cb", "P3", "", 5, 9, window.IssueTimeline{
+				Segments: []window.WorkSegment{traceWork(phase.Planning, 8, 9)},
+				Slots:    []window.SlotSpan{{Start: traceAt(8), End: traceAt(9)}},
+				Leaves:   []window.Leave{{At: traceAt(9), Status: "done"}},
+			}),
+			// The child the architect filed in backlog and released only at the tenth hour: it
+			// hangs under its parent from the filing, so the parent waits for it all the while,
+			// and it reaches the line only at its release.
+			traceChildLate: func() *window.Issue {
+				in := traceMember(traceChildLate, "cd", "P2", "", 10, 13, window.IssueTimeline{
+					Segments: []window.WorkSegment{traceWork(phase.Planning, 11, 13)},
+					Slots:    []window.SlotSpan{{Start: traceAt(11), End: traceAt(13)}},
+					Leaves:   []window.Leave{{At: traceAt(13), Status: "done"}},
+				})
+				in.Status = append([]window.StatusAt{{At: traceAt(3), Status: "backlog"}}, in.Status...)
+				in.Parents = []window.ParentLink{{Parent: traceRootP0, From: traceAt(3)}}
+				return in
+			}(),
 			// The issue the second root waits on. The daemon runs no work of it; its pull
 			// request merges and Dispatch closes it.
 			traceBlocker: {
 				Key: traceBlocker, Project: testProject, Repo: traceRepo,
-				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(9), Status: "done"}},
+				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(14), Status: "done"}},
 				Rank:   []window.RankAt{{At: traceAt(0), Rank: "z"}},
 			},
 		},
@@ -328,8 +382,8 @@ func traceWindow() window.Window {
 			BaseBranch: "main",
 			PullRequests: []window.PullRequest{{
 				Number: 101, Issue: traceBlocker, State: "closed", Base: "main",
-				Created: traceAt(7), Merged: traceAt(9),
-				QueueStays: []window.QueueStay{{Entered: traceAt(8), Exited: traceAt(9), Merged: true,
+				Created: traceAt(12), Merged: traceAt(14),
+				QueueStays: []window.QueueStay{{Entered: traceAt(13), Exited: traceAt(14), Merged: true,
 					ExitCause: "merged", ExitCauseSource: "classifier"}},
 			}},
 		}},
@@ -353,14 +407,16 @@ func traceRoot(key, rank, priority string, from int, timeline window.IssueTimeli
 	return in
 }
 
-// traceMember is one child of the P0 root as the window holds it: the hour its parent filed it
-// in todo, its board rank, its own priority and the priority Dispatch resolves for it where it
-// has either, and the work the record shows of it. A child carries no label: its tree's root
-// carries one for it.
-func traceMember(key, rank, priority, resolved string, from int, timeline window.IssueTimeline) *window.Issue {
+// traceMember is one child of the P0 root as the window holds it: the hour it reached todo, the
+// hour Dispatch closed it, its board rank, its own priority and the priority Dispatch resolves
+// for it where it has either, and the work the record shows of it. It hangs under its parent
+// from its todo, which the one child the architect filed earlier overrides. A child carries no
+// label: its tree's root carries one for it.
+func traceMember(key, rank, priority, resolved string, from, done int, timeline window.IssueTimeline) *window.Issue {
 	in := &window.Issue{
 		Key: key, Project: testProject, Repo: traceRepo,
-		Status:   []window.StatusAt{{At: traceAt(from), Status: "todo"}},
+		Status: []window.StatusAt{{At: traceAt(from), Status: "todo"},
+			{At: traceAt(done), Status: "done"}},
 		Rank:     []window.RankAt{{At: traceAt(from), Rank: rank}},
 		Parents:  []window.ParentLink{{Parent: traceRootP0, From: traceAt(from)}},
 		Timeline: timeline,
@@ -395,16 +451,10 @@ type allowedDifference struct {
 	why        string
 }
 
-// traceAllows is every difference this trace allows. Any other difference fails the test.
-var traceAllows = []allowedDifference{{
-	step:       "the second root's work ends and Dispatch closes it",
-	issue:      traceRootLink,
-	assumption: 19,
-	why: "The daemon goes on with the phase under way while the issue waits on another issue, so the record " +
-		"shows the second root's implementing ending an hour after its wait ended. The simulator stops that " +
-		"phase at the wait and starts it again from where it stopped, so at this step its work is still " +
-		"running and the slot it took again does not come back.",
-}}
+// traceAllows is every difference this trace allows, and it allows none: the simulator's
+// reading of the daemon's rule decides as the daemon's own pass does at every step of it. A
+// difference fails the test, and an entry here that the trace does not show fails it too.
+var traceAllows []allowedDifference
 
 // difference is one issue at one step of the trace that the daemon's pass and the simulator's
 // rule did not do the same thing with.
@@ -434,22 +484,11 @@ func compareTrace(steps []traceStep, daemon, simulated []map[string]bool) []diff
 	var out []difference
 	for at, step := range steps {
 		var keys []string
-		for key := range daemon[at] {
-			keys = append(keys, key)
-		}
-		for key := range simulated[at] {
-			if !daemon[at][key] {
-				keys = append(keys, key)
-			}
-		}
-		for key := range held(daemon, at-1) {
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
-		}
-		for key := range held(simulated, at-1) {
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
+		for _, holders := range []map[string]bool{daemon[at], simulated[at], held(daemon, at-1), held(simulated, at-1)} {
+			for key := range holders {
+				if !slices.Contains(keys, key) {
+					keys = append(keys, key)
+				}
 			}
 		}
 		slices.Sort(keys)
@@ -643,7 +682,7 @@ func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
 			name: "reviewing keeps no slot",
 			opts: sim.Options{Rules: traceRules(t, reviewingKeepsNoSlot), Admission: record.MainRule.Name,
 				Merge: "recorded", Priority: "priority-first"},
-			step: "the blocker's pull request merges and Dispatch closes it, and the first root is reviewed",
+			step: "the architect releases the child it filed in backlog, and the first root is reviewed",
 		}, {
 			name: "a link wait keeps the slot",
 			opts: sim.Options{Admission: record.MainRule.Name + "+waits=children", Merge: "recorded",
