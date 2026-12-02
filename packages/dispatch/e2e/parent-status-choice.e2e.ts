@@ -381,11 +381,11 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
 // holds for it and is drawn in that priority's lane, and the board's error line says the place
 // was not kept (`placeNotKeptMessage`). Here the reader drags a parent's card from the No
 // priority lane into the P0 lane's Backlog, chooses Move them with it, and presses Escape while
-// that change is held at the route; then the change lands. The error-line assertion, the empty
-// `placeBodies(patches)` assertion, the priority assertion and the No priority lane card
-// assertion fail where the board sends a place PATCH carrying the dropped lane's priority once
-// the change lands; and the error-line assertion fails where the board drops the place without
-// saying so.
+// that change is held at the route; then the change lands. The empty `placeBodies(patches)`
+// assertion, the No priority lane card assertion and the priority assertion fail where the board
+// sends a place PATCH carrying the dropped lane's priority once the change lands; the error-line
+// assertion fails where the board drops the place without saying so, and where it places the card
+// late with nothing said, as at 8da034a2.
 // SLOW(>=2s): seeds a tree and a P0 anchor, loads the board with its lanes, drags a card between
 // them, and waits for the held change to land.
 test("parent-status-choice: a lane drop whose question closed while its chosen change was out keeps its own priority once the change lands, writes no place, and the board says the place was not kept", async ({
@@ -404,6 +404,10 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
       page.getByRole("region", { name: "Project board" }).getByRole("alert"),
       "the board did not say that the drop's place was not kept"
     ).toHaveText(placeNotKeptMessage(parent));
+    expect(
+      placeBodies(patches),
+      "a place PATCH of the card went out after its question closed"
+    ).toEqual([]);
     await expect(
       page
         .getByRole("region", { name: "No priority lane" })
@@ -411,10 +415,6 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
         .getByRole("article", { name: `${parent} ${tree.parent.title}` }),
       "the card was not drawn in its own priority's lane after the change landed"
     ).toBeVisible();
-    expect(
-      placeBodies(patches),
-      "a place PATCH of the card went out after its question closed"
-    ).toEqual([]);
     expect(
       (await getIssue(parent)).priority,
       "the parent did not keep the priority it had before the drop"
