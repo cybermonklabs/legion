@@ -438,9 +438,8 @@ const ownersOpening = " " + taskTextLabel + ": the text of the task's block, whi
 // the text between two fence lines, and a line end after the closing one. A fence is a line of
 // backticks one longer than the longest run of backticks the text holds, and three at the least,
 // so no line of the text closes it and stands after it as a line of the daemon's. The line end
-// puts what a task adds after the owner's part on a line of its own: the children that merged
-// during a wait (returnTask), the base-merge sentence (withBaseMergeRun) and the reviewer's round
-// (namingTheReviewRound), since a line that holds more than backticks closes no fence.
+// puts each sentence an earlier release added after the owner's part on a line of its own, since
+// a line that holds more than backticks closes no fence.
 func proseOwnersText(text string) string {
 	fence := strings.Repeat("`", fenceLength(text))
 	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"
@@ -472,17 +471,17 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // ownersPart reads the owners part of task, a task an earlier release composed in prose
 // (proseOwnersText): what stands before it, the owner's text inside its fence, and the daemon's
 // line after it, the task's last line, which the line end after the closing fence starts: empty
-// where the task ends with that line end, and otherwise each sentence the daemon adds after the
-// text, in the order it was added (proseOwnersText names them). The owners part was the last of
-// what such a task composed, so it is read from the end, by its fence and its label alone and
-// never by the words of its opening sentence or of the daemon's line, which a release may change:
-// the closing fence is the line before the task's last line, a line of three backticks or more and
-// nothing else; the opening fence is the last line before it that is that same fence; and the part
-// starts at the last label ` Task text: ` of the line before the opening fence. The text between
-// the fences must be one proseOwnersText fences with that fence (fenceLength), so it holds no run
-// of backticks as long as the fence and no line of it is that fence. A task that does not end so
-// holds no owners part: the task of an issue with no plan rows, of the merge, of an architect, and
-// every task an operator wrote, a fenced text of its own among them.
+// where the task ends with that line end, and otherwise each sentence the earlier release added
+// after the text, in the order it was added. The owners part was the last of what such a task
+// composed, so it is read from the end, by its fence and its label alone and never by the words of
+// its opening sentence or of the daemon's line, which a release may change: the closing fence is
+// the line before the task's last line, a line of three backticks or more and nothing else; the
+// opening fence is the last line before it that is that same fence; and the part starts at the
+// last label ` Task text: ` of the line before the opening fence. The text between the fences
+// must be one proseOwnersText fences with that fence (fenceLength), so it holds no run of backticks
+// as long as the fence and no line of it is that fence. A task that does not end so holds no
+// owners part: the task of an issue with no plan rows, of the merge, of an architect, and every
+// task an operator wrote, a fenced text of its own among them.
 func ownersPart(task string) (before, text, after string, ok bool) {
 	last := strings.LastIndexByte(task, '\n')
 	if last < 0 {
