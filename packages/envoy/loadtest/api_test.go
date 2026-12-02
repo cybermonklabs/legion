@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// timeoutErr is a net.Error that timed out, as a dial or the client's deadline reports it.
 type timeoutErr struct{}
 
 func (timeoutErr) Error() string   { return "i/o timeout" }
@@ -141,7 +140,6 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 		t.Fatalf("the connection names itself %q, want a reused one's idle time, which a failed request's line carries", second.conn)
 	}
 
-	// A request that never got a connection says so rather than naming one.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

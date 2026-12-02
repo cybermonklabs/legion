@@ -57,39 +57,6 @@ const StepRecordsRollForward = 20261117064152
 // ";"; a header whose last paragraph is prose, and a version not embedded, are errors, so no caller
 // runs an empty block, or prose, against a store. That test is all this reads: what the block
 // does is held by the test of the migration that runs it.
-//
-// The headers of these migrations carry a way back by that rule:
-//
-//   - 20261115194357_project_pause.up.sql
-//   - 20261117023932_outbox_kinds_with_the_plan_record.up.sql
-//   - 20261117034837_issue_plans.up.sql
-//   - 20261117064152_step_starts_roll_forward.up.sql (StepRecordsRollForward)
-//   - 20261120012547_set_back_observed_seq.up.sql
-//   - 20261120042902_claim_agent_resume_generation.up.sql
-//   - 20261120055717_dispatch_issue_value_sequences.up.sql
-//   - 20261120144241_intake_failures.up.sql
-//   - 20261121170714_dispatch_issue_applied_seq.up.sql
-//   - 20261123050533_idle_release_keeps_no_workspace.up.sql
-//   - 20261123224717_members_owed.up.sql
-//   - 20261124033010_plan_earlier_givers.up.sql
-//   - 20261125000600_production_check_failed_looks.up.sql
-//   - 20261125023041_idle_release_declines_told_pod.up.sql
-//   - 20261125023100_pod_replacements.up.sql
-//   - 20261125163328_message_wake_pacing.up.sql
-//   - 20261125171320_launch_model_totals.up.sql
-//   - 20261126164240_run_retros.up.sql
-//   - 20261127171352_production_check_look_id.up.sql
-//   - 20261127193428_claim_left.up.sql
-//   - 20261127204213_design_gate_verdict.up.sql
-//   - 20261128145833_plan_step_agent.up.sql
-//   - 20261128211638_step_owner_told.up.sql
-//   - 20261129041016_drop_merge_holds.up.sql
-//   - 20261129140936_pull_request_conflict_notice.up.sql
-//   - 20261130114611_claim_start_work.up.sql
-//   - 20261130141611_observed_step_role.up.sql
-//
-// internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
-// headers by name: it reads each migration file name in this comment as a name of the list.
 func WayBack(version int) (string, error) {
 	all, err := All()
 	if err != nil {
