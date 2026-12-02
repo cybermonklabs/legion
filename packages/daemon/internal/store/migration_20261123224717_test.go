@@ -22,9 +22,10 @@ const membersOwedVersion = 20261123224717
 // putIssueVersions are the migrations above this one that add a column PutIssue writes, each
 // applied before the seed: the waiting line's issue priority (issues.priority), the P0 start's
 // resolved priority (issues.resolved_known, resolved_priority and priority_from,
-// dispatch://INFRA-5636) and the observed step role (issues.observed_step_role,
-// migration_20261130141611_test.go).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion}
+// dispatch://INFRA-5636), the observed step role (issues.observed_step_role,
+// migration_20261130141611_test.go) and the close wait's columns (the done-by-checks migration,
+// migration_20261201223437_test.go).
+var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
