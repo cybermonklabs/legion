@@ -335,6 +335,67 @@ func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
+// A byte the runner reads on a directive's line is part of the directive. nonTransactionalHeader
+// reads line 1 up to its line break less one carriage return, and the scanner ends the marker's
+// comment at the first carriage return, so a head of Dispatch's
+// 20261102233630_embeddings_window_owner whose marker is followed by \r\r\n, or by a bare \r and
+// then the text of its next line, holds the base's tokens and the base's directive comment on
+// line 1, and the runner applies it in a transaction. Each, with a valid replaces line naming the
+// base, is refused under the statement rule for its directive line, naming the file and line 1
+// and asking for a new migration, with no replaces line offered. So is the marker's line ending
+// in CRLF, which the runner still reads as marked: a directive line is compared byte for byte.
+// The control is the base's own file.
+func TestAByteTheRunnerReadsOnTheMarkerLineIsRefused(t *testing.T) {
+	t.Parallel()
+	const name = "20261102233630_embeddings_window_owner.up.sql"
+	text, err := os.ReadFile("../dispatch/store/migrations/" + name)
+	if err != nil {
+		t.Fatalf("read the landed migration: %v", err)
+	}
+	baseText := string(text)
+	first, rest, _ := strings.Cut(baseText, "\n")
+	if first != nonTransactionalMarker || !nonTransactionalHeader(baseText) {
+		t.Fatalf("the first line of %s is %q; want %q, which the runner reads as marked", name, first, nonTransactionalMarker)
+	}
+	declares := "\n-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
+	rest = strings.TrimSuffix(rest, "\n")
+	base := map[string]string{name: baseText}
+	for rowName, tc := range map[string]struct {
+		head       string
+		marked     bool
+		difference string
+	}{
+		"the base's own file": {head: baseText, marked: true},
+		`the marker followed by \r\r\n`: {
+			head:       nonTransactionalMarker + "\r\r\n" + rest + declares,
+			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r\r" where the base's line 1 has "-- pgmigrate:non-transactional"`,
+		},
+		`the marker and a bare \r before the next line's text`: {
+			head:       nonTransactionalMarker + "\r" + rest + declares,
+			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r-- A window's id is <owner key>#<first block>. The indexer's per-owner delete filters by kind" where the base's line 1 has "-- pgmigrate:non-transactional"`,
+		},
+		"the marker's line ending in CRLF": {
+			head:       nonTransactionalMarker + "\r\n" + rest + declares,
+			marked:     true,
+			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r" where the base's line 1 has "-- pgmigrate:non-transactional"`,
+		},
+	} {
+		t.Run(rowName, func(t *testing.T) {
+			if got := nonTransactionalHeader(tc.head); got != tc.marked {
+				t.Fatalf("nonTransactionalHeader(head) = %v; want %v", got, tc.marked)
+			}
+			if tc.difference == "" {
+				checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 1, 0)
+				return
+			}
+			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
+				name+" changes a directive line of a landed migration: "+tc.difference,
+				"leave the file as the base has it, and write the change as a new migration")
+			requireNoReplacesLine(t, report)
+		})
+	}
+}
+
 // A dollar-quoted body is one token, so a change inside a function's body is a change of a
 // statement: a database that created the function from the base's text runs the base's body, and a
 // fresh database runs the head's. A changed statement inside the body and a changed comment inside

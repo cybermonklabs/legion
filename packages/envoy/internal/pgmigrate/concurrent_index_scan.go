@@ -29,8 +29,10 @@ var errUniqueIndex = errors.New("non-transactional migration must create a non-u
 // or without a name, and every statement that is not an index build. The table is the grammar's
 // relation_expr: a qualified name, alone, followed by *, after ONLY, or inside parentheses after
 // ONLY. Nothing after the table is read: Postgres parses the whole statement when it runs it and
-// refuses there what its grammar refuses, before anything is built, and the extended protocol
-// ExecNonTransactional sends it with (execWatched) refuses a second statement.
+// refuses there what its grammar refuses, before anything is built. A second statement cannot
+// reach Postgres, since this function refuses every token after the statement's semicolon, and
+// Postgres also refuses CREATE INDEX CONCURRENTLY in a query string of several statements
+// (SQLSTATE 25001).
 //
 // The index's name and the table's schema and name are read as Postgres reads an identifier: a
 // quoted name as written, its doubled quotes undone, and an unquoted name with A-Z alone made
