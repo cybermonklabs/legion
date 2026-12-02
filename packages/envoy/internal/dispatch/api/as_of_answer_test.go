@@ -291,7 +291,7 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	if _, drawn := valueAt(t, answer, "0.body_tree"); !drawn {
 		t.Fatalf("GET %s as of the cut with Dispatch-Trees draws no tree: %s", target, answer.Body.String())
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	if strings.Contains(logs.String(), "store display trees failed") {
 		t.Errorf("the read at the cut tried to store its display trees:\n%s", logs.String())
 	}

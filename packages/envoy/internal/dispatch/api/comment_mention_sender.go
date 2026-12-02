@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -272,10 +273,13 @@ type mentionSender struct {
 	// what capacity bounds, so a send in flight keeps its place, a send that must wait always has
 	// room to park (park), and the owner's later sends never pass it.
 	held map[mentionKey]mentionClaimState
-	// closed is set by wait; nothing starts after it, and stopped is closed with it.
-	closed  bool
+	// stopped is closed once, by the first wait, as it stops work; keepClaims ends on it.
 	stopped chan struct{}
-	done    sync.WaitGroup
+	// work counts the claim keeper (keepClaims) and each lane worker (serve) from before its
+	// goroutine starts until it returns. wait stops it under mu, which every lane worker's start
+	// holds, so no worker starts after. A queued send is not counted: once the sender stopped a
+	// worker leaves the sends still in its lane (next), and wait gives back their claims.
+	work duty.Work
 }
 
 // startMentionSender builds the server's mention sender (register), which sends on the server's
@@ -303,14 +307,13 @@ func newMentionSender(
 		lanes: map[laneKey][]mentionSend{}, waits: map[laneKey]heldWait{},
 		held: map[mentionKey]mentionClaimState{}, stopped: make(chan struct{}),
 	}
-	m.done.Add(1)
-	go m.keepClaims()
+	m.work.Go(m.keepClaims)
 	return m
 }
 
 // stoppedLocked reports whether the sender starts nothing more: the lifetime ended, or wait ran.
 func (m *mentionSender) stoppedLocked() bool {
-	return m.closed || m.lifetime.Err() != nil
+	return m.work.Stopped() || m.lifetime.Err() != nil
 }
 
 // enqueue queues one send behind the earlier sends of its lane. A send refused - the sender has
@@ -376,9 +379,12 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	switch {
 	case scheduled:
 	case m.serving < mentionSendLanes:
-		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		// Once wait has stopped work no worker starts: the send stays queued, and wait gives its
+		// claim back.
+		if m.work.Begin(1) {
+			m.serving++
+			go m.serve(lane)
+		}
 	default:
 		m.ready = append(m.ready, lane)
 	}
@@ -397,7 +403,7 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 // and a parked lane's timer is pending exactly while no goroutine is on it. A send that leaves a
 // held lane past heldWarnAfter with no WARN logged for it logs its WARN as it goes (reportLate).
 func (m *mentionSender) serve(lane laneKey) {
-	defer m.done.Done()
+	defer m.work.Done()
 	// givenUp starts the timer of the lane this goroutine parked and gives up, once it has.
 	var givenUp func()
 	for {
@@ -608,9 +614,10 @@ func (m *mentionSender) unpark(lane laneKey) {
 		return
 	}
 	if m.serving < mentionSendLanes {
-		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		if m.work.Begin(1) {
+			m.serving++
+			go m.serve(lane)
+		}
 		return
 	}
 	m.ready = append(m.ready, lane)
@@ -626,12 +633,12 @@ func (m *mentionSender) unpark(lane laneKey) {
 // before the pool closes.
 func (m *mentionSender) wait() {
 	m.mu.Lock()
-	if !m.closed {
-		m.closed = true
+	if !m.work.Stopped() {
+		m.work.Stop()
 		close(m.stopped)
 	}
 	m.mu.Unlock()
-	m.done.Wait()
+	m.work.Wait()
 	// No goroutine serves a lane now and nothing more is queued, so what is left is final.
 	m.mu.Lock()
 	unstarted := make([]mentionClaim, 0, len(m.held))

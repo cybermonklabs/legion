@@ -784,7 +784,7 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	}
 	idle := make(chan struct{})
 	go func() {
-		srv.detached.wait()
+		srv.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)

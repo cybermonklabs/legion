@@ -104,8 +104,11 @@ type hubEventFeed struct {
 // (g.feeds has no slot) and gives up when g ends, cancelling the feed, so a feed the intake will
 // never take leaves no goroutine behind for running to wait on, and no subscription the relay
 // would keep its generation running for. The "feed ready" note is made as the hand-over begins.
+// Once the hub's wait has stopped its count, a reseed starts no goroutine: the hub is stopping.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
-	h.running.Add(1)
+	if !h.running.Begin(1) {
+		return
+	}
 	go func() {
 		defer h.running.Done()
 		polls := h.server.pollClock()

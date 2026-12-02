@@ -263,7 +263,7 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	request.Header.Set(displayTreesHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	served.detached.wait()
+	served.detached.Wait()
 	return response, statements.take()
 }
 
@@ -553,7 +553,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if err := read(context.Background()); err != nil {
 			t.Errorf("the sign-in read %s: %v", route, err)
 		}
-		served.detached.wait()
+		served.detached.Wait()
 		ran := statements.stop()
 		// Both halves of the read are seen: the cookie's resolution reads the person's session
 		// generation, and the feed's head marks the event log (events.Horizon.Mark), so a write by
@@ -624,7 +624,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		statements.watch()
 		client.send(t, LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
-		served.detached.wait()
+		served.detached.Wait()
 		ran := statements.stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)
 		for _, violation := range violations {
@@ -656,7 +656,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	page.connect(t)
 	page.closeAndWait(t)
-	served.detached.wait()
+	served.detached.Wait()
 	nothingOwed(t, database)
 	watched := statements.stop()
 	if len(watched) == 0 {
@@ -673,7 +673,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
-	served.detached.wait()
+	served.detached.Wait()
 	nothingOwed(t, database)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

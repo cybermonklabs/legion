@@ -353,7 +353,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// the row writes nothing more. Each join waits on work whose windows run on the clock,
 			// which nothing moves past the backoff, so a sender that armed a second backoff, or
 			// waits on a window, fails the row naming the join.
-			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.wait)
+			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.Wait)
 			testwait.Returns(t, "the dead sender's mention lanes to end once its take-over backoff passed", served.mentions.wait)
 			if sent := listener.answered(key); sent != 1 {
 				t.Fatalf("after the dead sender's late outcome the listener answered %d sends under %s, want the one resume", sent, key)
@@ -456,7 +456,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				return state, state == "sent"
 			})
 			testwait.Returns(t, "the test server's requests to end once the mention's attempt settled", server.Close)
-			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.wait)
+			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.Wait)
 			if state != "sent" || len(keysOf(sends)) != 1 {
 				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(keysOf(sends)))
 			}
@@ -579,7 +579,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	})
 	stop()
 	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.Wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}

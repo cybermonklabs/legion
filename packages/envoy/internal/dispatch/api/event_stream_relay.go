@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -206,17 +207,16 @@ type eventStreamRelay struct {
 	// against them by what the relay is doing rather than by a sleep.
 	aroundRead func() (ended func())
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
-	running sync.WaitGroup
+	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
+	// generation starts after. subscribe counts a generation's two under mu, the lock wait stops it
+	// under, so a start still finishing has either counted them by then or starts none.
+	running duty.Work
 
-	// mu guards closed, starting, startsRead, generation, and the running generation's cursor and
+	// mu guards starting, startsRead, generation, and the running generation's cursor and
 	// subscriber count. It is held across publishing a page and moving the cursor over it, and
 	// across a new subscription and its read of that cursor (subscribe), so the cursor a
 	// subscriber reads covers exactly the events published before its subscription existed.
 	mu sync.Mutex
-	// closed is set by wait: the lifetime has ended and no generation starts again.
-	closed bool
 	// starting is open while one caller runs a generation's first cursor read, which runs without
 	// mu so that no other caller's subscribe waits on the database while holding it: that read
 	// waits for a safe horizon, which any open event write of this database can hold back.
@@ -307,7 +307,7 @@ type relaySubscription struct {
 func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubscription, error) {
 	for {
 		r.mu.Lock()
-		if r.closed || r.lifetime.Err() != nil {
+		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
@@ -341,7 +341,7 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			r.mu.Unlock()
 			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if r.closed || r.lifetime.Err() != nil {
+		if r.lifetime.Err() != nil || !r.running.Begin(2) {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
@@ -373,7 +373,7 @@ func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubsc
 }
 
 // startLocked runs a new generation's listener and read loop from the cursor its start read, with
-// mu held.
+// mu held and both goroutines already counted in running (subscribe's Begin(2)).
 func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
 	runCtx, stop := context.WithCancel(r.lifetime)
 	g := &relayGeneration{
@@ -398,20 +398,20 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	r.running.Add(2)
 	go func() { defer r.running.Done(); listener.Run(runCtx) }()
 	go func() { defer r.running.Done(); r.run(runCtx, g) }()
 	r.generation = g
 	return g
 }
 
-// wait marks the relay closed, so no generation starts again, then returns once every
+// wait stops the relay's count, so no generation starts again, then returns once every
 // generation's goroutines have. It is called after the lifetime ended, which ends them all. It
-// takes mu once before its Wait, so a start still finishing has either counted its goroutines by
-// then or will see the relay closed and start none (subscribe).
+// stops the count under mu, so a start still finishing has either counted its goroutines by then
+// or will find the count stopped and start none (subscribe), and waits after releasing mu, which a
+// generation's read loop takes to publish and a subscription's cancel takes to leave.
 func (r *eventStreamRelay) wait() {
 	r.mu.Lock()
-	r.closed = true
+	r.running.Stop()
 	r.mu.Unlock()
 	r.running.Wait()
 }

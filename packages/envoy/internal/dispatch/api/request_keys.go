@@ -501,8 +501,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		if answered {
 			return
 		}
-		s.detached.start()
-		defer s.detached.done()
+		s.detached.Begin(1)
+		defer s.detached.Done()
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)

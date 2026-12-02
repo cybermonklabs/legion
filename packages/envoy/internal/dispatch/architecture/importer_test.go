@@ -791,40 +791,6 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 	}
 }
 
-// syncCount is what Close waits on, and a sync.WaitGroup is not it: a flight
-// may start while a wait is already waiting, which is the Add-after-Wait a
-// WaitGroup forbids. The counter holds stop open while a flight is
-// outstanding, returns once the last one ends, and refuses every flight that
-// begins after it, so a goroutine that starts late does nothing.
-func TestTheFlightCounterWaitsForEveryFlightAndThenRefusesMore(t *testing.T) {
-	// Not parallel: it holds that stop waits by a 200 ms window in which stop must not return, which
-	// the load of tests beside it can pass before stop has run at all.
-	var flights syncCount
-	if !flights.begin() {
-		t.Fatal("the first flight was refused by a counter nobody has stopped")
-	}
-	stopped := make(chan struct{})
-	go func() {
-		flights.stop()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-		t.Fatal("stop returned while a flight was still outstanding")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	flights.done()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("stop did not return once the last flight ended")
-	}
-	if flights.begin() {
-		t.Fatal("a flight that began after stop was admitted; want it refused, so a goroutine starting late does nothing")
-	}
-}
-
 // The process stopping ends the flight it left running and waits for it: the
 // caller, whose own context is never cancelled, is answered, and the row
 // records nothing, because a stopping process is the one thing that

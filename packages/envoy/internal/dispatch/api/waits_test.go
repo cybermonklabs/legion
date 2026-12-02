@@ -57,8 +57,8 @@ func awaitStill(t *testing.T, what string, still time.Duration, count func() int
 }
 
 // awaitParked waits until the goroutine whose id is id (goroutinetest.ID), which what names, is
-// parked in state, the wait its trace's header names ("sync.WaitGroup.Wait", "select"), inside in,
-// a function its trace names. Parked there, the goroutine moves on only once what that wait waits
+// parked in state, the wait its trace's header names ("chan receive", "select"), inside in, a
+// function its trace names. Parked there, the goroutine moves on only once what that wait waits
 // for comes, so its state is the proof of where it stands, read rather than waited out over a
 // span. The state is read from one dump of every goroutine (goroutineTrace), by the goroutine's
 // own id, so another test's goroutine parked in the same place is never taken for this one. Each
@@ -78,6 +78,36 @@ func awaitParked(t *testing.T, what string, id uint64, state, in string, refuted
 	})
 }
 
+// workWaitState is the state a goroutine parks in inside duty.(*Work).Wait while work runs, as its
+// trace's header names it: a receive from the counter's idle channel.
+const workWaitState = "chan receive"
+
+// waitParkedIn starts wait, which what names, on a goroutine of its own and answers the channel
+// its return closes, once that goroutine is parked in duty.(*Work).Wait (workWaitState) inside in,
+// a function its trace names (awaitParked). Parked there, the wait returns only once the counter
+// it waits on counts nothing, so the goroutine's state is the proof that it holds, read rather
+// than waited out over a span. A wait that returns without parking fails the row at once, saying
+// what still ran (still).
+func waitParkedIn(t *testing.T, what string, wait func(), in, still string) <-chan struct{} {
+	t.Helper()
+	ids, waited := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(waited)
+		ids <- goroutinetest.ID()
+		wait()
+	}()
+	id := testwait.Receive(t, what+"'s goroutine to start", ids)
+	awaitParked(t, what, id, workWaitState, in, func() string {
+		select {
+		case <-waited:
+			return what + " returned while " + still
+		default:
+			return ""
+		}
+	})
+	return waited
+}
+
 // goroutineTrace is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
 // dump of every goroutine, or "" once that goroutine has returned.
 func goroutineTrace(id uint64) string {
@@ -88,6 +118,23 @@ func goroutineTrace(id uint64) string {
 		}
 	}
 	return ""
+}
+
+// goroutinesStartedBy is the trace of every goroutine still running that the goroutine whose id
+// is parent started (the "created by ... in goroutine <parent>" line of its trace), read from one
+// dump of every goroutine. The parent need not be running still.
+func goroutinesStartedBy(parent uint64) []string {
+	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
+	var started []string
+	for _, trace := range goroutinetest.Traces() {
+		for line := range strings.Lines(trace) {
+			if strings.HasPrefix(line, "created by ") && strings.HasSuffix(line, createdIn) {
+				started = append(started, trace)
+				break
+			}
+		}
+	}
+	return started
 }
 
 // pastTheRun is a span longer than any run of a test binary of this package: longer than the

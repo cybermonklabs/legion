@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -227,7 +228,7 @@ func relayBackends(t *testing.T, database *store.Store, dials *listenerDials) []
 // one bound is the test binary's deadline (testwait.UntilPolling).
 func waitRelayStopped(t *testing.T, database *store.Store, relay *eventStreamRelay, dials *listenerDials, when string) {
 	t.Helper()
-	waitReturned(t, "every goroutine of the relay to return "+when, &relay.running)
+	waitReturned(t, "every goroutine of the relay to return "+when, relay.running.Wait)
 	for _, conn := range dials.dialed() {
 		// Read after the wait above, which orders each listener's close before this read.
 		if !conn.IsClosed() {
@@ -308,6 +309,37 @@ func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	}
 
 	idle("after its last subscriber left")
+}
+
+// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
+// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
+// relay's goroutines before the pool closes (server.waitBackground), and a generation started once
+// that wait has returned would read the event log while the pool closes.
+func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
+	t.Parallel()
+	_, _, deps := newTestServer(t, testServerOptions{})
+	relay := newEventStreamRelay(directServer(deps), t.Context())
+	dials := recordRelayDials(relay, deps)
+	testwait.Returns(t, "the relay's wait, with no generation running", relay.wait)
+
+	subscription, err := relay.subscribe(t.Context(), liveEventsBuffer)
+	if err == nil {
+		subscription.cancel()
+		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
+	}
+	var refusal *apiError
+	if !errors.As(err, &refusal) || refusal.code != apicode.ShuttingDown {
+		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
+	}
+	relay.mu.Lock()
+	started := relay.generation != nil || relay.starting != nil || relay.startsRead != 0
+	relay.mu.Unlock()
+	if started {
+		t.Fatal("the refused subscribe began a generation of the relay; want none started")
+	}
+	if dialed := len(dials.dialed()); dialed != 0 {
+		t.Fatalf("the relay dialed %d listener connections for a refused subscribe, want none", dialed)
+	}
 }
 
 // TestEventStreamRelayReadsEachCommitOnceForEverySubscriber: one commit costs the process one read

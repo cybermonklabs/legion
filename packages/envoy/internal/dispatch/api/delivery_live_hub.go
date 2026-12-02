@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -88,10 +89,12 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	defer h.mu.Unlock()
 	g := h.generation
 	if g == nil {
-		if h.closed || h.lifetime.Err() != nil {
+		if h.lifetime.Err() != nil {
 			return false
 		}
-		g = h.startLocked()
+		if g = h.startLocked(); g == nil {
+			return false
+		}
 	}
 	subs := g.conns[conn]
 	if subs == nil {
@@ -229,13 +232,12 @@ type deliveryHub struct {
 	// observe, when set, is told of each recompute, connection and event; tests set it.
 	observe func(deliveryHubNote)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
-	running sync.WaitGroup
+	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
+	// generation and no seed worker starts after. startLocked begins a generation's workers under
+	// mu, the lock wait stops it under, so a generation either starts whole or not at all.
+	running duty.Work
 
 	mu sync.Mutex
-	// closed is set by wait: the lifetime has ended and no generation starts again.
-	closed bool
 	// generation is the running generation, nil while no conn holds a sub.
 	generation *hubGeneration
 }
@@ -456,8 +458,11 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 }
 
 // startLocked runs a new generation's listener, intake, worker and first relay subscribe, with mu
-// held.
+// held, and answers nil, starting nothing, once wait has stopped the hub's count.
 func (h *deliveryHub) startLocked() *hubGeneration {
+	if !h.running.Begin(3) {
+		return nil
+	}
 	ctx, stop := context.WithCancel(h.lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
@@ -479,7 +484,6 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		OnConnected: func() { signal(g.connected) },
 		OnNotify:    func(channel, payload string) { h.onNotify(g, channel, payload) },
 	}
-	h.running.Add(3)
 	go func() { defer h.running.Done(); listener.Run(ctx) }()
 	go func() { defer h.running.Done(); h.intake(g) }()
 	go func() { defer h.running.Done(); h.work(g) }()
@@ -488,11 +492,13 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	return g
 }
 
-// wait marks the hub closed, so no generation starts again, then returns once every generation's
-// goroutines have. It is called after the lifetime ended, which ends them all.
+// wait stops the hub's count, so no generation and no seed worker starts again, then returns once
+// every generation's goroutines have. It stops the count under mu and waits after releasing it: a
+// generation's last subscriber takes mu to stop it. It is called after the lifetime ended, which
+// ends them all.
 func (h *deliveryHub) wait() {
 	h.mu.Lock()
-	h.closed = true
+	h.running.Stop()
 	h.mu.Unlock()
 	h.running.Wait()
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -130,7 +131,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
 	})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
@@ -152,7 +153,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
+	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
 	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
@@ -180,26 +181,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return driveWaitForWork(ctx, &s.detached)
-}
-
-func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		work.mu.Lock()
-		running, idle := work.running, work.idle
-		work.mu.Unlock()
-		if running == 0 {
-			return nil
-		}
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return s.detached.WaitContext(ctx)
 }
 
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's

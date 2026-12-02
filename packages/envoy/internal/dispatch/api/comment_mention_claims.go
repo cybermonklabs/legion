@@ -113,7 +113,6 @@ func (m *mentionSender) claimKnown(item mentionSend) (_ mentionSend, ok bool) {
 // (mentionClaimRefresh), until the lifetime ends or wait runs. Nothing is written again after
 // that, which is what hands a stopped process's queue to the delivery sweep a lease later.
 func (m *mentionSender) keepClaims() {
-	defer m.done.Done()
 	refresh := time.NewTicker(m.claimRefresh)
 	defer refresh.Stop()
 	for {

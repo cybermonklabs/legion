@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -761,7 +762,10 @@ type server struct {
 	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
-	detached backgroundWork
+	// Nothing stops it, so its Go always runs the work it is handed: a request still in flight
+	// when shutdown stops waiting for the HTTP drain starts its keyed run then, and the wait
+	// waits for that run too.
+	detached duty.Work
 	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
 	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
@@ -834,7 +838,7 @@ type server struct {
 	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
-	readWorkers *backgroundWork
+	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
@@ -977,7 +981,7 @@ type Background struct {
 // timeout per recipient, and each reads and writes through the database pool this wait is holding
 // open for it.
 func (s *server) waitBackground() {
-	s.detached.wait()
+	s.detached.Wait()
 	s.liveSockets.wait()
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
@@ -987,36 +991,7 @@ func (s *server) waitBackground() {
 	}
 }
 
-// backgroundWork counts the work a server runs past its requests' clients, and waits for none to
-// be left. Unlike a sync.WaitGroup, work may start while wait is already waiting: a request still
-// in flight when shutdown stops waiting for the HTTP drain starts its keyed run then, and wait
-// returns only once it sees nothing running.
-type backgroundWork struct {
-	mu      sync.Mutex
-	running int
-	// idle is closed when running last fell to zero, and replaced when work starts again.
-	idle chan struct{}
-}
-
-func (b *backgroundWork) start() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.running == 0 {
-		b.idle = make(chan struct{})
-	}
-	b.running++
-}
-
-func (b *backgroundWork) done() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.running--
-	if b.running == 0 {
-		close(b.idle)
-	}
-}
-
-// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
+// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
@@ -1027,35 +1002,14 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goDetached runs work on a goroutine of its own, counted until it returns.
-func (b *backgroundWork) goDetached(work func()) {
-	b.start()
-	go func() {
-		defer b.done()
-		work()
-	}()
-}
-
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
 func (s *server) goReadWorker(work func()) {
 	if workers := s.readWorkers; workers != nil {
-		workers.goDetached(work)
+		workers.Go(work)
 		return
 	}
 	go work()
-}
-
-func (b *backgroundWork) wait() {
-	for {
-		b.mu.Lock()
-		running, idle := b.running, b.idle
-		b.mu.Unlock()
-		if running == 0 {
-			return
-		}
-		<-idle
-	}
 }
 
 const meaningSearchLimit = 4

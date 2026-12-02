@@ -184,8 +184,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
 	}
-	s.detached.start()
-	defer s.detached.done()
+	s.detached.Begin(1)
+	defer s.detached.Done()
 	if err := s.settleUndeliverable(ctx); err != nil {
 		return err
 	}

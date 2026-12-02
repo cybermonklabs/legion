@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -104,8 +105,10 @@ type Importer struct {
 	// that have since left.
 	owner   context.Context
 	abandon context.CancelFunc
-	// running counts every flight and every push worker, so Close waits for both.
-	running syncCount
+	// running counts every flight and every push worker, so Close waits for both. Close stops
+	// it, so a flight whose goroutine starts after Close took its decision does nothing rather
+	// than write into a closing pool, and a push recorded then starts no worker.
+	running duty.Work
 	// syncs is keyed on the source, project and repository both, not on the
 	// project: Sync answers that source's row, and SyncProject needs one
 	// result per repository. Two sources of one project cannot corrupt each
@@ -161,7 +164,7 @@ func (i *Importer) Close() {
 		return
 	}
 	i.abandon()
-	i.running.stop()
+	i.running.Close()
 }
 
 func (i *Importer) HasApp() bool {
