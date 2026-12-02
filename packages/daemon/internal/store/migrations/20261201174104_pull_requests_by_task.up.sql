@@ -1,4 +1,4 @@
--- 20261128232517_pull_requests_by_task.up.sql — the pull request of each task of an issue:
+-- 20261201174104_pull_requests_by_task.up.sql — the pull request of each task of an issue:
 -- pull_requests keyed by the issue and the branch, and what each pull request remembers of its
 -- settled heads keyed by them too.
 --
@@ -50,7 +50,7 @@
 -- alter table pull_requests drop constraint pull_requests_pkey, add constraint pull_requests_pkey primary key (issue);
 -- alter table pull_request_settled_heads add constraint pull_request_settled_heads_issue_fkey
 --   foreign key (issue) references pull_requests (issue) on delete cascade;
--- delete from schema_version where version = 20261128232517;
+-- delete from schema_version where version = 20261201174104;
 -- commit;
 alter table pull_request_settled_heads drop constraint pull_request_settled_heads_issue_fkey;
 alter table pull_request_settled_heads add column branch text;

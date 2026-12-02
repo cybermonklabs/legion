@@ -9,7 +9,7 @@ import (
 )
 
 // The two kinds of row pull_request_settled_heads holds (migration 20261120144241), each keyed by
-// its pull request's issue and branch (migration 20261128232517), so each task's pull request keeps
+// its pull request's issue and branch (migration 20261201174104), so each task's pull request keeps
 // its own: the pull request's own memory of its settled heads (PullRequest.SettledHeads), and the
 // memory its open head run was anchored with (HeadRun.Settled).
 const (
