@@ -10,6 +10,7 @@ import (
 )
 
 func TestPlainStateNamesTheClaimsWhoseTaskValueIsUnseen(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process and changes its working directory (t.Setenv, t.Chdir).
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[],"strandedClaims":[]`
 	for _, tc := range []struct{ name, unseen, want string }{

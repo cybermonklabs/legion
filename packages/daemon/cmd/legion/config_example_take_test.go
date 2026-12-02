@@ -7,6 +7,7 @@ import (
 )
 
 func TestShippedLegionYAMLExampleCheckConfigReadsTheTwoWaitBoundsItStates(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	stated, err := configpkg.LoadForValidation(checkShippedExample(t, func(example string) string {
 		return uncommentExample(t, example, "# worker_take_timeout_seconds: 300", "# worker_turn_start_timeout_seconds: 1500")
 	}), nil)

@@ -116,6 +116,7 @@ func TestAFailedConfirmationTellLeavesTheDecisionKeptAndToldAgain(t *testing.T) 
 }
 
 func TestConfirmationEventIDKeepsPushIDsAndDistinguishesNumberedDeliveries(t *testing.T) {
+	t.Parallel()
 	c := supervise.Claim{Token: "claim-a", Generation: 9}
 	if id := confirmationEventID(c); id != "task-confirmed:claim-a:9" {
 		t.Fatalf("no-delivery ID = %q", id)

@@ -127,6 +127,7 @@ func TestClaimsStopStopsAtEveryOtherEndOfAHeldStop(t *testing.T) {
 }
 
 func TestClaimsStopFailsWhenTheHeldStopOutlastsTheWait(t *testing.T) {
+	// Not parallel: its call has 1 s to be refused as still idle, time the load of tests running beside it could use up, which ends the call as unanswered instead.
 	port, _ := heldDaemon(t, heldIdle)
 	code, out, errb := claimsAgainst(t, port, "1s")
 	if want := "is still idle after the --wait bound of 1s, its stop held for the report of its take's turn"; code != 1 || out != "" || !strings.Contains(errb, want) {

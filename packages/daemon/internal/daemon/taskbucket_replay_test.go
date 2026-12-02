@@ -27,6 +27,7 @@ func (b silentReplayBucket) WatchAll(ctx context.Context, opts ...jetstream.Watc
 }
 
 func TestTaskBucketDeletionEndsASilentReplay(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		every   time.Duration
