@@ -283,9 +283,9 @@ type testServerOptions struct {
 	inboxStatementBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
-	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
-	// answer into an unanswered lookup.
+	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
+	// that notes each target and returns production's bound
+	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
 	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
 	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
