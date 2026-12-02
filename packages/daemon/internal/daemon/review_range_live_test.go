@@ -347,6 +347,7 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // daemon's own read of a pull request (readIssuePullRequest) fails and the record stands as the
 // envelopes left it.
 type reviewRangeGitHub struct {
+	t     *testing.T
 	url   string
 	mu    sync.Mutex
 	pulls map[string]*reviewRangePull
@@ -360,7 +361,7 @@ type reviewRangePull struct {
 
 func newReviewRangeGitHub(t *testing.T, issues ...*reviewRangeIssue) *reviewRangeGitHub {
 	t.Helper()
-	g := &reviewRangeGitHub{pulls: map[string]*reviewRangePull{}}
+	g := &reviewRangeGitHub{t: t, pulls: map[string]*reviewRangePull{}}
 	for _, issue := range issues {
 		g.pulls[claim.IssueBranch(issue.key)] = &reviewRangePull{number: issue.number, head: issue.first}
 	}
@@ -378,21 +379,20 @@ func (g *reviewRangeGitHub) head(key, sha string) {
 func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if query, ok := githubtest.ReadOpenPullRequests(r); ok {
+		pull, open := g.pulls[query.Head]
+		if !open {
+			githubtest.WriteOpenPullRequests(g.t, w)
+			return
+		}
+		githubtest.WriteOpenPullRequests(g.t, w, fmt.Sprintf(`{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}`,
+			pull.number, query.Head, pull.head, query.Repository, query.Repository))
+		return
+	}
 	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 	switch parts := strings.Split(rest, "/"); {
 	case r.Method == http.MethodGet && isRepository && len(parts) == 2:
 		_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-	case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
-		// The query names the branch as `<owner>:<branch>` (githubrest's OpenPullRequestOn).
-		_, branch, _ := strings.Cut(r.URL.Query().Get("head"), ":")
-		pull, open := g.pulls[branch]
-		if !open {
-			_, _ = io.WriteString(w, `[]`)
-			return
-		}
-		repo := parts[0] + "/" + parts[1]
-		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
-			pull.number, branch, pull.head, repo, repo)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)

@@ -1,87 +1,196 @@
 package githubrest
 
 import (
-	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// OpenPullRequestOn lists GET /pulls?head=<owner>:<branch>&state=open, whose filter names an owner,
-// not a repository. GitHub lets an organization fork its own repository, and a fork's branch named
-// as the issue's carries the same head label, so the list holds the fork's pull request too,
-// newest first. A listed pull request counts only when its head is in its own base repository: a
-// fork's, a fork made at the name a rename moved the repository from, and a deleted fork's (GitHub
-// names its head repository null) count for nothing, listed alone or ahead of the repository's own.
-// The repository's own counts in other capitals, and after GitHub renamed it with no rename
-// configured: the list asked of the old name is redirected, and GitHub names the new name for
-// both the base and the head.
+const lookupBranch = "legion/LEGION-208"
+
+// On a same-owner fork, REST's owner-qualified head filter can miss the fork's own PR.
+// The parent's connection can still include a PR from that same branch into the parent.
+func TestOpenPullRequestOnFindsThePullRequestOfASameOwnerFork(t *testing.T) {
+	t.Parallel()
+	const parent, fork = "acme/widgets", "acme/widgets-fork"
+	server := githubtest.Server(t, githubtest.Spec{Token: "implement-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+fork+"/pulls" {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		repository, after, ok := readBranchLookup(t, w, r)
+		if !ok {
+			return
+		}
+		if after != "" {
+			t.Errorf("unexpected next page after %q", after)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch repository {
+		case fork:
+			_, _ = io.WriteString(w, branchLookupPage("", branchLookupNode(42, fork, fork, lookupBranch)))
+		case parent:
+			_, _ = io.WriteString(w, branchLookupPage("", branchLookupNode(43, parent, fork, lookupBranch)))
+		default:
+			t.Errorf("query named %q, want %s or %s", repository, fork, parent)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}})
+	github := Client{Token: "implement-token", API: GraphQLEndpoint(server)}
+	pull, found, err := github.OpenPullRequestOn(context.Background(), ghrepo.MustParse(fork), lookupBranch)
+	if err != nil || !found || pull.Number != 42 {
+		t.Fatalf("lookup of %s returned #%d, found %t, error %v; want #42", fork, pull.Number, found, err)
+	}
+	if pull.State != "open" || pull.Mergeable != nil || pull.HTMLURL != "https://github.com/"+fork+"/pull/42" ||
+		pull.Body != "Implementation notes" || pull.Base.Ref != "main" || pull.Head.Ref != lookupBranch || pull.Head.SHA != "head-42" ||
+		!pull.HeadInBase() || pull.Base.Repo.FullName != fork || pull.Head.Repo.FullName != fork ||
+		!pull.UpdatedAt.Equal(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("lookup returned %+v, want the fork's open pull request with its branch, base, SHA, body, URL and update time", pull)
+	}
+	if pull, found, err := github.OpenPullRequestOn(context.Background(), ghrepo.MustParse(parent), lookupBranch); err != nil || found {
+		t.Fatalf("lookup of %s returned #%d, found %t, error %v; want no match, since the head is in the fork", parent, pull.Number, found, err)
+	}
+}
+
 func TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository(t *testing.T) {
 	t.Parallel()
-	listed := func(number int, base, head string) string {
-		repo := func(name string) string {
-			if name == "" {
-				return "null"
-			}
-			return fmt.Sprintf(`{"full_name":%q}`, name)
-		}
-		return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":%s},"head":{"ref":"legion/LEGION-208","sha":"head-%d","repo":%s}}`,
-			number, repo(base), number, repo(head))
-	}
-	own := listed(42, "acme/widgets", "acme/widgets")
+	const repo, renamed = "acme/widgets", "acme/widgets-v2"
+	own := branchLookupNode(42, repo, repo, lookupBranch)
+	fork := branchLookupNode(43, repo, "acme/widgets-fork", lookupBranch)
+	deletedFork := branchLookupNode(43, repo, "", lookupBranch)
+	oldNameFork := branchLookupNode(43, repo, "acme/widgets-legacy", lookupBranch)
 	for _, tc := range []struct {
-		name string
-		// moved is the name GitHub renamed acme/widgets to, which answers every request to the old
-		// name with a 301 to it; "" for none.
-		moved string
-		pulls []string
+		name  string
+		pages []string
 		want  int
 	}{
-		{name: "the repository's own", pulls: []string{own}, want: 42},
-		{name: "the repository's own in other capitals", pulls: []string{listed(42, "acme/widgets", "ACME/Widgets")}, want: 42},
-		{name: "a fork alone", pulls: []string{listed(43, "acme/widgets", "acme/widgets-fork")}},
-		{name: "a fork ahead of the repository's own", pulls: []string{listed(43, "acme/widgets", "acme/widgets-fork"), own}, want: 42},
-		{name: "a fork at the name a rename moved the repository from, alone", pulls: []string{listed(43, "acme/widgets", "acme/widgets-legacy")}},
-		{name: "a fork at the name a rename moved the repository from, ahead of the repository's own",
-			pulls: []string{listed(43, "acme/widgets", "acme/widgets-legacy"), own}, want: 42},
-		{name: "a deleted fork alone", pulls: []string{listed(43, "acme/widgets", "")}},
-		{name: "a deleted fork ahead of the repository's own", pulls: []string{listed(43, "acme/widgets", ""), own}, want: 42},
-		{name: "the repository's own after GitHub renamed it", moved: "acme/widgets-v2",
-			pulls: []string{listed(42, "acme/widgets-v2", "acme/widgets-v2")}, want: 42},
+		{"the repository's own", []string{branchLookupPage("", own)}, 42},
+		{"the repository's own in other capitals", []string{branchLookupPage("", branchLookupNode(42, repo, "ACME/Widgets", lookupBranch))}, 42},
+		{"a fork alone", []string{branchLookupPage("", fork)}, 0},
+		{"a fork ahead of the repository's own", []string{branchLookupPage("", fork, own)}, 42},
+		{"a deleted fork alone", []string{branchLookupPage("", deletedFork)}, 0},
+		{"a deleted fork ahead of the repository's own", []string{branchLookupPage("", deletedFork, own)}, 42},
+		{"no base repository", []string{branchLookupPage("", branchLookupNode(42, "", repo, lookupBranch))}, 0},
+		{"the branch in different case", []string{branchLookupPage("", branchLookupNode(42, repo, repo, strings.ToLower(lookupBranch)))}, 0},
+		{"the old name was reused by a fork", []string{branchLookupPage("", oldNameFork)}, 0},
+		{"a fork at the old name ahead of the repository's own", []string{branchLookupPage("", oldNameFork, own)}, 42},
+		{"GitHub resolves the old name to the renamed repository", []string{branchLookupPage("", branchLookupNode(42, renamed, renamed, lookupBranch))}, 42},
+		{"the first match needs no next page", []string{branchLookupPage("next", own, branchLookupNode(41, repo, repo, lookupBranch))}, 42},
+		{"the first match is on the next page", []string{branchLookupPage("next", fork), branchLookupPage("", own)}, 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("head") != "acme:legion/LEGION-208" || r.URL.Query().Get("state") != "open" {
-					t.Errorf("listed pull requests by %q, want the open ones on acme:legion/LEGION-208", r.URL.RawQuery)
+			var reads atomic.Int32
+			server := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				repository, after, ok := readBranchLookup(t, w, r)
+				if !ok {
+					return
 				}
-				served := "/repos/" + cmp.Or(tc.moved, "acme/widgets") + "/pulls"
-				switch {
-				case tc.moved != "" && r.URL.Path == "/repos/acme/widgets/pulls":
-					http.Redirect(w, r, served+"?"+r.URL.RawQuery, http.StatusMovedPermanently)
-				case r.URL.Path == served:
-					_, _ = fmt.Fprintf(w, "[%s]", strings.Join(tc.pulls, ","))
-				default:
-					http.NotFound(w, r)
+				page := int(reads.Add(1)) - 1
+				wantAfter := ""
+				if page > 0 {
+					wantAfter = "next"
 				}
-			}))
-			t.Cleanup(server.Close)
-			github := Client{Token: "token", API: RepositoryAPI(server.URL, ghrepo.MustParse("acme/widgets"))}
-			pull, found, err := github.OpenPullRequestOn(context.Background(), "acme", "legion/LEGION-208")
-			if err != nil {
-				t.Fatal(err)
+				if repository != repo || after != wantAfter || page >= len(tc.pages) {
+					t.Errorf("unexpected query for %s after %q on page %d", repository, after, page+1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, tc.pages[page])
+			}})
+			github := Client{Token: "token", API: GraphQLEndpoint(server)}
+			pull, found, err := github.OpenPullRequestOn(context.Background(), ghrepo.MustParse(repo), lookupBranch)
+			if err != nil || found != (tc.want != 0) || pull.Number != tc.want {
+				t.Fatalf("lookup returned #%d, found %t, error %v; want #%d (0 means no match)", pull.Number, found, err, tc.want)
 			}
-			if tc.want == 0 && found {
-				t.Fatalf("the list took #%d, want none: no listed head is in its own base repository", pull.Number)
-			}
-			if tc.want != 0 && (!found || pull.Number != tc.want) {
-				t.Fatalf("the list answered #%d, found %t; want #%d", pull.Number, found, tc.want)
+			if got := int(reads.Load()); got != len(tc.pages) {
+				t.Fatalf("lookup read %d pages, want %d", got, len(tc.pages))
 			}
 		})
 	}
+}
+
+func TestOpenPullRequestOnDoesNotTreatAnUnreadableQueryAsAnEmptyPage(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"repository not found", `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a Repository"}]}`},
+		{"no connection", `{"data":{"repository":{}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if _, _, ok := readBranchLookup(t, w, r); ok {
+					_, _ = io.WriteString(w, tc.body)
+				}
+			}})
+			github := Client{Token: "token", API: GraphQLEndpoint(server)}
+			if pull, found, err := github.OpenPullRequestOn(context.Background(), ghrepo.MustParse(repo), lookupBranch); err == nil || found {
+				t.Fatalf("unreadable lookup returned #%d, found %t, error %v; want an error", pull.Number, found, err)
+			}
+		})
+	}
+}
+
+func readBranchLookup(t *testing.T, w http.ResponseWriter, r *http.Request) (repository, after string, ok bool) {
+	t.Helper()
+	if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+		githubtest.Unexpected(t, w, r)
+		return "", "", false
+	}
+	var request struct {
+		Query     string `json:"query"`
+		Variables struct {
+			Owner, Name, Head, After string
+		} `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		t.Errorf("decode the branch query: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return "", "", false
+	}
+	query := strings.Join(strings.Fields(request.Query), "")
+	for _, want := range []string{"repository(owner:$owner,name:$name)", "pullRequests(headRefName:$head,states:[OPEN],",
+		"orderBy:{field:CREATED_AT,direction:DESC}", "after:$after"} {
+		if !strings.Contains(query, want) {
+			t.Errorf("branch query omits %s: %s", want, request.Query)
+			w.WriteHeader(http.StatusBadRequest)
+			return "", "", false
+		}
+	}
+	if request.Variables.Head != lookupBranch {
+		t.Errorf("query filtered by head ref %q, want %q", request.Variables.Head, lookupBranch)
+		w.WriteHeader(http.StatusBadRequest)
+		return "", "", false
+	}
+	return request.Variables.Owner + "/" + request.Variables.Name, request.Variables.After, true
+}
+
+func branchLookupNode(number int, base, head, ref string) string {
+	repo := func(name string) string {
+		if name == "" {
+			return "null"
+		}
+		return fmt.Sprintf(`{"nameWithOwner":%q}`, name)
+	}
+	return fmt.Sprintf(`{"number":%d,"state":"OPEN","url":"https://github.com/%s/pull/%d","body":"Implementation notes",`+
+		`"baseRefName":"main","baseRepository":%s,"headRefName":%q,"headRefOid":"head-%d","headRepository":%s,"updatedAt":"2026-10-28T00:00:00Z"}`,
+		number, base, number, repo(base), ref, number, repo(head))
+}
+
+func branchLookupPage(next string, nodes ...string) string {
+	return fmt.Sprintf(`{"data":{"repository":{"pullRequests":{"nodes":[%s],"pageInfo":{"hasNextPage":%t,"endCursor":%q}}}}}`,
+		strings.Join(nodes, ","), next != "", next)
 }

@@ -1282,14 +1282,11 @@ func (r *stepModelsLive) workspaceJJ(issue *stepModelsIssue, args ...string) str
 	return strings.TrimSpace(r.gitRunner.Out(issue.workspace, append([]string{"jj"}, args...)...))
 }
 
-// stepModelsGitHub is GitHub's REST API as the run's daemon reads it. Every repository has default
-// branch main. Each issue's pull request is open on its branch at the head its workspace pushed,
-// clean, with no reviews. It is listed on the branch as the implementer's completion reads it
-// (api's implementationPullRequest). That function counts a listed pull request only where its
-// head.ref is the branch. The GraphQL root knows no pull request, and every other route is a 404,
-// so nothing reaches github.com. It is stepRecordsGitHub with a head of each pull request's own,
-// since each issue's workspace pushed a commit of its own.
+// stepModelsGitHub answers open, clean pull requests by branch and by number. Each issue's
+// pull request is at the head its workspace pushed and has no reviews. Other GraphQL queries
+// know no pull request. Every repository has default branch main.
 type stepModelsGitHub struct {
+	t     *testing.T
 	pulls []stepModelsPull
 }
 
@@ -1308,7 +1305,7 @@ func (p stepModelsPull) answer() string {
 
 // serveGitHub starts the run's GitHub stand-in over each issue's pull request at its head.
 func (r *stepModelsLive) serveGitHub() {
-	g := &stepModelsGitHub{}
+	g := &stepModelsGitHub{t: r.t}
 	for _, issue := range r.issues {
 		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: "legion/" + issue.key, head: issue.head})
 	}
@@ -1316,6 +1313,14 @@ func (r *stepModelsLive) serveGitHub() {
 }
 
 func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if query, ok := githubtest.ReadOpenPullRequests(req); ok && query.Repository == liveRepo {
+		if at := slices.IndexFunc(g.pulls, func(p stepModelsPull) bool { return p.branch == query.Head }); at >= 0 {
+			githubtest.WriteOpenPullRequests(g.t, w, g.pulls[at].answer())
+		} else {
+			githubtest.WriteOpenPullRequests(g.t, w)
+		}
+		return
+	}
 	rest, ours := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
 	number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 	var pull *stepModelsPull
@@ -1335,12 +1340,6 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && ours && rest == "/git/refs":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{}`)
-	case req.Method == http.MethodGet && ours && rest == "/pulls":
-		answers := make([]string, len(g.pulls))
-		for i, p := range g.pulls {
-			answers[i] = p.answer()
-		}
-		_, _ = fmt.Fprintf(w, "[%s]", strings.Join(answers, ","))
 	case req.Method == http.MethodGet && ours && pull != nil && !reviews:
 		_, _ = io.WriteString(w, pull.answer())
 	case req.Method == http.MethodGet && ours && pull != nil && reviews:

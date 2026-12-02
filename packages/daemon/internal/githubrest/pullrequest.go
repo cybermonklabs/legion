@@ -2,9 +2,11 @@ package githubrest
 
 import (
 	"context"
-	"net/url"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // PullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in GET
@@ -61,23 +63,86 @@ func (p PullRequest) HeadInBase() bool {
 	return sameRepo(p.Head.Repo, p.Base.Repo)
 }
 
-// OpenPullRequestOn is the open pull request on branch of the client's repository, whose owner is
-// owner (GET /pulls?head=<owner>:<branch>&state=open), and whether there is one. The list's filter
-// is not taken on trust: a listed pull request counts only when its head.ref is branch and its head
-// lives in its own base repository (HeadInBase), since the filter names an owner, not a repository,
-// and GitHub lets an organization fork its own repository, so the list can hold a fork's pull
-// request on a branch of the same name. The workflow keeps one pull request per branch and assumes
-// one is open at a time, so of two it takes the first GitHub lists.
-func (c Client) OpenPullRequestOn(ctx context.Context, owner, branch string) (PullRequest, bool, error) {
-	var pulls []PullRequest
-	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
-	if err := c.Get(ctx, "/pulls?"+query.Encode(), &pulls); err != nil {
-		return PullRequest{}, false, err
+const openPullRequestsByHead = `query OpenPullRequestsByHead($owner: String!, $name: String!, $head: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $head, states: [OPEN], orderBy: {field: CREATED_AT, direction: DESC}, first: 20, after: $after) {
+      nodes {
+        number
+        state
+        url
+        body
+        baseRefName
+        baseRepository { nameWithOwner }
+        headRefName
+        headRefOid
+        headRepository { nameWithOwner }
+        updatedAt
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`
+
+// OpenPullRequestOn reads the open pull requests on branch of repository using the client's
+// GraphQL endpoint. The head ref must match exactly, and a pull request from a fork into the
+// repository does not count (HeadInBase). Of two matches, it takes the newest by creation time,
+// as the REST list did.
+func (c Client) OpenPullRequestOn(ctx context.Context, repository ghrepo.Repository, branch string) (PullRequest, bool, error) {
+	type repoName struct {
+		FullName string `json:"nameWithOwner"`
 	}
-	for _, pull := range pulls {
-		if pull.Head.Ref == branch && pull.HeadInBase() {
-			return pull, true, nil
+	variables := map[string]any{"owner": repository.Owner(), "name": repository.Name(), "head": branch}
+	for cursor := ""; ; {
+		var data struct {
+			Repository *struct {
+				PullRequests *struct {
+					Nodes []struct {
+						Number         int       `json:"number"`
+						State          string    `json:"state"`
+						URL            string    `json:"url"`
+						Body           string    `json:"body"`
+						BaseRefName    string    `json:"baseRefName"`
+						BaseRepository *repoName `json:"baseRepository"`
+						HeadRefName    string    `json:"headRefName"`
+						HeadRefOID     string    `json:"headRefOid"`
+						HeadRepository *repoName `json:"headRepository"`
+						UpdatedAt      time.Time `json:"updatedAt"`
+					} `json:"nodes"`
+					PageInfo struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
 		}
+		if err := c.GraphQL(ctx, openPullRequestsByHead, variables, &data); err != nil {
+			return PullRequest{}, false, err
+		}
+		if data.Repository == nil || data.Repository.PullRequests == nil {
+			return PullRequest{}, false, fmt.Errorf("GitHub did not answer the open pull requests query for %s", repository)
+		}
+		page := data.Repository.PullRequests
+		for i := range page.Nodes {
+			node := &page.Nodes[i]
+			if node.HeadRefName != branch {
+				continue
+			}
+			var pull PullRequest
+			pull.Base.Ref, pull.Base.Repo = node.BaseRefName, (*Repo)(node.BaseRepository)
+			pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = node.HeadRefName, node.HeadRefOID, (*Repo)(node.HeadRepository)
+			if pull.HeadInBase() {
+				pull.Number, pull.State = node.Number, strings.ToLower(node.State)
+				pull.HTMLURL, pull.Body, pull.UpdatedAt = node.URL, node.Body, node.UpdatedAt
+				return pull, true, nil
+			}
+		}
+		if !page.PageInfo.HasNextPage {
+			return PullRequest{}, false, nil
+		}
+		next := page.PageInfo.EndCursor
+		if next == "" || next == cursor {
+			return PullRequest{}, false, fmt.Errorf("GitHub did not advance the open pull requests cursor for %s", repository)
+		}
+		cursor, variables["after"] = next, next
 	}
-	return PullRequest{}, false, nil
 }

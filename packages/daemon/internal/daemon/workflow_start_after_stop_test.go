@@ -82,6 +82,10 @@ func startedAgainDispatchShowing(t *testing.T, project string, shown *shownAppro
 func startedAgainGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := githubtest.ReadOpenPullRequests(r); ok {
+			githubtest.WriteOpenPullRequests(t, w)
+			return
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
 		switch {
@@ -96,9 +100,6 @@ func startedAgainGitHub(t *testing.T) string {
 			status, answer := branchExists()
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, answer)
-			return
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/pulls":
-			_, _ = io.WriteString(w, `[]`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

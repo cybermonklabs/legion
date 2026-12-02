@@ -1707,10 +1707,9 @@ func countingHello(bootToken string) shimwire.Hello2 {
 	return shimwire.Hello2{BootToken: bootToken, ModelTotals: true}
 }
 
-// stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
-// default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, the person of the reviews with write access, and a GraphQL root that knows no pull
-// request. Every other route is a 404, so nothing reaches github.com.
+// stepRecordsGitHub answers pull requests by branch and number. Each one is at stepRecordsHead
+// and is clean until it merges. Every repository has default branch main. The person who
+// reviews has write access, and other GraphQL queries know no pull request.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1732,6 +1731,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if query, ok := githubtest.ReadOpenPullRequests(r); ok && query.Repository == liveRepo {
+			githubtest.WriteOpenPullRequests(t, w, g.openPullRequestsOn(query.Head)...)
+			return
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 		answer, known := "", false
@@ -1749,8 +1752,6 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
-		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(), ","))
 		case r.Method == http.MethodGet && isRepository && known && !reviews:
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
@@ -1807,13 +1808,26 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request as GitHub answers it now, in the order they were opened.
+// openPullRequestsOn returns answers for open pull requests on branch, newest first.
+func (g *stepRecordsGitHub) openPullRequestsOn(branch string) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var answers []string
+	for _, pull := range slices.Backward(g.pulls) {
+		if pull.branch == branch && !pull.merged {
+			answers = append(answers, pull.answer())
+		}
+	}
+	return answers
+}
+
+// pullRequests snapshots each pull request for the retro proof, in the order it opened.
 func (g *stepRecordsGitHub) pullRequests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	answers := make([]string, len(g.pulls))
-	for place, pull := range g.pulls {
-		answers[place] = pull.answer()
+	for i, pull := range g.pulls {
+		answers[i] = pull.answer()
 	}
 	return answers
 }

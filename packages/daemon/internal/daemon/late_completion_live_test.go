@@ -792,24 +792,27 @@ func inputOf(call *paneCall) string {
 	return string(encoded)
 }
 
-// serveGitHub starts the harness's GitHub stand-in (liveGitHub) for this proof's pull request as
-// its daemon reads it, and holds it as the proof's github: the pull request at the implementer's
-// pushed head, open on base main, mergeable and clean (its merge state, which the harness's
-// stand-in answers only where a proof sets one); its reviews as none, since the one review the
-// proof reads is the envelope step 5 publishes; and, beyond the stand-in's own answers (its
-// also), the same pull request listed open on the issue's branch, which is the read the
-// implementer's completion in implementing makes of GitHub (api's implementationPullRequest).
+// serveGitHub answers this proof's pull request at the implementer's pushed head, open on main,
+// mergeable and clean, with no reviews. The proof publishes the review it needs in step 5. The
+// branch query returns the same pull request for the implementer's completion.
 func (r *lateCompletionLive) serveGitHub() {
 	branch := "legion/" + r.key
 	r.github = &liveGitHub{
 		t: r.t, key: r.key, number: r.number, base: "main", sha: r.head, mergeState: "clean",
-		also: map[string]any{"/pulls": []any{map[string]any{
-			"number": r.number, "state": "open",
-			"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
-			"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
-		}}},
 	}
-	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.github.ServeHTTP})
+	pull := fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":%q}},`+
+		`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`, r.number, liveRepo, branch, r.head, liveRepo)
+	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if query, ok := githubtest.ReadOpenPullRequests(req); ok && query.Repository == liveRepo {
+			if query.Head == branch {
+				githubtest.WriteOpenPullRequests(r.t, w, pull)
+			} else {
+				githubtest.WriteOpenPullRequests(r.t, w)
+			}
+			return
+		}
+		r.github.ServeHTTP(w, req)
+	}})
 }
 
 // ---- the Oh My Pi profile and the overlays -----------------------------------------------------------

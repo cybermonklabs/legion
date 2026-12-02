@@ -28,25 +28,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// pullRequestStandIn is GitHub's REST API for acme/widgets as the per-issue read reads it:
-// pull request 86 on base main, open on legion/CAPTURE-1 of acme/widgets itself at head, last
-// updated at updated, with no reviews, whose base requires pr-checks-result and is unprotected.
-// Listed by its branch (GET /pulls?head=acme:legion/CAPTURE-1&state=open), it is the one open pull
-// request there; each such list is counted in listed. Paths match in any case, as GitHub's do.
+// pullRequestStandIn answers both pull request reads for acme/widgets: pull request 86 on main,
+// open on legion/CAPTURE-1 at head and last updated at updated. It has no reviews, and its base
+// requires pr-checks-result and is unprotected. The fixture counts branch queries in listed.
 func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *atomic.Int32) *httptest.Server {
 	t.Helper()
 	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
 		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch strings.ToLower(r.URL.Path) {
-		case "/repos/acme/widgets/pulls":
-			if r.URL.Query().Get("head") != "acme:legion/CAPTURE-1" || r.URL.Query().Get("state") != "open" {
-				t.Errorf("listed pull requests by %q, want the open ones on acme:legion/CAPTURE-1", r.URL.RawQuery)
-				w.Write([]byte(`[]`))
+		case "/graphql":
+			query, ok := githubtest.ReadOpenPullRequests(r)
+			if !ok || !strings.EqualFold(query.Repository, "acme/widgets") || query.Head != "legion/CAPTURE-1" {
+				githubtest.Unexpected(t, w, r)
 				return
 			}
 			listed.Add(1)
-			w.Write([]byte(`[` + pull + `]`))
+			githubtest.WriteOpenPullRequests(t, w, pull)
 		case "/repos/acme/widgets/pulls/86":
 			w.Write([]byte(pull))
 		case "/repos/acme/widgets/pulls/86/reviews":
@@ -221,23 +219,21 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 	}
 }
 
-// The read does not take the list's head filter on trust: a filter GitHub did not apply as meant
-// would list other pull requests, so it takes one only when its head is the issue's branch, and one
-// on another branch of the repository itself records nothing.
+// The read checks the exact head ref even when GitHub returns a pull request from another branch.
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/pulls" {
-			http.NotFound(w, r)
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		query, ok := githubtest.ReadOpenPullRequests(r)
+		if !ok || query.Repository != "acme/widgets" || query.Head != "legion/CAPTURE-1" {
+			githubtest.Unexpected(t, w, r)
 			return
 		}
-		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
-			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}]`))
-	}))
-	t.Cleanup(server.Close)
-	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+		githubtest.WriteOpenPullRequests(t, w, `{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
+			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}`)
+	}})
+	readCapture(t, readRuntime(pool, github, quietLogger()))
 	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
 		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
 	}
@@ -246,25 +242,22 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// The per-issue read lists the open pull request on the issue's branch through
-// githubrest.Client.OpenPullRequestOn, which takes a listed pull request only when its head is in
-// its own base repository (its fork matrix is githubrest's
-// TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository). A fork's pull request on the
-// issue's branch, listed alone, records nothing.
+// The branch query returns a pull request from a fork into the issue's repository. The read
+// records nothing because the head is not in the pull request's own base repository.
 func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/pulls" {
-			http.NotFound(w, r)
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		query, ok := githubtest.ReadOpenPullRequests(r)
+		if !ok || query.Repository != "acme/widgets" || query.Head != "legion/CAPTURE-1" {
+			githubtest.Unexpected(t, w, r)
 			return
 		}
-		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
-			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}]`))
-	}))
-	t.Cleanup(server.Close)
-	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+		githubtest.WriteOpenPullRequests(t, w, `{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
+			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}`)
+	}})
+	readCapture(t, readRuntime(pool, github, quietLogger()))
 	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
 		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
 	}
@@ -531,8 +524,13 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 				return
 			}
 			w.Write([]byte("[" + strings.Join(g.activity, ",") + "]"))
-		case "/repos/acme/widgets/pulls":
-			w.Write([]byte("[" + pull + "]"))
+		case "/graphql":
+			query, ok := githubtest.ReadOpenPullRequests(r)
+			if !ok || query.Repository != "acme/widgets" || query.Head != "legion/CAPTURE-1" {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			githubtest.WriteOpenPullRequests(t, w, pull)
 		case "/repos/acme/widgets/pulls/86":
 			w.Write([]byte(pull))
 		case "/repos/acme/widgets/pulls/86/reviews":

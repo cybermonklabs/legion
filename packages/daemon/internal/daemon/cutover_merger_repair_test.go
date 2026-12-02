@@ -1173,6 +1173,10 @@ func (r *cutoverRig) github(t *testing.T) string {
 	}
 	repo := "/repos/" + startedAgainRepo
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if query, ok := githubtest.ReadOpenPullRequests(req); ok && query.Repository == startedAgainRepo {
+			githubtest.WriteOpenPullRequests(t, w)
+			return
+		}
 		path := req.URL.Path
 		write := func(value any) {
 			_ = json.NewEncoder(w).Encode(value)
@@ -1189,9 +1193,6 @@ func (r *cutoverRig) github(t *testing.T) string {
 		case req.Method != http.MethodGet:
 		case path == repo:
 			write(map[string]string{"full_name": startedAgainRepo, "default_branch": "main"})
-			return
-		case path == repo+"/pulls":
-			write([]any{})
 			return
 		case path == repo+"/git/ref/heads/main":
 			write(map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": branchBaseCommit, "type": "commit"}})

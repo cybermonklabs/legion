@@ -1265,21 +1265,26 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 	return latest
 }
 
-// handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
-// repository has default branch main, and the open pull requests of branch are the one numbered
-// number, which the implementer's completion of implementing reads before it moves its issue on.
+// handoffRecordsDaemonGitHub answers the GitHub reads this proof makes: every repository has
+// default branch main, and the branch query finds pull request number on branch. The
+// implementer's completion of implementing reads that pull request before it moves the issue on.
 // Every other route is a 404: nothing else of GitHub is read here.
 func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if query, ok := githubtest.ReadOpenPullRequests(r); ok {
+			if query.Head != branch {
+				githubtest.WriteOpenPullRequests(t, w)
+				return
+			}
+			githubtest.WriteOpenPullRequests(t, w, fmt.Sprintf(`{"number":%d,"state":"open","head":{"ref":%q,"sha":"head-child","repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}`,
+				number, branch, query.Repository, query.Repository))
+			return
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		switch parts := strings.Split(rest, "/"); {
 		case r.Method == http.MethodGet && isRepository && len(parts) == 2:
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-		case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
-			repo := parts[0] + "/" + parts[1]
-			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":"head-child","repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
-				number, branch, repo, repo)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)

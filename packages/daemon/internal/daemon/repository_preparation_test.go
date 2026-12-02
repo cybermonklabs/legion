@@ -748,11 +748,14 @@ func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
 	var mu atomic.Pointer[[]string]
 	mu.Store(&listed)
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if repo, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls"); ok {
-			asked := append(slices.Clone(*mu.Load()), repo)
-			mu.Store(&asked)
+		query, ok := githubtest.ReadOpenPullRequests(r)
+		if !ok {
+			githubtest.Unexpected(t, w, r)
+			return
 		}
-		_, _ = w.Write([]byte(`[]`))
+		asked := append(slices.Clone(*mu.Load()), query.Repository)
+		mu.Store(&asked)
+		githubtest.WriteOpenPullRequests(t, w)
 	}})
 	w, _, _, _ := preparationRig(t, &installations{})
 	w.tokens, w.githubAPI = roleTokens{}, github

@@ -690,16 +690,8 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 		return true
 	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
-	// The owner this asks under is the resolved repository's, and it has to be: the read is the
-	// `head=<owner>:<branch>` query, and GitHub translates no part of it across a transfer, so a
-	// query naming the owner a record was written under answers an empty list on the repository
-	// that moved rather than the pull request on it. That empty list is the production refusal
-	// this rule was changed for: every implementer handoff of a tree opened before the transfer
-	// was refused HANDOFF_NO_PULL_REQUEST below. A listed pull request whose head is not in its own
-	// base repository, a fork under the same owner, is not the branch's
-	// (githubrest.OpenPullRequestOn).
-	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	github := githubrest.Client{Token: lease.Token, API: githubrest.GraphQLEndpoint(s.githubAPI)}
+	pull, found, err := github.OpenPullRequestOn(ctx, repository, branch)
 	if err != nil {
 		logUnread(err)
 		return true

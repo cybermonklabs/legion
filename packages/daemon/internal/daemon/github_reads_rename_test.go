@@ -2,9 +2,9 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,9 +27,7 @@ import (
 //   - readPullRequest, which the per-issue read and the merge-state read both go through, would
 //     otherwise GET /repos/<recorded>/pulls/<n> with a token minted on the installation the
 //     repository has left;
-//   - openPullRequestOn, which also names an owner in its `head=` filter, would otherwise ask the
-//     old installation for heads of an owner that holds none, find nothing, and have its caller
-//     report the pull request missing to the architect.
+//   - openPullRequestOn would query the wrong repository with a token from the wrong installation.
 //
 // With no pair configured the same record is read under its own name, as a deployment that
 // configures no rename always did.
@@ -53,10 +52,10 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 						t.Fatalf("read the pull request = %+v, %v; want GitHub's answer for #%d", pull, err, pr.Number)
 					}
 				}},
-				{name: "the listing of an issue's branch", run: func(t *testing.T, w *workflowRuntime, pr record.PullRequest) {
+				{name: "the query of an issue's branch", run: func(t *testing.T, w *workflowRuntime, pr record.PullRequest) {
 					pull, found, err := w.openPullRequestOn(context.Background(), pr.Repo, pr.Branch)
 					if err != nil || !found || pull.Number != pr.Number {
-						t.Fatalf("list the open pull request = %+v, %v, %v; want #%d found on %s",
+						t.Fatalf("read the open pull request = %+v, %v, %v; want #%d found on %s",
 							pull, found, err, pr.Number, pr.Branch)
 					}
 				}},
@@ -72,7 +71,7 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 					repos.fill(ghrepo.MustParse(tc.served))
 					w.repositories = repos
 					// roleTokens names the owner each lease was minted for, which is half of what
-					// this case reads: the other half is the repository the path addresses.
+					// this case checks. The other half is the repository each read addresses.
 					w.tokens = roleTokens{}
 
 					read.run(t, w, pr)
@@ -88,55 +87,60 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 // its records keep acme/widgets, and GitHub holds the repository as cybermonklabs/widgets.
 var transferredCapture = ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))
 
-// readRenameGitHub answers both reads for one repository and records how each was addressed: the
-// `<owner>/<name>` of the path, the `head=` filter of a listing, and the bearer the call carried.
+// readRenameGitHub records the repository and bearer for both reads, and the head ref for
+// the branch query.
 type readRenameGitHub struct {
-	url   string
-	repo  string
-	mu    sync.Mutex
-	paths []string
-	heads []string
-	calls []string
+	url          string
+	repo         string
+	mu           sync.Mutex
+	repositories []string
+	heads        []string
+	calls        []string
 }
 
 func newReadRenameGitHub(t *testing.T, repo string) *readRenameGitHub {
 	t.Helper()
 	g := &readRenameGitHub{repo: repo}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		query, byHead := githubtest.ReadOpenPullRequests(r)
+		address := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls/86")
+		if byHead {
+			address = query.Repository
+		}
 		g.mu.Lock()
-		g.paths = append(g.paths, strings.TrimPrefix(r.URL.Path, "/repos/"))
+		g.repositories = append(g.repositories, address)
 		g.calls = append(g.calls, r.Header.Get("Authorization"))
-		if head := r.URL.Query().Get("head"); head != "" {
-			g.heads = append(g.heads, head)
+		if byHead {
+			g.heads = append(g.heads, query.Head)
 		}
 		g.mu.Unlock()
-		pull := map[string]any{"number": 86, "state": "open", "merged": false, "mergeable_state": "clean",
-			"head": map[string]any{"sha": "code", "ref": "legion/CAPTURE-1", "repo": map[string]any{"full_name": g.repo}},
-			"base": map[string]any{"ref": "main", "sha": "base", "repo": map[string]any{"full_name": g.repo}}}
-		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.URL.Path, "/repos/") && strings.Contains(r.URL.Path, "/pulls") && r.URL.RawQuery != "" {
-			_ = json.NewEncoder(w).Encode([]any{pull})
-			return
+		pull := fmt.Sprintf(`{"number":86,"state":"open","merged":false,"mergeable_state":"clean",`+
+			`"head":{"sha":"code","ref":"legion/CAPTURE-1","repo":{"full_name":%q}},`+
+			`"base":{"ref":"main","sha":"base","repo":{"full_name":%q}}}`, g.repo, g.repo)
+		switch {
+		case byHead:
+			githubtest.WriteOpenPullRequests(t, w, pull)
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+g.repo+"/pulls/86":
+			_, _ = io.WriteString(w, pull)
+		default:
+			githubtest.Unexpected(t, w, r)
 		}
-		_ = json.NewEncoder(w).Encode(pull)
-	}))
-	t.Cleanup(server.Close)
-	g.url = server.URL
+	}})
 	return g
 }
 
-// assertAddressed holds every call to the repository GitHub serves: the path names it, the token
-// is minted for its owner, and a listing's head filter names that owner too.
+// assertAddressed checks the serving repository and its token. It also checks the head ref
+// when a read queries by branch.
 func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 	t.Helper()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.paths) == 0 {
-		t.Fatalf("GitHub was asked nothing at all, want a read of %s", repo)
+	if len(g.repositories) != 1 {
+		t.Fatalf("GitHub was asked about %v, want one read of %s", g.repositories, repo)
 	}
 	owner := ghrepo.MustParse(repo).Owner()
-	for _, path := range g.paths {
-		if named := strings.Join(strings.Split(path, "/")[:2], "/"); named != repo {
+	for _, named := range g.repositories {
+		if named != repo {
 			t.Errorf("GitHub was asked about %s, want %s: a record's name is no address once the repository has moved", named, repo)
 		}
 	}
@@ -146,8 +150,8 @@ func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 		}
 	}
 	for _, head := range g.heads {
-		if want := owner + ":" + branch; head != want {
-			t.Errorf("a listing filtered on head %q, want %q: the owner of the heads is the one GitHub serves", head, want)
+		if head != branch {
+			t.Errorf("the query filtered on head ref %q, want %q", head, branch)
 		}
 	}
 }

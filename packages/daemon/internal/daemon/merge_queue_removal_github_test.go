@@ -59,6 +59,10 @@ func newDequeueGitHub(t *testing.T) *dequeueGitHub {
 		if !fromTheDaemon(t, w, r, workflowAppToken) {
 			return
 		}
+		if query, ok := githubtest.ReadOpenPullRequests(r); ok && query.Repository == startedAgainRepo {
+			githubtest.WriteOpenPullRequests(t, w)
+			return
+		}
 		g.wait(r)
 		if r.Method == http.MethodGet && g.answered(w, r.URL.Path) {
 			return
@@ -153,8 +157,6 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	switch {
 	case rest == "":
 		return g.write(w, map[string]string{"full_name": startedAgainRepo, "default_branch": "main"})
-	case rest == "/pulls":
-		return g.write(w, []any{})
 	}
 	pull, n, tail := g.pullAt(path)
 	if pull == nil {

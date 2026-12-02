@@ -60,12 +60,11 @@ func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 	return []string{"acme", "sjawhar"}, nil
 }
 
-// handoffGitHub is GitHub's REST API for one repository, acme/widgets unless a test names another
-// (repo), as a completion reads it: pull request #42 on main, and the implementer's completion's
-// list of the open pull requests on its branch, which lists #42 while it is open, whatever head
-// the list asks for, after a fork's pull request #43 on the same branch when fork is set. A test
-// changes what it serves between calls; every call's bearer and every path it is asked for
-// (served) are recorded.
+// handoffGitHub answers GitHub reads for one repository, acme/widgets unless a test names another
+// (repo), as a completion reads it: pull request #42 on main, and the query for open pull
+// requests on the implementer's branch. The query returns #42 while open, after a fork's #43
+// on the same branch when fork is set. A test can change the answers between calls. The fake
+// records every call's bearer and path (served).
 type handoffGitHub struct {
 	url  string
 	mu   sync.Mutex
@@ -86,7 +85,7 @@ type handoffGitHub struct {
 	// repository's owner made of it (<owner>/widgets-fork), listed first.
 	fork    bool
 	bearers []string
-	// served is each path the stand-in was asked for, relative to the repository.
+	// served holds the repository-relative REST paths and the GraphQL path, "graphql".
 	served []string
 }
 
@@ -102,6 +101,9 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 		defer g.mu.Unlock()
 		g.bearers = append(g.bearers, r.Header.Get("Authorization"))
 		path, ok := strings.CutPrefix(r.URL.Path, "/repos/"+g.repo+"/")
+		if r.URL.Path == "/graphql" {
+			path, ok = "graphql", true
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -118,7 +120,12 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 		case path == "pulls/42":
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
-		case path == "pulls":
+		case path == "graphql":
+			query, ok := githubtest.ReadOpenPullRequests(r)
+			if !ok || query.Repository != g.repo || query.Head != "legion/LEGION-208" {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {
@@ -131,7 +138,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
 					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
+			githubtest.WriteOpenPullRequests(t, w, listed...)
 		case path == "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
@@ -417,8 +424,8 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	}
 	github.mu.Lock()
 	defer github.mu.Unlock()
-	if !slices.Equal(github.served, []string{"pulls"}) || !slices.Equal(github.bearers, []string{"Bearer implement-token-for-acme"}) {
-		t.Fatalf("GitHub served %v with bearers %v, want one list of the open pull requests as the implement App for acme", github.served, github.bearers)
+	if !slices.Equal(github.served, []string{"graphql"}) || !slices.Equal(github.bearers, []string{"Bearer implement-token-for-acme"}) {
+		t.Fatalf("GitHub served %v with bearers %v, want one branch query as the implement App for acme", github.served, github.bearers)
 	}
 }
 
@@ -540,7 +547,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 // to be recorded, by its opened webhook or the required-checks pass.
 func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
 	github := newHandoffGitHub(t)
-	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	github.set(func(g *handoffGitHub) { g.fail["graphql"] = http.StatusBadGateway })
 	var logs bytes.Buffer
 	h := newWorkflowHandoffHarness(t, github, &logs)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)

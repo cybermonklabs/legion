@@ -12,12 +12,9 @@ import (
 // forkHeadSHA is the head of the fork's pull request a test's handoffGitHub lists.
 const forkHeadSHA = "f0f0000000000000000000000000000000000f0f"
 
-// The implementer's completion reads the open pull request on the issue's branch through
-// githubrest.Client.OpenPullRequestOn, which takes a listed pull request only when its head is in
-// its own base repository (its fork matrix is githubrest's
-// TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository). Here GitHub lists a fork's #43 on the
-// branch and the issue's own is closed: the branch has no open pull request of the repository's
-// own, so the completion is refused and nothing is recorded.
+// The implementer's completion queries the issue's branch. GitHub returns a fork's #43 into
+// the issue's repository, and the issue's own pull request is closed. The completion is
+// refused and records nothing because #43's head is not in its base repository.
 func TestHandoffCompleteTakesNoPullRequestOfAFork(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fork, g.pullState = true, "closed" })

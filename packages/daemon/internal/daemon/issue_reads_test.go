@@ -88,15 +88,15 @@ func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls") {
-			_, _ = w.Write([]byte("[]"))
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		query, ok := githubtest.ReadOpenPullRequests(r)
+		if !ok || query.Repository != "acme/widgets" || query.Head != "legion/CAPTURE-1" {
+			githubtest.Unexpected(t, w, r)
 			return
 		}
-		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
-	}))
-	t.Cleanup(server.Close)
-	w := readRuntime(pool, server.URL, quietLogger())
+		githubtest.WriteOpenPullRequests(t, w)
+	}})
+	w := readRuntime(pool, github, quietLogger())
 	for range 2 {
 		if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
 			t.Fatalf("read the issue's pull request: %v", err)

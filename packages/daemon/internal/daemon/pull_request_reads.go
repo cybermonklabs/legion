@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -435,23 +436,19 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 }
 
 // openPullRequestOn is the open pull request of repo on branch, and whether there is one, as
-// githubrest.Client.OpenPullRequestOn reads it: a listed pull request counts only when its head is
-// the issue's branch in the pull request's own base repository.
-//
-// The repository GitHub serves the recorded one under is what this reads, addresses and filters
-// on (repositories.serving): after a transfer the record keeps the old name, and the head filter
-// names an owner, so a listing made under the recorded name would ask the wrong installation for
-// heads of an owner that holds none and find no pull request at all — which the caller reports as
-// a pull request that has gone missing.
+// githubrest.Client.OpenPullRequestOn reads it. The query addresses the serving repository
+// (repositories.serving), and the token comes from that owner's installation. After a
+// transfer, the record still names the old repository.
 func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch string) (githubrest.PullRequest, bool, error) {
 	recorded, err := ghrepo.Parse("the issue's repository", repo)
 	if err != nil {
 		return githubrest.PullRequest{}, false, err
 	}
 	repository := w.repositories.serving(recorded)
-	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	lease, err := w.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		return githubrest.PullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
-	return github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	github := githubrest.Client{Token: lease.Token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
+	return github.OpenPullRequestOn(ctx, repository, branch)
 }

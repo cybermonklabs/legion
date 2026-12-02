@@ -697,18 +697,11 @@ func mergeWaitShort(sha string) string {
 	return sha[:7]
 }
 
-// mergeWaitGitHub is GitHub's REST API for acme/widgets as this proof's daemon reads it: each pull
-// request the proof drives answered as GET /pulls/{number} answers one (daemon's
-// githubPullRequest) — its number, its state, the base it sits on, the head it stands at, GitHub's
-// clock for it, its lazily computed `mergeable` and `mergeable_state`, GitHub's own merge state
-// for that head — with its reviews as none (readReviews) and the branch's open pull requests as
-// none, which is what the per-issue read lists for an issue whose record holds none open. Its
-// GraphQL endpoint answers a batch's query of pull requests by number (the daemon's chunkQuery)
-// with each it serves, as GraphQL spells the same answer and counted as answered, or 503 while any
-// of them is withheld, since GitHub answers a query whole or not at all; every other query it
-// answers as knowing no pull request. It also answers what a launch
-// reads: any repository, with default branch main. Anything else is answered 404, so a read this
-// proof did not foresee fails the step that waited on it rather than reaching github.com.
+// mergeWaitGitHub answers pull requests by number with their state, base, head, update time and
+// merge state. Reviews are empty, and the branch query finds none open. A GraphQL batch by
+// number (the daemon's chunkQuery) returns each pull request the fixture holds and counts each
+// answer. If any is withheld, it answers 503. Every other query knows no pull request. It also
+// answers any repository's default branch, main. Unhandled routes answer 404.
 //
 // Every field a step sets is set under this mutex, which the answer is written under too, so a
 // step that sets a head and a state sets them for every read after it and none before it.
@@ -810,6 +803,10 @@ func (g *mergeWaitGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
+		if query, ok := githubtest.ReadOpenPullRequests(req); ok && query.Repository == liveRepo {
+			githubtest.WriteOpenPullRequests(g.t, w)
+			return
+		}
 		if asked, batch := liveBatchQuery(req); batch {
 			g.answerBatch(w, asked)
 			return
@@ -867,11 +864,6 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 	switch rest {
 	case "":
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": mergeWaitBase})
-		return true
-	case "/pulls":
-		// The listing the per-issue read makes for an issue whose record holds no open pull
-		// request: GitHub holds none open on the branch, so that read applies no opened.
-		g.write(w, []any{})
 		return true
 	}
 	for number, pull := range g.pulls {

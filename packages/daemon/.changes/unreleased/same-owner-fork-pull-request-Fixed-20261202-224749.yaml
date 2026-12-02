@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The daemon now finds open pull requests within a fork owned by the same account as its parent.
+    A pull request from the fork into its parent still does not count as the parent's own.
+time: 2026-12-02T22:47:49Z
+custom:
+    Issue: same-owner-fork-pull-request
