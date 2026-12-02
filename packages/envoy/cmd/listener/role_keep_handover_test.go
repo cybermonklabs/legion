@@ -675,7 +675,7 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	// bucket itself: the read a handover of a lane with nothing on it is not to make.
 	claimRoleBeyondTheSessionCacheOn(t, harness, held.Now, holder, empty, full)
 	keys := lane.keep(t, full, "kept-filled", 1)
-	reads := countSessionBucketReads(t, harness.sessions)
+	reads := countSessionBucketReads(t, nil, harness.sessions)
 
 	if err := drainKeptRole(ctx, *lane.deps.delivery, empty, time.Now); err != nil {
 		t.Fatalf("hand over role %s's empty kept lane: %v\n%s", empty, err, harness.logs.String())
@@ -892,7 +892,7 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 	defer cancel()
 	keys := lane.keep(t, role, "kept-holder-read", 1)
 	claimRoleBeyondTheSessionCacheOn(t, harness, held.Now, holder, role)
-	failed := failTheNextSessionRead(t, harness.sessions)
+	failed := failTheNextSessionRead(t, nil, harness.sessions)
 
 	clk := clocktest.New(time.Now())
 	cfg := *lane.deps.delivery
@@ -1006,7 +1006,7 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 			handoverCtx, cancelHandover := clk.WithTimeout(testwait.Context(t), window)
 			defer cancelHandover()
 			stalls := make(chan struct{}, 1)
-			swapSessionBucket(t, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+			swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 				switch {
 				case test.shutdown:
 					return bucketThatFails{KeyValue: kv, before: cancelHandover, err: context.Canceled}

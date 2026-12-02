@@ -819,6 +819,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("open the session-consumer connection: %v", err)
 	}
 	b.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
 	relays, err := startSessionRelays(delivery, cfg)
 	if err != nil {

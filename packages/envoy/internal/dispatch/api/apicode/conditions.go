@@ -60,6 +60,10 @@ var (
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
+	// SearchRecordMissing is the {id} of a search record (POST
+	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
+	// search's record is not stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = Condition{"search record missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -480,7 +484,7 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
-// The conditions of what a search, a going request and a related search name.
+// The conditions of what a search, a going request, a related search and an opened hit name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.
 	SearchAuthorInvalid = Condition{"search author invalid"}
@@ -509,6 +513,13 @@ var (
 	// ExcludeIssueInvalid is an issue a related search excludes that is no issue key of the
 	// project, or a list of them longer than the bound.
 	ExcludeIssueInvalid = Condition{"excluded issue invalid"}
+	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
+	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
+	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
+	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours
+	// after from.
+	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
 // The conditions of what a session group, a project, an architecture source and a priority write
@@ -698,6 +709,10 @@ var (
 	// session's reword of an ask (PATCH /api/v2/asks/{id}). Whether the caller wrote the post is
 	// read from the post's row, so the handler decides it, after the post is found.
 	NotTheAuthor = Condition{"caller not the author"}
+	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
+	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
+	// access-log line named them, are not those of the caller that reports the hit.
+	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 
 // The conditions of what a deployment configures.

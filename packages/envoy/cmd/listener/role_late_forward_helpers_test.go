@@ -81,6 +81,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
 	rig.t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
@@ -281,12 +282,17 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	return cost
 }
 
-// counts is what the watch counted, once every message sent before it has reached it.
+// counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
 	if err := rig.lane.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	handled := make(chan struct{})
+	if err := rig.lane.Barrier(func() { close(handled) }); err != nil {
+		t.Fatalf("set a barrier behind the watch's messages: %v", err)
+	}
+	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
