@@ -106,11 +106,7 @@ type hubEventFeed struct {
 // would keep its generation running for. The "feed ready" note is made as the hand-over begins.
 // Once the hub's wait has stopped its count, a reseed starts no goroutine: the hub is stopping.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
-	if !h.running.Begin(1) {
-		return
-	}
-	go func() {
-		defer h.running.Done()
+	h.running.Go(func() {
 		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
@@ -137,7 +133,7 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // applyFeed takes the feed seedEvents stood up, with the open P0 issues read with it, and marks

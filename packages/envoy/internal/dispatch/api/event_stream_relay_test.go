@@ -228,7 +228,7 @@ func relayBackends(t *testing.T, database *store.Store, dials *listenerDials) []
 // one bound is the test binary's deadline (testwait.UntilPolling).
 func waitRelayStopped(t *testing.T, database *store.Store, relay *eventStreamRelay, dials *listenerDials, when string) {
 	t.Helper()
-	waitReturned(t, "every goroutine of the relay to return "+when, relay.running.Wait)
+	testwait.Returns(t, "every goroutine of the relay to return "+when, relay.running.Wait)
 	for _, conn := range dials.dialed() {
 		// Read after the wait above, which orders each listener's close before this read.
 		if !conn.IsClosed() {

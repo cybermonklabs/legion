@@ -920,14 +920,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	state := s.lockState(room)
-	if !s.takeSettleTimer(state.settle) {
-		s.gateMu.Lock()
-		admitted := s.settles.Begin(1)
-		s.gateMu.Unlock()
-		if !admitted {
-			s.unlockState(room, state)
-			return ErrServiceUnavailable
-		}
+	if !s.takeSettleTimer(state.settle) && !s.admit(&s.settles) {
+		s.unlockState(room, state)
+		return ErrServiceUnavailable
 	}
 	generation := state.roomGeneration
 	state.settling++

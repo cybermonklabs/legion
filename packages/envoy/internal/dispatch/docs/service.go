@@ -1720,9 +1720,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	}
 	// The advisory read above skips the work; this admission is counted against Shutdown's stop
 	// (gateMu), so a timer armed after that stop is refused and none escapes waitSettles.
-	s.gateMu.Lock()
-	admitted := s.settles.Begin(1)
-	s.gateMu.Unlock()
+	admitted := s.admit(&s.settles)
 	if !admitted {
 		return
 	}
@@ -2790,6 +2788,14 @@ func (s *Service) stopAccepting() {
 	s.evictions.Stop()
 }
 
+// admit counts one settle or eviction in group under gateMu, the hold stopAccepting stops both
+// groups in, and answers false, counting nothing, once the gate has closed.
+func (s *Service) admit(group *duty.Work) bool {
+	s.gateMu.Lock()
+	defer s.gateMu.Unlock()
+	return group.Begin(1)
+}
+
 // waitSettles waits until no settlement it counts runs, or until ctx ends, so a bounded shutdown
 // never waits forever on work it cannot cancel; it leaves nothing behind when ctx ends first.
 func (s *Service) waitSettles(ctx context.Context) {
@@ -3047,9 +3053,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	}
 	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
 	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
-	s.gateMu.Lock()
-	tracked := s.evictions.Begin(1)
-	s.gateMu.Unlock()
+	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
 			defer s.evictions.Done()
@@ -3181,9 +3185,7 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 // its own, which Shutdown joins: the caller is ygo's persistence worker, which a close waits for. A
 // shutdown already under way closes every room itself.
 func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance) {
-	s.gateMu.Lock()
-	admitted := s.evictions.Begin(1)
-	s.gateMu.Unlock()
+	admitted := s.admit(&s.evictions)
 	if !admitted {
 		return
 	}
@@ -3635,9 +3637,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	// admission, which skips the work as well as the waiting: this eviction runs either way,
 	// because awaitRoomRecovery blocks every reader of a failed room on the close(done) below,
 	// and a gated eviction that never ran would strand them. Only the joining is skipped.
-	s.gateMu.Lock()
-	tracked := s.evictions.Begin(1)
-	s.gateMu.Unlock()
+	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
 			defer s.evictions.Done()

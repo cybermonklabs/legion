@@ -45,13 +45,11 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 	r.queued[key] = nil
 	// Stop runs under mu, which this holds, so a runner the check above found not stopped admits
 	// the drain.
-	r.drains.Begin(1)
-	go r.drain(key, item)
+	r.drains.Go(func() { r.drain(key, item) })
 	return true
 }
 
 func (r *keyedRunner[T]) drain(key string, item T) {
-	defer r.drains.Done()
 	for {
 		r.handle(item)
 		r.mu.Lock()

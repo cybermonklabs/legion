@@ -130,10 +130,10 @@ func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 
 // eventGapBackoff is the schedule of a held gap's fallback re-read, read by the delay it last used
 // (Next): first, the fallback's first delay (eventGapReread.first, zero for eventRelayGapMin),
-// doubling up to eventRelayGapMax, or standing at first when first is the longer.
+// doubling up to eventRelayGapMax, or standing at first when first is the longer (a Backoff reads a
+// Cap below its Base as the Base).
 func eventGapBackoff(first time.Duration) retry.Backoff {
-	first = cmp.Or(first, eventRelayGapMin)
-	return retry.Backoff{Base: first, Cap: max(eventRelayGapMax, first)}
+	return retry.Backoff{Base: cmp.Or(first, eventRelayGapMin), Cap: eventRelayGapMax}
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.

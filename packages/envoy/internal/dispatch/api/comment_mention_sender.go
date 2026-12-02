@@ -379,12 +379,10 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	switch {
 	case scheduled:
 	case m.serving < mentionSendLanes:
-		// Once wait has stopped work no worker starts: the send stays queued, and wait gives its
-		// claim back.
-		if m.work.Begin(1) {
-			m.serving++
-			go m.serve(lane)
-		}
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
+		m.serving++
+		m.work.Go(func() { m.serve(lane) })
 	default:
 		m.ready = append(m.ready, lane)
 	}
@@ -403,7 +401,6 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 // and a parked lane's timer is pending exactly while no goroutine is on it. A send that leaves a
 // held lane past heldWarnAfter with no WARN logged for it logs its WARN as it goes (reportLate).
 func (m *mentionSender) serve(lane laneKey) {
-	defer m.work.Done()
 	// givenUp starts the timer of the lane this goroutine parked and gives up, once it has.
 	var givenUp func()
 	for {
@@ -614,10 +611,10 @@ func (m *mentionSender) unpark(lane laneKey) {
 		return
 	}
 	if m.serving < mentionSendLanes {
-		if m.work.Begin(1) {
-			m.serving++
-			go m.serve(lane)
-		}
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
+		m.serving++
+		m.work.Go(func() { m.serve(lane) })
 		return
 	}
 	m.ready = append(m.ready, lane)

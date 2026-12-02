@@ -2,6 +2,7 @@ package retry
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -374,10 +375,8 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 					previous = got[i]
 				}
 			}
-			for i := range got {
-				if got[i] != row.waits[i] {
-					t.Fatalf("waits %v, want %v", got, row.waits)
-				}
+			if !slices.Equal(got, row.waits) {
+				t.Fatalf("waits %v, want %v", got, row.waits)
 			}
 		})
 	}

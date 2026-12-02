@@ -139,9 +139,7 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry 
 // taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
 // retry follows a batch that failed or that left rows another writer held, and the five wait
 // 3.4 s in all before the pass leaves what is left to the boot retries
-// (runTaskProgressReconciliation). Since this change the wait doubles to a 1 s cap; it grew by
-// 200 ms at each retry before, so the first wait and the last, 200 ms and 1 s, are the ones it
-// had, and the five waited 3.0 s in all.
+// (runTaskProgressReconciliation).
 const (
 	taskProgressPassRetries      = 5
 	taskProgressPassRetryFirst   = 200 * time.Millisecond

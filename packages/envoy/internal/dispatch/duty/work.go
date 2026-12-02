@@ -25,7 +25,9 @@ type Work struct {
 	stopped bool
 	// running is how many units of work have begun and not yet ended.
 	running int
-	// idle is closed when running last fell to zero, and made anew when running rises from zero.
+	// idle is the channel a waiter blocks on while work runs: made by the first waiter of a run of
+	// work (busy), so work no one waits for makes none, and closed and dropped when running falls
+	// to zero.
 	idle chan struct{}
 }
 
@@ -47,9 +49,6 @@ func (w *Work) beginLocked(n int) bool {
 	if w.stopped {
 		return false
 	}
-	if w.running == 0 && n > 0 {
-		w.idle = make(chan struct{})
-	}
 	w.running += n
 	return true
 }
@@ -69,8 +68,9 @@ func (w *Work) doneLocked() {
 		panic("duty: Work.Done with no work running")
 	}
 	w.running--
-	if w.running == 0 {
+	if w.running == 0 && w.idle != nil {
 		close(w.idle)
+		w.idle = nil
 	}
 }
 
@@ -113,12 +113,16 @@ func (w *Work) WaitContext(ctx context.Context) error {
 	return nil
 }
 
-// busy is the channel that closes once no work runs, or nil when none runs now.
+// busy is the channel that closes once no work runs, or nil when none runs now. It makes the
+// channel when the run of work has none yet.
 func (w *Work) busy() <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.running == 0 {
 		return nil
+	}
+	if w.idle == nil {
+		w.idle = make(chan struct{})
 	}
 	return w.idle
 }

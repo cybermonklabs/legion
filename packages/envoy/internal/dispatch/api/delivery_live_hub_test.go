@@ -2266,13 +2266,6 @@ func waitListening(t *testing.T, database *store.Store, what string, dials *list
 	})
 }
 
-// waitReturned waits for wait, a counter's Wait, to return once every goroutine it counts has,
-// failing the test with what when the test binary's deadline comes first (testwait.Returns).
-func waitReturned(t *testing.T, what string, wait func()) {
-	t.Helper()
-	testwait.Returns(t, what, wait)
-}
-
 // TestAHubWithNoViewReadsNothingAndHoldsNoListener: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the
 // change log cost the hub and its relay no read, and neither holds a LISTEN connection; while a
@@ -2317,8 +2310,8 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		if hubRunning || relayRunning {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
-		waitReturned(t, "every goroutine of the hub to have returned "+when, rig.hub.running.Wait)
-		waitReturned(t, "every goroutine of the relay to have returned "+when, rig.relay.running.Wait)
+		testwait.Returns(t, "every goroutine of the hub to have returned "+when, rig.hub.running.Wait)
+		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.relay.running.Wait)
 	}
 	idle := func(when string) {
 		t.Helper()
@@ -2353,8 +2346,8 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	rig.hub.Close(first)
 	// The hub's goroutines first: seedEvents, one of them, is what subscribes to the relay, so once
 	// they have returned nothing starts a relay generation while the relay's are waited for.
-	waitReturned(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
-	waitReturned(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.Wait)
+	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
+	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.Wait)
 	for _, conn := range allDials() {
 		// Read after the waits above, which order each listener's close before this read.
 		if !conn.IsClosed() {
@@ -2462,7 +2455,7 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 		horizontest.WaitInProcess(t, fmt.Sprintf("round %d: seedEvents' hand-over of the relay's feed", i), r.readied, rig.database)
 		rig.hub.Close(conn)
 		close(r.release)
-		waitReturned(t, fmt.Sprintf("round %d: every goroutine of the hub to return after its generation ended", i), rig.hub.running.Wait)
+		testwait.Returns(t, fmt.Sprintf("round %d: every goroutine of the hub to return after its generation ended", i), rig.hub.running.Wait)
 		mu.Lock()
 		round = nil
 		mu.Unlock()
