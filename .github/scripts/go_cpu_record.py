@@ -259,6 +259,7 @@ SETUP_STEPS = (
     "Record the runner's facts",
     "Sample the service's connections",
     "Start a Postgres that preloads",
+    "Time round trips to the idle service",
 )
 # The setup step whose seconds are the factor cache_restore_s, so it has no `setup` column too.
 CACHE_RESTORE_STEP = "Run actions/cache/restore"

@@ -3,6 +3,13 @@
 # .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
 # envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive; the job envoy-go itself only
 # restates their result. So each citation names one of those jobs.
+POSTGRES_JOBS = (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
+ROUNDTRIPS_SCRIPT = ".github/scripts/postgres-roundtrips.sh"
+ROUNDTRIPS_START = "Time round trips to the idle service and start the round-trip probe"
+ROUNDTRIPS_REPORT = "Report the round trips"
+ROUNDTRIPS_STARTS = ", ".join(at(job, ROUNDTRIPS_START, ENVOY_GO_FILE) for job in POSTGRES_JOBS)
+ROUNDTRIPS_REPORTS = ", ".join(at(job, ROUNDTRIPS_REPORT, ENVOY_GO_FILE) for job in POSTGRES_JOBS)
+
 GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
@@ -22,8 +29,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
-    *[ceiling_run(job, ENVOY_GO_FILE)
-      for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
+    *[ceiling_run(job, ENVOY_GO_FILE) for job in POSTGRES_JOBS],
+    script_run(ROUNDTRIPS_SCRIPT, 'go -C "$root/packages/envoy" build -o "$bin" ./internal/testpg/roundtrips',
+               f"run by {ROUNDTRIPS_STARTS}; {ROUNDTRIPS_REPORTS} run the same script without building",
+               ENVOY, ["./internal/testpg/roundtrips"], mode="build"),
 ], exact=[
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that measure no time here, and
@@ -110,6 +119,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
 ], reads=reads(
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
+    (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
+    (".github/scripts/postgres-service-address.sh", f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}"),
     (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
                             f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
