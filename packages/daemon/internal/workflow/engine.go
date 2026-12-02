@@ -1111,10 +1111,9 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
-// names (returnStep), which answers a place of the task's steps and refuses a step its line does
-// not hold, so no transition reads a named step as a report that names none. It is judged against
-// the place of the step that reports: where the task stands for a current completion, and the
-// place of the role's own step for a role that has left it (Walk.placeOfRole), so of two steps
+// names (returnStep): the place of that step on the walk's line, by its position. It is judged
+// against the place of the step that reports: where the task stands for a current completion, and
+// the place of the role's own step for a role that has left it (Walk.placeOfRole), so of two steps
 // that run as step, the reporting role's own; a role with no step of the task names no place,
 // which returnStep refuses. It is judged before anything is written, so a refusal moves nothing
 // and leaves the handoff record the report names unused (record.PhaseRow.LastHandoff), and the
@@ -3374,9 +3373,7 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // trigger). The hold asks nothing of the merge forward: the retro is where the merge comes next
 // (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger. Its notice of the move (noticeFor) names ended,
-// the role whose step the move ends, which transition reads on the issue before the move
-// (record.Issue.RoleAt).
+// again, and the move into merging asks the merger.
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, place, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)

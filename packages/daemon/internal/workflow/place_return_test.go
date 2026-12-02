@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -110,21 +112,17 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	ctx := engine.OpenFact(t.Context())
-	issue, err := engine.store.Issue(ctx, tx, root.Key)
-	if err != nil || issue == nil {
-		t.Fatalf("read %s: %+v, %v", root.Key, issue, err)
-	}
-	pr, err := engine.store.PullRequest(ctx, tx, root.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = engine.transition(ctx, tx, *issue, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		pr, err := engine.store.PullRequest(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, *issue, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+	})
 	const want = "return the work of LEGION-208 from testing, where task a stands at {Kind: Position:0}: its line [implementing reviewing retro merging] holds no such return"
 	if err == nil || err.Error() != want {
 		t.Fatalf("the tester's fail of %s in testing on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
