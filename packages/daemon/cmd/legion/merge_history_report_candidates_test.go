@@ -23,7 +23,9 @@ import (
 )
 
 // censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET
-// counted by its path: the issues' links and results, and the pull requests a read names.
+// counted by its path: the issues' rows and results, and the pull requests a read names. Dispatch
+// serves only the two reads the census makes of an issue, its row (rowPath) and its results
+// (resultsPath); any other request it is asked fails the test.
 type censusStandIns struct {
 	mu       sync.Mutex
 	gets     map[string]int
@@ -51,22 +53,29 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		key := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
+		// The key is the path's last segment before any /results: the cases below then serve the
+		// census's two reads of that issue alone, each at its exact path and query.
+		trimmed := strings.TrimSuffix(r.URL.Path, "/results")
+		key := trimmed[strings.LastIndexByte(trimmed, '/')+1:]
 		switch {
-		case strings.HasSuffix(key, "/results"):
-			issue := strings.TrimSuffix(key, "/results")
-			s.mu.Lock()
-			results, ok := s.results[issue]
-			s.mu.Unlock()
-			if ok {
-				_ = json.NewEncoder(w).Encode(results)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"issue": issue, "checks": []any{}})
-		default:
+		case r.Method == http.MethodGet && r.URL.Path == rowPath(key) && r.URL.RawQuery == rowQuery:
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "project": "ACME", "title": key, "status": "done", "parent": nil, "rank": "A",
-				"labels": []string{}, "last_seq": 9, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil, "children": []any{},
-				"external_links": []any{}})
+				"labels": []string{}, "last_seq": 9, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil, "external_links": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == resultsPath(key) && r.URL.RawQuery == "":
+			s.mu.Lock()
+			results, ok := s.results[key]
+			s.mu.Unlock()
+			if !ok {
+				results = map[string]any{"issue": key, "checks": []any{}}
+			}
+			_ = json.NewEncoder(w).Encode(results)
+		default:
+			// A 500, which IssueRow does not fall back on (dispatch's issueReadNotServed): a read the
+			// census makes in place of the row read fails its stage, where a refusal IssueRow falls
+			// back on would pass to the next read with no error.
+			t.Errorf("the census asked Dispatch %s %s, which the stand-in does not serve: the census reads an issue's row at GET %s?%s and its results at GET %s",
+				r.Method, r.URL.RequestURI(), rowPath("<KEY>"), rowQuery, resultsPath("<KEY>"))
+			http.Error(w, `{"code":"NOT_SERVED","error":"the census's Dispatch stand-in does not serve this request"}`, http.StatusInternalServerError)
 		}
 	}))
 	t.Cleanup(s.dispatch.Close)
@@ -107,6 +116,15 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 	t.Cleanup(s.github.Close)
 	return s
 }
+
+// rowPath and resultsPath are the paths of the census's two reads of issue key, the links stage's
+// and the results stage's: Dispatch's client reads the issue's row (IssueRow, its first read) at
+// rowPath with the query rowQuery, and its results (IssueResults) at resultsPath with none.
+func rowPath(key string) string { return "/api/v2/issues/" + key }
+
+func resultsPath(key string) string { return "/api/v1/issues/" + key + "/results" }
+
+const rowQuery = "exclude=artifacts"
 
 // count is how many GETs a stand-in was asked at path.
 func (s *censusStandIns) count(path string) int {
@@ -197,14 +215,15 @@ func (c census) read(label string) map[string]string {
 }
 
 // The census reads the candidates of each PARTIAL and NONE issue, with the merge read's own stages
-// and its pass of eight GETs, and resumes from its private progress file. It writes no issue, no
-// outbox row and no fact. An ANSWERED issue contacts no candidate source. Each candidate issue is
-// answering, completed and unread, or unfinished, and the three sum to the candidate cohort. A
-// failed read and an interrupted one stay unfinished, never empty. The report names the GETs, the
-// retries, the uncertain attempts, the passes observed and their lower bound, the token requests,
-// and Dispatch's downstream work as UNKNOWN. A run bounded to one GET, then a run resumed for one
-// GET, observe two passes, where the lower bound for two GETs is one, and the second replays no
-// first read.
+// and its pass of eight GET attempts, and resumes from its private progress file. It writes no
+// issue, no outbox row and no fact. An ANSWERED issue contacts no candidate source. Each candidate
+// issue is answering, completed and unread, or unfinished, and the three sum to the candidate
+// cohort. A failed read and an interrupted one stay unfinished, never empty. The report names the
+// GET attempts, the retries, the uncertain attempts, the passes observed and their lower bound,
+// the token requests, and Dispatch's downstream work as UNKNOWN. Each attempt here is one GET,
+// since the stand-in serves the issue row read. A run bounded to one GET, then a run resumed for
+// one GET, observe two passes, where the lower bound for two GETs is one, and the second replays
+// no first read.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	// Not parallel: it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 	clock := &censusClock{at: time.Now().UTC()}
@@ -274,17 +293,17 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	if got := resumed.read("read_cost"); got["gets"] != "2" || got["passes"] != "2" || got["passes_lower_bound"] != "1" {
 		t.Fatalf("the resumed run cost %v, want two GETs in two observed passes, whose lower bound is one:\n%s", got, resumed.stdout)
 	}
-	if standIns.count("/api/v1/issues/ACME-4") != 1 || standIns.count("/api/v1/issues/ACME-4/results") != 1 {
+	if standIns.count(rowPath("ACME-4")) != 1 || standIns.count(resultsPath("ACME-4")) != 1 {
 		t.Fatalf("Dispatch read ACME-4 %d times and its results %d, want each once: the resumed run replays no first read",
-			standIns.count("/api/v1/issues/ACME-4"), standIns.count("/api/v1/issues/ACME-4/results"))
+			standIns.count(rowPath("ACME-4")), standIns.count(resultsPath("ACME-4")))
 	}
 
 	standIns.mu.Lock()
 	standIns.failing["/repos/acme/old-widgets/pulls/51"] = 1
 	standIns.mu.Unlock()
-	// A pass sends at most eight GETs, and the four candidate issues need more: the reads go on,
-	// pass by pass, until a pass sends none, which is where every issue is answered, unread, or
-	// waiting for a retry that is not due.
+	// A pass makes at most eight GET attempts, and the four candidate issues need more: the reads
+	// go on, pass by pass, until a pass makes none, which is where every issue is answered, unread,
+	// or waiting for a retry that is not due.
 	full := runToSettled("")
 	want := map[string]map[string]string{
 		"read_PARTIAL": {"candidates": "3", "answering": "1", "unread": "1", "unfinished": "1", "unfinished_active": "1", "unfinished_wait": "0"},
@@ -299,7 +318,7 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 			t.Fatalf("the full pass printed %s %v, want %v:\n%s\nits saved progress: %s", label, got, values, full.stdout, saved)
 		}
 	}
-	for _, path := range []string{"/api/v1/issues/ACME-1", "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-3", "/repos/acme/widgets/pulls/11",
+	for _, path := range []string{rowPath("ACME-1"), rowPath("ACME-2"), rowPath("ACME-3"), "/repos/acme/widgets/pulls/11",
 		"/repos/acme/old-widgets/pulls/12", "/repos/acme/widgets/pulls/13"} {
 		if n := standIns.count(path); n != 0 {
 			t.Fatalf("the census asked %s %d times, want never: an ANSWERED issue contacts no candidate source", path, n)
@@ -368,7 +387,7 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	if read.code != 0 {
 		t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
 	}
-	if n := standIns.count("/api/v1/issues/ACME-10/results"); n != 1 {
+	if n := standIns.count(resultsPath("ACME-10")); n != 1 {
 		t.Fatalf("the census read ACME-10's results %d times, want once", n)
 	}
 	for _, path := range []string{"/repos/other/repo/pulls/7", "/repos/other/repo/commits/" + strings.Repeat("g", 40) + "/pulls"} {
@@ -419,7 +438,7 @@ func TestMergeHistoryCensusRefusesAProgressFileOfAnotherRun(t *testing.T) {
 			if !strings.Contains(stderr, tc.field) || !strings.Contains(stderr, "progress file") {
 				t.Fatalf("the refusal of a progress file read against %s did not name %q: %s", tc.name, tc.field, stderr)
 			}
-			if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+			if n := standIns.count(rowPath("ACME-1")); n != 0 {
 				t.Fatalf("the census read Dispatch %d times, want never: a mismatched progress file is refused before any read", n)
 			}
 		})
@@ -444,7 +463,7 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 	if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, `its scheme is "http"`) {
 		t.Fatalf("the refusal did not name the flag and the scheme: %s", stderr)
 	}
-	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+	if n := standIns.count(rowPath("ACME-1")); n != 0 {
 		t.Fatalf("the census read Dispatch %d times, want never: an insecure --github-api is refused before any read", n)
 	}
 }
@@ -483,7 +502,7 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 	// The census tries the held slot every daemon.MergeReadSlotWait. Hold it for two of those tries,
 	// past when a census that ignored the slot would have sent a GET, then check none crossed.
 	time.Sleep(2 * daemon.MergeReadSlotWait)
-	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+	if n := standIns.count(rowPath("ACME-1")); n != 0 {
 		slot.Release(context.Background())
 		t.Fatalf("the census sent %d GETs while the slot was held, want none: it waits for the slot", n)
 	}
@@ -492,7 +511,7 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 	if r := testwait.Receive(t, "the census to finish once the slot was freed", done); r.code != 0 {
 		t.Fatalf("the census exited %d after the slot was freed, want 0:\n%s", r.code, r.stdout)
 	}
-	if n := standIns.count("/api/v1/issues/ACME-1"); n == 0 {
+	if n := standIns.count(rowPath("ACME-1")); n == 0 {
 		t.Fatal("the census sent no GET even after the slot was freed")
 	}
 }
