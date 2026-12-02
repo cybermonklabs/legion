@@ -5923,30 +5923,17 @@ declare global {
  * where each stood when it was first drawn and the farthest it has moved from there. An init
  * script, so a reload watches again from its own first frame.
  *
- * A face of the page's own type landing is no control's move: the issue page asks for its font
- * as it mounts (`html:has([data-issue-page])`, `web/src/styles.css`), so the swap from the
- * fallback comes after the first frames and moves every text on the page a pixel or two along
- * its line - the new page's Approve stood 4 px further along at 1440 px. Each control's place
- * is read afresh when a face lands, so what is measured from then on is where the page put the
- * control and not how wide its words are. Every control a surface holds back is drawn long
- * after the type, so no hold is let through here.
+ * Nothing is forgiven: a place read once is the place the control keeps, whatever moves it -
+ * a read landing, the page's own type swapping from its fallback, a box above it growing
+ * (Verification v40). Each surface draws its controls only once their place and their width
+ * are settled, which is what makes that bound one a page can keep.
  */
 async function watchForMoves(page: Page, controls: Record<string, WatchedControl>): Promise<void> {
   await page.addInitScript((watched: Record<string, WatchedControl>) => {
     const tracks: Record<string, ControlTrack> = {};
     window.__approvalTracks = tracks;
-    /** The page's own type landing: a control whose words have not changed is drawn in a box of
-     *  another width. The faces of this app are metric-compatible but not equal, so the swap
-     *  moves the words on a line and everything after them along it - the new page's chip went
-     *  from 120 px to 124 px of "Awaiting approval" at 1440 px, which took Approve 4 px along
-     *  with it. That is the page's type and no control's place, so every place is read afresh
-     *  from there. A control that moves with its box unchanged - the fault this row reads, a
-     *  control flowing down the page as it fills - is untouched by this. */
-    const retyped = (kept: ControlTrack, box: DrawnBox) =>
-      box.text === kept.last.text && box.width !== kept.last.width;
     const read = () => {
       const room = document.documentElement.clientWidth;
-      let typeLanded = false;
       for (const [name, { selector, words }] of Object.entries(watched)) {
         const drawn = [...document.querySelectorAll(selector)].find(
           (each) => words === undefined || (each.textContent ?? "").trim() === words
@@ -5964,7 +5951,6 @@ async function watchForMoves(page: Page, controls: Record<string, WatchedControl
           y: rect.y,
         };
         const kept = tracks[name];
-        if (kept !== undefined && retyped(kept, box)) typeLanded = true;
         tracks[name] =
           kept === undefined
             ? { first: box, firstRoom: room, last: box, lastRoom: room, moved: 0 }
@@ -5979,17 +5965,6 @@ async function watchForMoves(page: Page, controls: Record<string, WatchedControl
                   Math.abs(box.y - kept.first.y)
                 ),
               };
-      }
-      if (typeLanded) {
-        for (const [name, kept] of Object.entries(tracks)) {
-          tracks[name] = {
-            first: kept.last,
-            firstRoom: kept.lastRoom,
-            last: kept.last,
-            lastRoom: kept.lastRoom,
-            moved: 0,
-          };
-        }
       }
       requestAnimationFrame(read);
     };

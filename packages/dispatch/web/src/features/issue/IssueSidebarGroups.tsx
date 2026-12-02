@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
@@ -140,6 +140,60 @@ function useSettledAboveIt(): boolean {
     };
   }, [afterTheBody]);
   return !afterTheBody || settled;
+}
+
+/**
+ * Whether the faces the Review group's own controls draw in have loaded, so a control drawn in
+ * it now is as wide as it will stay (row 26; Verification v40).
+ *
+ * The page's type is a web font with `font-display: swap` whose metric-compatible fallback is
+ * not its equal (`@font-face` for `Dispatch Inter` and `Inter fallback`, `web/src/styles.css`),
+ * and the issue page is the first surface to ask for it (`html:has([data-issue-page])`), so the
+ * swap lands after the page's own fonts were ready and after the group has drawn: the state
+ * chip went from 120 px to 124 px of the same words at 1440 px, and Approve, which stands after
+ * it on the line, went 4 px along with it. The faces are asked for by the group's own computed
+ * font, so no face name is written down here, and a page whose type is no web font answers at
+ * once. A request the browser will not make lets the controls be drawn rather than holding
+ * them back.
+ */
+function useTypeLanded(box: RefObject<HTMLElement | null>): boolean {
+  const [landed, setLanded] = useState(false);
+  useEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    let watching = true;
+    const letGo = () => {
+      if (watching) setLanded(true);
+    };
+    // The page's font set, which a DOM that keeps none - happy-dom, where this group is drawn
+    // in the app's unit tests - does not answer for: there, as on a page whose type is no web
+    // font, the controls are drawn at once.
+    const fonts: FontFaceSet | undefined = document.fonts;
+    if (fonts === undefined || typeof fonts.load !== "function") {
+      letGo();
+      return;
+    }
+    const style = getComputedStyle(element);
+    // The group's own size and family at the weights its chip and its two actions carry: one
+    // request for each, which a variable face answers from the one file it is.
+    const faces = ["400", "500", "600"].map(
+      (weight) => `${weight} ${style.fontSize} ${style.fontFamily}`
+    );
+    // Never longer than the hold above waits: a request that is never answered leaves the
+    // request answerable all the same.
+    const limit = window.setTimeout(letGo, SETTLED_LIMIT_MS);
+    try {
+      // Let go on either end of it: a face that loaded, and a request the set refused.
+      void Promise.all(faces.map((face) => fonts.load(face))).then(letGo, letGo);
+    } catch {
+      letGo();
+    }
+    return () => {
+      watching = false;
+      window.clearTimeout(limit);
+    };
+  }, [box]);
+  return landed;
 }
 
 /**
@@ -319,9 +373,12 @@ export function IssueSidebarGroups({
   // both away at once, and a draft never had them. The document's record is the issue's own
   // read, so the group sends no read of its own for this.
   const approvalState = documentArtifact?.approval?.state;
-  // Whether the Review group's three controls may be drawn: each stands in the place it keeps,
-  // so where the body stands above them they wait for it to settle (row 26).
+  // Whether the Review group's three controls may be drawn: each stands in the place and at the
+  // width it keeps, so they wait for what stands above them to settle where the body can still
+  // move it, and for the page's own type to land wherever they are drawn (row 26).
+  const reviewBox = useRef<HTMLDivElement>(null);
   const settledAboveIt = useSettledAboveIt();
+  const typeLanded = useTypeLanded(reviewBox);
   const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -545,11 +602,13 @@ export function IssueSidebarGroups({
         <div
           className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
           data-testid="issue-review"
+          ref={reviewBox}
         >
           {/* The group draws its heading alone until what stands above it has settled, where
-              that can still move it (`useSettledAboveIt`): the state chip, Approve and Request
-              changes are drawn in the place they will keep or not yet drawn at all (row 26). */}
-          {!settledAboveIt ? null : (
+              that can still move it (`useSettledAboveIt`), and until the faces it draws in have
+              loaded (`useTypeLanded`): the state chip, Approve and Request changes are drawn in
+              the place and at the width they will keep, or not yet drawn at all (row 26). */}
+          {!(settledAboveIt && typeLanded) ? null : (
             <>
               {/* A root issue of a gated project reads its gate step by step; the chip stays
                   beside those steps whenever no step drawn reviews the primary document, so an
