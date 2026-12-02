@@ -76,12 +76,6 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
-- `.github/workflows/ci-results-push.yaml` runs on a push of any branch but `main`, `gh-readonly-queue/**` and `dependabot/**`, and calls `main`'s `.github/workflows/ci-results.yaml`.
-  Each job of `ci-results.yaml` runs the program checks of `.dispatch/spec` that name it and uploads its report as an artifact named for the job.
-  Dispatch reads the run and the artifact with its own GitHub App and writes each result.
-  `ci-results.yaml` also runs once a day on `main`.
-  No job of either file reads a stored secret, asks for an ID token or joins the tailnet.
-
 - Name neither the repository Legion is deployed from, nor the company that runs it, nor its Dispatch keys:
   write "the deployment repository" and a neutral key such as `ACME`.
   Legion's own names and `LEGION-<n>` keys are fine.
