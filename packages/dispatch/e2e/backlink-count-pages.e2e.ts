@@ -2089,8 +2089,9 @@ test.describe("awaited saves", () => {
               width,
             })
           );
-          // Against `main` the Job holds the save to main's own time itself.
-          if (AWAITED_ON_MAIN) continue;
+          // Against `main` the Job holds the save to main's own time itself, and a warm-up run
+          // (set `warm`, before a side's timed runs) is printed and held to nothing.
+          if (AWAITED_ON_MAIN || scheduled.set === "warm") continue;
           // Soft, so every run is measured and printed before the case fails.
           if (clock === undefined) {
             expect
