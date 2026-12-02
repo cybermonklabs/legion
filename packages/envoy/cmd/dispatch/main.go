@@ -846,7 +846,7 @@ func main() {
 	// whose loops would each run everywhere, so it ends here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the seven timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
@@ -868,8 +868,11 @@ func main() {
 	//     own below, because no wake announces either: a death commits nothing.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs) and the task progress reconciliation (retrying, briefly,
-	//     rows another writer held).
+	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
+	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
+	//     once overall under the lease search-items-fill, with no period, and which a process that
+	//     finds the lease held tries for again every five minutes until the fill's record reads
+	//     done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -896,7 +899,12 @@ func main() {
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
 	//     first pass of a display parser version runs until every stored text has a tree at it),
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed.
+	//     statements whether or not anything is owed. The search items worker
+	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
+	//     eighth, and the one not leased: it runs in every process and records no pass, because
+	//     each of its batches takes the one transaction-scoped advisory lock the search items
+	//     fill's batches take too, so two processes' workers and the fill write search_items one
+	//     batch at a time.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -1001,6 +1009,12 @@ func main() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	embeddingProjectKeyFillLeases := reserve("embeddings project key fill")
+	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
+	// it holds its connection for the whole of its one pass over every searchable item and gives
+	// it back for good once its record reads done, so it reserves a caller of its own here. The
+	// search items worker beside it takes no lease and so no caller: it writes through the shared
+	// pool, its batches serialised by their own transaction lock.
+	searchItemsFillLeases := reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
@@ -1260,11 +1274,29 @@ func main() {
 	// lease pool, which is opened below that: one process of a roll fills and the other skips,
 	// since two of them would each pay the same hours for one result. The process that skipped
 	// tries again every five minutes until the labelling is over, so a holder killed mid-pass
-	// costs the fill that wait rather than lasting until something next boots
-	// (api.RunEmbeddingProjectKeyFill, which says why the retry is written there and not taken
-	// from duty's loops). It is the one leased caller here that stops of its own accord, so its
-	// goroutine and its connection of the lease pool go back for good once the rows are labelled.
+	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
+	// api/leased_fill.go, the loop this fill and the search items fill below both make their
+	// passes through, says why the retry is written there and not taken from duty's loops). It and
+	// the search items fill are the leased callers here that stop of their own accord, so each
+	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
+	// the five keyword arms search, for the indexes a later release builds on the filled table;
+	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
+	// and stopping with ctx as they do.
+	//
+	// The worker runs in every process with no lease: every second it drains the queue the
+	// triggers fill inside each person's write, at once again while a batch is full, and each of
+	// its batches takes the one transaction lock the fill's batches take, so two processes'
+	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
+	go api.RunSearchItemsWorker(ctx, database)
+	// The fill writes the row of every item stored before the triggers, once, in the background
+	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
+	// over every item, and one process of a roll makes it under the lease search-items-fill while
+	// the other tries again every five minutes until the fill's record reads done. A database
+	// with no searchable item at 20261201082431 has that record done already, so there the fill
+	// costs one take of the lease and one read of the record.
+	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

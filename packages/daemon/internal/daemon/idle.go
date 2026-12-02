@@ -900,13 +900,15 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 }
 
 // checkRole is the role a workspace check of view's pod reads through, and the one its decline
-// tells: the worker of the issue's open phase where it is live (workflow.OpenRoleAt, which for step
-// is the role of the running step, view.StepRole), since that is the role whose work the phase is,
-// and otherwise the first of live. Every role of the issue shares the one workspace, so any of them
-// reads the same answer.
+// tells: the worker of the first of the issue's steps that take work whose role is live, in task id
+// order (workflow.IdleOpenSteps, which at step names the role of the running step), since that is
+// a role whose work the issue stands at, and otherwise the first of live. Every role of the issue
+// shares the one workspace, so any of them reads the same answer.
 func checkRole(view pods.IdleView, live []claim.Role) claim.Role {
-	if open := workflow.OpenRoleAt(view.Phase, view.StepRole); slices.Contains(live, open) {
-		return open
+	for _, step := range workflow.IdleOpenSteps(view) {
+		if slices.Contains(live, step.Role) {
+			return step.Role
+		}
 	}
 	return live[0]
 }

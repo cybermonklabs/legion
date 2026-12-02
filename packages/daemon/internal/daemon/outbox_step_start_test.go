@@ -93,8 +93,8 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s as the outbox does: %v", stepStartKey, err)
 			}
-			if read.Phase != phase.Step || read.StepRole != tc.role {
-				t.Fatalf("%s reads at %s with the step role %q, want step and %q", stepStartKey, read.Phase, read.StepRole, tc.role)
+			if read.Phase != phase.Step || read.WorkerAt(phase.Step) != tc.role {
+				t.Fatalf("%s reads at %s with the step role %q, want step and %q", stepStartKey, read.Phase, read.WorkerAt(phase.Step), tc.role)
 			}
 			start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
 				Task: lintTask, Entry: 1}, time.Now())
@@ -110,7 +110,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			}
 			if found != tc.starts || execErr != nil {
 				t.Fatalf("the linter's start of step 3 with the task at step %d (%s running): execute = %v, linter claim created %t (pending task %q), want no error and created %t",
-					tc.at, read.StepRole, execErr, found, pending, tc.starts)
+					tc.at, read.WorkerAt(phase.Step), execErr, found, pending, tc.starts)
 			}
 		})
 	}

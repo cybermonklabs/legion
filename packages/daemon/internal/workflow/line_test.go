@@ -102,48 +102,6 @@ func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
 	}
 }
 
-// A move of the task sets the role of the step it moves to on the issue the caller holds, so a
-// reader of that issue after the move, in the same transaction, reads the role a fresh read of the
-// store gives: implementer at the first step, reviewer at the second, and none at the retro.
-func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := stepEngine(nil)
-	root := stepRoot(t, pool, phase.Implementing)
-	seedOwnersPlan(t, pool, root.Key, root.Generation)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil || issue == nil {
-			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
-		}
-		w, err := engine.walk(ctx, tx, *issue)
-		if err != nil {
-			return err
-		}
-		for _, move := range []struct {
-			to    phase.Phase
-			place record.TaskPlace
-			role  claim.Role
-		}{
-			{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer"},
-			{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "reviewer"},
-			{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, ""},
-		} {
-			if err := engine.moveTask(ctx, tx, issue, &w, move.to, move.place, record.TaskRunning); err != nil {
-				return err
-			}
-			read, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			if issue.StepRole != move.role || read.StepRole != move.role {
-				t.Errorf("after the move to %s, the moved issue's StepRole = %q and a fresh read's = %q, want %q", move.to, issue.StepRole, read.StepRole, move.role)
-			}
-		}
-		return nil
-	})
-}
-
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
@@ -516,4 +474,52 @@ func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 			t.Fatalf("the hook prompt = %+v, want the move step-step at its fifth count", prompt)
 		}
 	}
+}
+
+// A move of the task puts its running step at the place it moves to on the issue the caller holds,
+// so a reader of that issue after the move, in the same transaction, reads the running steps a
+// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
+// and the implementer's at the retro, which it works.
+func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedOwnersPlan(t, pool, root.Key, root.Generation)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
+		}
+		w, err := engine.walk(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		for _, move := range []struct {
+			to   phase.Phase
+			role claim.Role
+		}{
+			{phase.Implementing, claim.RoleImplementer},
+			{phase.Reviewing, claim.RoleReviewer},
+			{phase.Retro, claim.RoleImplementer},
+		} {
+			place, ok := w.PlaceOf(move.to)
+			if !ok {
+				return fmt.Errorf("the line %v of %s holds no place of %s", w.Line, root.Key, move.to)
+			}
+			if err := engine.moveTask(ctx, tx, issue, &w, move.to, place, record.TaskRunning); err != nil {
+				return err
+			}
+			read, err := engine.store.Issue(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if len(issue.Running) != 1 || issue.Running[0].Role != move.role || issue.Running[0].Phase != move.to ||
+				!slices.Equal(issue.Running, read.Running) {
+				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
+					move.to, issue.Running, read.Running, move.role)
+			}
+		}
+		return nil
+	})
 }

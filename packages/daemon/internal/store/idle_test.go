@@ -177,8 +177,8 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, stepRole claim.Role, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, at, stepRole, claims)
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, record.NewStore(), tx, record.IssueStanding(issue, standing), claims)
 	})
 	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'testing' where key = $1`, rootIssue); err != nil {
 		t.Fatalf("move %s into testing: %v", rootIssue, err)
@@ -720,7 +720,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 }
 
 // A paused cancel whose ReleaseCancelPause carries a backstop and lacks a rule of who gets it, the
-// workflow's open phase's worker (OpenRoleAt) or whether that worker gets one (GetsBackstop), is
+// workflow's open steps' workers (OpenWorkers) or whether such a worker gets one (GetsBackstop), is
 // refused with an error that names each rule it lacks, before it reads or writes anything
 // (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
 // is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
@@ -730,7 +730,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 // and arms the implementer's backstop.
 func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing.T) {
 	t.Parallel()
-	const openRoleAt, getsBackstopRule = "ReleaseCancelPause.OpenRoleAt", "ReleaseCancelPause.GetsBackstop"
+	const openWorkerRule, getsBackstopRule = "ReleaseCancelPause.OpenWorkers", "ReleaseCancelPause.GetsBackstop"
 	at := pausedAt.Add(time.Minute)
 	for _, act := range []struct {
 		name     string
@@ -759,19 +759,19 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenRoleAt: openWorker},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers},
 					missing: []string{getsBackstopRule}},
-				{name: "no OpenRoleAt", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
-					missing: []string{openRoleAt}},
+				{name: "no OpenWorkers", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
+					missing: []string{openWorkerRule}},
 				{name: "neither rule", paused: ReleaseCancelPause{At: at, Backstop: time.Hour},
-					missing: []string{openRoleAt, getsBackstopRule}},
+					missing: []string{openWorkerRule, getsBackstopRule}},
 			} {
 				_, err := act.run(st, refused.paused)
 				if err == nil {
 					t.Fatalf("%s with a backstop and %s while paused went through, want it refused naming the rule it lacks",
 						act.name, refused.name)
 				}
-				for _, rule := range []string{openRoleAt, getsBackstopRule} {
+				for _, rule := range []string{openWorkerRule, getsBackstopRule} {
 					if named, want := strings.Contains(err.Error(), rule), slices.Contains(refused.missing, rule); named != want {
 						t.Fatalf("%s with a backstop and %s = %v; names %s %t, want %t", act.name, refused.name, err, rule, named, want)
 					}
@@ -799,7 +799,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenRoleAt: openWorker,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -1256,7 +1256,7 @@ func TestTheStartsThatWaitForTheirSlotAreAnsweredWhateverStepTheTaskStandsAt(t *
 		starts, err = slotRecords.SlotWaitingStarts(ctx, tx, rootIssue)
 		return err
 	})
-	if issue == nil || issue.Phase != phase.Step || issue.Generation != 1 || issue.StepRole != linter {
+	if issue == nil || issue.Phase != phase.Step || issue.Generation != 1 || issue.WorkerAt(phase.Step) != linter {
 		t.Fatalf("UNKNOWN: %s reads %+v, want it at step at generation 1 with the linter's step running: the test's premise", rootIssue, issue)
 	}
 	want := []WaitingStart{{Role: checker, Phase: phase.Step, Generation: 1}, {Role: linter, Phase: phase.Step, Generation: 1}}

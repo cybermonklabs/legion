@@ -1444,8 +1444,9 @@ type entryBehind struct {
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
 // phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
-// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, and
-// so is the role of an issue held from step, which carries no number as every held issue does. An
+// that runs the issue's step, which the state names (api.Issue.StepRole, as
+// record.Issue.ObservedStepRole records it) and no phase does, and so is the role of an issue held
+// from step, which carries no number as every held issue does. An
 // issue whose current phase names no role at all carries neither number and is never named for
 // them: the projection writes them only where a role works the issue's phase, and that is the role
 // this reads back for the line.

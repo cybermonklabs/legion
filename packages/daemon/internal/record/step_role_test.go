@@ -23,19 +23,23 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// An issue reads the role of the step its task stands at, from its plan rows, with the issue: the
-// plan `implementer checker` at its second step reads checker through Issue, Issues, LiveIssues,
-// SlottedIssues and TreeIssues alike, and RoleAt(step) answers it. An issue held from that step
-// reads it too, so RoleAt of the phase its hold left answers checker while RoleAt(held) answers
-// none. An issue with no plan rows of its run reads none, and so does one whose rows are of another
-// generation. An issue at implementing whose task stands at the checker's step reads checker too,
-// whatever its phase. An issue at step keeps its slot and is at work.
+// An issue reads the running step its task stands at, from its plan rows, with the issue: the
+// plan `implementer checker` at its second step reads checker at step through Issue, Issues,
+// LiveIssues, SlottedIssues and TreeIssues alike, and RunningAt(step) answers it. An issue held from
+// that step, its task running under the issue's hold, reads it too, held, so RunningAt of the phase
+// its hold left answers checker while RunningAt(held) answers none. An issue with no plan rows of
+// its run reads none at step, and so does one whose rows are of another generation. An issue at
+// implementing whose task stands at the checker's step reads the checker's step too, whatever its
+// phase. An issue at step keeps its slot and is at work.
 //
 // Each write of an issue records in issues.observed_step_role the role of the step it stands at,
 // read from the plan rows as the write finds them: written again after its task moved, as the
-// workflow writes an issue after its task, the issue at step and the one held from it record
-// checker, and the issue with no plan rows, the one whose rows are of another generation and the
-// one at implementing, which stands at no step, record none.
+// workflow writes an issue after its task, the issue at step, the one held from it and the one
+// held from it for its stopped task (HoldTaskStopped, its task TaskStopped) record checker, and
+// the issue with no plan rows, the one whose rows are of another generation and the one at
+// implementing, which stands at no step, record none. Dispatch publishes that column as the role
+// of the step an issue runs or is held from, so a stopped task, which is no running step, still
+// gives its issue's step role.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -47,7 +51,9 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	bare := issueFixture("LEGION-210")
 	earlier := issueFixture("LEGION-211")
 	implementing := issueFixture("LEGION-212")
-	issues := []Issue{running, held, bare, earlier, implementing}
+	stopped := issueFixture("LEGION-213")
+	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
+	issues := []Issue{running, held, bare, earlier, implementing, stopped}
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
@@ -56,18 +62,20 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		atStep := TaskPlace{Kind: PlaceStep, Position: 2}
 		v, tasks, steps := checkerPlan(running.Key, running.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
-		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskStopped, atStep)
+		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(implementing.Key, implementing.Generation, TaskRunning, atStep)
+		putPlan(t, tx, v, tasks, steps)
+		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskStopped, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		for _, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
 	})
 
-	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: ""}
+	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: "", stopped.Key: "checker"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for key, wanted := range recorded {
 			var got string
@@ -114,8 +122,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 			for _, issue := range issues {
 				if wanted, ok := want[issue.Key]; ok {
 					seen[issue.Key] = true
-					if issue.StepRole != wanted {
-						t.Errorf("%s reads %s with StepRole %q, want %q", name, issue.Key, issue.StepRole, wanted)
+					if got := roleAtStep(issue); got != wanted {
+						t.Errorf("%s reads %s with the role %q at step, want %q", name, issue.Key, got, wanted)
 					}
 				}
 			}
@@ -126,28 +134,33 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 
 		read, err := records.Issue(ctx, tx, running.Key)
 		must(t, err)
-		if got := read.RoleAt(phase.Step); got != "checker" {
-			t.Errorf("RoleAt(step) of %s = %q, want checker", running.Key, got)
+		if got := roleAtStep(*read); got != "checker" {
+			t.Errorf("RunningAt(step) of %s names %q, want checker", running.Key, got)
 		}
-		if got := read.RoleAt(phase.Implementing); got != claim.RoleImplementer {
-			t.Errorf("RoleAt(implementing) of %s = %q, want the implementer", running.Key, got)
+		if got := read.RunningAt(phase.Implementing); len(got) != 0 {
+			t.Errorf("RunningAt(implementing) of %s = %+v, want none: its task stands at step 2", running.Key, got)
 		}
 		if !KeepsSlot(*read) || !AtWork(*read, TreeGate{}) {
 			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, TreeGate{}))
 		}
 		heldRead, err := records.Issue(ctx, tx, held.Key)
 		must(t, err)
-		if got := heldRead.RoleAt(phase.Held); got != "" {
-			t.Errorf("RoleAt(held) of %s = %q, want none: no role works a hold", held.Key, got)
+		if got := heldRead.RunningAt(phase.Held); len(got) != 0 {
+			t.Errorf("RunningAt(held) of %s = %+v, want none: no step runs at a hold", held.Key, got)
 		}
-		if got := heldRead.RoleAt(heldRead.Hold.From); got != "checker" {
-			t.Errorf("RoleAt(%s) of %s, held from it, = %q, want checker", heldRead.Hold.From, held.Key, got)
+		if got := heldRead.RunningAt(heldRead.Hold.From); len(got) != 1 || got[0].Role != "checker" {
+			t.Errorf("RunningAt(%s) of %s, held from it, = %+v, want the checker's step, which the issue's hold holds", heldRead.Hold.From, held.Key, got)
 		}
 		if !KeepsSlot(*heldRead) {
 			t.Errorf("an issue held from step keeps no slot, want it to keep the slot of step")
 		}
 	})
 }
+
+// checkerRunning is the running steps of an issue whose one task a stands at the checker's step,
+// step 2 of `implementer checker`, which runs as step (RunningStep, as a read of its plan rows
+// answers it).
+var checkerRunning = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}
 
 // DeliveryHolds is the one choice of the judge of what the supervisor asks about: at step, with the
 // checker's step running, a task of the implementer's step, which the task has left, holds no
@@ -157,7 +170,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 // recorded issue holds every delivery.
 func TestDeliveryHoldsJudgesAStartThatBringsARoleBackByItsPhaseAndRunAlone(t *testing.T) {
 	t.Parallel()
-	atChecker := &Issue{Key: "LEGION-208", Phase: phase.Step, Generation: 3, StepRole: "checker"}
+	atChecker := &Issue{Key: "LEGION-208", Phase: phase.Step, Generation: 3, Running: checkerRunning}
 	for _, tc := range []struct {
 		name  string
 		issue *Issue
@@ -194,9 +207,9 @@ func TestDeliveryHoldsJudgesAStartThatBringsARoleBackByItsPhaseAndRunAlone(t *te
 // answers true for each of them too, since StepIsOf reads the issue's phase, not where it stands
 // (StandsAt).
 func TestStepIsOfAnswersForTheRunningStepsRoleAlone(t *testing.T) {
-	atStep := Issue{Phase: phase.Step, StepRole: "checker"}
-	atTesting := Issue{Phase: phase.Testing, StepRole: "checker"}
-	heldFromStep := Issue{Phase: phase.Held, Hold: &Hold{From: phase.Step}, StepRole: "checker"}
+	atStep := Issue{Phase: phase.Step, Running: checkerRunning}
+	atTesting := Issue{Phase: phase.Testing, Running: checkerRunning}
+	heldFromStep := Issue{Phase: phase.Held, Hold: &Hold{From: phase.Step}, Running: checkerRunning}
 	for _, tc := range []struct {
 		issue Issue
 		role  claim.Role
@@ -217,7 +230,15 @@ func TestStepIsOfAnswersForTheRunningStepsRoleAlone(t *testing.T) {
 			if tc.issue.Hold != nil {
 				where = "held from " + string(tc.issue.Hold.From)
 			}
-			t.Errorf("an issue %s whose running step is %s answers StepIsOf(%s) %t, want %t", where, tc.issue.StepRole, tc.role, got, tc.want)
+			t.Errorf("an issue %s whose running step is %s answers StepIsOf(%s) %t, want %t", where, roleAtStep(tc.issue), tc.role, got, tc.want)
 		}
 	}
+}
+
+// roleAtStep is the role of issue's first running step at step, "" where none runs there.
+func roleAtStep(issue Issue) claim.Role {
+	if at := issue.RunningAt(phase.Step); len(at) > 0 {
+		return at[0].Role
+	}
+	return ""
 }

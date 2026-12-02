@@ -122,7 +122,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-			if got := issueOf(t, pool, engine, root.Key).StepRole; got != tc.role {
+			if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != tc.role {
 				t.Fatalf("the running role = %q, want %s", got, tc.role)
 			}
 			if starts := roleStartsOf(t, pool, root.Key, tc.role); len(starts) != 1 || starts[0].Phase != phase.Step {
@@ -207,7 +207,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.RoleAt).
+// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.WorkerAt).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -281,7 +281,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 
 		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).StepRole; got != "linter" {
+		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
 			t.Fatalf("the running role = %q, want linter", got)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
@@ -292,7 +292,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 			Verdict: "pass", HandoffVersion: 1}
 		applyFacts(t, pool, engine)("checker-late", fact)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).StepRole; got != "linter" {
+		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
 			t.Fatalf("after the checker's late completion the running role = %q, want linter", got)
 		}
 
@@ -802,9 +802,11 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	})
 
 	t.Run("HeldNotice", func(t *testing.T) {
-		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, StepRole: "checker"}
-		if got := HeldNotice(issue); got.Role != "checker" || got.Phase != phase.Step {
-			t.Fatalf("HeldNotice of an issue held from step = %+v, want the checker's, of step", got)
+		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step},
+			Running: []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: "checker", Phase: phase.Step, Agent: "checker"}}}
+		got, err := HeldNotice(context.Background(), record.NewStore(), nil, issue)
+		if err != nil || got.Role != "checker" || got.Phase != phase.Step {
+			t.Fatalf("HeldNotice of an issue held from step = %+v (%v), want the checker's, of step", got, err)
 		}
 	})
 
@@ -1000,10 +1002,10 @@ func closingTree(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role) *Engine
 		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 }
 
-// stepRoleOf is key's running role as the store reads it.
+// stepRoleOf is key's running role at step as the store reads it (record.Issue.WorkerAt).
 func stepRoleOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) claim.Role {
 	t.Helper()
-	return issueOf(t, pool, engine, key).StepRole
+	return issueOf(t, pool, engine, key).WorkerAt(phase.Step)
 }
 
 // wantEachRole fails unless rows, the supervise requests of one op by issue/role, hold one for key's

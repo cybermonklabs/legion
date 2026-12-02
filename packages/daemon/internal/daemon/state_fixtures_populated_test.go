@@ -206,8 +206,9 @@ func populatedRecord(s *seeding) {
 	childAtWork.Parent = new("LEGION-208")
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
-	// role the deployment defines, which the phase alone does not name (record.Issue.StepRole, read
-	// from the plan rows below). It holds a slot and is at work, but its pod was built before the
+	// role the deployment defines, which the phase alone does not name
+	// (record.Issue.ObservedStepRole, read from the plan rows below). It holds a slot and is at
+	// work, but its pod was built before the
 	// deployment defined the checker, so the checker's start waits for that pod's update round or
 	// its release (populatedOutbox): no claim of the checker exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)

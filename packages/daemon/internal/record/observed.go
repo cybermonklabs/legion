@@ -60,8 +60,8 @@ func waitingOnOf(w Awaiting) *WaitingOnView {
 // issue's tree, nil for an issue that names none, which the route leaves out; WaitingOn the view of
 // what the issue waits on from a person, nil unless the issue is a root in awaiting_person
 // (Issue.AwaitingPerson), which the route leaves out too; StepRole the role of the running step of
-// an issue at step or held from it (Issue.StepRole), a role the deployment defines, and empty at
-// every other phase, whose role the phase names, as the route serves it (`stepRole`).
+// an issue at step or held from it (Issue.ObservedStepRole), a role the deployment defines, and
+// empty at every other phase, whose role the phase names, as the route serves it (`stepRole`).
 type IssueObservation struct {
 	Phase     phase.Phase
 	Tree      *string
@@ -69,9 +69,15 @@ type IssueObservation struct {
 	StepRole  string
 }
 
-// ObservationOf is what Dispatch observes of issue (IssueObservation). It is the one definition of
-// those four values: the state route's projection builds each issue's view from it, and PutIssue
-// compares it before and after each write to decide which fields a state event names.
+// ObservationOf is what Dispatch observes of issue (IssueObservation), read from the record: the
+// state route's projection builds each issue's view from it. The step role is the one the issue's
+// last write recorded (Issue.ObservedStepRole, issues.observed_step_role), named where the issue
+// stands at step (StandsAt), the reading the write of observed_step_role takes too (putIssueSQL).
+// A state event's values are not read from it: PutIssue compares the observation it scans from the
+// issues row before and after the write (scanObservedIssue), which reads the phase, the tree and
+// the wait as this does and the step role from the same column, since the role lives in the plan
+// rows the workflow moves before it writes the issue. So the route and the events name one step
+// role, also for a task stopped at a step, which has no running step (Issue.Running).
 func ObservationOf(issue Issue) IssueObservation {
 	observed := IssueObservation{Phase: issue.Phase}
 	if issue.Tree != "" {
@@ -81,8 +87,8 @@ func ObservationOf(issue Issue) IssueObservation {
 	if issue.AwaitingPerson() {
 		observed.WaitingOn = waitingOnOf(*issue.Awaiting)
 	}
-	if issue.Phase == phase.Step || issue.Hold != nil && issue.Hold.From == phase.Step {
-		observed.StepRole = string(issue.StepRole)
+	if StandsAt(issue) == phase.Step {
+		observed.StepRole = string(issue.ObservedStepRole)
 	}
 	return observed
 }

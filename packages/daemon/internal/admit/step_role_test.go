@@ -12,12 +12,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // checker is a role the deployment defines: no phase of Legion's is its, so a step of it runs as
-// the phase step, and the plan rows name it as the issue's running role (record.Issue.StepRole).
+// the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const checker claim.Role = "checker"
 
 // runAtCheckerStep writes key's plan `implementer checker` at generation, its task a running at
@@ -73,15 +75,27 @@ func standInFinishingTree(t *testing.T, pool *pgxpool.Pool, key string, held boo
 	runAtCheckerStep(t, pool, key, 1)
 }
 
-// The admission reads the role that works an issue with the issue (record.Issue.RoleAt,
-// workflow.OpenRoleOf), so at step it is the role of the running step, which no phase of
-// Legion's names (phase.RoleFor answers none for step):
+// standing is issue with the running steps a read of its plan rows gives it (record.RunningOf):
+// the checker's step 2 of task a where atChecker, and otherwise the one step of the task default
+// of a run with no plan rows, at the phase the issue works.
+func standing(issue record.Issue, atChecker bool) record.Issue {
+	if atChecker {
+		issue.Running = record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}})
+		return issue
+	}
+	issue.Running = record.RunningOf(issue, false, nil)
+	return issue
+}
+
+// The admission reads the role that works an issue with the issue (record.Issue.Running:
+// workflow.OpenStepsOf, workflow.PromotedOwners, record.Issue.RolesAt), so at step it is the role
+// of the running step, which no phase of Legion's names (phase.RoleFor answers none for step):
 //   - a re-admission's promotion (startMidPhaseMembers) starts the checker of a member at step
 //     with its phase's work;
 //   - the roles a promotion brings back (promotedRoles) take the checker of a member at step and
 //     of one held from it, after Legion's six, so a checker that has run on a held member comes
 //     back with no task, as each role of Legion's that has run on a held member does;
-//   - the tick's silent list (silentWorkers, through phaseWorkerOf) names a silent checker of an
+//   - the tick's silent list (silentWorkers, through phaseWorkersOf) names a silent checker of an
 //     issue at step, and the entry repair (owedEntryRoles, through the same selection) sends the
 //     checker of a slotted issue at step the work of the entry its phases row names;
 //   - the stalled-tree notice (stalledTreeReason) gives the checker the turn of a member at step
@@ -102,8 +116,8 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
-		if got := issue(t, pool, atStep); got.Phase != phase.Step || got.StepRole != checker {
-			t.Fatalf("%s after the promotion = %s with StepRole %q, want step with checker", atStep, got.Phase, got.StepRole)
+		if got := issue(t, pool, atStep); got.Phase != phase.Step || got.WorkerAt(phase.Step) != checker {
+			t.Fatalf("%s after the promotion = %s with the %q step running, want step with checker", atStep, got.Phase, got.WorkerAt(phase.Step))
 		}
 		starts := roleStarts(t, pool, atStep, checker)
 		if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].Task == "" {
@@ -118,11 +132,11 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			member record.Issue
 			want   []claim.Role
 		}{
-			{"at step", record.Issue{Phase: phase.Step, StepRole: checker}, withChecker},
-			{"held from step", record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, StepRole: checker}, withChecker},
-			{"at testing", record.Issue{Phase: phase.Testing, StepRole: claim.RoleTester}, claim.Roles},
-			{"held from testing", record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}}, claim.Roles},
-			{"at step with no plan rows", record.Issue{Phase: phase.Step}, claim.Roles},
+			{"at step", standing(record.Issue{Phase: phase.Step}, true), withChecker},
+			{"held from step", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true), withChecker},
+			{"at testing", standing(record.Issue{Phase: phase.Testing}, false), claim.Roles},
+			{"held from testing", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}}, false), claim.Roles},
+			{"at step with no plan rows", standing(record.Issue{Phase: phase.Step}, false), claim.Roles},
 		} {
 			if got := promotedRoles(c.member); !slices.Equal(got, c.want) {
 				t.Errorf("%s: the roles a promotion brings back = %v, want %v", c.name, got, c.want)
@@ -184,11 +198,11 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 
 	t.Run("the stalled text gives the checker the turn", func(t *testing.T) {
 		members := []record.Issue{
-			{Key: "LEGION-730", Phase: phase.Step, StepRole: checker},
-			{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, StepRole: checker},
-			{Key: "LEGION-732", Phase: phase.Testing},
+			standing(record.Issue{Key: "LEGION-730", Phase: phase.Step}, true),
+			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true),
+			standing(record.Issue{Key: "LEGION-732", Phase: phase.Testing}, false),
 		}
-		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil)
+		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil)
 		for _, want := range []string{
 			"\nLEGION-730 is in step. The checker has the turn. ",
 			"\nLEGION-731 is in held. The checker has the turn. ",

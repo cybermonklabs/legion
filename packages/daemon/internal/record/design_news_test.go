@@ -92,7 +92,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	backlogged := newsMember(child, phase.Implementing)
 	backlogged.Status = "backlog"
 	checking := newsMember(child, phase.Step)
-	checking.StepRole = "checker"
+	checking.Running = checkerRunning
 
 	for _, tc := range []struct {
 		name  string

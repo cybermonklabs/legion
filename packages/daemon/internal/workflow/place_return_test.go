@@ -159,7 +159,7 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	})
 
 	assertWalksAt(t, pool, engine, waiting.Key, phase.Step, stepPlace(3))
-	if got := issueOf(t, pool, engine, waiting.Key).StepRole; got != "linter" {
+	if got := issueOf(t, pool, engine, waiting.Key).WorkerAt(phase.Step); got != "linter" {
 		t.Fatalf("the running role = %q, want linter", got)
 	}
 	linters := roleStartsOf(t, pool, waiting.Key, "linter")

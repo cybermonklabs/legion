@@ -36,10 +36,10 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 }
 
 // conflictNoticeRole is the role a confirmed conflict's notice is told to while issue stands at at:
-// the worker of that phase, at step the role of the running step (record.Issue.RoleAt), and the
+// the worker of that phase, at step the role of the running step (record.Issue.WorkerAt), and the
 // architect where no worker holds the phase.
 func conflictNoticeRole(issue record.Issue, at phase.Phase) claim.Role {
-	if role := issue.RoleAt(at); role != "" && role != claim.RoleArchitect {
+	if role := issue.WorkerAt(at); role != "" && role != claim.RoleArchitect {
 		return role
 	}
 	return claim.RoleArchitect

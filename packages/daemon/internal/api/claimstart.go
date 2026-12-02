@@ -70,8 +70,9 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
 //
-//   - an issue held for that worker's own role (record.Issue.RoleAt of the phase it is held from,
-//     which at step is the role of its running step, a role the deployment defines) is
+//   - an issue held for that worker's own role (a running step of the role held at the phase the
+//     issue is held from, record.Issue.RunningAt, at step a role the deployment defines, or the
+//     step a stop of its task ended there, record.Store.StoppedStep: worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
 //     it was held from comes back, and its role is started on it;
 //   - an issue standing in that worker's own phase has that phase started again
@@ -115,7 +116,12 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	if recorded == nil || recorded.RoleAt(recorded.WorkingPhase()) != c.Role {
+	works, err := s.worksPhase(r.Context(), recorded, c.Role)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
+	}
+	if !works {
 		return 0, "", nil, false
 	}
 	working := recorded.WorkingPhase()
@@ -154,6 +160,32 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	}
 	s.log.Info("api: a retry restarted a phase", "claim", token, "issue", c.Issue, "phase", working)
 	return http.StatusAccepted, "", nil, true
+}
+
+// worksPhase says whether role works a step of recorded at the phase it works
+// (record.Issue.WorkingPhase), by the workflow's rule (record.WorksAt): a running step of the
+// role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
+// task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
+// read in a short read-only transaction of its own, and only for an issue held for its stopped
+// task. A stopped task's step is no running step, and a retry of its role is the workflow's to
+// refuse with the stop's own answer. A record the daemon does not hold works no step.
+func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
+	if recorded == nil {
+		return false, nil
+	}
+	if recorded.RunsAt(recorded.WorkingPhase(), role) {
+		return true, nil
+	}
+	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
+		return false, nil
+	}
+	var works bool
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		works, err = record.WorksAt(ctx, s.records, tx, *recorded, recorded.WorkingPhase(), role)
+		return err
+	})
+	return works, err
 }
 
 // restartedIssue reads issue's record after the restart of its phase working, and, in the same

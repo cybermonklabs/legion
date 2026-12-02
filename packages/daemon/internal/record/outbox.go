@@ -1067,7 +1067,7 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 }
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
-// issue's step where it stands at step (Issue.StepRole), a role the deployment defines, which the
+// issue's step where it stands at step (Issue.WorkerAt), a role the deployment defines, which the
 // phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
@@ -2853,14 +2853,15 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 }
 
 // MergeForwardWorker is the worker of issue at the phase at, the role that works it there
-// (Issue.RoleAt: the role phase.RoleFor gives at, or at step the role of the running step, which
-// the plan names), and whether step of a merge forward, a hold or a landed, goes to it
+// (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
+// names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
+// forward, a hold or a landed, goes to it
 // (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
 // (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
 // mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
 // to the worker of the phase it names, and to no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
-	worker := issue.RoleAt(at)
+	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)
 }
 
@@ -2923,7 +2924,7 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // role while issue stands at at (StandsAt): the merge of the head pr stands at is owed
 // (OwedMergeForward: an open ask of that head, not landed, whose asked role still owes it at at),
 // role is the worker of issue at at that the ask's hold reaches (MergeForwardWorker,
-// MergeForwardHold: at step the role of the running step, issue's StepRole, which the plan names
+// MergeForwardHold: at step the role of the running step, issue.WorkerAt(step), which the plan names
 // and the phase alone cannot), and role is not the role the ask names (MergeForward.Asked). Such a
 // hold told role to stop writing the workspace, not to complete at the head pr stands at, and to
 // wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementer made

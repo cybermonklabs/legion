@@ -42,18 +42,18 @@ type roleForReader struct {
 }
 
 // roleForReaders is every non-test reader of phase.RoleFor in the daemon, read directly or through
-// one of its forwarders (internal/workflow's RoleFor, record.Issue.RoleAt, and record's roleAt, the
-// one rule Issue.RoleAt and StoredPlan.Running read), and the tests that hold each one's behaviour.
-// A reader is a call, or the function passed as a value to a caller that calls it
-// (internal/daemon's wiring of api.Options.RoleFor). Four of them have a guard of their own for
-// admitted, the phase RoleFor answers the architect for: Engine.transition reads the role whose
-// step a move ends there too, and noticeFor, which names it, writes the notice of the move out of
-// admitted with no role (R2), Engine.leftItsPhase records no worker's completion while the issue
-// stands at admitted, the completion's entry fence
-// (intake.EntryFence, which the completion route and the workflow's handoff both ask) answers a
-// completion at admitted as one of a phase its role does not work, and the stalled-tree notice's
-// reason tells an issue at admitted as standing in a phase no role works, the words it wrote before
-// RoleFor named the architect there. Every other site reaches its answer through a guard that
+// one of its forwarders (internal/workflow's RoleFor, record's roleAt, the one rule stepOfRow and
+// StoredPlan.Running read, and record.Issue's RunningAt, RunsAt, RolesAt and WorkerAt), and the
+// tests that hold each one's behaviour. A reader is a call, or the function passed as a value to a
+// caller that calls it. Two of them have a guard of their own for admitted, the phase RoleFor
+// answers the architect for: Engine.transition reads the role whose step a move ends there too,
+// and noticeFor, which names it, writes the notice of the move out of admitted with no role (R2),
+// and Engine.leftItsPhase records no worker's completion while the issue stands at admitted. The
+// completion's entry fence (intake.EntryFence, which the completion route and the workflow's
+// handoff both ask) answers a completion at admitted as one of a phase its role does not work, and
+// the stalled-tree notice's reason tells an issue at admitted as standing in a phase no role
+// works, since each reads the running steps there and no step runs at admitted
+// (record.RunningOf). Every other site reaches its answer through a guard that
 // starts, resumes or reports no architect as a phase worker, or names the role an admitted root's
 // entry numbers are of, or names the architect in the notice of a task its owner stopped in the
 // architect's phase, where the stop ends no process (Engine.taskStopped, at admitted as at
@@ -65,11 +65,11 @@ type roleForReader struct {
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
 // own phase or the phase of the last step of a parent's task, neither of which is admitted
-// (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro
-// for the issues beneath it, and Engine.retroAgentRole, which names the
-// agent of the retro after a close by the retro's phase alone, the implementer, never the
-// architect, even for an issue that closes at admitted), or answers RoleFor's role for every phase
-// but step to the readers this list holds (record.Issue.RoleAt and record's roleAt), or never
+// (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro for
+// the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro after a
+// close by the retro's phase alone, the implementer, never the architect, even for an issue that
+// closes at admitted), or answers RoleFor's role for every phase but step to the readers this
+// list holds (record's roleAt, and record.RunningOf, read through record.Issue.RunningAt), or never
 // reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
@@ -91,55 +91,49 @@ type roleForReader struct {
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
 var roleForReaders = map[roleForSite]roleForReader{
-	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                 {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
-	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}:           {calls: 1, tests: []string{"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
-	{file: "internal/admit/admit.go", fn: "promotedRoles"}:                            {calls: 1, tests: []string{"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
-	{file: "internal/api/claimstart.go", fn: "server.restartWorkedPhase"}:             {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine", "TestTheOperatorRetriesADeploymentRolesClaim"}},
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:                  {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
-	{file: "internal/api/owed.go", fn: "owedBy"}:                                      {calls: 1, tests: []string{"TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue", "TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks", "TestClaimOwedAtAStepIsTheRunningStepsRoles"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:               {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
-	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}:             {calls: 1, tests: []string{"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:                {calls: 1, tests: []string{"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
-	{file: "internal/intake/facts.go", fn: "EntryFence"}:                              {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit", "TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
-	{file: "internal/phase/phase.go", fn: "Of"}:                                       {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
-	{file: "internal/projection/project.go", fn: "Project"}:                           {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake", "TestTheServedStateNamesTheRunningDeploymentRole"}},
-	{file: "internal/record/design_news.go", fn: "untold"}:                            {calls: 1, tests: []string{"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
-	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:              {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                     {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole", "TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
-	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                       {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
-	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                           {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
-	{file: "internal/record/record.go", fn: "roleAt"}:                                 {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
+	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                     {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
+	{file: "internal/admit/admit.go", fn: "promotedRoles"}:                {calls: 1, tests: []string{"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:          {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
+	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:         {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine", "TestTheOperatorRetriesADeploymentRolesClaim"}},
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:      {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
+	{file: "internal/api/owed.go", fn: "owedBy"}:                          {calls: 1, tests: []string{"TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue", "TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks", "TestClaimOwedAtAStepIsTheRunningStepsRoles"}},
+	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 1, tests: []string{"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:    {calls: 1, tests: []string{"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	{file: "internal/intake/facts.go", fn: "EntryFence"}:                  {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit", "TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
+	{file: "internal/phase/phase.go", fn: "Of"}:                           {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/projection/project.go", fn: "Project"}:               {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake", "TestTheServedStateNamesTheRunningDeploymentRole"}},
+	{file: "internal/record/design_news.go", fn: "untold"}:                {calls: 1, tests: []string{"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:  {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:         {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole", "TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
+	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:           {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
+	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}:             {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestAnIssueReadsTheRoleOfItsRunningStep"}},
+	{file: "internal/record/record.go", fn: "RunningOf"}:                  {calls: 1, tests: []string{"TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
+	{file: "internal/record/record.go", fn: "roleAt"}:                     {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
+	{file: "internal/record/record.go", fn: "stepOfRow"}:                  {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/store.go", fn: "WorkingRoles"}: {calls: 1, tests: []string{"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice",
+		"TestAHeldStepOfTheDeploymentNamesItsRole", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:           {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {calls: 1, tests: []string{"TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}:    {calls: 1, tests: []string{"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.samePhaseExempt"}:    {calls: 1, tests: []string{"TestParentWaitsHoldsEveryPhaseStart"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "undeliveredStart"}:          {calls: 1, tests: []string{"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
 	{file: "internal/workflow/conflict_notice.go", fn: "conflictNoticeRole"}:          {calls: 1, tests: []string{"TestConfirmedConflictTellsTheCurrentRoleOncePerHead", "TestAConflictNoticeAtStepFollowsTheRunningStepsRole"}},
-	{file: "internal/workflow/effects.go", fn: "HeldNotice"}:                          {calls: 1, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                             {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.arrive"}:                        {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveNamesWhoAskedAndGivesTheirWords"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.claimFailed"}:                   {calls: 1, tests: []string{"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.leftItsPhase"}:                  {calls: 1, tests: []string{"TestArchitectUnchangedByAWorkersCompletionAtAdmitted", "TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.restartPhase"}:                  {calls: 1, tests: []string{"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestARetryOfADeploymentStepRestartsItsRole"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                    {calls: 1, tests: []string{"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                    {calls: 2, tests: []string{"TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody", "TestAnIssueAtAdmittedRunsNoStep", "TestADeploymentRoleOfAnyTypeStartsAndReports"}},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                      {calls: 2, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
-	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                   {calls: 1, tests: []string{"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                      {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                {calls: 1, tests: []string{"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAnOwnersStopAtADeploymentStepNamesItsRole", "TestAStopReachesTheDeploymentRoleThatRuns"}},
-	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                   {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestABootStopsATaskWhoseRoleTheDeploymentLost", "TestAStopReachesTheDeploymentRoleThatRuns"}},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                 {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
-	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:            {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
-	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                  {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
-	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                    {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
-	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                      {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
-	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                      {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
-	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                     {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
-	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                  {calls: 2, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                       {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
-	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                           {calls: 1, tests: []string{"TestStrandedNamesTheClaimsNothingWillWake", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
-	{file: "internal/workflow/wake.go", fn: "OpenRoleOf"}:                             {calls: 1, tests: []string{"TestAnArchitectGetsNoBackstop", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
+		"TestAHeldStepOfTheDeploymentNamesItsRole", "TestARetryOfADeploymentStepRestartsItsRole"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:      {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
+	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:       {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:           {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
+	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:           {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
+	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:          {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
+	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:       {calls: 2, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
+	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:            {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
@@ -246,23 +240,36 @@ func functionName(fn *ast.FuncDecl) string {
 // RoleFor, a selector naming either through its package, in a call or passed as a value, or a call
 // of the bare name inside the package that declares it; record's roleAt, which answers
 // phase.RoleFor for every phase but step, a call of its bare name, which only record declares; and
-// record.Issue.RoleAt, which answers the same through roleAt, and so the architect for admitted and
-// accepting, a selector of RoleAt on any value. A bare RoleFor that is no call is a field key
-// (api.Options.RoleFor) and not a read, and appauth.AppRoleFor is another function and is not one
-// of these.
+// record.Issue's RunningAt, RunsAt, RolesAt and WorkerAt, whose steps carry the role of their phase
+// (record.RunningOf: the architect at the owner's acceptance) and whose WorkerAt answers
+// phase.RoleFor's role where no step runs, a call of any of them on any phase but phase.Step, where
+// a step names only the role a plan gives it and never the architect. A bare RoleFor that is no
+// call is a field key and not a read, and appauth.AppRoleFor is another function and is not one of
+// these.
 func readsRoleFor(node ast.Node) bool {
 	switch read := node.(type) {
 	case *ast.CallExpr:
-		name, ok := read.Fun.(*ast.Ident)
-		return ok && (name.Name == "RoleFor" || name.Name == "roleAt")
-	case *ast.SelectorExpr:
-		if read.Sel.Name == "RoleAt" {
-			return true
+		if name, ok := read.Fun.(*ast.Ident); ok {
+			return name.Name == "RoleFor" || name.Name == "roleAt"
 		}
+		if selector, ok := read.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"RunningAt", "RunsAt", "RolesAt", "WorkerAt"}, selector.Sel.Name) {
+			return len(read.Args) == 0 || !isStep(read.Args[0])
+		}
+	case *ast.SelectorExpr:
 		pkg, ok := read.X.(*ast.Ident)
 		return ok && (pkg.Name == "phase" || pkg.Name == "workflow") && read.Sel.Name == "RoleFor"
 	}
 	return false
+}
+
+// isStep is whether expr is phase.Step.
+func isStep(expr ast.Expr) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := selector.X.(*ast.Ident)
+	return ok && pkg.Name == "phase" && selector.Sel.Name == "Step"
 }
 
 // sortedSites is every key of sites, by file and then by function, so a failure lists the sites

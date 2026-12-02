@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -453,7 +452,6 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		issue.StepRole = "checker"
 		r.put(t, issue)(ctx, tx)
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-50",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-50-architect", GivenAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
@@ -471,29 +469,75 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 		// the issue last in every transaction that moves its task.
 		r.put(t, issue)(ctx, tx)
 	})
-	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
+	moveTo := func(p phase.Phase, place record.TaskPlace) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
 			if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", place, record.TaskRunning); err != nil {
 				t.Fatalf("move the task of %s to %+v: %v", issue.Key, place, err)
 			}
-			issue.Phase, issue.StepRole = p, claim.Role(role)
+			issue.Phase = p
 			r.put(t, issue)(ctx, tx)
 		}
 	}
 
-	from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Step, at(3), "linter")), stepRoleField)
+	from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Step, at(3))), stepRoleField)
 	if from[stepRoleField] != `"checker"` || to[stepRoleField] != `"linter"` {
 		t.Fatalf("the move of %s from the checker's step to the linter's names its step role from %s to %s, want \"checker\" to \"linter\"",
 			issue.Key, from[stepRoleField], to[stepRoleField])
 	}
 	// The control: the same write again moves nothing Dispatch observes.
 	assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)))
-	from, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "")),
+	from, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})),
 		record.StateFieldPhase, stepRoleField)
 	if from[stepRoleField] != `"linter"` || to[stepRoleField] != "null" {
 		t.Fatalf("the move of %s out of the linter's step names its step role from %s to %s, want \"linter\" to null",
 			issue.Key, from[stepRoleField], to[stepRoleField])
+	}
+}
+
+// The route and the state events name one step role for an issue whose task its owner stopped at
+// a step, though a stopped task has no running step (record.Issue.Running): the route serves the
+// role the issue's last write recorded (record.Issue.ObservedStepRole), which is the value the
+// event compares (issues.observed_step_role). The checker's step 2 of `implementer checker linter`
+// runs, and the route names the checker; the stop holds the issue, task-stopped, from step, and
+// the one transaction that writes it queues a change of the phase alone, while the route still
+// names the checker after it.
+func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	r := newChangeRig(t)
+	issue := changeIssue("LEGION-51", phase.Step)
+	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		r.put(t, issue)(ctx, tx)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: checkerStep}}
+		var steps []record.PlanStep
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
+		}
+		steps[0].Type = "implementation"
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			t.Fatalf("put the plan of %s: %v", issue.Key, err)
+		}
+		r.put(t, issue)(ctx, tx)
+	})
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
+	}
+
+	stop := func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", checkerStep, record.TaskStopped); err != nil {
+			t.Fatalf("stop the task of %s: %v", issue.Key, err)
+		}
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+		r.put(t, issue)(ctx, tx)
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
 	}
 }
 
