@@ -1022,9 +1022,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.apiV1End != "" {
 		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
-		// it is ahead, 410 API_V1_ENDED once it has passed. It renders last, and only when set, so
-		// a deployment that leaves it unset renders the pod it always had.
+		// it is ahead, 410 API_V1_ENDED once it has passed. It renders only when set, so a
+		// deployment that leaves it unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
+	}
+	if s.connectionBudget.budget > 0 {
+		// The connection budget envoy-dispatch checks before it opens a pool: roles.server, and
+		// the most app pods that hold connections at one time (newDispatchConnectionBudget). It
+		// renders last, and only with connectionBudget, so a deployment that leaves the block
+		// unset renders the pod it always had.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
+			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
 	}
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,

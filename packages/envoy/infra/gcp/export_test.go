@@ -195,6 +195,10 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	// ConnectionBudget and ConnectionProcesses are DISPATCH_CONNECTION_BUDGET and
+	// DISPATCH_CONNECTION_PROCESSES as rendered, 0 without connectionBudget, where neither renders.
+	ConnectionBudget    int
+	ConnectionProcesses int
 }
 
 // ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
@@ -225,6 +229,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
 	}
 	if rolling := strategy.rollingUpdate; rolling != nil {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}

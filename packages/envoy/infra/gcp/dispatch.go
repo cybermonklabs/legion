@@ -37,7 +37,7 @@ const (
 	// 15 GB. During a roll, every app pod that holds connections (the replicas, the surge pod and
 	// pods still terminating, for up to their grace period) times dispatchConnectionsPerPod must
 	// fit in the instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
-	// consumer sets databaseTier for its replica count.
+	// consumer sets databaseTier for its replica count; connectionBudget checks it at preview.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
 	defaultDispatchReplicas     = 1
@@ -578,6 +578,24 @@ type DispatchArgs struct {
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 
+	// ConnectionBudget turns on the check of the connections Dispatch's processes hold to the
+	// database: the instance's maxConnections, the otherDatabases connections it keeps for its
+	// other databases, each role's budget (roles, whose key server, the app Deployment's pods, is
+	// required), and otherProcesses, every other Dispatch process the deployment runs against the
+	// database, such as the migration runner's lock watch and the census and backfill Jobs. The
+	// app's envoy-dispatch container gets DISPATCH_CONNECTION_BUDGET, roles.server, and
+	// DISPATCH_CONNECTION_PROCESSES, the most app pods that hold connections at one time: with a
+	// rolling update the replicas new pods, the maxSurge pods above them and as many old pods,
+	// still in their grace period, as the replicas; recreated (one replica, or replaceUnderHold),
+	// the replicas. The server checks the two before it opens a pool. The preview is refused when
+	// those pods, at dispatchConnectionsPerPod connections each, pass roles.server, and when every
+	// role's budget and every other process's count times its connections pass the instance's
+	// budget, maxConnections less otherDatabases less PostgreSQL's 3 reserved connections; the
+	// refusal names every term (newDispatchConnectionBudget). A role the component runs no
+	// Deployment for counts in the instance's check alone. Unset, neither variable renders and
+	// nothing is checked.
+	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
+
 	// NatsInCluster: the app and the listener dial natsUrl directly, at an address their own
 	// cluster resolves, rather than through the front door's SOCKS5 proxy. Neither NATS client
 	// carries ENVOY_NATS_SOCKS5_PROXY then, and the component renders no SOCKS5 proxy on the front
@@ -757,6 +775,42 @@ type DispatchClusterArgs struct {
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
+// DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
+// role's budget, and the other processes that hold some of the instance's connections.
+type DispatchConnectionBudgetArgs struct {
+	// MaxConnections is the instance's max_connections, at least 1.
+	MaxConnections int `pulumi:"maxConnections"`
+	// OtherDatabases is the connections the instance keeps for its databases other than
+	// Dispatch's, 0 for none.
+	OtherDatabases int `pulumi:"otherDatabases"`
+	// Roles maps each Dispatch role to its budget, at least 1: the most connections all the
+	// role's processes may hold together. The key server, the app Deployment's pods, is required.
+	Roles map[string]int `pulumi:"roles"`
+	// OtherProcesses are the other Dispatch processes that open connections to the database, one
+	// entry for each kind.
+	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+}
+
+// Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchConnectionBudget")
+}
+
+// DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
+// counts against the instance.
+type DispatchProcessArgs struct {
+	// Kind names the process in the budget's account, such as migration-lock-watch or census.
+	Kind string `pulumi:"kind"`
+	// Count is the most processes of the kind that hold connections at one time, at least 1.
+	Count int `pulumi:"count"`
+	// Connections is the most connections one of them opens, at least 1.
+	Connections int `pulumi:"connections"`
+}
+
+// Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
+func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
+
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
 // pod configuration, so a seed would be disclosed or used as the wrong credential. An int input,
@@ -895,6 +949,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for _, f := range dispatchConnectionBudgetSeedFields(args.ConnectionBudget) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
+		}
+	}
 	return "", false
 }
 
@@ -962,6 +1021,9 @@ type Dispatch struct {
 // (newDispatchOriginList), and each of the three lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
+// connectionBudget is what DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES render,
+// checked against the app's replicas and update rule, and the zero value when its input is unset,
+// where neither renders (newDispatchConnectionBudget).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
 // cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
 // tailscale and tools images, outsideOrigin, signIn, signInWorkspaceDomains, signInOutside and
@@ -1026,6 +1088,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
+	connectionBudget                            dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	answerer                                    dispatchAnswerer
@@ -1406,6 +1469,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
+		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
@@ -2520,6 +2584,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	// The budget counts the app's pods by the replicas and the update rule resolved above, the
+	// ones its Deployment renders with (dispatchStrategyFor, heldReplacement).
+	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {
