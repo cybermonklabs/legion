@@ -342,17 +342,55 @@ func requirePublishRefusal(t *testing.T, p *dispatchProcess) {
 	requireOwnerLockRefusal(t, p, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal, "SQLSTATE 23514")
 }
 
+func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuild, webDist string) *dispatchProcess {
+	t.Helper()
+	options := builds.options(nil)
+	options.Binary, options.WebDist = legacy.path("envoy-dispatch"), webDist
+	return startDispatchProcessWith(t, builds.databaseURL(t), options)
+}
+
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
+
+	// This row runs only in CI's two-build job, so the negative control runs beside it.
+	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
+		builds := newTwoBuilds(t)
+		ctx := t.Context()
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_protocol_refused on public.dashboard_builds`); err != nil {
+			t.Fatalf("drop the dashboard publish refusal trigger: %v", err)
+		}
+		builds.startCurrent(t, nil)
+		p := startProtocolZeroBuild(t, builds, legacy, legacy.path("web"))
+		ctx, cancel := context.WithTimeout(ctx, protocolZeroPublishBound)
+		defer cancel()
+		if !testwait.Holds(protocolZeroPublishBound, 100*time.Millisecond, func() bool {
+			select {
+			case <-p.Exited:
+				// Registration can still refuse this boot after it has published.
+				if !p.logged("dispatch: register this server process", "server_processes"+protocolZeroRefusal) {
+					t.Fatalf("the protocol-0 build exited without reaching registration:\n%s", p.Output.String())
+				}
+			default:
+			}
+			var published bool
+			if err := builds.database.Pool.QueryRow(ctx, `select exists (
+				select 1 from dashboard_builds where commit = $1 and owner_lock_protocol = 0
+			)`, legacy.commit).Scan(&published); err != nil {
+				t.Fatalf("read the protocol-0 build's dashboard publication: %v\n%s", err, p.Output.String())
+			}
+			return published
+		}) {
+			t.Fatalf("the protocol-0 build did not publish within %s:\n%s", protocolZeroPublishBound, p.Output.String())
+		}
+	})
+
 	builds := newTwoBuilds(t)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "PUB")
 	current.createProject(t, project, "Protocol zero publication")
 	before, _ := current.createIssueIn(t, project, "Before the refused publish", "A spec.\n")
 
-	options := builds.options(nil)
-	options.Binary, options.WebDist = legacy.path("envoy-dispatch"), legacy.path("web")
-	requirePublishRefusal(t, startDispatchProcessWith(t, builds.databaseURL(t), options))
+	requirePublishRefusal(t, startProtocolZeroBuild(t, builds, legacy, legacy.path("web")))
 
 	ctx := context.Background()
 	var published int
@@ -374,6 +412,31 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
+
+	// This row runs only in CI's two-build job, so the negative control runs beside it.
+	t.Run("control: c-gate-retired without the refusal trigger the build registers", func(t *testing.T) {
+		builds := newTwoBuilds(t)
+		ctx := t.Context()
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger server_processes_owner_lock_protocol_refused on public.server_processes`); err != nil {
+			t.Fatalf("drop the process registration refusal trigger: %v", err)
+		}
+		builds.startCurrent(t, nil)
+		p := startProtocolZeroBuild(t, builds, legacy, "")
+		if err := p.healthyWithin(answerBound); err != nil {
+			t.Fatal(err)
+		}
+		var registered bool
+		if err := builds.database.Pool.QueryRow(ctx, `select exists (
+			select 1 from server_processes where owner_lock_protocol = 0
+		)`).Scan(&registered); err != nil {
+			t.Fatalf("read the protocol-0 build's registration: %v", err)
+		}
+		if !registered {
+			t.Fatalf("server_processes holds no row at protocol 0:\n%s", p.Output.String())
+		}
+		stop(t, p)
+	})
+
 	builds := newTwoBuilds(t)
 	current := builds.startCurrent(t, nil)
 	if protocol := registeredOwnerLockProtocol(t, builds.database, current, builds.currentName(), 30*time.Second); protocol != store.OwnerLockProtocol {
@@ -386,9 +449,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	}
 
 	// With no web files the old binary skips publishing and reaches registration.
-	options := builds.options(nil)
-	options.Binary = legacy.path("envoy-dispatch")
-	refused := startDispatchProcessWith(t, builds.databaseURL(t), options)
+	refused := startProtocolZeroBuild(t, builds, legacy, "")
 	if !testwait.Holds(answerBound, 100*time.Millisecond, func() bool {
 		var live bool
 		if err := builds.database.Pool.QueryRow(ctx, `
