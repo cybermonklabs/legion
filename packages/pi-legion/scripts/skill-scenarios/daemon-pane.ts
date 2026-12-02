@@ -1267,6 +1267,12 @@ const WRITES_STEPS: readonly Marker[] = [
   {
     file: STEPS_GO,
     text: `\tswitch trigger {\n\tcase ${FAILED_TRIGGERS.join(", ")}:\n\t\treturn ResultFailed, true\n\t}\n\treturn ResultPassed, false`,
+    // Main's #6766 also fails the step of a role the deployment defines on its own trigger, which
+    // no step of a builtin role fires, so no run of the rig sends it (step-records.ts's endOf).
+    or: {
+      file: STEPS_GO,
+      text: `\tswitch trigger {\n\tcase ${[...FAILED_TRIGGERS.slice(0, -1), "TriggerStepFailed", ...FAILED_TRIGGERS.slice(-1)].join(", ")}:\n\t\treturn ResultFailed, true\n\t}\n\treturn ResultPassed, false`,
+    },
   },
   {
     file: STEPS_GO,
@@ -1492,6 +1498,12 @@ const STEPS_ON_WALK: readonly Marker[] = [
   {
     file: PLAN_PACKAGE_GO,
     text: "\tfor _, step := range steps {\n\t\tline = append(line, d.Roles[step.Role].Phase)\n\t}\n\treturn append(line, phase.Retro, phase.Merging)",
+    // Main's #6766 reads the phase off the role's name (RunsAs), which is builtinRoles' phase for
+    // each role a step of the rig names.
+    or: {
+      file: PLAN_PACKAGE_GO,
+      text: "\tfor _, step := range steps {\n\t\tline = append(line, RunsAs(step.Role))\n\t}\n\treturn append(line, phase.Retro, phase.Merging)",
+    },
   },
   {
     file: LINE_GO,
@@ -1499,6 +1511,10 @@ const STEPS_ON_WALK: readonly Marker[] = [
     or: {
       file: "daemon/internal/record/plan.go",
       text: "func Line(steps []PlanStep) []phase.Phase {\n\treturn plan.Line(NamedSteps(steps), BuiltinDeployment)\n}",
+      or: {
+        file: "daemon/internal/record/plan.go",
+        text: "func Line(steps []PlanStep) []phase.Phase {\n\treturn plan.Line(NamedSteps(steps))\n}",
+      },
     },
   },
   {
@@ -1523,6 +1539,11 @@ const STEPS_ON_WALK: readonly Marker[] = [
   {
     file: STEPS_GO,
     text: `\tswitch place.Kind {\n${ACT_RUNS.map(({ kind, role, type }) => `\tcase ${goConstant("record.Place", kind)}:\n\t\treturn "${role}", "${type}", true`).join("\n")}\n\tcase record.PlaceStep:\n\t\tif place.Position >= 1 && place.Position <= len(w.Steps) {\n\t\t\tnamed := w.Steps[place.Position-1]\n\t\t\treturn stepRole(named.Role), named.Type, true\n\t\t}\n\t}`,
+    // Main's #6766 reads the same step through record.StepAt, which bounds the place as before.
+    or: {
+      file: STEPS_GO,
+      text: `\tswitch place.Kind {\n${ACT_RUNS.map(({ kind, role, type }) => `\tcase ${goConstant("record.Place", kind)}:\n\t\treturn "${role}", "${type}", true`).join("\n")}\n\tcase record.PlaceStep:\n\t\tif named, found := record.StepAt(w.Steps, place); found {\n\t\t\treturn stepRole(named.Role), named.Type, true\n\t\t}\n\t}`,
+    },
   },
   { file: STEPS_GO, text: "return stands.StepPlace(w.Task), role, typ, true" },
   { file: RECORD_PLAN_GO, text: "return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}" },
