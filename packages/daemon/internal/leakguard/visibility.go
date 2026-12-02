@@ -2,12 +2,14 @@ package leakguard
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -26,6 +29,18 @@ import (
 )
 
 const rateLimitWaitBound = 2 * time.Minute
+
+// privateVisibilityBound is how long a private or internal visibility answer stays valid in the
+// role's own state volume (keepVisibility). Measured over 2,694 sessions, a 2-minute keep answers
+// 29.1% of the guarded calls naming a private organization's repository with no read (30 s 18.2%,
+// 1 min 23.9%, 3 min 31.9%, 5 min 35.8%), 81% of what 5 minutes answers with 40% of the exposure;
+// it also covers the capability report's second and third attempts, which start about 30 s and
+// 60 s after the first. It is the guard's whole exposure if a repository turns public in that time.
+const privateVisibilityBound = 2 * time.Minute
+
+// roleStateBase is the role state volume's base directory when Options.RoleState is empty:
+// RoleStateBase in the binary, and a temporary directory in this package's tests (main_test.go).
+var roleStateBase = RoleStateBase
 
 // Clock supplies the time and waits visibility reads use. Tests replace it so retrying a near
 // rate-limit reset does not sleep for wall-clock time.
@@ -53,8 +68,9 @@ func (wallClock) Sleep(ctx context.Context, wait time.Duration) error {
 // kept answer, GitHub's GraphQL API, git's ls-remote, or GitHub's REST API through curl. GraphQL
 // and ls-remote are the reads the guard makes when the REST read is refused for a spent rate limit
 // it does not wait for (Guard.Visibility). curl and ls-remote are the reads it makes when gh's REST
-// read failed on its connection to GitHub (Guard.readWithoutGh); where curl meets a spent core
-// limit there, the GraphQL read through gh follows, as it follows gh's (readWithoutREST).
+// read failed on its connection to GitHub, or a bound the caller's deadline shortened stopped it
+// (Guard.readWithoutGh); where curl meets a spent core limit there, the GraphQL read through gh
+// follows, as it follows gh's (readWithoutREST).
 // ls-remote is also the one read it makes when `legion gh` refuses the REST read because the
 // project's gh bundle holds no directory for the repository's owner (Guard.readUnservedOwner).
 type VisibilitySource string
@@ -68,34 +84,44 @@ const (
 )
 
 // Visibility is what GitHub reports the repository slug ("owner/name") as. Public answers stay
-// for the role's pod life. Private and internal answers are read each time, so a repository made
-// public cannot skip a rule pass.
+// for the role's pod life under $XDG_STATE_HOME. Private and internal answers stay for
+// privateVisibilityBound in the role's own state volume (RoleStateBase), where only that role can
+// write, and are read again once the bound passes; outside a pod with no writable role volume
+// they are not kept. A failed read is never kept.
 //
 // The REST read comes first (readVisibility). A read GitHub refuses for a rate limit, read with
 // internal/githubrest's model (rateLimitFrom), is read once more after the wait GitHub asks for,
 // where waitFits allows that wait. A limit still spent after it, and one not waited for, is read
 // another way (readWithoutREST). A gh read that failed on its connection to GitHub, with no answer
-// from GitHub (ghTransportFailure), is read without gh (readWithoutGh). A read `legion gh` refuses
+// from GitHub (ghTransportFailure), and one that a bound of the guard's own stopped as
+// ghStoppedByItsBound says, are read without gh (readWithoutGh). A read `legion gh` refuses
 // because the project's gh bundle holds no directory for the repository's owner
-// (Guard.unservedOwner) is read with no credential (readUnservedOwner). A read GitHub answered 404
-// (notFoundError) is read no other way. The answer is kept as gh's is.
+// (Guard.unservedOwner), as the line it prints or as the caller's GhRead refusal
+// (Guard.ghReadRefused), is read with no credential (readUnservedOwner). A read GitHub answered
+// 404 (notFoundError) is read no other way. The answer is kept as gh's is.
 //
 // The header-bearing read is:
 //
 //	gh api --hostname github.com repos/<slug> --include --jq .visibility
 //
-// run with PUBLIC_LEAK_CHECK_VISIBILITY_READ=<slug> in its environment. A pod's gh is `legion
-// gh`, which calls this guard, so this read must not be mistaken for the shared check's callback
-// or it would recurse. The callback's exact argv is separate (VisibilityReadArgs): it has no
-// `--include`, while this reader needs the headers to detect a near rate limit. `legion gh`
-// answers the callback by the same rule (FreshVisibility). The caller reaches this through
-// Guard.scanThrough, which lets no slug the exemption would refuse get this far.
+// run with PUBLIC_LEAK_CHECK_VISIBILITY_READ=<slug> in the environment `gh` starts from
+// (ghReadEnv). In `legion gh` and `legion leak-check`, which name the gh of the guard's reads
+// (Options.GhRead), the guard runs the real gh itself, with the gh directory of the repository's
+// owner, as `legion gh` routes the read, and no second `legion gh` starts for it. Elsewhere it
+// runs `gh` from PATH, and a pod's gh is `legion gh`, which calls this guard, so this read must
+// not be mistaken for the shared check's callback or it would recurse. The
+// callback's exact argv is separate (VisibilityReadArgs): it has no `--include`, while this reader
+// needs the headers to detect a near rate limit. `legion gh` answers the callback by the same rule
+// (FreshVisibility), with a guard that runs its reads with the real gh itself, as the guard over
+// a guarded call does (cmd/legion's answerVisibilityRead and ghGuardRead), and runs `gh` from
+// PATH only where PATH's first gh is not the wrapper that runs `legion gh`. The caller reaches
+// this through Guard.scanThrough, which lets no slug the exemption would refuse get this far.
 func (g *Guard) Visibility(ctx context.Context, slug string) (Visibility, error) {
 	return g.visibility(ctx, slug, true)
 }
 
-// FreshVisibility is Visibility without the kept answers: it neither trusts a kept public nor
-// keeps one. `legion gh` answers the shared public leak check's own read with it. The check keeps
+// FreshVisibility is Visibility without the kept answers: it neither trusts nor writes either
+// keep. `legion gh` answers the shared public leak check's own read with it. The check keeps
 // answers of its own, for a time it sets, and asks some of them fresh: it reads every other remote
 // of a push fresh, and counts the commits of one it reads public as held, which it does not scan.
 // A kept public, which never expires, would answer that read for a repository made private since,
@@ -104,7 +130,7 @@ func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, e
 	return g.visibility(ctx, slug, false)
 }
 
-// visibility is Visibility, trusting and keeping public answers where kept says so.
+// visibility is Visibility, trusting and keeping answers where kept says so.
 func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
 	if kept {
 		if visibility, ok := g.keptVisibility(slug); ok {
@@ -124,12 +150,15 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 	}
 	source := VisibilityFromGitHub
 	var unreached *transportError
+	var stoppedAfterAnswer *stoppedAfterAnswerError
 	var unserved *unservedOwnerError
 	switch {
 	case errors.As(err, &limited):
 		visibility, source, err = g.readWithoutREST(ctx, slug, limited)
 	case errors.As(err, &unreached):
 		visibility, source, err = g.readWithoutGh(ctx, slug, unreached)
+	case errors.As(err, &stoppedAfterAnswer):
+		visibility, source, err = g.readWithoutGh(ctx, slug, stoppedAfterAnswer)
 	case errors.As(err, &unserved):
 		visibility, source, err = g.readUnservedOwner(ctx, slug, unserved)
 	}
@@ -249,43 +278,90 @@ type visibilityCacheEntry struct {
 	Visibility Visibility `json:"visibility"`
 }
 
+type privateVisibilityCacheEntry struct {
+	Visibility Visibility `json:"visibility"`
+	ReadAt     string     `json:"read_at"`
+}
+
 func (g *Guard) keptVisibility(slug string) (Visibility, bool) {
-	path := g.visibilityCachePath(slug)
+	if path := g.visibilityCachePath(slug); path != "" {
+		if content, ok := readKeptVisibilityFile(path); ok {
+			var entry visibilityCacheEntry
+			if json.Unmarshal(content, &entry) == nil && entry.Visibility == Public {
+				return Public, true
+			}
+		}
+	}
+	path := g.privateVisibilityCachePath(slug)
 	if path == "" {
 		return "", false
 	}
-	// The open is rolefile.OpenDirectory's, which follows no link under gVisor either and waits on
-	// no FIFO.
-	dirPath := filepath.Dir(path)
-	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
+	content, ok := readKeptVisibilityFile(path)
+	if !ok {
+		return "", false
+	}
+	var entry privateVisibilityCacheEntry
+	if json.Unmarshal(content, &entry) != nil {
+		return "", false
+	}
+	if entry.Visibility != Private && entry.Visibility != Internal {
+		return "", false
+	}
+	readAt, err := time.Parse(time.RFC3339Nano, entry.ReadAt)
 	if err != nil {
 		return "", false
+	}
+	age := g.clock().Now().Sub(readAt)
+	if age < 0 || age >= privateVisibilityBound {
+		return "", false
+	}
+	return entry.Visibility, true
+}
+
+func readKeptVisibilityFile(path string) ([]byte, bool) {
+	dirPath := filepath.Dir(path)
+	parentPath := filepath.Dir(dirPath)
+	if pInfo, err := os.Lstat(parentPath); err != nil || !pInfo.IsDir() || !privateToUser(pInfo) {
+		return nil, false
+	}
+	// The open is rolefile.OpenDirectory's, which follows no link under gVisor either and waits on
+	// no FIFO.
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
+	if err != nil {
+		return nil, false
 	}
 	dir := os.NewFile(uintptr(dirfd), dirPath)
 	defer dir.Close()
-	info, err := dir.Stat()
-	if err != nil || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
-		return "", false
+	if !openedPrivateAs(dir, dirPath, fs.ModeDir) {
+		return nil, false
 	}
 	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	cache := os.NewFile(uintptr(fd), path)
 	defer cache.Close()
-	info, err = cache.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return "", false
+	if !openedPrivateAs(cache, path, 0) {
+		return nil, false
 	}
 	content, err := io.ReadAll(cache)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
-	var entry visibilityCacheEntry
-	if json.Unmarshal(content, &entry) != nil || entry.Visibility != Public {
-		return "", false
+	return content, true
+}
+
+// openedPrivateAs says whether file, just opened from path, is of type kind (fs.ModeDir for a
+// directory, 0 for a regular file), owned by this user with no permission for group or others,
+// and matches Lstat of path: under gVisor, O_DIRECTORY|O_NOFOLLOW can follow a link to a
+// directory, so checking Lstat and os.SameFile catches a link there too.
+func openedPrivateAs(file *os.File, path string, kind fs.FileMode) bool {
+	opened, err := file.Stat()
+	if err != nil || opened.Mode().Type() != kind || !privateToUser(opened) {
+		return false
 	}
-	return Public, true
+	found, err := os.Lstat(path)
+	return err == nil && found.Mode().Type() == kind && os.SameFile(opened, found)
 }
 
 func ownedByCurrentUser(info os.FileInfo) bool {
@@ -293,27 +369,63 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 	return ok && stat.Uid == uint32(os.Getuid())
 }
 
+// privateToUser says whether info is owned by this user with no permission for group or others.
+func privateToUser(info os.FileInfo) bool {
+	return ownedByCurrentUser(info) && info.Mode().Perm()&0o077 == 0
+}
+
 func (g *Guard) keepVisibility(slug string, visibility Visibility) {
-	if visibility != Public {
+	switch visibility {
+	case Public:
+		state := value(g.base(), "XDG_STATE_HOME")
+		if state == "" {
+			return
+		}
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return
+		}
+		encoded, err := json.Marshal(visibilityCacheEntry{Visibility: Public})
+		if err != nil {
+			return
+		}
+		writeKeptVisibility(state, slug, encoded)
+	case Private, Internal:
+		base := g.writableRoleState()
+		if base == "" {
+			return
+		}
+		encoded, err := json.Marshal(privateVisibilityCacheEntry{
+			Visibility: visibility,
+			ReadAt:     g.clock().Now().UTC().Format(time.RFC3339Nano),
+		})
+		if err != nil {
+			return
+		}
+		writeKeptVisibility(base, slug, encoded)
+	}
+}
+
+// keptVisibilityDirs are the directories, under a keep's base, that hold one file for each kept
+// answer (keptVisibilityPath): $XDG_STATE_HOME for a public answer, the role's own state volume
+// for a private or internal one.
+var keptVisibilityDirs = []string{"legion-gh", "visibility"}
+
+// keptVisibilityPath is the file under base that keeps slug's answer.
+func keptVisibilityPath(base, slug string) string {
+	return filepath.Join(base, filepath.Join(keptVisibilityDirs...), visibilityCacheFile(slug))
+}
+
+func writeKeptVisibility(base, slug string, encoded []byte) {
+	dir, ok := ensurePrivateDir(base, keptVisibilityDirs...)
+	if !ok {
 		return
 	}
-	path := g.visibilityCachePath(slug)
-	if path == "" {
-		return
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return
-	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return
-	}
-	encoded, err := json.Marshal(visibilityCacheEntry{Visibility: visibility})
-	if err != nil {
+	path := keptVisibilityPath(base, slug)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || !privateToUser(info) {
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	tmp, err := os.CreateTemp(dir, ".visibility-")
@@ -335,13 +447,76 @@ func (g *Guard) keepVisibility(slug string, visibility Visibility) {
 	_ = os.Rename(tmp.Name(), path)
 }
 
+// ensurePrivateDir creates each element under base with mode 0700 where missing and verifies that
+// every existing element is a real directory owned by this user with no permission for group or
+// others. It never follows a link and never changes the mode of a pre-existing directory.
+func ensurePrivateDir(base string, elems ...string) (string, bool) {
+	cur := base
+	for _, elem := range elems {
+		cur = filepath.Join(cur, elem)
+		err := os.Mkdir(cur, 0o700)
+		created := err == nil
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return "", false
+		}
+		info, err := os.Lstat(cur)
+		if err != nil || !info.IsDir() || !ownedByCurrentUser(info) {
+			return "", false
+		}
+		if created && info.Mode().Perm() != 0o700 {
+			if err := os.Chmod(cur, 0o700); err != nil {
+				return "", false
+			}
+			info, err = os.Lstat(cur)
+			if err != nil || !info.IsDir() {
+				return "", false
+			}
+		}
+		if !privateToUser(info) {
+			return "", false
+		}
+	}
+	return cur, true
+}
+
+func visibilityCacheFile(slug string) string {
+	sum := sha256.Sum256([]byte(slug))
+	return fmt.Sprintf("%x.json", sum)
+}
+
 func (g *Guard) visibilityCachePath(slug string) string {
 	state := value(g.base(), "XDG_STATE_HOME")
 	if state == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(slug))
-	return filepath.Join(state, "legion-gh", "visibility", fmt.Sprintf("%x.json", sum))
+	return keptVisibilityPath(state, slug)
+}
+
+func (g *Guard) roleState() string { return cmp.Or(g.opts.RoleState, roleStateBase) }
+
+func (g *Guard) writableRoleState() string { return WritableRoleState(g.roleState()) }
+
+// WritableRoleState is base where it is a directory this process can write, and "" otherwise, an
+// empty base among them: the role's own state volume (RoleStateBase) where a role has one, which
+// holds the guard's kept private and internal answers (keepVisibility) and cmd/legion's copies of
+// gh's help (its newGhHelpKeep).
+func WritableRoleState(base string) string {
+	if base == "" {
+		return ""
+	}
+	info, err := os.Stat(base)
+	if err != nil || !info.IsDir() || unix.Access(base, unix.W_OK) != nil {
+		return ""
+	}
+	return base
+}
+
+func (g *Guard) privateVisibilityCachePath(slug string) string {
+	base := g.writableRoleState()
+	if base == "" {
+		return ""
+	}
+	return keptVisibilityPath(base, slug)
 }
 
 // VisibilityReadVar is the environment variable the shared public leak check's own visibility
@@ -393,36 +568,108 @@ func VisibilityGraphQLArgs(slug string) []string {
 // (measured on 2026-11-27). Each read takes its answer from standard output alone, so those lines
 // would change no answer, but the REST read takes a failure on gh's connection from standard
 // error, where it must be the one line there (ghTransportFailure): under a caller's GH_DEBUG that
-// failure would be refused, where without it the read goes on to curl.
+// failure would be refused, where without it the read goes on to curl. Where the caller answers
+// the read's gh (Options.GhRead), these are in the environment it is handed, and what of them
+// reaches its program is its answer's.
 func ghReadEnv(slug string) []string {
 	return []string{VisibilityReadVar + "=" + slug, "GH_HOST=github.com", "NO_COLOR=1", "CLICOLOR_FORCE=0", "GH_DEBUG="}
 }
 
+// GhReadChild is the gh one of the guard's gh reads runs where the caller answers it
+// (Options.GhRead): Program, an absolute path, run with the read's arguments, gh's own name
+// aside, and Env, the whole environment it runs with, to which the guard adds nothing.
+//
+// Output, where it is not nil, reads what gh prints on its way to the guard: the guard hands it
+// the writer it reads gh's standard error into, and gh writes, in that writer's place, to the
+// writer Output answers, which passes on to the first every byte the guard is to read. Both reads
+// read gh's standard error apart from its standard output, and gh writes its standard error alone
+// through it (Guard.run).
+// The guard calls the end Output answers once gh has run, before it reads what gh printed, with
+// the status gh ran to: its exit code, 128+<signal> where a signal ended it, -1 where it never
+// started. cmd/legion's `legion gh` and `legion leak-check`
+// answer one that counts the read's requests from the lines GH_DEBUG adds, and takes those lines
+// out (their ghGuardRead).
+type GhReadChild struct {
+	Program string
+	Env     []string
+	Output  func(stderr io.Writer) (io.Writer, func(status int))
+}
+
+// ghReadChild is the child of the guard's gh read of slug whose arguments, gh's own name aside,
+// are args: `gh` from the base environment's PATH with ghReadEnv on top of the guard's own names,
+// and where the caller fills Options.GhRead, the program, the whole environment and the reader of
+// gh's output (GhReadChild.Output) it answers for slug, handed the environment that `gh` would
+// have started from. An error is that answer's refusal, and no gh runs.
+func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
+	if g.opts.GhRead == nil {
+		return child{argv: append([]string{"gh"}, args...), env: ghReadEnv(slug)}, nil
+	}
+	read, err := g.opts.GhRead(slug, g.env(g.base(), nil, ghReadEnv(slug)...))
+	if err != nil {
+		return child{}, err
+	}
+	return child{argv: append([]string{read.Program}, args...), environ: read.Env, output: read.Output}, nil
+}
+
+// ghReadRefused is the guard's REST read of slug that Options.GhRead refused with err before any
+// gh ran, read as the same refusal is read where `legion gh` prints it (Guard.unservedOwner): an
+// *OwnerNotServedError alone, for slug's owner as `legion gh` names it and for the bundle the
+// guard's environment names, is the *unservedOwnerError the guard then reads with no credential
+// (readUnservedOwner). An OwnerNotServedError wrapped in a longer refusal, a configured rename's
+// whose new owner the bundle holds no directory for (ghroute.DirFor), is no such refusal, which is
+// why this asserts the type rather than unwraps it, and neither is any other error: each refuses
+// the read, naming it.
+func (g *Guard) ghReadRefused(slug string, err error) error {
+	if notServed, ok := err.(*OwnerNotServedError); ok {
+		if unserved := g.unservedOwner(2, "", ownerNotServedLine(notServed.Owner, notServed.OwnersDir)+"\n", slug); unserved != nil {
+			return unserved
+		}
+	}
+	return fmt.Errorf("gh api repos/%s was refused before gh ran: %w", shownText(slug), err)
+}
+
 // ghVisibility is the gh read itself, the guard's answer where a caller named no reader of its
-// own. gh runs under a bound of the guard's own (ghReadContext), which leaves part of the caller's
-// bound to the read through curl. Its standard error is read apart from its standard output, as
-// the GraphQL read's is: the answer, its status line, its headers and its body, is read from
-// standard output alone, where --include writes them, so the diagnostics a caller's setting makes
-// gh write on standard error change no answer; a failure gh or `legion gh` reports on standard
-// error is read from there; and every error that quotes what gh printed quotes its standard error.
-// A rate limit is a *rateLimitError. A failure on gh's connection to GitHub with no answer from
-// GitHub is a *transportError: one gh reports (ghTransportFailure), or a stop by the guard's own
-// bound before GitHub sent a status line (ghStoppedByItsBound). A gh that exited non-zero after
-// GitHub's status line 404, and was no rate limit, is a *notFoundError. A gh that the caller's
-// bound stopped is the *stoppedError run answers, since no bound is left for another read.
+// own: `gh` from PATH, or the gh the caller answers for the read (Options.GhRead, ghReadChild),
+// whose refusal is read as `legion gh`'s is (ghReadRefused). gh runs under a bound of the guard's
+// own (ghReadContext), which leaves part of the caller's bound to the read through curl. Its
+// standard error is read apart from its standard output, as the GraphQL read's is: the answer, its
+// status line, its headers and its body, is read from standard output alone, where --include
+// writes them, so the diagnostics a caller's setting makes gh write on standard error change no
+// answer; a failure gh or `legion gh` reports on standard error is read from there; and every
+// error that quotes what gh printed quotes its standard error. A rate limit is a *rateLimitError.
+// The read through curl follows two errors. A *transportError is a failure on gh's connection to
+// GitHub with no answer from GitHub that gh reports (ghTransportFailure), or a stop by the guard's
+// own bound, ghReadBound itself or one the caller's deadline shortened, before gh printed GitHub's
+// status line. A *stoppedAfterAnswerError is a stop by a bound the caller's deadline shortened
+// after gh printed that line (ghStoppedByItsBound, given wholeBound). Two of these outcomes are
+// told to the caller as they are met, each as its event (tellTLSTimeout): a reported failure that
+// is a TLS handshake timeout, with the host of gh's line (tlstimeout.HostInLine), and the stop by
+// ghReadBound itself, with gitHubAPIHost, the host gh asked. That stop is the same fault met
+// sooner: the real gh prints its TLS handshake timeout only once net/http's 10 s have run out,
+// after ghReadBound. A stop by a shortened bound, either error, is told to nobody: it can come
+// after a few seconds, which a gh slowed by a busy CPU alone can take after GitHub's status line
+// reached it as well as before (ghReadContext). A gh that exited non-zero after GitHub's status
+// line 404, and was no rate limit, is a *notFoundError. A gh that heard GitHub's status line and
+// then ran until ghReadBound itself stopped it, since GitHub answered, and a gh that the caller's
+// bound stopped, since no bound is left for another read, are the *stoppedError run answers, and
+// are told to nobody.
 func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, error) {
-	bounded, cancel := ghReadContext(ctx)
+	read, err := g.ghReadChild(slug, VisibilityReadWithHeadersArgs(slug))
+	if err != nil {
+		return "", g.ghReadRefused(slug, err)
+	}
+	bounded, cancel, wholeBound := ghReadContext(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
-	status, printed, err := g.run(bounded, child{
-		argv:   append([]string{"gh"}, VisibilityReadWithHeadersArgs(slug)...),
-		env:    ghReadEnv(slug),
-		stderr: &stderr,
-	})
+	read.stderr = &stderr
+	status, printed, err := g.run(bounded, read)
 	said := stderr.String()
 	if err != nil {
-		if unreached := ghStoppedByItsBound(ctx, err, printed, said); unreached != nil {
-			return "", unreached
+		if stop := ghStoppedByItsBound(ctx, err, printed, said, wholeBound); stop != nil {
+			if wholeBound {
+				g.tellTLSTimeout(gitHubAPIHost, tlstimeout.GuardBound)
+			}
+			return "", stop
 		}
 		return "", procgroup.Said(err, said)
 	}
@@ -430,6 +677,9 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 		return "", limited
 	}
 	if unreached := ghTransportFailure(status, printed, said, slug); unreached != nil {
+		if host, ok := tlstimeout.HostInLine(said); ok {
+			g.tellTLSTimeout(host, tlstimeout.HandshakeTimeout)
+		}
 		return "", unreached
 	}
 	if status != 0 {
@@ -449,14 +699,23 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	}
 }
 
+// tellTLSTimeout tells the caller event at host, which gh's REST read met, in one call
+// (Options.OnTLSTimeout), where the caller set one.
+func (g *Guard) tellTLSTimeout(host string, event tlstimeout.Event) {
+	if g.opts.OnTLSTimeout != nil {
+		g.opts.OnTLSTimeout(host, event)
+	}
+}
+
 // OwnerNotServedError is the refusal `legion gh` makes of a call naming a repository of Owner, an
 // owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): the
 // role's GitHub App is not installed on Owner, so no directory of the bundle is Owner's own.
-// `legion gh` prints it after `legion gh: `, alone, and exits 2. It is exported because the guard
-// reads exactly that answer to its REST read as such an owner (Guard.unservedOwner), and reads
-// the repository's visibility with no credential instead: words written from a second copy could
-// part from the ones `legion gh` prints, and a write to another owner's public repository would
-// again be refused before it was scanned.
+// `legion gh` prints it after `legion gh: `, alone, and exits 2, and the GhRead of `legion gh` and
+// `legion leak-check` answers it alone (Options.GhRead). It is exported because the guard reads
+// exactly that answer to its REST read as such an owner (Guard.unservedOwner,
+// Guard.ghReadRefused), and reads the repository's visibility with no credential instead: words
+// written from a second copy could part from the ones `legion gh` prints, and a write to another
+// owner's public repository would again be refused before it was scanned.
 type OwnerNotServedError struct {
 	Owner     string
 	OwnersDir string
@@ -529,21 +788,23 @@ func (e *notFoundError) Error() string {
 }
 
 // graphQLVisibility reads slug's visibility from GitHub's GraphQL API through gh, as the same
-// installation as the REST read and with the same variables (ghReadEnv), under the caller's
-// bound, and answers what graphQLAnswer reads of it. `legion gh` runs it with the token of the
-// repository VisibilityReadVar names, or with the caller's GH_TOKEN or GITHUB_TOKEN where one is
-// set, as it runs the REST read (its ghVisibilityRead). GraphQL's budget is separate from the
-// core REST one: at 2026-11-15T09:34:29Z `gh api rate_limit` showed installation 171972716 with
+// installation as the REST read and with the same variables (ghReadEnv), with the same gh
+// (ghReadChild), under the caller's bound, and answers what graphQLAnswer reads of it. `legion
+// gh` runs it with the token of the repository VisibilityReadVar names, or with the caller's
+// GH_TOKEN or GITHUB_TOKEN where one is set, as it runs the REST read (its ghVisibilityRead and
+// ghVisibilityReadChild). A refusal of the caller's GhRead refuses the call: the REST read before
+// it was answered, so no refusal of an owner (ghReadRefused) is read here. GraphQL's budget is
+// separate from the core REST one: `gh api rate_limit` once showed installation 171972716 with
 // 12,221 of its 12,500 GraphQL points left, and GraphQL reads have answered while core reads were
-// refused. A gh that the caller's bound stops refuses the call: no bound is left for another
-// read.
+// refused. A gh that the caller's bound stops refuses the call: no bound is left for another read.
 func (g *Guard) graphQLVisibility(ctx context.Context, slug string) (Visibility, error) {
+	read, err := g.ghReadChild(slug, VisibilityGraphQLArgs(slug))
+	if err != nil {
+		return "", fmt.Errorf("gh api graphql for %s was refused before gh ran: %w", shownText(slug), err)
+	}
 	var stderr bytes.Buffer
-	status, printed, err := g.run(ctx, child{
-		argv:   append([]string{"gh"}, VisibilityGraphQLArgs(slug)...),
-		env:    ghReadEnv(slug),
-		stderr: &stderr,
-	})
+	read.stderr = &stderr
+	status, printed, err := g.run(ctx, read)
 	if err != nil {
 		return "", procgroup.Said(err, visibilityBody(printed)+"\n"+stderr.String())
 	}
@@ -848,54 +1109,60 @@ func rateLimitFrom(printed string) *rateLimitError {
 	return &rateLimitError{}
 }
 
+// statusLine is GitHub's status line in printed, what a read with --include printed on standard
+// output, and the lines after it, each CRLF read as one line break: the first line that begins
+// `HTTP/`, with the space around it trimmed, a carriage return included, wherever it comes in
+// printed. ok is false where no line begins so.
+func statusLine(printed string) (line string, rest []string, ok bool) {
+	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
+	for i := range lines {
+		if strings.HasPrefix(lines[i], "HTTP/") {
+			return strings.TrimSpace(lines[i]), lines[i+1:], true
+		}
+	}
+	return "", nil, false
+}
+
 // responseHeaders is the HTTP status and the headers, each name lowercased, of the first status
 // line printed holds and the lines after it up to the first blank one: the answer a read's
 // --include output prints on standard output. A status line it cannot read is 0 with no headers,
 // and so is output that holds none.
 func responseHeaders(printed string) (int, map[string]string) {
-	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "HTTP/") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0, nil
-		}
-		status, err := strconv.Atoi(fields[1])
-		if err != nil {
-			return 0, nil
-		}
-		headers := map[string]string{}
-		for _, line := range lines[i+1:] {
-			if line == "" {
-				break
-			}
-			name, value, found := strings.Cut(line, ":")
-			if found {
-				headers[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
-			}
-		}
-		return status, headers
+	line, rest, ok := statusLine(printed)
+	if !ok {
+		return 0, map[string]string{}
 	}
-	return 0, map[string]string{}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return 0, nil
+	}
+	status, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, nil
+	}
+	headers := map[string]string{}
+	for _, line := range rest {
+		if line == "" {
+			break
+		}
+		name, value, found := strings.Cut(line, ":")
+		if found {
+			headers[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
+		}
+	}
+	return status, headers
 }
 
 // visibilityBody is the body of the answer printed holds, what follows the blank line after its
 // status line and its headers on a read's standard output, and printed whole where no status line
 // with a blank line after it is there.
 func visibilityBody(printed string) string {
-	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "HTTP/") {
-			continue
-		}
-		for j := i + 1; j < len(lines); j++ {
-			if lines[j] == "" {
-				return strings.Join(lines[j+1:], "\n")
+	if _, rest, ok := statusLine(printed); ok {
+		for i, line := range rest {
+			if line == "" {
+				return strings.Join(rest[i+1:], "\n")
 			}
 		}
-		break
 	}
 	return printed
 }
