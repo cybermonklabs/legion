@@ -677,6 +677,7 @@ func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	original := b.cred.Load().refreshToken
 	restore := unwritable(t, b.MachineFile)
