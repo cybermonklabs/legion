@@ -256,6 +256,7 @@ on:
       - 'packages/envoy/internal/dispatch/refs/*'
       - 'packages/envoy/internal/dispatch/retry/**'
       - 'packages/envoy/internal/dispatch/routes/**'
+      - 'packages/envoy/internal/dispatch/searchorigin/**'
       - 'packages/envoy/internal/dispatch/sessionanswers/**'
       - 'packages/envoy/internal/dispatch/specform/*'
       - 'packages/envoy/internal/dispatch/specform/ste/*'
