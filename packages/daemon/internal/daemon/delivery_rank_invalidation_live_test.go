@@ -1,0 +1,208 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func (p *deliveryRankProof) linkDuringRead() {
+	board := p.board()
+	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	b.boot()
+	holder := a.putHolder("Occupied slot")
+	n1, n2 := a.file("Earlier board place", 2, nil), a.file("Later board place", 2, nil)
+	x := b.file("Initially unrelated P1 lender", 1, nil)
+	a.todo(n1, n2)
+	a.line(rankPriority, n1, n2)
+
+	held := proxy.hold(p.t)
+	a.before(n1.Key, holder.Key) // Trigger a read without changing the order or the line's keys.
+	stale := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
+	if _, found := stale.ReadSet.Issues[x.Key]; found {
+		p.t.Fatalf("held answer already names the lender %s", x.Key)
+	}
+	updated := b.patch(x.Key, asPerson, map[string]any{"blocked_by": []string{n2.Key}})
+	event := b.newestEvent(x.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == updated.LastSeq })
+	var payload struct {
+		Blockers []string `json:"blocked_by"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil || !slices.Equal(payload.Blockers, []string{n2.Key}) {
+		p.t.Fatalf("Dispatch link event: %s, %v; want %s blocked by %s", event.Payload, err, x.Key, n2.Key)
+	}
+	// ForeignIssue has no issue row in A. The mark commits with the rank input fact.
+	id := fmt.Sprintf("rank:%s:%s", a.cfg.Project, event.factID())
+	testwait.WithinPolling(p.t, 10*time.Second, 50*time.Millisecond, "A to commit "+id, func() bool {
+		applied, err := intake.Applied(p.t.Context(), a.pool, "dispatch", []string{id})
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		return applied[id]
+	})
+	p.note("A committed %s at issue sequence %d before release: %s now waits on %s", id, event.Seq, x.Key, n2.Key)
+	held.open()
+
+	after := a.wait("a current answer after release of the pre-link read", func(s api.State) bool {
+		rank := s.Admission.Rank
+		return rank != nil && rank.Unread == nil && rank.ReadAt != nil && !rank.ReadAt.Before(stale.ReadAt)
+	})
+	if !slices.Equal(holders(after), []string{holder.Key}) {
+		p.t.Fatalf("A freed a slot before its post-release decision: %v", holders(after))
+	}
+	readAt := *after.Admission.Rank.ReadAt
+	if readAt.After(stale.ReadAt) {
+		rank := p.rankFromCLI(a)
+		line := after.Issues[n2.Key].WaitingLine
+		reread := p.rankAt(proxy, readAt)
+		if rank.Setting != record.PriorityFirst || rank.ReadAt == nil || !rank.ReadAt.Equal(readAt) || rank.Unread != nil ||
+			!slices.Equal(rank.Order, []string{n2.Key, n1.Key}) ||
+			line == nil || line.Priority == nil || record.Priority(*line.Priority) != record.P1 ||
+			reread.ReadSet.Issues[x.Key] < event.Seq {
+			p.t.Fatalf("reread did not put N2 first in P1 by X's rank: CLI %+v, line %+v, read set %+v", rank, line, reread.ReadSet)
+		}
+		p.note("legion state shows N2 first in P1 at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
+	}
+	// Even if the stale answer was accepted, free the slot to see which issue starts.
+	a.free(holder, "backlog")
+	winner := a.wait("a candidate to take the freed slot", func(s api.State) bool {
+		active := holders(s)
+		return slices.Equal(active, []string{n1.Key}) || slices.Equal(active, []string{n2.Key})
+	})
+	if slices.Contains(holders(winner), n1.Key) {
+		awaitDispatchStatus(p.t, a.baseURL, n1.Key, "in_progress")
+		p.t.Fatalf("N1 takes the freed slot: %s", n1.Key)
+	}
+	if !readAt.After(stale.ReadAt) {
+		p.t.Fatalf("the held pre-link answer was accepted at %s", readAt)
+	}
+	awaitDispatchStatus(p.t, a.baseURL, n2.Key, "in_progress")
+	p.note("N2 takes the freed slot; Dispatch shows %s in_progress", n2.Key)
+}
+
+func (p *deliveryRankProof) scopeExpiry() {
+	board, credential := p.scopedRankBoard()
+	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
+	private := board.project("P", rankPriority, 1)
+	d, e := a.file("Borrowing start", 2, nil), a.file("Independent start", 2, nil)
+	a.before(e.Key, d.Key)
+	private.file("Private P1 lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, private.cfg.Project); err != nil {
+		p.t.Fatal(err)
+	}
+	token, sign := credential(a.cfg.Project)
+	aProxy := newRankProxy(p.t, a.baseURL, func(req *http.Request) {
+		if req.Header.Get("Authorization") == "Bearer "+token {
+			sign(req)
+		}
+	})
+	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
+	a.cfg.DispatchURL = aProxy.url
+	var bReads atomic.Int64
+	bProxy := newRankProxy(p.t, b.baseURL, func(req *http.Request) {
+		if rankRequest(req) {
+			bReads.Add(1)
+		}
+	})
+	b.cfg.DispatchURL = bProxy.url
+	b.boot()
+	b.putHolder("Visible line occupant")
+	visible := b.file("Visible waiting start", 2, nil)
+	b.todo(visible)
+	visibleAt := *b.line(rankPriority, visible).Admission.Rank.ReadAt
+	if p.rankAt(bProxy, visibleAt).HiddenInputs {
+		p.t.Fatal("B's comparison decision has hidden inputs")
+	}
+	baseline := bReads.Load()
+
+	a.boot()
+	a.putHolder("Hidden line occupant")
+	a.todo(d, e)
+	initial := p.rankAt(aProxy, *a.line(rankPriority, d, e).Admission.Rank.ReadAt)
+	if !initial.HiddenInputs {
+		p.t.Fatal("A's initial decision does not set hidden_inputs")
+	}
+	p.note("A read hidden inputs at %s; B read only visible inputs at %s (%d requests)", initial.ReadAt, visibleAt, baseline)
+
+	const earliest, latest = 55 * time.Second, 75 * time.Second
+	var next record.RankDecision
+	checked := 0
+	if !testwait.Holds(time.Until(initial.ReadAt.Add(latest)), 100*time.Millisecond, func() bool {
+		if got := bReads.Load(); got != baseline {
+			p.t.Fatalf("the no-hidden decision was read again: B had %d rank requests, now %d", baseline, got)
+		}
+		exchanges := aProxy.exchanges()
+		for _, exchange := range exchanges[checked:] {
+			read := p.rankDecision(exchange)
+			if read.ReadAt.After(initial.ReadAt) {
+				next = read
+				return true
+			}
+		}
+		checked = len(exchanges)
+		return false
+	}) {
+		p.t.Fatalf("no read follows within 75 s of A's decision with hidden inputs at %s", initial.ReadAt)
+	}
+	refreshed := next.ReadAt
+	if delay := refreshed.Sub(initial.ReadAt); delay < earliest || delay > latest {
+		p.t.Fatalf("A read again after %s, want 55–75 s", delay)
+	}
+	if !next.HiddenInputs || !maps.Equal(initial.ReadSet.Issues, next.ReadSet.Issues) || !maps.Equal(initial.ReadSet.Projects, next.ReadSet.Projects) {
+		p.t.Fatalf("A's rank inputs changed between the two reads: before %+v, after %+v", initial.ReadSet, next.ReadSet)
+	}
+	a.wait("A to apply the expiry reread", func(s api.State) bool {
+		return rankCurrent(s, rankPriority, d.Key, e.Key) && s.Admission.Rank.ReadAt.Equal(refreshed)
+	})
+	rank := p.rankFromCLI(a)
+	if rank.ReadAt == nil || !rank.ReadAt.Equal(refreshed) || rank.Unread != nil {
+		p.t.Fatalf("legion state does not show A's later readAt %s: %+v", refreshed, rank)
+	}
+	if got := bReads.Load(); got != baseline {
+		p.t.Fatalf("the no-hidden decision was read again: B had %d rank requests, now %d", baseline, got)
+	}
+	p.note("legion state shows A's later readAt %s (%s after the previous read); B's proxy still counts %d reads", refreshed, refreshed.Sub(initial.ReadAt), baseline)
+}
+
+func (p *deliveryRankProof) rankDecision(exchange rankExchange) record.RankDecision {
+	p.t.Helper()
+	var decision record.RankDecision
+	if err := json.Unmarshal(exchange.body, &decision); err != nil || exchange.status != http.StatusOK || decision.ReadAt.IsZero() || decision.Setting == "" {
+		p.t.Fatalf("expected a Dispatch decision: HTTP %d %s (%v)", exchange.status, exchange.body, err)
+	}
+	return decision
+}
+
+func (p *deliveryRankProof) rankAt(proxy *rankProxy, at time.Time) record.RankDecision {
+	p.t.Helper()
+	for _, exchange := range proxy.exchanges() {
+		decision := p.rankDecision(exchange)
+		if decision.ReadAt.Equal(at) {
+			return decision
+		}
+	}
+	p.t.Fatalf("proxy has no Dispatch decision at %s", at)
+	return record.RankDecision{}
+}
+
+func (p *deliveryRankProof) rankFromCLI(project *rankProject) record.AdmissionRank {
+	p.t.Helper()
+	var rank record.AdmissionRank
+	if err := json.Unmarshal(p.cliRank(project), &rank); err != nil {
+		p.t.Fatalf("read legion state's rank: %v", err)
+	}
+	return rank
+}

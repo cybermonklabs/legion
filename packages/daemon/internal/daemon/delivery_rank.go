@@ -16,8 +16,14 @@ import (
 const rankRetryBase = time.Second
 
 // readDeliveryRank starts with the ask that boot left, if any. Each Dispatch call finishes
-// before the fact transaction starts. Only a taken decision changes the watch and expiry.
+// before the fact transaction starts. If an answer names a new project, the reader subscribes
+// to its updates and reads again before applying the answer. A taken decision narrows that
+// subscription and sets the expiry.
 func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
+	setProjects := w.setRankProjects
+	if setProjects == nil && w.consumers != nil {
+		setProjects = w.consumers.SetRankProjects
+	}
 	var decided, expiryID uint64
 	var expires, retryFilters, retryRead time.Time
 	var projects, subscribed []string
@@ -25,11 +31,9 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 	for ctx.Err() == nil {
 		if id, decision := w.admission.RankDecision(); id != decided {
 			decided, failures, retryRead = id, 0, time.Time{}
-			projects = slices.DeleteFunc(slices.Sorted(maps.Keys(decision.ReadSet.Projects)), func(project string) bool {
-				return project == w.dispatchProject // the durable always hears its own project
-			})
+			projects = w.foreignRankProjects(decision.ReadSet.Projects)
 			expiryID, expires = id, decision.Deadline()
-			if slices.Equal(projects, subscribed) {
+			if setProjects == nil || slices.Equal(projects, subscribed) {
 				retryFilters = time.Time{}
 			} else if retryFilters.IsZero() {
 				retryFilters = time.Now()
@@ -37,16 +41,10 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		}
 		if !retryFilters.IsZero() && !time.Now().Before(retryFilters) {
 			retryFilters = time.Time{}
-			if w.consumers != nil {
-				attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-				err := w.consumers.SetRankProjects(attempt, projects)
-				cancel()
-				if err != nil && ctx.Err() == nil {
-					w.log.Warn("update the rank project's event subjects", "error", err)
-					retryFilters = time.Now().Add(rankRetryBase)
-				} else if err == nil {
-					subscribed = projects
-				}
+			if w.updateRankProjects(ctx, setProjects, projects) != nil {
+				retryFilters = time.Now().Add(rankRetryBase)
+			} else {
+				subscribed = projects
 			}
 		}
 		if !expires.IsZero() && !time.Now().Before(expires) {
@@ -58,7 +56,8 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		if !time.Now().Before(retryRead) {
 			retryRead = time.Time{}
 			if ask, ok := w.admission.TakeRankAsk(); ok {
-				read := w.fetchDeliveryRank(ctx, ask)
+				read, heard := w.fetchWatchedDeliveryRank(ctx, ask, setProjects, subscribed)
+				subscribed = heard
 				id := fmt.Sprintf("delivery-rank:%s:%s:%d", ask.Project, w.bootID, ask.ID)
 				w.applyRankFact(ctx, id, read)
 				if taken, _ := w.admission.RankDecision(); taken != ask.ID {
@@ -71,6 +70,49 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		if !waitForRank(ctx, w.rankWake, expires, retryFilters, retryRead) {
 			return
 		}
+	}
+}
+
+func (w *workflowRuntime) foreignRankProjects(projects map[string]int64) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(projects)), func(project string) bool {
+		return project == w.dispatchProject // the durable always hears its own project
+	})
+}
+
+func (w *workflowRuntime) updateRankProjects(ctx context.Context, setProjects func(context.Context, []string) error, projects []string) error {
+	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := setProjects(attempt, projects)
+	if err != nil && ctx.Err() == nil {
+		w.log.Warn("update the rank project's event subjects", "error", err)
+	}
+	return err
+}
+
+// fetchWatchedDeliveryRank keeps the earlier decision's projects subscribed while it reads.
+// Each retry adds subjects, so only a read made with every named subject already covered can stand.
+func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask intake.RankAsk, setProjects func(context.Context, []string) error, subscribed []string) (intake.RankDecisionRead, []string) {
+	for {
+		read := w.fetchDeliveryRank(ctx, ask)
+		if setProjects == nil || read.Answer == nil || ctx.Err() != nil {
+			return read, subscribed
+		}
+		var missing []string
+		for project := range read.Answer.ReadSet.Projects {
+			if _, heard := slices.BinarySearch(subscribed, project); project != w.dispatchProject && !heard {
+				missing = append(missing, project)
+			}
+		}
+		if len(missing) == 0 {
+			return read, subscribed
+		}
+		expanded := slices.Concat(subscribed, missing)
+		slices.Sort(expanded)
+		if err := w.updateRankProjects(ctx, setProjects, expanded); err != nil {
+			slices.Sort(missing)
+			return intake.RankDecisionRead{Ask: ask, Unread: fmt.Sprintf("The Dispatch consumer cannot hear rank updates for %v yet.", missing)}, subscribed
+		}
+		subscribed = expanded
 	}
 }
 

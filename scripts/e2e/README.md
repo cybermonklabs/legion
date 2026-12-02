@@ -6971,6 +6971,7 @@ The proof pays that cost once per run that selects steps requiring a base.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects all return-order cases and the move during a read.
+`DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
 The script stops at the first failure.
 `DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
 If unset, the script creates and prints a directory under `TMPDIR`.
