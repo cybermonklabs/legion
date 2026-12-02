@@ -500,12 +500,12 @@ func newGoogleRig(t *testing.T) *googleRig {
 
 // signInCall is a person's sign-in trade on a machine at POST /v1/oauth/token: the person's own
 // Google identity token as the subject, signed by the issuer's key, and the machine's as the
-// actor, signed by machineSigner.
+// actor, of the machine the rig lists (ciphertest.GoogleMachineAccount), signed by machineSigner.
 func (g *googleRig) signInCall(t *testing.T, machineSigner *oidctest.Key) answered {
 	t.Helper()
 	const (
 		person  = "ada@example.com"
-		machine = "example-fleet@example-project.iam.gserviceaccount.com"
+		machine = ciphertest.GoogleMachineAccount
 	)
 	now := time.Now()
 	personToken := g.issuer.Mint(t, g.key, map[string]any{

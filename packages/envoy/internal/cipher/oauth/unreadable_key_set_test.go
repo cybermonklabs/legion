@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -31,17 +30,15 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 	})
 	t.Run("actor unreadable", func(t *testing.T) {
 		f := newSignInFixture(t)
-		f.google.FailKeys(http.StatusServiceUnavailable)
+		f.googleIssuer.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", f.personTrade(t, "ada-box-1"), newKey(t))
 		answeredTemporarilyUnavailable(t, "a person's trade on a machine", status, header, body, "5")
 	})
 	t.Run("spacing", func(t *testing.T) {
 		f := newExchangeFixture(t, func(*oauth.Config) {})
-		keys, ok := f.config.Kubernetes.Keys.(*oidc.Keys)
-		if !ok {
-			t.Fatalf("the cluster's key source is a %T, want the *oidc.Keys a broker reads keys through", f.config.Kubernetes.Keys)
-		}
-		keys.FailureSpacing = 2500 * time.Millisecond
+		// The cluster's key set is the one the exchange's Kubernetes token type reads its keys
+		// through (identities.build hands the provider this *oidc.Keys), so its spacing is the trade's.
+		f.identities.cluster.Keys.FailureSpacing = 2500 * time.Millisecond
 		f.cluster.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
 		answeredTemporarilyUnavailable(t, "a pod's trade, the key set's FailureSpacing 2.5 s", status, header, body, "3")

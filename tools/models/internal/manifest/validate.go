@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,23 +18,33 @@ import (
 	"unicode/utf8"
 )
 
-const ident = `[A-Za-z_][A-Za-z0-9_]*`
+const Ident = `[A-Za-z_][A-Za-z0-9_]*`
 
 var (
 	modelIDPattern = fullMatch(`[a-z][a-z0-9]*(-[a-z0-9]+)*`)
-	seedPattern    = fullMatch(`[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`)
-	identPattern   = fullMatch(ident)
+	seedPattern    = fullMatch(SeedPattern)
+	identPattern   = fullMatch(Ident)
 	integerPattern = fullMatch(`[1-9][0-9]*`)
 	ownerPattern   = fullMatch(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 	binaryPattern  = fullMatch(`[A-Za-z0-9_-][A-Za-z0-9_.-]*`)
-	fuzzPattern    = fullMatch(`Fuzz` + ident + `|Fuzz`)
+	fuzzPattern    = fullMatch(`Fuzz` + Ident + `|Fuzz`)
 	tagPattern     = fullMatch(`[A-Za-z0-9_.]+`)
-	theoremPattern = fullMatch(ident + `(?:\.` + ident + `)*`)
+	theoremPattern = fullMatch(Ident + `(?:\.` + Ident + `)*`)
 )
 
 var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
-var quintTokens = regexp.MustCompile(ident + `(?:::` + ident + `)*|[{}]`)
+var quintTokens = regexp.MustCompile(Ident + `(?:::` + Ident + `)*|[{}]`)
+
+func IsIdent(s string) bool { return identPattern.matches(s) }
+
+// LeanTheoremName returns the declaration name if the line begins a theorem.
+func LeanTheoremName(line string) string {
+	if m := theorem.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 type validator struct {
 	prefix, root, git string
@@ -161,7 +173,7 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	if err != nil {
 		return "", v.error(field, err.Error())
 	}
-	if !within(parent, resolved) {
+	if !Within(parent, resolved) {
 		return "", v.error(field, "path leaves its directory")
 	}
 	if !fileKind(full, kind) {
@@ -170,12 +182,14 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	return resolved, nil
 }
 
-func within(parent, path string) bool {
+// Within reports lexical containment (including equality). Resolve symlinks first if needed.
+func Within(parent, path string) bool {
 	rel, err := filepath.Rel(parent, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func readSource(path string) ([]byte, error) {
+// ReadSource reads UTF-8 source and normalizes CRLF and lone CR to LF.
+func ReadSource(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -189,23 +203,32 @@ func readSource(path string) ([]byte, error) {
 			i += n
 		}
 	}
-	start := bytes.IndexByte(data, '\r')
-	if start < 0 {
-		return data, nil
+	if bytes.IndexByte(data, '\r') >= 0 {
+		data = []byte(NormalizeLines(string(data)))
 	}
-	out := data[:start]
-	for i, b := range data[start:] {
-		if b == '\r' {
-			// Drop CR before LF; replace a lone CR with LF.
-			next := start + i + 1
-			if next < len(data) && data[next] == '\n' {
-				continue
+	return data, nil
+}
+
+var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// NormalizeLines treats CRLF and lone CR as LF.
+func NormalizeLines(text string) string {
+	if strings.ContainsRune(text, '\r') {
+		return lineEndings.Replace(text)
+	}
+	return text
+}
+
+// Lines reads LF, CRLF and CR lines without their terminators.
+func Lines(text string) iter.Seq[string] {
+	text = NormalizeLines(text)
+	return func(yield func(string) bool) {
+		for line := range strings.Lines(text) {
+			if !yield(strings.TrimSuffix(line, "\n")) {
+				return
 			}
-			b = '\n'
 		}
-		out = append(out, b)
 	}
-	return out, nil
 }
 
 func product(path string) string {
@@ -236,10 +259,18 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 	if !identPattern.matches(module) {
 		return nil, v.error(field+".module", "expected a Quint module name")
 	}
-	source, err := readSource(path)
+	source, err := ReadSource(path)
 	if err != nil {
 		return nil, v.error(field+".main", err.Error())
 	}
+	defs := quintDefinitions(source, module.(string))
+	if defs == nil {
+		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
+	}
+	return defs, nil
+}
+
+func quintDefinitions(source []byte, module string) map[string]string {
 	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
 	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
 	scope := 0
@@ -253,7 +284,7 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 		case token == "}":
 			scope--
 			if defs != nil && scope == 0 {
-				return defs, nil
+				return defs
 			}
 		case defs != nil && scope == 1 && i+1 < len(tokens):
 			switch token {
@@ -264,10 +295,7 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 			}
 		}
 	}
-	if defs == nil {
-		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
-	}
-	return defs, nil
+	return defs
 }
 
 func (v validator) model(ctx context.Context, m object) error {
@@ -324,10 +352,10 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
-	if err := v.inputs(m, kind); err != nil {
+	if err := v.inputs(m, &facts); err != nil {
 		return err
 	}
-	return v.budget(m.obj("depths").obj("deep"), facts)
+	return v.budget(m.obj("depths").obj("deep"), &facts)
 }
 
 func (v validator) code(m object, dir string) error {
@@ -391,7 +419,7 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 	if err != nil {
 		return c, nil, err
 	}
-	source, err := readSource(proofs)
+	source, err := ReadSource(proofs)
 	if err != nil {
 		return c, nil, v.error("lean.proofs", err.Error())
 	}
@@ -586,7 +614,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err != nil {
 			return nil, nil, err
 		}
-		targets, err := patchPaths(path)
+		targets, err := PatchPaths(path)
 		if err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
@@ -615,18 +643,26 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Errorf("patch does not apply: %s", oneLine(string(exit.Stderr)))
+		return fmt.Errorf("patch does not apply: %s", OneLine(string(exit.Stderr)))
 	}
 	return err
 }
 
-func (v validator) inputs(m object, kind string) error {
+func (v validator) inputs(m object, facts *modelFacts) error {
 	inputs, err := v.array(m, "inputs", "inputs")
 	if err != nil {
 		return err
 	}
+	families := make(set)
 	for i, item := range inputs {
 		field := fmt.Sprintf("inputs[%d]", i)
+		if in, ok := item.(object); ok && (in.has("family") || in.text("use") == "tlc-main") {
+			if err := v.family(in, facts.kind, field, families); err != nil {
+				return err
+			}
+			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
+			continue
+		}
 		in, err := v.fields(item, field, "path depth use", "")
 		if err != nil {
 			return err
@@ -634,7 +670,7 @@ func (v validator) inputs(m object, kind string) error {
 		mode := "path"
 		switch in.text("use") {
 		case "quint-test":
-			if kind != "quint" {
+			if facts.kind != "quint" {
 				return v.error(field+".use", "quint-test needs a Quint model")
 			}
 			mode = "file"

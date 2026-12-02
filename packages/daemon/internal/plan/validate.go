@@ -2,10 +2,12 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -97,6 +99,7 @@ const (
 	readsBeforeImplementer
 	implementationAfter
 	noTaskBlock
+	numberedRole
 	missingParent
 	elementNames
 	elementNeed
@@ -122,6 +125,7 @@ var causeWords = [causes]string{
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	noTaskBlock:            "plans with no task block",
+	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
 	elementNames:           "elements that name steps, owner or merges",
 	elementNeed:            "needs that name an element",
@@ -184,18 +188,21 @@ func (r *reasons) refusals() []Refusal {
 	return refusals
 }
 
-// Validate is what Legion cannot carry out in any release: a plan with no task; each task block
-// whose `parent` names an id of the plan's document that no typed block of the version holds
-// (Task.MissingParent), in the document's order; each element that names `steps`, `owner` or
-// `merges` (Element.Names), in the document's order, since Legion does not carry out an element;
-// for each task, each `needs` word that names an element (Task.ElementNeeds), then each `needs`
-// word that names no task of the plan (Task.Unresolved), each in the block's order, as FromBlocks
-// fills them, then each step that names a role neither d nor the plan's own role blocks define,
-// refused once for each role at the first step that names it; then one cycle of each set of tasks
-// that need each other (cycles), named by its first task in id order with the chain from that
-// task. It refuses no plan for a step the plan lacks. The other refusals of a plan no release
-// carries out need an attribute or a block that Supported refuses in this release, so the release
-// that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// Validate is what Legion cannot carry out in any release: a plan with no task; each role the plan
+// defines that would share a name with an agent of another role (numberedRoleRefusals), in the
+// order of its role blocks; each task block whose `parent` names an id of the plan's document that
+// no typed block of the version holds (Task.MissingParent), in the document's order; each element
+// that names `steps`, `owner` or `merges` (Element.Names), in the document's order, since Legion
+// does not carry out an element; for each task, each `needs` word that names an element
+// (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
+// each in the block's order, as FromBlocks fills them, then each step that names a role neither d
+// nor the plan's own role blocks define, refused once for each role at the first step that names
+// it; then one cycle of each set of tasks that need each other (cycles), named by its first task in
+// id order with the chain from that task. It refuses no plan for a step the plan lacks. A role
+// block's name is judged here although Supported refuses every role block in this release, so that
+// no release takes such a name. The other refusals of a plan no release carries out need an
+// attribute or a block that Supported refuses in this release, so the release that lifts that
+// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -206,6 +213,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 	for _, role := range p.RoleBlocks {
 		defined[role] = true
 	}
+	numberedRoleRefusals(p, d, &found)
 	for _, task := range p.Tasks {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
@@ -260,6 +268,48 @@ func Validate(p Plan, d Deployment) []Refusal {
 		})
 	}
 	return found.refusals()
+}
+
+// numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
+// role blocks, whose name is the name Legion gives a second or later agent of another role
+// (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
+// step among them) or of the plan's own, or a second or later agent of which Legion would name as
+// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
+// one session. The settings loader refuses such a name among the deployment's own roles (config's
+// readRoles), so the deployment's roles alone give no refusal here.
+func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
+	if len(p.RoleBlocks) == 0 {
+		return
+	}
+	const held = ", so an agent of each role would hold one claim."
+	deployment := slices.Sorted(maps.Keys(d.Roles))
+	names := make([]claim.Role, 0, len(claim.Roles)+len(deployment)+len(p.RoleBlocks))
+	names = append(names, claim.Roles...)
+	for _, name := range deployment {
+		names = append(names, claim.Role(name))
+	}
+	for _, name := range p.RoleBlocks {
+		names = append(names, claim.Role(name))
+	}
+	for _, role := range p.RoleBlocks {
+		if of, ok := claim.NumberedAgentRole(role, names); ok {
+			found.add(numberedRole, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, the name Legion gives a second or later agent of the role %s%s",
+					quoted(role), quoted(string(of)), held)
+			})
+			continue
+		}
+		own := []claim.Role{claim.Role(role)}
+		for _, name := range deployment {
+			if _, ok := claim.NumberedAgentRole(name, own); ok {
+				found.add(numberedRole, "", func() string {
+					return fmt.Sprintf("the plan defines the role %s, whose second or later agent Legion would name %s, the deployment's role%s",
+						quoted(role), name, held)
+				})
+				break
+			}
+		}
+	}
 }
 
 // wordList is words joined as a sentence lists them: "a", "a and b", "a, b and c".
