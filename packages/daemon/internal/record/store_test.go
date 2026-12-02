@@ -577,7 +577,7 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43,
 				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
-			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, base, after))
+			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -1425,7 +1425,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			return err
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {
@@ -2895,7 +2895,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"replay_claimed_at", "closed_at", "closed_how", "closed_by", "discarded_at", "discarded_by", "discard_reason"},
 		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
 		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
-		"pull_request_settled_heads": {"issue", "kind", "position", "head", "fence"},
+		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for table, expected := range want {
@@ -3436,7 +3436,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
@@ -3481,9 +3481,9 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 
 // The current pull request's merge replaces a snapshot of another pull request whatever its time,
 // because only the current generation's pull request has a merged row (PutMergeSnapshot's one
-// case). The row is the issue's own (pull_requests has one row per issue), so the repository the
-// merge names decides nothing: under a configured rename the fact spells the repository's new name
-// while the row still holds the old one.
+// case). The row is the issue's, the one its number names, on the issue's branch here, so the
+// repository the merge names decides nothing: under a configured rename the fact spells the
+// repository's new name while the row still holds the old one.
 func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3567,7 +3567,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
 			return err
 		}},
 		{"a PutPullRequest of a later pull request from the branch", func(tx pgx.Tx) error {
@@ -3667,7 +3667,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			return err
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {

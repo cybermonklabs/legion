@@ -44,21 +44,22 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // shape that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database with every migration but
 // 20261201223437_done_by_checks, 20261201223438_merged_new_work, the task copies'
-// 20261202072600_task_copies and 20261202160500_branch_refusals, which is every migration below
-// 20261201223437. All four stand above every other migration, so the upgrade applies them after
-// every other list, in version order, as a fresh database does.
+// 20261202072600_task_copies, the pull requests by task's 20261202072700_pull_requests_by_task and
+// 20261202160500_branch_refusals, which is every migration below 20261201223437. All five stand
+// above every other migration, so the upgrade applies them after every other list, in version
+// order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check, since
-// 20261202160500_branch_refusals, above it, writes none: it stands above the merged-new-work
-// migration's 20261201223438, the done-by-checks 20261201223437, the controller publication's
-// 20261201022639, the removal of the merge holds' 20261129041016, the run retros' 20261126164240,
-// the state events' 20261126163320, the merge holds' 20261126110259, 20261122154643, the design
-// news's 20261119203047 and 20261119003157, which write it too. So its list is the last word on
-// every shape: it must name every kind 20261201223438 names, which are those of 20261201022639,
-// project_controller_publish among them, plus close_read, close_wait_publish and merge_read,
-// beside its own task_branch, and it must not name merge_holds_changed. 20261201223437,
-// 20261201223438 and 20261202072600 stand in thisRelease, so the case of a database of every
-// migration outside thisRelease runs each of them after every list outside it, and those lists
-// leave out the four kinds.
+// 20261202072700_pull_requests_by_task and 20261202160500_branch_refusals, above it, write none:
+// it stands above the merged-new-work migration's 20261201223438, the done-by-checks
+// 20261201223437, the controller publication's 20261201022639, the removal of the merge holds'
+// 20261129041016, the run retros' 20261126164240, the state events' 20261126163320, the merge
+// holds' 20261126110259, 20261122154643, the design news's 20261119203047 and 20261119003157,
+// which write it too. So its list is the last word on every shape: it must name every kind
+// 20261201223438 names, which are those of 20261201022639, project_controller_publish among them,
+// plus close_read, close_wait_publish and merge_read, beside its own task_branch, and it must not
+// name merge_holds_changed. 20261201223437, 20261201223438 and 20261202072600 stand in
+// thisRelease, so the case of a database of every migration outside thisRelease runs each of them
+// after every list outside it, and those lists leave out the four kinds.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -82,7 +83,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database with every migration but done_by_checks, merged_new_work, task_copies and branch_refusals", func(m migrations.Migration) bool {
+		{"a database with every migration but done_by_checks, merged_new_work, task_copies, pull_requests_by_task and branch_refusals", func(m migrations.Migration) bool {
 			return !slices.Contains(aboveEveryOther, m.Version)
 		}},
 	} {

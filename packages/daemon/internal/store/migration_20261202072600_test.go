@@ -19,11 +19,15 @@ import (
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
 // runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
-// to a release below a migration it stands above runs it: migrations.TaskCopies writes
-// outbox_kind_check last, and the ways back of a rollback run newest first, so the way back of
-// 20261202160500_branch_refusals, which stands above it and writes no check, runs before this one,
-// and the way back of 20261201223438_merged_new_work or of 20261201223437_done_by_checks after it,
-// over the check as this one writes it again.
+// to a release below a migration it stands above runs it before that migration's: of every
+// migration that writes outbox_kind_check, migrations.TaskCopies stands highest and writes it
+// last, and the ways back of a rollback run newest first. So the way back of
+// 20261202160500_branch_refusals, which stands above it and writes no check, runs first, then the
+// way back of 20261202072700_pull_requests_by_task, which stands above it too and writes no
+// outbox_kind_check, then this one, and the way back of 20261201223438_merged_new_work or of
+// 20261201223437_done_by_checks after it, over the check as this one writes it again. The way back
+// of 20261202072700 touches only pull_requests and pull_request_settled_heads, so a caller whose
+// store and whose release before both hold that version leaves its way back out.
 func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.TaskCopies, taskCopiesRelease), ""); err != nil {
@@ -167,9 +171,11 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version below this one (schemaShape), so the kind check it writes
-// again is the list of 20261201223438_merged_new_work. On a database at this version that holds a
-// queued task_branch row and an issue_branch row, a task with its branch and the needs whose join
+// database migrated through every version but this one and the two above it,
+// 20261202072700_pull_requests_by_task and 20261202160500_branch_refusals, which the store here,
+// migrated through this version, never applied (schemaShape), so the kind check it writes again is
+// the list of 20261201223438_merged_new_work. On a database at this version that holds a queued
+// task_branch row and an issue_branch row, a task with its branch and the needs whose join
 // conflicted, and the names its generation gave, the way back deletes the task_branch row and keeps
 // the other, writes the kind check again so that it refuses task_branch and admits every other
 // kind the lanes run and the three of the close wait that no lane runs (verifyingOutboxKinds),
