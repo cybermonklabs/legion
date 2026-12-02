@@ -23,9 +23,6 @@ import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
  *  alike whether `disabled` (a closed issue) or `aria-disabled` (a write of theirs still out). */
 const toolbarButton = `refused:cursor-not-allowed refused:opacity-50 ${pageHeaderControl}`;
 
-/** The picker's row for the document as it stands, which the address pins no version of. */
-const CURRENT_VERSION = "Current version";
-
 /**
  * A version as the picker's row names it, which its text box narrows the versions by: "Version",
  * its number, its summary where its writer named it, and the day it was made in the page's short
@@ -108,7 +105,7 @@ export function VersionControl({
         open={versionsOpen}
         optionLabel={(value) =>
           value === ""
-            ? CURRENT_VERSION
+            ? CONTROL_LABELS.current_version
             : (versionRows.get(value) ?? `${CONTROL_LABELS.version} ${value}`)
         }
         options={["", ...versions.map((item) => String(item.number))]}

@@ -195,6 +195,8 @@ export default {
       compare: "Compare",
       compare_from: "From",
       compare_to: "To",
+      /** The version control's picker row for the document as it stands, with no version pinned. */
+      current_version: "Current version",
       /** The text box of the version control's picker beside the views, which narrows its
        *  versions by number, name or day (part N's R3): its name, and the words it shows empty. */
       search_versions: "Search versions",
