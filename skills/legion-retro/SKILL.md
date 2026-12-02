@@ -18,13 +18,11 @@ In the workspace it changes nothing; outside it, it writes only step 4's `mktemp
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
-## When retro stops
+## When a step fails
 
-When a step fails (the body cannot be computed, read or written, or Dispatch refuses a write), do not call `handoff_complete`:
-send the command and its output to the architect's topic on your `Legion addressing` line.
-A defect you find in the work, other than a bot thread that step 1 sends back, goes to the architect with its evidence, and you hold your completion until it answers:
-while retro holds the phase, `request_backward_move` is yours, and `handoff_complete` takes it away.
-End each turn of that hold with a WAITING line naming the defect and the answer you wait on.
+If the body cannot be computed, read or written, or Dispatch refuses a write, diagnose the command and fix what you can. Retry the failed step and continue. Send the command and its output to the architect's topic on your `Legion addressing` line if the fix needs a decision or permission you do not have. Complete the other steps while that is resolved. A required write must succeed before `handoff_complete`.
+
+If a defect needs a code change, send the architect the evidence and use `request_backward_move`, as for the bot threads in step 1. A commit from retro would change the head the earlier step passed. Keep the phase open if the architect must decide whether the defect needs a change: `handoff_complete` takes away retro's `request_backward_move`. If that decision is all that remains, end the turn with a `WAITING` line naming it.
 
 ## Steps
 

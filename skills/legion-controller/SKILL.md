@@ -71,7 +71,8 @@ How a slot is counted, what makes an issue P0, the words of the lists and of `ad
 
 ## Findings, and the issues you file
 
-File an issue only when a person asks you to, for a clear defect, and the report issue. Any other problem is a finding: open a `dispatch ask` as `skill://legion-worker/references/findings.md` says, and file nothing until a person answers. Each issue you file carries a `Filed for` line (`skill://legion-controller/references/finding-asks.md#the-filed-for-line`).
+File the report issue, issues a person requests and clear defects. A routine fix, deploy sequence or merge does not need a new issue or approval. Route it to the role that can do it. Use `skill://legion-worker/references/findings.md` when a decision needs a person. Each issue you file carries a `Filed for` line (`skill://legion-controller/references/finding-asks.md#the-filed-for-line`).
+Honor a person's hold. A routine wait or another tree's merge is not a project hold; sequence only the work it affects.
 
 ## Daily report
 

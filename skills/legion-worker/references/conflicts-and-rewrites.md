@@ -1,10 +1,14 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
+Read it for a conflict (including one another tree reports), a merge-forward or stop-writing message, a needed base change, a retarget, a merge of the base, or a wrong pushed commit.
 
 ## Reintegrating the base
 
-The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted. Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it. Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review. Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
+In `implementing`, merge the base forward when it resolves a conflict, brings in a change you need, or follows a retarget. A need can exist even on a clean head. Resolve a conflict another tree reports and tell its architect what changed. A refresh alone costs a new head, a CI run and possibly a new review. Rerun the check itself if CI only needs another run.
+
+Outside `implementing`, use the merge-forward message to avoid competing writes (*The daemon's ask*, below). The merger owns late conflicts and checks the newer base breaks (its role prompt, "A head that conflicts with its base"). An implementer with an active merge-forward request or a request from the merger does that merge.
+
+Use a forward merge rather than `jj rebase`: a rebase rewrites pushed commits other branches, reviews and CI may refer to (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base, in one new commit. `base` is the pull request's base branch, JSON-quoted so jj reads it as a string literal:
 

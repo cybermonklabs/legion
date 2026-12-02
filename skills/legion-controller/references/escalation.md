@@ -13,7 +13,7 @@ The architect decided against its own retry, so the issue stays at `phase: held`
 3. **The release.**
    - The cause is gone (a refused launch, a died process, an agent that never came up), or you fixed what `detail` names: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`). It returns to `heldFrom` with its generation, review rounds, pod and place in line kept. On a child, the same `todo` brings it back at `admitted` with a new generation.
    - The provider keeps refusing the claim's session (`provider_error`, or `prompt_retires_exhausted`): `fresh_session`, which loses everything the old session held. Not `compact`, which refuses a failed claim.
-   - The cause stays: keep the tree admitted and ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+   - The cause stays: diagnose and fix what you can, then release the tree. If the decision to keep it admitted or park it needs a person, use `skill://legion-controller/references/park-asks.md`.
 
 ## An update round that is not finishing (`update-stalled`)
 
@@ -30,6 +30,6 @@ If the round is still open, act on each hold that `reason` names:
 
 - The operator's suspension: open a finding ask that names the issue and each role the operator suspended.
 - Your own suspension: `resume_agent` the agent once its cause is gone, or keep the agent held. Open no ask.
-- Anything else (a refused pod replacement, no process in the pod, two pods): open a finding ask naming the issue, the round and `reason`, so an operator acts on it.
+- Anything else (a refused pod replacement, no process in the pod, two pods): read the issue, round and `reason` to diagnose the cause. Apply the controller's own remedy. Ask a person only for a specific action the controller cannot take.
 
 For an open round, send no role a message about it, park nothing and write no status.

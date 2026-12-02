@@ -35,9 +35,9 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
   - a planner on a decision the plan itself needs, because a plan completed around an open decision carries that gap into every later phase;
 
-  - a reviewer on a half of the round that has no review, on a required check with no run at the head, or on the architect's rewrite of a check whose `run` is a whole test suite;
+  - a reviewer on evidence still missing after diagnosing a failed review, an absent required check, or a check that needs a narrower `run`;
 
-  - retro on the architect's answer to a defect it reported;
+  - retro on a decision the architect must make after the other steps are done;
 
   - a pushing role whose second push still did not carry the pull request onto its commit.
 
@@ -58,12 +58,12 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 ## Commits and pushes
 
-- Write no trailer yourself.
+- The wrappers supply most trailers. Missing issue trailers make commits harder to find from their issue.
   The pane's jj adds `Omp-Session:` and `Legion-Role:`, and `Dispatch: <KEY>` in a repository the deployment names;
   the git wrapper adds the first two to a `git commit`.
   A merge, revert, cherry-pick or rebase that git makes gets none.
-  Cure an unpushed commit that lacks a line by describing it again in the pane's shell;
-  where that adds no issue line and `LEGION_ISSUE_TRAILER` is set, add the line `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
+  Describe an unpushed commit again in the pane's shell to restore missing trailers.
+  If that leaves the issue line absent and `LEGION_ISSUE_TRAILER` is set, add `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
 
 - A role or a subagent never goes around the pod's `git` or `jj` wrapper, by a symlink, a `PATH` change or a direct `/usr/bin/git`: a push the hook refuses is a finding for its architect.
 
@@ -85,7 +85,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   The default task has tester evidence, reviewer approval and architect acceptance.
   With no tester step, the implementer's evidence serves;
   with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts retro.
-  Only the merger runs `gh pr merge`; nobody turns auto-merge on.
+  The merger submits the recorded pull request at the head it read. GitHub auto-merge may merge a later head without checking it.
+  For a pull request no merger owns, see `skill://legion-architect/references/operations.md#a-pull-request-no-merger-merges`.
 
 - End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
   Dispatch records the session that wrote it.
@@ -93,7 +94,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Deployment instructions
 
 They override this skill, except: no deferrals;
-the base merged forward only as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` allows;
+the need for a forward merge and the workspace coordination in `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`;
 the implementer's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`);
 and the production check after the close.
 

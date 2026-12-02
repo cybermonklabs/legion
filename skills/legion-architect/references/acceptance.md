@@ -6,8 +6,9 @@ Where it says to ask a person, a child's own architect sends the question to the
 ## Retro's result
 
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
-When it reports that it cannot compute, read or write the pull request body, it is still in its phase:
-answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
+Retro stays in its phase if it cannot compute, read or write the pull request body.
+Diagnose the command with retro. Use the deployment instructions to fix the procedure, and ask only for a permission or decision the tree cannot supply.
+Send the fix on retro's role topic so it can finish.
 
 ## Accepting
 
@@ -69,15 +70,15 @@ When the merger reports:
 
 - the issue moved back with `request_backward_move`: you start nothing;
 
-- a merge GitHub refuses for a repository setting or an App permission:
-  open a `dispatch ask` naming the pull request, the head and GitHub's refusal, and never bypass a rule;
+- a merge GitHub refuses: check the rule and the refusal at that head. Arrange the fix the tree can make.
+  Open a `dispatch ask` only for a specific repository setting or App permission a person must change. Do not bypass a rule.
 
-- a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
-  Do not wait for a reviewer phase the task does not have;
+- a required approving review that no task step gave: a missing reviewer phase will not start.
+  Arrange the eligible review for that head or correct the plan. Ask a person only if the rule requires that person's review.
 
-- a required check that fails on the base too:
-  the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
-  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
+- a required check that fails on the base too: the change is not the cause, and returning it will not fix the check.
+  Track and fix the failure on the base, then tell the merger. See "A check that fails on the base" in acceptance-steps.md.
+  The required result can still hold the merge; the merger's `WAITING` line names it after the available work is done.
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
@@ -98,8 +99,9 @@ A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve
 
-Only the pull request author's App resolves a thread, so the implementer resolves them all.
-When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the thread's URL and GitHub's message, for a person to resolve it, with the options resolved and could not.
+The pull request author's App can resolve a thread, so the implementer resolves the threads.
+If GitHub refuses `resolveReviewThread`, read its message and fix what the implementer can, such as the thread ID or its state.
+If only a person can resolve it, open a `dispatch ask` with the thread's URL and GitHub's message. Use the options resolved and could not.
 
 ## The close
 

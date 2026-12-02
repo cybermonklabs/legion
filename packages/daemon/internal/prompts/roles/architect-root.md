@@ -218,17 +218,17 @@ Say why in a `dispatch comment`.
 Capacity goes to the controller. A child that does not belong in the tree leaves it when you clear
 its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The
 daemon follows this for a child it has not released, but a released child stays in the daemon's
-tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
-cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
-mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
+tree, and runs as a child, until cybermonklabs/legion#4596 merges.
+For a cross-tree conflict, comment on the other tree's issue and mention its architect.
+Resolve the conflict your own branch has without waiting for its reply. A problem outside the tree is never an issue you file. A clear defect is this
 tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child.
 When it is in a repository this tree's token does not reach, it goes to the controller of the
 project that repository maps to, or to your own project's
-controller when Dispatch maps it to none, to file. A defect that needs a person's
-decision, a deploy window or work much larger than this tree's own, and any other problem that
-needs a decision, is a `dispatch ask`
+controller when Dispatch maps it to none, to file.
+Choose routine deploy timing and apply order from the actual dependencies and impact.
+An upgrade of Legion or another tool can restart or replace its daemon, sessions or pods. Check the effect on live work and plan the restart; the restart alone needs no approval.
+Use a `dispatch ask` for a high-impact deploy decision, a change to scope much larger than this tree's, or another decision only a person can make
 (`skill://legion-worker/references/findings.md`).
-An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is a decision block
 you write in the root spec; after approval its new version closes the gate until the human answers.
@@ -299,9 +299,8 @@ phase and its task kept, until you tell it to continue (`envoy_publish` to its r
 wakes it when its idle pod was released): once the surface's pull request
 merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
-itself, at the head it read and under the repository's own rules. Only what no worker can do — a
-repository setting or an App permission a person must change — reaches you, from the merger.
+The merger merges the pull request at the head it read, under the repository's own rules.
+When it reports a refusal, arrange the fix the tree can make. Ask a person only for the specific permission, setting or review they must supply.
 
 The root architect writes no handoff: unlike a phase worker, it is not a file-backed phase, and
 its root-issue close plus Envoy messaging are the durable record of its work.

@@ -12,7 +12,7 @@ The merger's steps are all in its role prompt.
    The last two sentences of your task, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, are the daemon's; your role prompt says how to read them.
 3. A result that carries no report, or that names another place for it, is a failed run, not a verdict: run that agent again, or read its transcript.
    Reading the agent's diff yourself and recording that in its place is the same as answering the rubric from a bare verdict.
-   When you can do neither, that half of the round has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on until it answers.
+   If one half still has no review, finish the independent half and diagnose the failed run with the architect. Without both reports the result is not ready to approve. Use a `WAITING` line only for a named dependency that remains.
 4. A `CHANGES` from either half is answered in the review: its findings are carried into a `REQUEST_CHANGES`, or each finding is recorded with why it does not stand.
    Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
 
@@ -31,7 +31,7 @@ base=$(gh pr view <n> -R <o>/<r> --json baseRefName -q .baseRefName) && \
 ```
 
 A `code_scanning` rule requires an analysis that no status-check list names.
-A read GitHub refuses leaves the required set unknown: report it to the architect, do not approve, and wait with a `WAITING` line naming the read.
+A refused read leaves the required set unknown. Fix the read if you can, and continue the technical review. Report the exact refusal to the architect if it still fails. Approval needs the required set and its results.
 
 ### The head's checks
 
@@ -43,7 +43,7 @@ A read GitHub refuses leaves the required set unknown: report it to the architec
   `--paginate` runs `--jq` per page, so choose over the merged list.
 
 - A required check run `queued`, `requested`, `waiting`, `pending` or `in_progress`, or such a status `pending`: wait, unapproved, until CI's settlement wakes you; never poll it.
-  A run waiting on an environment's approval, another App's check run, or a status left `pending` has no bound: once it outlasts its usual CI time, tell the architect and wait.
+  An environment approval, another App's check, or a `pending` commit status can outlast normal CI. Read what holds it and contact the owner that can clear it. Use the settlement when the result changes.
 
 - A check the base does not require holds no approval: a red one is a finding if its log shows the change breaks something, else name it in the review body.
 
@@ -51,18 +51,14 @@ A read GitHub refuses leaves the required set unknown: report it to the architec
 
 ### A required item with no run at the head
 
-Never approve a head while a required item has no run; sort it in this order.
-Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on.
+An absent required result cannot support approval. Diagnose it as below while the technical review continues. Report what you found to the architect and give the exact dependency if the turn needs a `WAITING` line.
 
 1. Read `gh pr view <n> --repo <o>/<r> --json mergeable,mergeStateStatus` first.
    `DIRTY` takes a forward merge, the implementer's before `merging` and the merger's in it: the daemon asks for it and names the new head.
    `UNKNOWN`: read each minute for up to five minutes, then report it to the architect as a refused read.
-2. A fork head whose runs stand `action_required` waits on a maintainer.
-   Never close and reopen it.
-3. A check only a commit status reports, or a workflow another repository defines: nothing here starts it.
-   Never close and reopen it.
-4. A required workflow whose `paths` or `paths-ignore` filter, as the base holds it, skips every file of the change:
-   a reopen sends the same event, so the head or the workflow must change.
+2. A fork head with an `action_required` run needs a maintainer's approval. A close and reopen cannot grant it. Send the maintainer the run.
+3. A check reported only by a commit status, or a workflow in another repository, cannot start from a reopen here. Diagnose the producer and fix it or tell its owner what failed.
+4. When the base's `paths` or `paths-ignore` skips every changed file, a reopen repeats the same event. Identify the needed workflow or code change so the implementer can fix it.
 5. The remedy's case: a `BLOCKED` head, not from a fork (`--json isCrossRepository`), with no run `action_required`, where a workflow under `.github/workflows/` (as the merge commit holds it) has a job reporting the item whose `on:` runs it for `pull_request` with no `types` that leave out `reopened`, no `branches` filter that excludes the base and no path filter that skips the whole change, and neither list holds a run of it.
    A job reports its `name:` or key, ` (<matrix values>)` after it for a matrix job, `<calling job> / <job>` for a reusable workflow's;
    for `code_scanning`, the analysis jobs report under their own names and the `CodeQL` run is the code-scanning App's.
@@ -70,14 +66,14 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
    Approve only once the item's run concluded green.
    One close and reopen covers every item of the head: name the others to the architect in the same message.
    A head with any item in case 2 or 3 takes no remedy, and an item with no run once the reopen's runs concluded is never reopened.
-6. Anything else.
+6. For another case, investigate why the check did not report. Record the evidence and fix the cause rather than reopening without the conditions above.
 
 ### The issue's checks
 
 - Approval is gated by the issue's own `before_merge` checks, as your role prompt says;
   a `ci_check` check as `skill://legion-worker/references/ci-checks.md` says.
   With no earlier tester step, the implementer's evidence for each is what you read.
-  A check whose `run` is a whole test suite with no pass standing is a finding for the architect: wait for its rewrite, and request no changes for it.
+  A `run` that names a whole suite needs a narrower check or the CI job that proves it. Give that correction to the architect and continue the review. It is not a code change to request.
 
 ### A merge of the base is reviewed for what it changed
 

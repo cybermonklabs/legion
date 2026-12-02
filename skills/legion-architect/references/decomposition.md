@@ -92,8 +92,8 @@ A decision only a person can make goes to the architect above you, never into yo
 ## Across repositories
 
 Split a change across repositories into children of one repository each, choosing it at creation (`dispatch issue … --repo <owner/name>`).
-Release a child that builds on another repository's change only after that pull request merges, never by `--blocked-by`, which starts it at the blocker's close, and name the merged commit in its task (`gh api repos/<owner>/<repo>/pulls/<n> --jq .merge_commit_sha`);
-for a repository that pins the other one by commit (a lock file or dependency pin), the pin is that merged commit.
+If a child needs another repository's merged code, do its independent work without waiting. Sequence only the work that consumes that code after the dependency merges.
+`--blocked-by` starts an issue on the blocker's Dispatch close, not its merge. When the dependent work needs the merge, give its task the merged commit (`gh api repos/<owner>/<repo>/pulls/<n> --jq .merge_commit_sha`). Use that commit for a lock file or other dependency pin.
 Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work

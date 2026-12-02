@@ -6,6 +6,6 @@ Read this when `skill://legion-architect/references/acceptance.md` sends you her
 
 When the merger holds the merge for a required check that fails on the base too, the change does not fail it, so nothing goes back:
 
-1. Find the issue that tracks the base's failure with `dispatch search`, or file one when none does.
-2. Add it to this issue's `blocked_by` links, as `skill://dispatch` says for every wait; `dispatch issue-update --blocked-by` replaces the whole list, so read the list first.
-3. Once the base's fix lands, tell the merger on its role topic, so it merges the base forward and the check runs on the fixed base.
+1. Find the issue that tracks the failure with `dispatch search`. Fix the cause yourself unless its holder is `in_progress` and said on Envoy they are working on it now. Tell that holder what you need and by when, then take the fix if that time passes.
+2. Continue independent work. Record an actual remaining dependency in `blocked_by` as `skill://dispatch` says. `dispatch issue-update --blocked-by` replaces the whole list, so read it first.
+3. Once the fix merges, tell the merger on its role topic. It merges the base forward and the check runs on the fixed base.
