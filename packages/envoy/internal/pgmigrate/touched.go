@@ -192,6 +192,9 @@ type TouchedTable struct {
 	// through an index: the block can branch on what the database holds, so whether the migration
 	// locks the table can depend on its rows. The census reads it all the same.
 	Conditional bool
+	// catalogName is the name the table had before any pending migration ran, when one
+	// renamed it. The census reports Name, the name the migration uses.
+	catalogName string
 }
 
 // CensusTables is the census's one reading of the tables a migration locks above ACCESS SHARE,
@@ -525,11 +528,43 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 	return slices.Compact(names), nil
 }
 
+// tableRename is a rename of a table the census found in its catalog. source resolves before
+// the pending migrations apply; name is the new name in the same schema.
+type tableRename struct {
+	source, schema, name string
+	visible              bool
+}
+
+// pendingTableRenames resolves a pending migration's name to the name the census can read.
+type pendingTableRenames map[string]string
+
+// add records the new name for size and first-lock reads and updates the names in existing keys.
+func (renames pendingTableRenames) add(rename tableRename, keys []foreignKey) {
+	qualified := rename.schema + "." + rename.name
+	renames[qualified] = rename.source
+	name := qualified
+	if rename.visible {
+		name = rename.name
+		renames[name] = rename.source
+	}
+	source := strings.TrimPrefix(rename.source, "public.")
+	for i := range keys {
+		if keys[i].from == source {
+			keys[i].from = name
+		}
+		if keys[i].to == source {
+			keys[i].to = name
+		}
+	}
+}
+
 // firstLockTables returns, in firstLockNames' sorted order, every existing ordinary or partitioned
 // table (pg_class.relkind in ('r', 'p')) that Locking.Exec takes SHARE UPDATE EXCLUSIVE on before
 // a transactional migration's own statements run, given code, matches and keys as firstLockNames
 // takes them, resolved under q's search_path (the reset search_path that Pin and Census both set)
 // with one catalog read for the tables and one for each index the migration drops or alters.
+// Census resolves names from earlier pending renames first; Exec needs no such record because
+// it reads the catalog after those migrations have applied.
 // Non-transactional migrations take no first lock, because a concurrent index build cannot run
 // inside a transaction that holds one, so they return nil. A name is skipped where it resolves to
 // no ordinary or partitioned table (a table the migration itself creates, or a view), and where
@@ -538,7 +573,7 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 // judges its holders, and the runner waits for it, under the statements' bound. Two names of one
 // table give it once, at the first. Both Locking.Exec and Locking.Census call this one function,
 // so the runner's first-locked table set and the census's cannot drift.
-func firstLockTables(ctx context.Context, q Querier, migration Migration, code string, matches []touch, keys []foreignKey) ([]firstLockTable, error) {
+func firstLockTables(ctx context.Context, q Querier, migration Migration, code string, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]firstLockTable, error) {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return nil, nil
 	}
@@ -548,6 +583,13 @@ func firstLockTables(ctx context.Context, q Querier, migration Migration, code s
 	}
 	if len(names) == 0 {
 		return nil, nil
+	}
+	if len(renames) != 0 {
+		for i, name := range names {
+			if source := renames[name]; source != "" {
+				names[i] = source
+			}
+		}
 	}
 	rows, err := q.Query(ctx, `
 		select c.oid, n.nspname, c.relname

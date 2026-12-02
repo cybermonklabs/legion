@@ -1607,7 +1607,7 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys)
+			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys, nil)
 			if err != nil {
 				t.Fatalf("lockBoundsOf: %v", err)
 			}

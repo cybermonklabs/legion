@@ -602,7 +602,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 			return fmt.Errorf("migration %s: %w", migration.Name, err)
 		}
 	}
-	tables, err := firstLockTables(ctx, tx, migration, code, matches, keys)
+	tables, err := firstLockTables(ctx, tx, migration, code, matches, keys, nil)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

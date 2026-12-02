@@ -4252,10 +4252,16 @@ It refuses:
 
   - `rename column` (`alter table … rename column`), of a table:
     Postgres rewrites the column's `pg_attribute` row, and no row of the table holds a column's name.
-    The census admits no other rename, a table, an index or a constraint rename among them.
-    It reads every pending migration against the database as it stands before any of them applies, and it finds a table or an index by its name.
-    So when a later pending migration names a renamed table or index, the census finds nothing under the new name and reads neither its size nor its lock holders: the later migration escapes the census.
-    A constraint rename counts, because Postgres renames the index of a primary key, a unique constraint or an exclusion constraint with it.
+    The census still refuses index and constraint renames: it reads every pending migration against the database before any applies, so a later pending statement that names the new index finds nothing and its table's size and lock holders go unread.
+    This includes a primary key, unique or exclusion constraint rename, because Postgres also renames its index.
+
+  - `rename table` (`alter table … rename to`), when the census's catalog read finds the relation to be a table (`relkind` `r` or `p`), and no earlier pending statement turned the catalog reads off:
+    Postgres writes the table's `pg_class.relname` and its row type's name, reads no row, and takes ACCESS EXCLUSIVE on the table alone, for a time that does not grow with the table.
+    The census now admits a table rename, which it refused before for one reason: it reads every pending migration against the database as it stands before any applies, so a later pending migration that names the new name found nothing, and its size and lock holders went unread.
+    The census now records each pending table rename and reads a later pending statement that names the new name against the renamed table, its size and its lock holders, so it refuses that statement wherever it refuses it on a table over the limit.
+    That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show, so the kind is no weaker check of what the census protects.
+    A rename changes what a later name resolves to, so it turns off the catalog reads of the statements after it, in its own migration and in every later pending one: an added column or a created index there is judged on size.
+    `ALTER TABLE` also renames a view, an index or a sequence, with the same parse node; the census refuses each of those.
 
   - `create table`, without `inherits`, `partition of` or `as`:
     the new table holds no row, so Postgres reads no existing row to create it with its columns, its constraints, its `like` clauses and its references to existing tables.

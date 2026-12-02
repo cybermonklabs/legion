@@ -206,6 +206,7 @@ var admittedRows = []admittedRow{
 	{"lock in access exclusive mode", []string{"lock table big in access exclusive mode"}, "lock table"},
 	{"lock in exclusive mode", []string{"lock table big in exclusive mode"}, "lock table"},
 	{"rename column", []string{"alter table big rename column spare to spare_renamed"}, "rename column"},
+	{"rename table", []string{"alter table big rename to big_renamed"}, "rename table"},
 	{"create table and an index on it", []string{"create table fresh (id int primary key, big_id int references big (id)); create index fresh_big_id on fresh (big_id);"}, "create table and create index"},
 	{"create table like", []string{paired("create table fresh_like (like big including all);")}, "create table and alter table"},
 	{"create view", []string{paired("create view fresh_view as select id, kind from big;")}, "create view and alter table"},
@@ -284,13 +285,11 @@ var admittedRows = []admittedRow{
 }
 
 // refusedRow is one census of TestCensusStillRefusesEveryFormThatReadsOrRewritesRows: the SQL of
-// each pending migration, in order, which of them must be refused on size, and the search_path
-// the census runs under.
+// each pending migration, in order, and the search_path the census runs under. The last pending
+// migration must be refused on size.
 type refusedRow struct {
 	name       string
 	migrations []string
-	// first says the first migration is the one refused, not the last.
-	first bool
 	// searchPath, where it is not "", is the search_path that the census's connection for the
 	// row, and the premise test's for its statement, take from a connection option
 	// (underSearchPath).
@@ -359,13 +358,12 @@ var refusedRows = []refusedRow{
 	{name: "validate constraint", migrations: []string{"alter table big validate constraint big_kind_check"}},
 	{name: "drop column cascade", migrations: []string{"alter table big drop column spare cascade"}},
 	{name: "drop table cascade", migrations: []string{"drop table big3 cascade"}},
-	{name: "rename table", migrations: []string{"alter table big rename to big_renamed"}},
 	{name: "rename index", migrations: []string{"alter index big_pad rename to big_pad2"}},
 	{name: "rename primary key", migrations: []string{"alter table big rename constraint big_pkey to big_pkey2"}},
 	{name: "rename a view's column", migrations: []string{paired("alter view big_view rename column kind to kind2;")}},
-	// The census finds no big_renamed, so it sizes no table for the index: the rename is what
-	// must refuse.
-	{name: "index on a renamed table", migrations: []string{"alter table big rename to big_renamed", "create index on big_renamed (pad)"}, first: true},
+	// The rename is exempt. The census reads big's size under its new name and refuses the
+	// later index build, which reads the table's rows.
+	{name: "index on a renamed table", migrations: []string{"alter table big rename to big_renamed", "create index on big_renamed (pad)"}, says: "big_renamed is"},
 	// CREATE TABLE IF NOT EXISTS records no table, since where t_filled exists the index is built
 	// on its rows.
 	{name: "index after create table if not exists", migrations: []string{
@@ -624,12 +622,18 @@ func censusOf(t *testing.T, ctx context.Context, conn *pgx.Conn, sqls []string) 
 // (CensusOptions.reviewedTriggers), nil for the package's own.
 func censusReviewing(t *testing.T, ctx context.Context, conn *pgx.Conn, sqls []string, reviewed []reviewedTrigger) []MigrationCensus {
 	t.Helper()
+	return censusWithOptions(t, ctx, conn, sqls, CensusOptions{TableLimit: 1, reviewedTriggers: reviewed})
+}
+
+// censusWithOptions runs the migrations of a census fixture with the given options.
+func censusWithOptions(t *testing.T, ctx context.Context, conn *pgx.Conn, sqls []string, options CensusOptions) []MigrationCensus {
+	t.Helper()
 	migrations := make([]Migration, len(sqls))
 	for i, sql := range sqls {
 		version := i + 2
 		migrations[i] = Migration{Version: version, Name: fmt.Sprintf("%04d_row.up.sql", version), SQL: sql, NonTransactional: nonTransactionalHeader(sql)}
 	}
-	report, err := Census(ctx, conn, migrations, "schema_migrations", CensusOptions{TableLimit: 1, reviewedTriggers: reviewed})
+	report, err := Census(ctx, conn, migrations, "schema_migrations", options)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -734,9 +738,6 @@ func TestCensusStillRefusesEveryFormThatReadsOrRewritesRows(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			pending := censusOf(t, ctx, underSearchPath(t, ctx, conn, row.searchPath), row.migrations)
 			entry := pending[len(pending)-1]
-			if row.first {
-				entry = pending[0]
-			}
 			if entry.TableSizeExemption != "" || entry.ConcurrentIndex || !refusalSays(entry, aboveTheLimit, row.says) {
 				t.Fatalf("%s: exemption %q, concurrent index %v, refusals %q; want no exemption and a refusal on size that says %q", entry.Migration.Name, entry.TableSizeExemption, entry.ConcurrentIndex, entry.Refusals, row.says)
 			}

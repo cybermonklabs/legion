@@ -116,6 +116,9 @@ type CensusOptions struct {
 	// start on demand, such as an autovacuum, wraps the transaction in a spy that answers the
 	// read of a table's lock holders (spyTx, lockHoldersQuery).
 	readThrough func(pgx.Tx) pgx.Tx
+	// renameRefusalOff removes the size refusal on a table named by its pending rename, for
+	// the negative control of TestCensusRefusesAStatementOnARenamedTableByItsNewName.
+	renameRefusalOff bool
 }
 
 // TableCensus is one table a pending migration touches.
@@ -243,16 +246,16 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //
 // The classifier (tableSizeExemption) reads the catalog in the census's transaction where a form
 // needs it: an added column's type and default, whether the table a created index is built on is
-// new, and, for a statement on the list that keeps the catalog reads on, the relations it names
-// and the function, the table or the view it creates (keepsReadsOn). The transaction resolves
-// names under the values that RESET gives session_authorization, role and search_path
+// new, whether a rename names a table, and, for a statement on the list that keeps the catalog
+// reads on, the relations it names and the function, table or view it creates (keepsReadsOn).
+// The transaction resolves names under the values that RESET gives session_authorization, role and search_path
 // (resetSettings), as the runner applies each migration. The census reads every pending
 // migration against the catalog as it stands before any of them applies, so from the first
 // pending migration that holds a statement the census does not know to leave names as they are
-// (catalogReadsOff), every later one is classified with no catalog, and its added columns and
-// created indexes are judged on size (catalogTrusted). From the first pending migration that can
-// create or enable an event trigger that the census does not see, or that does not parse, no
-// later one is exempt from the limit (laterExemptionsOff).
+// (catalogReadsOff), every later one is classified with no catalog. For the size and lock holder
+// checks, the census keeps each table's pending new name so later statements still reach it.
+// From the first pending migration that can create or enable an event trigger that the census
+// does not see, or that does not parse, no later one is exempt from the limit (laterExemptionsOff).
 //
 // It returns an error only when the census itself could not be taken: a Locking whose Timeout
 // Postgres cannot take as lock_timeout (timeoutRefusal), which it refuses before it begins its
@@ -334,6 +337,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	if err != nil {
 		return nil, fmt.Errorf("census: %w", err)
 	}
+	// Names later pending migrations use for tables that a pending migration renames.
+	var renames pendingTableRenames
 	// Where an enabled event trigger runs on a kind catalogOnlyStatements admits
 	// (ddlEventTriggersQuery), it runs code of its own, which may read any table, so no
 	// migration is exempt from the limit as catalog-only or as a concurrent index build. An insert
@@ -415,7 +420,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		case classified.laterExemptionsOff.does != "":
 			writes.voided = "the migration " + classified.laterExemptionsOff.does + ", and the census cannot read what such a statement changes of the table before the writes run"
 		case classified.readsOff:
-			writes.voided = "a statement of the migration can change what its names resolve to, as a set of any setting but lock_timeout and statement_timeout can, so its writes can reach another table than the one the census read"
+			writes.voided = "a statement of the migration can change what its names resolve to, as a table rename or a set of any setting but lock_timeout and statement_timeout can, so its writes can reach another table than the one the census read"
 		case laterEventTrigger.does != "":
 			writes.voided = laterEventTrigger.does + ", and the census cannot read what such a statement changes of the table before this migration runs"
 		}
@@ -428,7 +433,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		}
 		text := readMigration(migration.SQL)
 		matches := matchedTouches(text.code)
-		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys)
+		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys, renames)
 		if err != nil {
 			return nil, err
 		}
@@ -436,12 +441,19 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
-		keys = append(keys, addedForeignKeys(text.code)...)
 		for _, table := range tables {
+			table.catalogName = renames[table.Name]
 			if err := l.censusTable(ctx, tx, table, options, bounds, &entry, writes); err != nil {
 				return nil, err
 			}
 		}
+		if classified.rename != nil {
+			if renames == nil {
+				renames = make(pendingTableRenames)
+			}
+			renames.add(*classified.rename, keys)
+		}
+		keys = append(keys, addedForeignKeys(text.code)...)
 		// A concurrent index build (ConcurrentIndex) is a single non-unique index: it changes none of
 		// the keys, the rules, the row-level security, the children and the triggers a later
 		// migration's bounded writes are judged by (boundedTableQuery), so it leaves a table
@@ -566,18 +578,18 @@ func readLockBound(ctx context.Context, tx pgx.Tx, setting string) (cancels bool
 	return cancels, nil, err
 }
 
-// lockBoundsOf reads the migration's lockBounds, given code, matches and keys as firstLockTables
-// takes them: its own statements' bound (lockBoundOf) and, for a transactional migration, the
-// runner's first-lock bound and table set (firstLockTables, as Locking.Exec reads them).
-// FirstLockTimeout says why a holder of a first-locked table is judged against the first lock's
-// bound alone.
-func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, code string, matches []touch, keys []foreignKey) (lockBounds, error) {
+// lockBoundsOf reads the migration's lockBounds, given code, matches, keys and renames as
+// firstLockTables takes them: the statements' bound (lockBoundOf) and, for a transactional
+// migration, the runner's first-lock bound and table set (firstLockTables, as Locking.Exec
+// reads them). FirstLockTimeout says why a holder of a first-locked table is judged against
+// the first lock's bound alone.
+func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, code string, matches []touch, keys []foreignKey, renames pendingTableRenames) (lockBounds, error) {
 	statements, err := l.lockBoundOf(ctx, tx, entry)
 	if err != nil {
 		return lockBounds{}, err
 	}
 	bounds := lockBounds{statements: statements}
-	tables, err := firstLockTables(ctx, tx, entry.Migration, code, matches, keys)
+	tables, err := firstLockTables(ctx, tx, entry.Migration, code, matches, keys, renames)
 	if err != nil {
 		return lockBounds{}, fmt.Errorf("census: %s: %w", entry.Migration.Name, err)
 	}
@@ -766,7 +778,11 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	var oid uint32
 	var relation string
 	var pastFreezeAge bool
-	err := tx.QueryRow(ctx, tableQuery, name).Scan(&oid, &relation, &pastFreezeAge)
+	catalogName := name
+	if touched.catalogName != "" {
+		catalogName = touched.catalogName
+	}
+	err := tx.QueryRow(ctx, tableQuery, catalogName).Scan(&oid, &relation, &pastFreezeAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -831,6 +847,9 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 		return fmt.Errorf("census: end the savepoint of the reads of %s: %w", name, err)
 	}
 	if touched.Through != "" || table.Bytes <= options.TableLimit || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
+		return nil
+	}
+	if options.renameRefusalOff && touched.catalogName != "" {
 		return nil
 	}
 	verdict, err := writes.boundedWrites(ctx, name, oid)
