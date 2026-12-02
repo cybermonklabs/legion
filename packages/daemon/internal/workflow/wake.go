@@ -717,7 +717,10 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
 // the CI message is where each check is named by its word. An architect's task quotes them too
 // (acceptanceSettled).
-func settlementDetail(fact intake.PullRequestChecks) string {
+// Until D1 what comes next is variadic, so a caller that has not been changed yet still
+// compiles and names nothing next, as the words name nothing next before this release.
+func settlementDetail(fact intake.PullRequestChecks, nexts ...any) string {
+	_ = nexts
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
@@ -1030,4 +1033,61 @@ func OpenPhaseRole(p phase.Phase) claim.Role {
 		return role
 	}
 	return ""
+}
+
+// OpenRolesOf is the workers of an issue standing in p, each once: the role of p where it has one
+// and it is no architect's, whose phases (admitted and accepting) are the architect's own turn
+// rather than a worker's, and then the implementer where fixRunning, a fix running beside the step
+// of p (record.Issue.RunningFix), which runs the task's first implementation step again. It is the
+// one statement of "the workers of the open phase": the roles a release may arm a backstop for,
+// which armBackstops then asks getsBackstop about (internal/daemon) — an architect gets none,
+// because nothing of its own is due and a sub-architect woken for nothing would hold a pod open
+// for the backstop period — which roles a CI settlement wakes (settlementWakers, which wakes the
+// architect that owns an acceptance in accepting beside them), which live claims' phase reminders
+// hold a pod (idlePhaseOpen), and which roles the boot, the silence repair, the ready of a claim
+// and admission's repairs give work again. A fix that still reads its failed job runs at no entry,
+// so it is no worker here. The agent of a retro after a close arms a reminder too, but its issue
+// is done, so this names no role for it and its reminder holds no pod.
+func OpenRolesOf(p phase.Phase, fixRunning bool) []claim.Role {
+	var roles []claim.Role
+	if role := phase.RoleFor(p); role != "" && role != claim.RoleArchitect {
+		roles = append(roles, role)
+	}
+	if fixRunning && !slices.Contains(roles, claim.RoleImplementer) {
+		roles = append(roles, claim.RoleImplementer)
+	}
+	return roles
+}
+
+// OpenRoles is OpenRolesOf issue's phase and whether a fix runs beside its step.
+func OpenRoles(issue record.Issue) []claim.Role {
+	return OpenRolesOf(issue.Phase, issue.RunningFix > 0)
+}
+
+// FixWork says whether role's work on issue is the fix that runs beside the issue's step rather
+// than the work of the issue's phase (FixWorkOf).
+func FixWork(issue record.Issue, role claim.Role) bool {
+	return FixWorkOf(issue.Phase, issue.RunningFix > 0, role)
+}
+
+// FixWorkOf is FixWork of an issue standing in p, fixRunning whether a fix runs beside its step:
+// role is an open worker of the issue (OpenRolesOf) that p alone does not name. The readers that
+// hold the issue's phase and whether a fix runs, and no issue record, ask it: the idle release's
+// reminder hold (IdleRelease) and the rule of a backstop (internal/daemon's getsBackstop). The
+// implementer owes the fix whatever its phases row records, as the owed answer says (api's
+// owedBy), so neither reads record.PhaseOwed for such work.
+func FixWorkOf(p phase.Phase, fixRunning bool, role claim.Role) bool {
+	return fixRunning && slices.Contains(OpenRolesOf(p, true), role) && !slices.Contains(OpenRolesOf(p, false), role)
+}
+
+// WorkStanding is issue as role's work on it stands. The fix's work (FixWork) stands in
+// implementing, the phase of the task's first implementation step, which a fix runs again (the
+// implementer step is a plan's one step of type implementation), and is held nowhere, as the
+// fix's start stands it (startFix): a held issue's fix runs on. Every other role's work stands
+// where the issue does.
+func WorkStanding(issue record.Issue, role claim.Role) record.Issue {
+	if FixWork(issue, role) {
+		issue.Phase, issue.Hold = phase.Implementing, nil
+	}
+	return issue
 }

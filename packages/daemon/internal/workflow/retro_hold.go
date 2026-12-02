@@ -205,6 +205,19 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 	return nil
 }
 
+// releaseRetroHold reads again the end of the issue key where it is held before its retro
+// (StartHeldRetro), at the tail of every fact that names it (fixRule): a fact that holds a state
+// of its checks or ends its fix can end what holds it, and no such fact need write the issue,
+// which the settle reads. A push or a synchronize names no issue, so neither reaches it.
+func (e *Engine) releaseRetroHold(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	_, err = e.StartHeldRetro(ctx, tx, *issue)
+	return err
+}
+
 // StartHeldRetro starts the retro of parent where it is held before it (record.HoldForChildren),
 // none of the three holds on its acceptance holds it (acceptanceHeld) and its tree runs
 // (record.TreeRunning), in the transaction whose settle or admission pass finds it so, and answers
