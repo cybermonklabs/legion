@@ -526,14 +526,38 @@ cmd_replay_prepare() {
   # person, and a build at or after migration 20261111210103_projects_default_assignee_not_null
   # refuses its LINUX project ("no issue of these project(s), and no person who created them,
   # names somebody who has signed in"), so it cannot migrate the copy. A newer seed creates its
-  # project as seedPerson (replay_seed.go), so
-  # the copy names seedPerson as the creator of a project whose project.created event names no
-  # person, and records seedPerson as somebody who has signed in, the two facts that migration's
-  # fill reads. A copy that already names one is left as it is.
+  # project as seedPerson (replay_seed.go), so the copy names seedPerson as the creator of a
+  # project whose project.created event names no person, and records seedPerson as somebody who
+  # has signed in, the two facts that migration's fill reads. A copy that already names one is
+  # left as it is.
   sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
     update events set actor = actor || jsonb_build_object('owner', 'person-seed')
     where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
       and coalesce(actor->>'owner', '') = ''" >/dev/null
+  # That seed also predates this tool's move out of a schema of its own (dispatch://INFRA-988): it
+  # holds the id map and the anchors as loadtest.replay_ids and loadtest.replay_anchors, with the
+  # columns and keys of public.loadtest_replay_ids and public.loadtest_replay_anchors, the names
+  # loadgen reads (replay_seed.go). The copy takes the new names, and loses the emptied schema.
+  local legacy_names
+  legacy_names=$(
+    cat <<'SQL'
+do $$ begin
+  if to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null then
+    alter table loadtest.replay_ids rename to loadtest_replay_ids;
+    alter table loadtest.loadtest_replay_ids set schema public;
+  end if;
+  if to_regclass('loadtest.replay_anchors') is not null and to_regclass('public.loadtest_replay_anchors') is null then
+    alter table loadtest.replay_anchors rename to loadtest_replay_anchors;
+    alter table loadtest.loadtest_replay_anchors set schema public;
+  end if;
+  if to_regnamespace('loadtest') is not null
+    and not exists (select from pg_catalog.pg_class where relnamespace = to_regnamespace('loadtest')) then
+    drop schema loadtest;
+  end if;
+end $$
+SQL
+  )
+  sql "$db" "$legacy_names" >/dev/null
   stop_one nats
   start_nats
   start_listener

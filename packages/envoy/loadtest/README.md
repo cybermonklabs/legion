@@ -1883,7 +1883,12 @@ first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
 older than the seed's migration (naming both) and a seed whose check did not pass. A template
 recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, then starts
+from `dispatch_replay_seed` and repairs two things an older seed holds: a project whose creation
+names no person gets `person-seed` as its creator, a person who has signed in, since a build at or
+after migration `20261111210103` refuses a project with no default assignee; and an id map and
+anchors kept in a `loadtest` schema (`loadtest.replay_ids`, `loadtest.replay_anchors`) take the
+names loadgen reads, `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`. It then
+restarts NATS on a fresh store and the listener, then starts
 Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
 empty, when they exist; at most 3,600 s, logged every 30 s). For the comparison, it also waits
