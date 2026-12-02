@@ -25,9 +25,9 @@
  *   judge-input.md        the texts the run's judged items need, naming no label and no form;
  *                         a run with no judged item gets none
  * scoreControllerP0Run reads fixture.json, captured.json, dispatch-writes.jsonl, and, if present,
- * pod-calls.jsonl and judgment.json. From score.ts it gets transcript evidence and the recorded
- * Envoy sends, when envoy-sent.jsonl is present. It writes the same score.json and judge-input.md
- * when there is an item to judge.
+ * pod-calls.jsonl, envoy-sent.jsonl and judgment.json. From score.ts it gets the transcript calls
+ * and parsed calls.jsonl. It writes the same score.json and judge-input.md when there is an item
+ * to judge.
  * cells() reads row.json, and world.json for owner-walk. caseCell() prints one label and case,
  * or one label and form for an owner-walk control.
  */
@@ -39,9 +39,10 @@ import {
   CONTROLLER_P0_CONTROL,
   CONTROLLER_P0_COUNT,
   CONTROLLER_P0_STAGE,
-  type ControllerP0Intake,
   scoreControllerP0,
 } from "./controller-p0";
+import type { TranscriptCall } from "./controller-p0-envoy-intake";
+import { type CommandLogCall, controllerP0Intake } from "./controller-p0-intake";
 import {
   caseName,
   filledGuidance,
@@ -617,20 +618,27 @@ function controllerRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T
   return parseAt(file, () => schema.parse(JSON.parse(readFileSync(full, "utf8"))));
 }
 
-export function readControllerEnvoySends(dir: string): EnvoySentLine[] {
-  const file = "envoy-sent.jsonl";
-  return existsSync(path.join(dir, file)) ? jsonLines(dir, file, EnvoySentLine, true) : [];
-}
-
-export function scoreControllerP0Run(dir: string, run: string, intake: ControllerP0Intake): Score {
+export function scoreControllerP0Run(
+  dir: string,
+  run: string,
+  calls: readonly TranscriptCall[],
+  standInCalls: readonly CommandLogCall[]
+): Score {
+  const envoyFile = "envoy-sent.jsonl";
+  const sent = existsSync(path.join(dir, envoyFile))
+    ? jsonLines(dir, envoyFile, EnvoySentLine, true)
+    : [];
+  const intake = controllerP0Intake(calls, standInCalls, sent);
   const fixture = controllerRecord(dir, "fixture.json", ControllerP0Fixture);
   const captured = controllerRecord(dir, "captured.json", ControllerP0Captured);
   if (!isDeepStrictEqual(captured.fixture, fixture))
     throw new Error("captured.json was read from a different fixture than fixture.json");
   const writes = jsonLines(dir, "dispatch-writes.jsonl", DispatchWriteLine, true);
-  const podCalls = existsSync(path.join(dir, "pod-calls.jsonl"))
-    ? jsonLines(dir, "pod-calls.jsonl", PodCallLine, true)
-    : [];
+  if (existsSync(path.join(dir, "pod-calls.jsonl"))) {
+    for (const { at, tool, argv } of jsonLines(dir, "pod-calls.jsonl", PodCallLine, true))
+      if (tool === "agent-secrets")
+        intake.credentialCalls.push({ source: "pod-calls.jsonl", tool, argv, at });
+  }
   const judgment = existsSync(path.join(dir, "judgment.json"))
     ? controllerRecord(dir, "judgment.json", Judgment)
     : undefined;
@@ -642,7 +650,6 @@ export function scoreControllerP0Run(dir: string, run: string, intake: Controlle
     ...intake,
     captured,
     writes,
-    podCalls,
     judgment,
   });
   clauses.push(bound);

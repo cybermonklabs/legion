@@ -9,7 +9,7 @@ export type EnvoyCallWindow = {
   started: bigint;
   ended: bigint;
 };
-type TranscriptCall = { tool: string; args: unknown; envoyWindow?: EnvoyCallWindow };
+export type TranscriptCall = { tool: string; args: unknown; envoyWindow?: EnvoyCallWindow };
 type EvalCall = {
   name: EnvoyTool | "write";
   path?: string | null | undefined;
