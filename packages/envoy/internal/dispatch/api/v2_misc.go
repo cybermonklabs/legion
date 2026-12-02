@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
@@ -299,8 +300,9 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them. Its total is null, as a
-// log's is (logPage), and so is reachable, for a request that asked for no count (count=none).
+// results the envelope's items, and what describes the page beside them, the id of the search's
+// record among it (search_id, optional, as on /api/v1's answer). Its total is null, as a log's is
+// (logPage), and so is reachable, for a request that asked for no count (count=none).
 type searchResultsV2 struct {
 	logPage[model.SearchResult]
 	Reachable   *int                     `json:"reachable"`
@@ -309,16 +311,23 @@ type searchResultsV2 struct {
 	Degraded    string                   `json:"degraded,omitempty"`
 	Query       model.SearchQueryReading `json:"query"`
 	Filters     searchFiltersV2          `json:"filters"`
+	SearchID    string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is.
+// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
+	record := s.startSearchRecord(w, r)
+	defer record.finish()
+	w, r = &record.writer, record.request
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	// Once the caller is resolved, since the origin names the caller the authentication layer
+	// noted on the request's line (accesslog.Caller).
+	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	query := v2Query[searchResultsV2Query](r)
 	parameters, problem := searchParametersV2(r, query)
 	if problem != nil {
@@ -327,7 +336,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	parameters.who = who
 	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, parameters)
+	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -349,7 +358,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		logPage: logPage[model.SearchResult]{Items: response.Results, Total: response.Total,
 			Limit: query.Limit, Offset: query.Offset},
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS,
-		Degraded: response.Degraded, Query: response.Query, Filters: filters,
+		Degraded: response.Degraded, Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 

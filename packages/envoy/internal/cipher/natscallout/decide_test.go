@@ -24,6 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -110,7 +113,7 @@ func introspector(sessions ...*session) func(context.Context, string) (oauthwire
 }
 
 // platformToken is a service's platform identity token as the stub ServiceToken reads it: the
-// account it names and its life.
+// account it names, whether that is a Google account, and its life.
 type platformToken struct {
 	account        string
 	google         bool
@@ -118,13 +121,17 @@ type platformToken struct {
 }
 
 // serviceTokens verifies each raw token tokens names, and refuses every other.
-func serviceTokens(tokens map[string]platformToken) func(context.Context, string) (string, bool, time.Time, time.Time, error) {
-	return func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+func serviceTokens(tokens map[string]platformToken) func(context.Context, string) (identity.Caller, error) {
+	return func(_ context.Context, raw string) (identity.Caller, error) {
 		token, ok := tokens[raw]
 		if !ok {
-			return "", false, time.Time{}, time.Time{}, errors.New("the token did not verify")
+			return identity.Caller{}, errors.New("the token did not verify")
 		}
-		return token.account, token.google, token.issued, token.expiry, nil
+		account := inCluster(token.account)
+		if token.google {
+			account = identity.Account{Kind: google.Kind, Address: token.account}
+		}
+		return identity.Caller{Account: account, IssuedAt: token.issued, Expiry: token.expiry}, nil
 	}
 }
 
@@ -152,14 +159,19 @@ const (
 )
 
 var exampleServices = []config.NATSService{
-	{Kind: config.NATSDispatch, MachineID: "example-dispatch", Account: "system:serviceaccount:dispatch:dispatch", AllProjects: true},
-	{Kind: config.NATSListener, MachineID: "example-hub", Account: listenerAccount, AllProjects: true},
-	{Kind: config.NATSWebhookListener, MachineID: "example-webhook", Account: webhookListenerAccount, AllProjects: true},
-	{Kind: config.NATSDaemon, Account: daemonAccount, AllProjects: true},
-	{Kind: config.NATSMeasure, Account: measureAccount, Google: true, AllProjects: true},
-	{Kind: config.NATSJSRead, Account: jsreadAccount, AllProjects: true},
-	{Kind: config.NATSStepDown, Account: stepdownAccount, AllProjects: true},
-	{Kind: config.NATSDaemon, Account: "system:serviceaccount:example-ns:held-daemon"},
+	{Kind: config.NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true},
+	{Kind: config.NATSListener, MachineID: "example-hub", Account: inCluster(listenerAccount), AllProjects: true},
+	{Kind: config.NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true},
+	{Kind: config.NATSDaemon, Account: inCluster(daemonAccount), AllProjects: true},
+	{Kind: config.NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true},
+	{Kind: config.NATSJSRead, Account: inCluster(jsreadAccount), AllProjects: true},
+	{Kind: config.NATSStepDown, Account: inCluster(stepdownAccount), AllProjects: true},
+	{Kind: config.NATSDaemon, Account: inCluster("system:serviceaccount:example-ns:held-daemon")},
+}
+
+// inCluster is the Kubernetes service account whose subject is address.
+func inCluster(address string) identity.Account {
+	return identity.Account{Kind: kubernetes.Kind, Address: address}
 }
 
 // A session's live token and a proof over this connection's nonce are answered with a user of
@@ -238,21 +250,23 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	now := time.Now()
 	const (
 		second = "system:serviceaccount:example-other-ns:example-jsread"
-		google = "example-jsread@example-project.iam.gserviceaccount.com"
+		// googleJSRead is the Google account of a second reader; the name google is the provider
+		// package's here.
+		googleJSRead = "example-jsread@example-project.iam.gserviceaccount.com"
 	)
 	services := append(slices.Clone(exampleServices),
-		config.NATSService{Kind: config.NATSJSRead, Account: second, AllProjects: true},
-		config.NATSService{Kind: config.NATSJSRead, Account: google, Google: true, AllProjects: true},
+		config.NATSService{Kind: config.NATSJSRead, Account: inCluster(second), AllProjects: true},
+		config.NATSService{Kind: config.NATSJSRead, Account: identity.Account{Kind: google.Kind, Address: googleJSRead}, AllProjects: true},
 	)
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"jsread-token":        {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
 		"second-jsread-token": {account: second, issued: now, expiry: now.Add(30 * time.Minute)},
-		"google-jsread-token": {account: google, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"google-jsread-token": {account: googleJSRead, google: true, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, want := range map[string]Decision{
 		"jsread-token":        {Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)},
 		"second-jsread-token": {Name: "jsread/" + second, Grant: natsgrant.JSRead(), Expires: now.Add(30 * time.Minute)},
-		"google-jsread-token": {Name: "jsread/" + google, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)},
+		"google-jsread-token": {Name: "jsread/" + googleJSRead, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
@@ -271,22 +285,22 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 	now := time.Now()
 	const (
-		second = "system:serviceaccount:example-other-ns:example-stepdown"
-		google = "example-stepdown@example-project.iam.gserviceaccount.com"
+		second        = "system:serviceaccount:example-other-ns:example-stepdown"
+		googleAccount = "example-stepdown@example-project.iam.gserviceaccount.com"
 	)
 	services := append(slices.Clone(exampleServices),
-		config.NATSService{Kind: config.NATSStepDown, Account: second, AllProjects: true},
-		config.NATSService{Kind: config.NATSStepDown, Account: google, Google: true, AllProjects: true},
+		config.NATSService{Kind: config.NATSStepDown, Account: inCluster(second), AllProjects: true},
+		config.NATSService{Kind: config.NATSStepDown, Account: identity.Account{Kind: google.Kind, Address: googleAccount}, AllProjects: true},
 	)
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"stepdown-token":        {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
 		"second-stepdown-token": {account: second, issued: now, expiry: now.Add(30 * time.Minute)},
-		"google-stepdown-token": {account: google, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"google-stepdown-token": {account: googleAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, want := range map[string]Decision{
 		"stepdown-token":        {Name: "stepdown/" + stepdownAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)},
 		"second-stepdown-token": {Name: "stepdown/" + second, Grant: natsgrant.StepDown(), Expires: now.Add(30 * time.Minute)},
-		"google-stepdown-token": {Name: "stepdown/" + google, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)},
+		"google-stepdown-token": {Name: "stepdown/" + googleAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, stepDownRequest(raw))
@@ -308,8 +322,8 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
 	now := time.Now()
 	const both = "system:serviceaccount:example-ns:example-legion"
-	jsread := config.NATSService{Kind: config.NATSJSRead, Account: both, AllProjects: true}
-	stepdown := config.NATSService{Kind: config.NATSStepDown, Account: both, AllProjects: true}
+	jsread := config.NATSService{Kind: config.NATSJSRead, Account: inCluster(both), AllProjects: true}
+	stepdown := config.NATSService{Kind: config.NATSStepDown, Account: inCluster(both), AllProjects: true}
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"both-token":     {account: both, issued: now, expiry: now.Add(time.Hour)},
 		"jsread-token":   {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -385,7 +399,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
 			services, err := config.ParseNATSServices(text)
 			require.NoError(t, err)
-			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: listenerAccount, AllProjects: true, Text: text}}, services)
+			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
 			grant := serviceGrant(services[0])
 			durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
@@ -450,7 +464,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
 	services, err := config.ParseNATSServices(text)
 	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: edgeAccount, Projects: []string{"PRIV"}, Text: text}}, services)
+	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, []string{
@@ -470,7 +484,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 // have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
 // direction, and never with a grant built of that list.
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Projects: []string{"*"}})
+	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(grant)
 	require.NotNil(t, refused)
@@ -543,8 +557,8 @@ func TestRefusals(t *testing.T) {
 		Introspect: func(ctx context.Context, _ string) (oauthwire.Introspection, error) {
 			return oauthwire.Introspection{}, ctx.Err()
 		},
-		ServiceToken: func(ctx context.Context, _ string) (string, bool, time.Time, time.Time, error) {
-			return "", false, time.Time{}, time.Time{}, ctx.Err()
+		ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
+			return identity.Caller{}, ctx.Err()
 		},
 	}
 	spent, cancel := context.WithCancel(context.Background())
@@ -769,8 +783,8 @@ const (
 )
 
 var (
-	operatorEntry = config.NATSService{Kind: config.NATSOperator, Account: operatorAccount, AllProjects: true}
-	probeEntry    = config.NATSService{Kind: config.NATSProbe, Account: probeAccount, AllProjects: true}
+	operatorEntry = config.NATSService{Kind: config.NATSOperator, Account: inCluster(operatorAccount), AllProjects: true}
+	probeEntry    = config.NATSService{Kind: config.NATSProbe, Account: inCluster(probeAccount), AllProjects: true}
 	// holdServices are exampleServices with the operator and the probe listed.
 	holdServices = append(append([]config.NATSService{}, exampleServices...), operatorEntry, probeEntry)
 )

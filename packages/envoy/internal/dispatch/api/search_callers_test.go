@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 // The corpus every caller of the search is read over. CALL holds two issues that the full search
@@ -156,7 +158,9 @@ func searchCallers() []searchCaller {
 			// proven by her sign-in. No item of the corpus is reserved for its author, so the
 			// identity decides nothing here, and it is the routes' all the same.
 			alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
-			hits, err := corpus.served.goingSearch(callersProject, alice)(t.Context(), callersQuery)
+			// The origin of an answer run that the request asking for it names (searchorigin.ForAnswerRun).
+			asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+			hits, err := corpus.served.goingSearch(searchorigin.ForAnswerRun(asking), callersProject, alice)(t.Context(), callersQuery)
 			if err != nil {
 				t.Fatalf("the answerer's search: %v", err)
 			}
@@ -263,8 +267,8 @@ func requireEverySearchCallerListed(t *testing.T, callers []searchCaller) {
 // literal is read as part of the function that holds it, as goingSearch's closure is. A
 // definition names neither as a selector, so none is counted.
 //
-// routes is each composite literal whose Handler names search or searchResultsV2 (searchRouteOf),
-// once per declaration, so a second route on one of them is a second entry.
+// routes is each composite literal whose Handler names search or searchResultsV2
+// (searchRouteDeclaredBy), once per declaration, so a second route on one of them is a second entry.
 func searchPipelineUses(t *testing.T) (calls, routes []string) {
 	t.Helper()
 	directory, err := os.Getwd()
@@ -297,7 +301,7 @@ func searchPipelineUses(t *testing.T) (calls, routes []string) {
 						found[function+" -> "+node.Sel.Name] = true
 					}
 				case *ast.CompositeLit:
-					if route, ok := searchRouteOf(node, positions); ok {
+					if route, ok := searchRouteDeclaredBy(node, positions); ok {
 						routes = append(routes, route)
 					}
 				}
@@ -309,11 +313,11 @@ func searchPipelineUses(t *testing.T) (calls, routes []string) {
 	return slices.Sorted(maps.Keys(found)), routes
 }
 
-// searchRouteOf reads a composite literal as a route of the search: one whose Handler names the
-// method search or searchResultsV2 (`(*server).search`, `s.searchResultsV2`), as
+// searchRouteDeclaredBy reads a composite literal as a route of the search: one whose Handler
+// names the method search or searchResultsV2 (`(*server).search`, `s.searchResultsV2`), as
 // "<Pattern> -> <method>". A Pattern that is no string literal reads as the literal's position,
 // so a failure names where the route is declared.
-func searchRouteOf(literal *ast.CompositeLit, positions *token.FileSet) (string, bool) {
+func searchRouteDeclaredBy(literal *ast.CompositeLit, positions *token.FileSet) (string, bool) {
 	var handler, pattern string
 	for _, element := range literal.Elts {
 		pair, ok := element.(*ast.KeyValueExpr)
