@@ -193,7 +193,7 @@ test("the carry layout drops only the superseded cutoff notice from an inline mi
   const notice =
     "Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list.";
   const end = "The `20261111225552` is the identifier of";
-  const layout = splitGuide(split.replace(end, `${entry}\n${notice}\n${end}`), STUBS);
+  const layout = splitGuide(split.replace(end, `${entry}\n${notice}\n\n${end}`), STUBS);
   expect(layout.files.get("docs/rollbacks/20990101000009_ninth.md")).toBe(`${entry}\n`);
   expect(layout.guide).toBe(split);
 });

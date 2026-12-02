@@ -555,6 +555,7 @@ export function splitGuideLeavingStrays(
       continue;
     }
     if (inList) {
+      if (line.trim() === "") continue;
       throw new Error(
         `${GUIDE}: the list of the migrations above the phase entry opens on a line naming no migration: ${line}`
       );
