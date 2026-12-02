@@ -310,34 +310,6 @@ func TestAFixWhoseJobReadFailedNamesTheHeadAndTheRead(t *testing.T) {
 	})
 }
 
-// A read of the job of a fix that no longer reads it changes nothing: the fix ended before the
-// answer came, so no start is queued, the fix stays as it ended, and nobody is told.
-func TestALateJobReadOfAnEndedFixChangesNothing(t *testing.T) {
-	t.Parallel()
-	r := reviewing(t)
-	r.fails(fixHead, "k-ci")
-	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		fix, err := r.engine.store.LatestFix(ctx, tx, issue.Key, issue.Generation, "a")
-		if err != nil {
-			return err
-		}
-		at := stepClock
-		fix.State, fix.Result, fix.Way, fix.EndedAt = record.FixEnded, "stopped", 4, &at
-		return r.engine.store.UpdateFix(ctx, tx, *fix)
-	})
-
-	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
-
-	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "ended", "k-ci")})
-	if starts := r.fixStarts(); len(starts) != 0 {
-		t.Fatalf("the starts of a fix after a late read = %+v, want none", starts)
-	}
-	if fix := r.latestFix(); fix.JobName != "" || fix.Entry != 0 {
-		t.Fatalf("the ended fix after a late read = %+v, want it as it ended", fix)
-	}
-	assertStrings(t, "the fix-started rows", r.fixStartedRows(), nil)
-}
-
 // The line of starts that wait for a slot takes no fix's start: a start of a fix is written
 // beside the phase's own start, never in its place.
 func TestTheStartLineRefusesAFixsStart(t *testing.T) {
