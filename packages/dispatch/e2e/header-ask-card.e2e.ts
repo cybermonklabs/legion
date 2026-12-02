@@ -63,7 +63,9 @@ import {
   seedDecisionsCards,
   seedEachStatus,
   seedEightOptions,
+  seedFiveItems,
   seedHeaderState,
+  seedHoverRefs,
   seedIssueAndParent,
   seedListOfThree,
   seedLongApproval,
@@ -74,6 +76,7 @@ import {
   seedR1Shapes,
   seedRootIssue,
   seedRootWithLinks,
+  seedRowKinds,
   seedSettledCards,
   seedSwipeItems,
   seedThreadRows,
@@ -92,6 +95,7 @@ import {
 import { drawnIds } from "./inbox-view";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
+import { startMainWeb } from "./main-web";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import {
@@ -6931,5 +6935,413 @@ test("row 28: on the new page the breadcrumb keeps the header's controls on its 
         `${named}: ${what} stands above the title, which starts at ${Math.round(titleBox.y)} px`
       ).toBeLessThanOrEqual(titleBox.y + 1);
     }
+  }
+});
+
+// Rows 29, 30 and 31 of Verification v49 hold what the owner found lost against `main` on the
+// preview of `019accc8` (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, relayed
+// in dispatch://INFRA-6758/comment/a543ee36-bb7a-44d2-82a3-85a85e65b864). Rows 29 and 31 read
+// `main` in the same run, on the same seed and against the same database: `e2e/main-web.ts`
+// serves a web build of `main`'s tip at an origin of its own, whose pages are `main`'s and whose
+// every other request is this run's own server, so one browser drives the two builds against one
+// Inbox. The build is the run's input (`DISPATCH_E2E_WEB_DIST_MAIN`), and a run that names none
+// is refused with the step that makes one.
+
+/** Row 29's widths: a phone's, two widths of the phone layout, the split width, the widest
+ *  middle width and a desktop's. On the `iphone` project the row reads 390 px alone, where that
+ *  project gives it touch. */
+const ROW_29_WIDTHS = [390, 820, 1022, SPLIT_WIDTH, 1180, 1440] as const;
+
+/** What a key left behind, read the same way from either build. */
+interface KeyReading {
+  /** The item the address names open, or null where it names none. */
+  readonly item: string | null;
+  /** The row holding the focus, by its own id, or null where no row holds it. */
+  readonly focused: string | null;
+  /** Every scroll offset of the page added up: what a key that only scrolls moves. */
+  readonly scroll: number;
+}
+
+/** The item of the list a reading stands on: the one the address opens, or the one whose row
+ *  holds the focus where the layout opens none. */
+function landed(reading: KeyReading): string | null {
+  return reading.item ?? reading.focused;
+}
+
+/** Where the reader stands: which item is open, which row holds the focus, and how far the page
+ *  has been scrolled. The scroll is one number over every box of the page, so a reading taken
+ *  after the page redrew is still comparable with the one before it. */
+function keyReading(page: Page): Promise<KeyReading> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    const row = active === null ? null : active.closest<HTMLElement>("[data-inbox-row]");
+    const root = document.scrollingElement;
+    let scroll = (root?.scrollTop ?? 0) + (root?.scrollLeft ?? 0);
+    for (const node of document.querySelectorAll("*")) scroll += node.scrollTop + node.scrollLeft;
+    return {
+      focused: row?.dataset.inboxRow ?? null,
+      item: new URL(location.href).searchParams.get("item"),
+      scroll,
+    };
+  });
+}
+
+/** One build's reading of the keys: where the reader stood before them, and after `j` and after
+ *  `k`, with the rows the list drew. */
+interface KeySteps {
+  readonly before: KeyReading;
+  readonly j: KeyReading;
+  readonly k: KeyReading;
+  readonly order: readonly string[];
+}
+
+/** One state the keys are read in: which item is open, and where the reader is standing when
+ *  they press. */
+interface KeyState {
+  /** The item the address opens, or undefined for the list alone. */
+  readonly openId?: string;
+  /** Where the reader stands: on the list's first row, where the load left them, or in the
+   *  reading pane's own scroller, the focus stop `l` moves to. */
+  readonly start: "the list's first row" | "where the load leaves it" | "the reading pane";
+}
+
+/** Opens the Inbox of one build at `width` in `state` and presses `j` and then `k`, reading
+ *  where the reader stands at each step.
+ *
+ *  With no item open the reader is put on the list's first row first, as a reader who has
+ *  clicked or tabbed into the list stands: the two builds would otherwise start a row apart,
+ *  since the reading column has a row selected from its first draw and `main`'s list, which
+ *  draws no column below 1280 px, has nothing selected until a key lands (c-two-layouts, R7). */
+async function inboxKeys(
+  page: Page,
+  origin: string,
+  width: number,
+  state: KeyState,
+  named: string
+): Promise<KeySteps> {
+  const openId = state.openId;
+  await page.setViewportSize({ height: 900, width });
+  const item = openId === undefined ? "" : `&item=${openId}`;
+  await page.goto(`${origin}/?assignee=everyone${item}`);
+  await expect(
+    page.getByRole("status", { name: INBOX_LOADING }),
+    `${named}: the Inbox's own read answers`
+  ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+  await expect(
+    page.locator("[data-inbox-row]").first(),
+    `${named}: the list draws its rows`
+  ).toBeAttached({ timeout: INBOX_READ_WAIT });
+  await page.waitForLoadState("networkidle");
+  await nextFrames(page);
+  if (state.start === "the list's first row") {
+    await page.locator("[data-inbox-row]").filter({ visible: true }).first().focus();
+    await nextFrames(page);
+  }
+  if (state.start === "the reading pane") {
+    const scroller = paneScroller(page).filter({ visible: true }).first();
+    await expect(scroller, `${named}: the reading pane's scroller`).toBeVisible();
+    await scroller.focus();
+    await nextFrames(page);
+  }
+  const order = await drawnIds(page);
+  const before = await keyReading(page);
+  const after: KeyReading[] = [];
+  for (const key of ["j", "k"]) {
+    await page.keyboard.press(key);
+    // Two reads of two frames each: the handler, the render React queues for it and the address
+    // the step writes are all done within them.
+    await nextFrames(page);
+    await nextFrames(page);
+    after.push(await keyReading(page));
+  }
+  const [j, k] = after;
+  if (j === undefined || k === undefined) throw new Error(`${named}: the keys were not read`);
+  return { before, j, k, order };
+}
+
+// Row 29, "j and k do in the Inbox what they do on main": the owner's words of 2026-12-02
+// 16:28Z, "J and k on the live site move up and down an item in an inbox, but on this site, it
+// doesn't. It just scrolls the thing." Each width and each state is read on both builds in this
+// one run, on the one seeded Inbox, and the two readings must agree: the keys take the reader
+// to the same item of the list, and where `main` opens or focuses, this part does not scroll
+// instead.
+//
+// Which of the two ways a build shows where the reader now stands is the layout's, not the
+// keys': from the split width this part draws the reading column beside the list, where a step
+// opens the item it lands on, and `main` draws no column below 1280 px, where the same step
+// moves the focus to that item's row (c-two-layouts, R7). So the row reads the item the keys
+// land on - the one the address opens, or the one whose row holds the focus where the layout
+// opens none - and below the split width, where both builds draw the one layout, it reads the
+// pair itself: the same item open and the same row focused.
+// SLOW(>=2s): two builds, six widths, three states and two keys in each.
+test("row 29: j and k do in the Inbox what they do on main @phone", async ({ page }) => {
+  test.slow();
+  const asks = await seedFiveItems();
+  const first = asks[0];
+  if (first === undefined) throw new Error("the five items were not seeded");
+  const mainWeb = await startMainWeb();
+  const mainPage = await page.context().newPage();
+  try {
+    const phone = test.info().project.name === "iphone";
+    for (const width of phone ? [390] : ROW_29_WIDTHS) {
+      // Three states: the list alone with the reader on its first row, the opened item where
+      // the load leaves the focus, and the opened item with the reader in the reading pane's
+      // own scroller - the focus stop `l` moves to, and where the phone layout's view lands
+      // them, which is the place a scroller that ate the keys would hide in.
+      const states: readonly KeyState[] = [
+        { start: "the list's first row" },
+        { openId: first.askId, start: "where the load leaves it" },
+        { openId: first.askId, start: "the reading pane" },
+      ];
+      for (const state of states) {
+        const where =
+          state.openId === undefined
+            ? "with no item open"
+            : `with an item open, the reader on ${state.start}`;
+        const named = `${width} px ${where}`;
+        const main = await inboxKeys(mainPage, mainWeb.origin, width, state, `main at ${named}`);
+        const part = await inboxKeys(page, "", width, state, `this part at ${named}`);
+        expect(part.order, `${named}: both builds list the same rows in the same order`).toEqual(
+          main.order
+        );
+        for (const key of ["j", "k"] as const) {
+          const from = key === "j" ? "before" : "j";
+
+          expect(
+            landed(part[key]),
+            `${named}: ${key} takes the reader to ${landed(main[key]) ?? "no item"} on main, and to ${landed(part[key]) ?? "none"} here`
+          ).toBe(landed(main[key]));
+          if (width < SPLIT_WIDTH) {
+            expect(
+              [part[key].item, part[key].focused],
+              `${named}: ${key} leaves the same item open and the same row focused as on main`
+            ).toEqual([main[key].item, main[key].focused]);
+          }
+          const moved =
+            main[key].item !== main[from].item || main[key].focused !== main[from].focused;
+          if (moved) {
+            const scrolled = Math.round(Math.abs(part[key].scroll - part[from].scroll));
+            expect(
+              scrolled,
+              `${named}: ${key} opens or focuses on main, so here it does not scroll instead; it scrolled ${scrolled} px`
+            ).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+  } finally {
+    await mainPage.close();
+    await mainWeb.stop();
+  }
+});
+
+/** Row 30's widths: the Inbox's middle widths, from the phone layout to the last width below
+ *  1280 px, where the owner read the card broken into columns. */
+const ROW_30_WIDTHS = [820, 1022, SPLIT_WIDTH, 1180, 1279] as const;
+
+/** The least width any part of a hover card may be drawn at (Verification v49, row 30). */
+const CARD_PART_FLOOR = 160;
+
+/** The card's content box and each part it lays out in it. */
+interface CardLayout {
+  /** The left edge of the card's content box, inside its own padding. */
+  readonly left: number;
+  /** The width of that box. */
+  readonly content: number;
+  readonly parts: readonly {
+    readonly name: string;
+    readonly left: number;
+    readonly width: number;
+  }[];
+}
+
+/** What the open hover card draws: its content box, and each part it holds, by the words that
+ *  part opens with. The card wraps its content in one link to the target where the target has a
+ *  page (`refs/RefPreview.tsx`), so the parts are that link's children, or the card's own where
+ *  it draws no link. */
+function cardLayout(card: Locator): Promise<CardLayout> {
+  return card.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const box = node.getBoundingClientRect();
+    const children = [...node.children];
+    const holder = children.length === 1 && children[0] !== undefined ? children[0] : node;
+    // The content box: the card's own box less its border and its padding, which is the width
+    // its parts are laid out across.
+    const inset = (side: "Left" | "Right") =>
+      Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+    return {
+      content: box.width - inset("Left") - inset("Right"),
+      left: box.left + inset("Left"),
+      // A card whose content is one run of text - an agent's, which draws its name and nothing
+      // else - holds no part of its own, and the holder is read as that one part.
+      parts: (holder.children.length > 0 ? [...holder.children] : [holder]).map((part) => {
+        const partBox = part.getBoundingClientRect();
+        return {
+          left: partBox.left,
+          name: `${part.tagName.toLowerCase()} "${(part.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}"`,
+          width: partBox.width,
+        };
+      }),
+    };
+  });
+}
+
+// Row 30, "the hover card at the middle width draws its title whole": the owner's words of
+// 2026-12-02 16:28Z, "the title is compressed into this one tiny little column ... the hover
+// card seems to be broken up into three columns", with "It doesn't do that on the large view".
+// The card is one link wrapping its whole content, and below 1280 px with a coarse pointer the
+// 44 px floor gave every link `display: inline-flex`, which laid the card's heading, its pills
+// and its body out side by side. Each reference the Inbox's rows and its reading pane draw is
+// hovered at each middle width, with a mouse and with touch on.
+// SLOW(>=2s): two pointers, five widths and five hovers at each.
+test("row 30: the hover card at the middle width draws its title whole", async ({ browser }) => {
+  test.slow();
+  const seed = await seedHoverRefs();
+  for (const touch of [false, true]) {
+    const pointer = touch ? "with touch on" : "with a mouse";
+    const context = await browser.newContext({ hasTouch: touch });
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    try {
+      for (const width of ROW_30_WIDTHS) {
+        await at(page, width);
+        // Below the split width the item's own view stands in the list's place, so the issue
+        // key its row draws is out of reach there and the pane's own references stand for it.
+        await openInboxItem(page, seed.askId);
+        await nextFrames(page);
+        const key = page
+          .locator("[data-inbox-row] [data-inbox-owner]")
+          .filter({ visible: true })
+          .first();
+        const hovers = [
+          ...((await key.count()) > 0
+            ? [{ kind: "the issue key of its Inbox row", where: key }]
+            : []),
+          ...seed.references.map(({ address, kind }) => ({
+            kind: `${kind} in the reading pane`,
+            where: page
+              .locator(`[data-dispatch-ref="${address}"]`)
+              .filter({ visible: true })
+              .first(),
+          })),
+        ];
+        for (const { kind, where } of hovers) {
+          const named = `${width} px ${pointer}, ${kind}`;
+          await expect(where, `${named}: the reference`).toBeVisible();
+          await where.scrollIntoViewIfNeeded();
+          await where.hover();
+          const card = page.getByRole("tooltip");
+          await expect(card, `${named}: the card opens`).toBeVisible();
+          await nextFrames(page);
+          const layout = await cardLayout(card);
+          const drawn = layout.parts
+            .map(
+              (part) =>
+                `${part.name} at ${Math.round(part.left)} px, ${Math.round(part.width)} px wide`
+            )
+            .join("; ");
+          const columns = layout.parts.filter((part) => part.left > layout.left + 2);
+          expect(
+            columns.map((part) => part.name),
+            `${named}: the card draws its parts in one column, in a content box ${Math.round(layout.content)} px wide starting at ${Math.round(layout.left)} px; it drew ${drawn}`
+          ).toEqual([]);
+          expect(
+            layout.parts.filter((part) => part.width < CARD_PART_FLOOR).map((part) => part.name),
+            `${named}: no part of the card is narrower than ${CARD_PART_FLOOR} px; it drew ${drawn}`
+          ).toEqual([]);
+          const heading = layout.parts[0];
+          expect(
+            heading === undefined ? 0 : Math.round(heading.width),
+            `${named}: the card's title is laid out across its whole content box, ${Math.round(layout.content)} px wide; it drew ${drawn}`
+          ).toBeGreaterThanOrEqual(Math.floor(layout.content) - 1);
+          // The next hover opens a card of its own, so this one is taken away first.
+          await page.keyboard.press("Escape");
+          await expect(card, `${named}: the card closes`).toHaveCount(0);
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+/** Row 31's widths: the Inbox's middle widths, two below the split width and two from it. */
+const ROW_31_WIDTHS = [820, 1022, SPLIT_WIDTH, 1180] as const;
+
+// Verification v49 lets a row below the split width pass `main`'s height where R9's own parts
+// need it, and asks the row to name the height they take. They need none: at 820 and 1022 px
+// this part's phone row measured 72 px against `main`'s 78 px for an ask and 102 px for a
+// thread, and from the split width up 51 to 62 px against the same (the Job named in this
+// part's report). So the row holds every width to `main`'s own height and takes no exception.
+
+/** Each listed row's height, by its own id. */
+function rowHeights(page: Page): Promise<Record<string, number>> {
+  return page.evaluate(() => {
+    const heights: Record<string, number> = {};
+    for (const row of document.querySelectorAll<HTMLElement>("[data-inbox-row]")) {
+      const id = row.dataset.inboxRow;
+      if (id !== undefined && row.getClientRects().length > 0) {
+        heights[id] = row.getBoundingClientRect().height;
+      }
+    }
+    return heights;
+  });
+}
+
+/** Opens one build's Inbox list at `width` and reads every row's height. */
+async function listHeights(
+  page: Page,
+  origin: string,
+  width: number,
+  named: string
+): Promise<Record<string, number>> {
+  await page.setViewportSize({ height: 900, width });
+  await page.goto(`${origin}/?assignee=everyone`);
+  await expect(
+    page.getByRole("status", { name: INBOX_LOADING }),
+    `${named}: the Inbox's own read answers`
+  ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+  await expect(
+    page.locator("[data-inbox-row]").first(),
+    `${named}: the list draws its rows`
+  ).toBeAttached({ timeout: INBOX_READ_WAIT });
+  await page.waitForLoadState("networkidle");
+  await nextFrames(page);
+  return rowHeights(page);
+}
+
+// Row 31, "an Inbox row is no taller than main's": the owner's words of 2026-12-02 16:28Z,
+// "each item seems to take up more vertical space". One row of each kind `list-row.ts` lists is
+// seeded once and read on both builds in this one run, at each middle width.
+// SLOW(>=2s): two builds and four widths, with six rows read at each.
+test("row 31: an Inbox row is no taller than main's", async ({ page }) => {
+  test.slow();
+  const seed = await seedRowKinds();
+  const mainWeb = await startMainWeb();
+  const mainPage = await page.context().newPage();
+  try {
+    for (const width of ROW_31_WIDTHS) {
+      const main = await listHeights(mainPage, mainWeb.origin, width, `main at ${width} px`);
+      const part = await listHeights(page, "", width, `this part at ${width} px`);
+      const read = seed.rows.map(
+        ({ id, kind }) =>
+          `${kind}: main ${Math.round(main[id] ?? 0)} px, this part ${Math.round(part[id] ?? 0)} px`
+      );
+      console.log(`row 31 at ${width} px — ${read.join("; ")}`);
+      for (const { id, kind } of seed.rows) {
+        const named = `${kind} at ${width} px`;
+        const onMain = main[id] ?? 0;
+        const here = part[id] ?? 0;
+        expect(onMain, `${named}: main's list draws the row`).toBeGreaterThan(0);
+        expect(here, `${named}: this part's list draws the row`).toBeGreaterThan(0);
+        expect(
+          Math.round(here),
+          `${named}: the row is ${Math.round(here)} px tall against main's ${Math.round(onMain)} px`
+        ).toBeLessThanOrEqual(Math.round(onMain));
+      }
+    }
+  } finally {
+    await mainPage.close();
+    await mainWeb.stop();
   }
 });

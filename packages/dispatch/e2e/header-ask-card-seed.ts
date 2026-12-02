@@ -10,6 +10,7 @@ import { type FakeSession, setListsState, setLiveSessions, setSessionState } fro
 import {
   answerAsk,
   claimIssue,
+  createArtifactAsk,
   createAsk,
   createComment,
   createIssue,
@@ -2341,4 +2342,165 @@ export async function seedLongParentTitle(): Promise<{
     parent.key
   );
   return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
+}
+
+/** Row 29's Inbox: five open questions, each one short line, so the list of them needs no scroll
+ *  at any width the row reads and a key that moves the reader never has to scroll to show where
+ *  they went. */
+export async function seedFiveItems(): Promise<readonly OpenAskSeed[]> {
+  const regions = ["eastern", "northern", "western", "southern", "coastal"];
+  const asks: OpenAskSeed[] = [];
+  // One at a time: the first makes the project the rest are written into.
+  for (const region of regions) {
+    asks.push(
+      await seedOpenAsk({
+        question: `Does the ${region} ledger hold under its cap this month?`,
+        title: `Hold the ${region} ledger's cost under its cap`,
+      })
+    );
+  }
+  return asks;
+}
+
+/** What row 31 reads: one Inbox row of each kind `list-row.ts` lists, by the id the list draws
+ *  it under, and what that row is called in a reading. */
+export interface RowKindsSeed {
+  /** The rows, in no order: the list's own order is read off the page. */
+  readonly rows: readonly { readonly id: string; readonly kind: string }[];
+}
+
+/** One Inbox row of each kind `list-row.ts` lists - a question, a decision block's question, an
+ *  approval request, a question on a document, a reply thread and an agent message - each with a
+ *  long title and a long text, as c-phone-row's seed shapes them
+ *  (`e2e/inbox-layout-widths.e2e.ts`). Row 31 reads each row's height against `main`'s row of
+ *  the same item, so every item is one the two builds list alike. */
+export async function seedRowKinds(): Promise<RowKindsSeed> {
+  await setLiveSessions([THREAD_SESSION]);
+  const long = (subject: string) =>
+    `${subject}: the mirror replays the ledger twice before it is trusted, the clocks of the two drift by a few seconds an hour, and the audit reads both before it signs the window off.`;
+  const question = await newIssue(
+    "Lease handover for the eastern mirror region before the audit window closes"
+  );
+  const asked = await createAsk(question.key, { question: long("Can the lease move now") }, asker);
+  await newIssue(
+    "Rollout order for the ledger and the mirror across the three regions this quarter",
+    {
+      spec: [
+        "# Rollout order",
+        "",
+        ':::ask{#rollout-order urgency="med" multiple="false" state="open"}',
+        long("Which service moves first"),
+        "",
+        "- Ledger first",
+        "- Mirror first",
+        ":::",
+        "",
+      ].join("\n"),
+    }
+  );
+  const gated = await newIssue(
+    "Replay window for the mirror while the backlog clears after the regional move",
+    { spec: "# Replay window\n\nThe mirror replays the last hour.\n" }
+  );
+  const approval = withOpenedAsk(
+    await requestApproval(
+      gated.primary_artifact_id,
+      { summary: long("The replay window draft") },
+      asker
+    )
+  );
+  const runbook = await createProjectDocument(await project(), {
+    content: "# Runbook\n\nRestart, reseed, reopen.\n",
+    name: "Runbook",
+  });
+  const onDocument = await createArtifactAsk(
+    runbook.artifact.id,
+    { question: long("Does the runbook keep the old restart order") },
+    asker
+  );
+  const replied = await newIssue(
+    "Audit clock for the nightly replay of the ledger and the mirror in every region"
+  );
+  const thread = await seedCommentThread(
+    replied.key,
+    "Please fix the flaky clock test before the freeze.",
+    long("Done, the clock test is green")
+  );
+  const message = await seedAgentThread({
+    body: "What is the rollout status?",
+    replies: [long("Green")],
+  });
+  // A decision block reaches the Inbox once the server has indexed the spec that holds it.
+  await expect
+    .poll(async () => (await getInbox()).some((ask) => ask.block_id === "rollout-order"))
+    .toBe(true);
+  const block = (await getInbox()).find((ask) => ask.block_id === "rollout-order");
+  if (block === undefined) throw new Error("the decision block's question is not in the Inbox");
+  return {
+    rows: [
+      { id: asked.id, kind: "a question" },
+      { id: block.id, kind: "a decision block's question" },
+      { id: approval.ask.id, kind: "an approval request" },
+      { id: onDocument.id, kind: "a question on a document" },
+      { id: replyRowId(thread), kind: "a reply thread" },
+      { id: agentRowId(message), kind: "an agent message" },
+    ],
+  };
+}
+
+/** What row 30 hovers: one open question whose own row names its issue, and whose question names
+ *  a reference of each kind the reading pane draws. */
+export interface HoverRefsSeed {
+  readonly askId: string;
+  /** The issue the ask stands on, which its Inbox row draws the key of. */
+  readonly issueKey: string;
+  /** Each reference of the question, by the kind a reading names it. */
+  readonly references: readonly { readonly address: string; readonly kind: string }[];
+}
+
+/** An open question whose text holds a reference of each kind - an issue, a comment, a document
+ *  and an agent - so one hover of each is read in the Inbox's reading pane, beside the issue key
+ *  the question's own row draws. The issue the references name carries a title, a spec, a
+ *  priority and labels, so its card has parts to lay out. */
+export async function seedHoverRefs(): Promise<HoverRefsSeed> {
+  const target = await newIssue(
+    "Replay the eastern mirror against the ledger before the audit window closes",
+    {
+      spec: "The replay reads the ledger twice and signs the window off once the clocks agree.",
+    }
+  );
+  await patchIssue(target.key, { labels: ["mirror", "ledger"], priority: 1, status: "todo" });
+  const comment = await createComment(
+    target.key,
+    { body: "The replay ran twice last night and the clocks agreed on the second pass." },
+    asker
+  );
+  // A document's reference names it by its slug, which is its name with each run of other
+  // characters as one `-` (`web/src/features/refs/routes.ts`, `artifactSlugPattern`).
+  const documentName = "replay-runbook.md";
+  const documentSlug = "replay-runbook-md";
+  await createIssueArtifact(target.key, {
+    content: "# Replay runbook\n\nRestart, reseed, reopen.\n",
+    name: documentName,
+  });
+  await setLiveSessions([THREAD_SESSION]);
+  const references = [
+    { address: `dispatch://${target.key}`, kind: "an issue" },
+    { address: `dispatch://${target.key}/comment/${comment.id}`, kind: "a comment" },
+    { address: `dispatch://${target.key}/artifact/${documentSlug}`, kind: "a document" },
+    { address: `dispatch://agent/${THREAD_SESSION.session_id}`, kind: "an agent" },
+  ];
+  const host = await newIssue("Hold the eastern ledger's cost under its monthly cap");
+  const opened = await createAsk(
+    host.key,
+    {
+      question: [
+        "The replay of the eastern mirror is ready to run.",
+        ...references.map(({ address, kind }) => `It stands on ${kind}: ${address}.`),
+        "Do we run it tonight, or wait for the next freeze?",
+      ].join("\n\n"),
+    },
+    asker
+  );
+  return { askId: opened.id, issueKey: host.key, references };
 }

@@ -574,6 +574,28 @@ html:has([data-issue-page]) {
   }
 }
 
+/* A reference's hover card (`refs/RefPreview.tsx`, `role="tooltip"`, `#ref-preview`) is one link
+   wrapping the whole card, so the floor's `display: inline-flex` above laid the card's parts -
+   its heading, its line of pills and its body - side by side as columns, and the issue's title
+   was squeezed into a column of its own. The owner read it at the middle widths: "the hover card
+   seems to be broken up into three columns for some reason ... the title is compressed into this
+   one tiny little column", with "It doesn't do that on the large view" - at 1280 px and above the
+   floor does not hold (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, c-fixes
+   row 30). The card is no press target: it draws on hover alone, any press dismisses it, and the
+   reference under it is the target the press lands on. So nothing in it takes the floor, and each
+   part of it keeps the display and the size its own classes give it. The selectors carry the
+   card's id, (1,0,1), which outranks the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
+   (0,2,1). */
+@media (max-width: 1279px) and (any-pointer: coarse) {
+  #ref-preview a,
+  #ref-preview button {
+    display: revert-layer;
+    align-items: revert-layer;
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
 @media (max-width: 1279px) and (any-pointer: fine) {
   input.ds-control {
     font-size: revert-layer;
