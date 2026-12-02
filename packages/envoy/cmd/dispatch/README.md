@@ -7158,7 +7158,6 @@ Each item below names a path with its method and identity, then its purpose.
   a parent of another project passes on no repository, components or `legion` label, as on creation.
   A title is trimmed, and one over 1,000 characters is `400 CAP_EXCEEDED`, as on creation.
   `expected_sequence` makes the write conditional: `409 ISSUE_CHANGED` when the issue's last event is no longer that sequence.
-  A `route` of `session:<id>` naming a session that does not see the issue's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), before the write settles or writes anything.
 
   - A write that changes the issue's own priority to `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     The same rule applies to a move or clear (`priority: null`) that changes resolved priority to P0 on the issue or a descendant (`decidePatchP0` in `internal/dispatch/api/p0_scope.go`).
