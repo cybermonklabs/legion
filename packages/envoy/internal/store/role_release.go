@@ -228,7 +228,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
 		send: func(claim RoleClaim) (uint64, error) {
 			if err := r.preserveClaimEvidence(ctx, role, claim); err != nil {
-				return 0, err
+				return 0, fmt.Errorf("preserve role %s's takeover claim evidence: %v", role, err)
 			}
 			return 0, r.roles().Delete(role, nats.LastRevision(claim.Revision))
 		},

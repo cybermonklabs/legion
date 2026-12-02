@@ -240,7 +240,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 		if err := r.preserveClaimEvidence(tries, req.Role, oldClaim); err != nil {
 			r.rollBackClaimTopic(ctx, req, roleTopic)
-			return Interest{}, fmt.Errorf("preserve role %s's takeover claim evidence: %w", req.Role, err)
+			return Interest{}, fmt.Errorf("preserve role %s's takeover claim evidence: %v", req.Role, err)
 		}
 		now := r.now().UnixMilli()
 		if binding.valid() && binding.ClaimedAt != 0 {
