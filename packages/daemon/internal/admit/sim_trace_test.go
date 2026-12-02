@@ -1,0 +1,679 @@
+package admit
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// The simulator's admission rule is held to the daemon's own admission code on one fixed trace
+// (R13 of the spec). One short trace of arrivals, waits, phase moves and a merge is written
+// twice: as the steps that drive admit.Admission on a test Postgres with this package's own
+// helpers (traceSteps), and as the window value the simulator reads (traceWindow). Both run
+// under the daemon's own rule — the pass itself on one side, `record.MainRule` as the simulator
+// reads it on the other — and after each step the two are compared on what each did with the
+// cap's slots: which issues took one and whose came back.
+//
+// The trace holds, in one tree of work each: three roots that reach todo with the `legion`
+// label, one of them P0; a root that moves through planning, implementing, testing and
+// reviewing into accepting, where its slot comes back; a root that takes a blocked_by link on
+// an unfinished issue while it implements and returns when that issue is done; a parent at
+// admitted whose children are filed under it, which waits for them and gives its slot back; a
+// child with no priority of its own under the P0 root, which starts outside the cap; two more
+// children that the cap holds, whose order the line decides; and a merge that closes an issue.
+//
+// Differences the trace allows are the list traceAllows, each tied to one assumption of R3 by
+// number (sim.Assumptions). Any other difference fails the test, naming the step, the issue and
+// what each side did.
+
+// The issues of the trace. The three roots reach todo with the `legion` label; the children are
+// filed under the P0 root and carry no label, which a child needs none of; and traceBlocker is
+// the issue the second root waits on, which the daemon runs no work of and a merge closes.
+const (
+	traceRootPhases = "LEGION-10"
+	traceRootLink   = "LEGION-20"
+	traceRootP0     = "LEGION-30"
+	traceChildP0    = "LEGION-31"
+	traceChildP1    = "LEGION-32"
+	traceChildP3    = "LEGION-33"
+	traceBlocker    = "LEGION-90"
+)
+
+// traceCap is the trace's admission cap, traceRepo the repository its issues stand on, which is
+// one of testRepositories, and traceArtifact the design artifact of the P0 root's gate.
+const (
+	traceCap      = 2
+	traceRepo     = "acme/widgets"
+	traceArtifact = "artifact-30"
+)
+
+// traceAt is the moment hours into the trace. The trace begins at the package's own fixed now,
+// so its records stand at the moments every other test of this package writes.
+func traceAt(hours int) time.Time { return fixedNow.Add(time.Duration(hours) * time.Hour) }
+
+// traceStep is one step of the trace: the hour it falls at, what it is, what it does to the
+// daemon's record and to its pass, and the issues holding one of the cap's slots once that pass
+// has run, worked out by hand from the rule's own words. The simulator is given the same facts
+// in traceWindow, and the comparison reads the slots after each step.
+type traceStep struct {
+	name  string
+	at    time.Time
+	run   func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+	holds []string
+}
+
+// traceSteps is the trace as the daemon runs it: every fact in its order, each applied with
+// this package's own helpers at the trace's own times.
+func traceSteps() []traceStep {
+	return []traceStep{{
+		name: "the first two roots reach todo with the legion label",
+		at:   traceAt(0),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedWaiting(t, pool, traceRootPhases, "a")
+			seedMirror(t, pool, traceRootPhases, "todo")
+			seedWaiting(t, pool, traceRootLink, "b")
+			seedMirror(t, pool, traceRootLink, "todo")
+			tick(t, pool, admission, "the-first-two-roots")
+		},
+		holds: []string{traceRootPhases, traceRootLink},
+	}, {
+		name: "the P0 root reaches todo at a full cap",
+		at:   traceAt(1),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			p0Queued(t, pool, traceRootP0, "c", record.P0, nil)
+			seedMirror(t, pool, traceRootP0, "todo")
+			tick(t, pool, admission, "the-p0-root")
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+	}, {
+		name: "the architects of the first two roots end their work and each root plans",
+		at:   traceAt(2),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			standsIn(t, pool, traceRootPhases, phase.Planning, "in_progress")
+			standsIn(t, pool, traceRootLink, phase.Planning, "in_progress")
+			tick(t, pool, admission, "the-first-phases")
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+	}, {
+		name: "the P0 root's architect registers its design gate and files three children, and the second root implements",
+		at:   traceAt(3),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedGate(t, pool, record.DesignGate{Issue: traceRootP0, ArtifactID: traceArtifact, LatestVersion: 1})
+			traceChild(t, pool, traceChildP0, "ca", record.NoPriority,
+				record.Resolved{Priority: record.P0, From: traceRootP0, Known: true})
+			traceChild(t, pool, traceChildP1, "cc", record.P1, record.Resolved{})
+			traceChild(t, pool, traceChildP3, "cb", record.P3, record.Resolved{})
+			standsIn(t, pool, traceRootLink, phase.Implementing, "in_progress")
+			tick(t, pool, admission, "the-gate-and-the-children")
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+	}, {
+		name: "a person approves the spec and the P0 root's design gate opens",
+		at:   traceAt(4),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyFact(t, pool, admission, "the-gate-opens", intake.DispatchArtifact{Key: traceRootP0,
+				ArtifactID: traceArtifact, Kind: intake.DispatchArtifactApproved, Version: 1,
+				Mark: record.EventMark{Seq: 4, At: traceAt(4)}})
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceChildP0},
+	}, {
+		name: "the second root takes a blocked_by link on an issue that is not done",
+		at:   traceAt(5),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedMirror(t, pool, traceBlocker, "in_progress")
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-link",
+				traceEvent(traceRootLink, "b", "issue.updated", "in_progress", 2, traceBlocker), engineStub{})
+		},
+		holds: []string{traceRootPhases, traceChildP0, traceChildP1},
+	}, {
+		name: "the P0 child's work ends and Dispatch closes it",
+		at:   traceAt(6),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			moveChild(t, pool, admission, "the-p0-child-closes", traceChildP0, traceRootP0, "done", 2)
+		},
+		holds: []string{traceRootPhases, traceChildP1},
+	}, {
+		name: "the P1 child's work ends and Dispatch closes it, and the first root implements",
+		at:   traceAt(7),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			standsIn(t, pool, traceRootPhases, phase.Implementing, "in_progress")
+			moveChild(t, pool, admission, "the-p1-child-closes", traceChildP1, traceRootP0, "done", 2)
+		},
+		holds: []string{traceRootPhases, traceChildP3},
+	}, {
+		name: "the last child's work ends and Dispatch closes it, and the first root tests",
+		at:   traceAt(8),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			standsIn(t, pool, traceRootPhases, phase.Testing, "testing")
+			moveChild(t, pool, admission, "the-last-child-closes", traceChildP3, traceRootP0, "done", 2)
+		},
+		holds: []string{traceRootPhases, traceRootP0},
+	}, {
+		name: "the blocker's pull request merges and Dispatch closes it, and the first root is reviewed",
+		at:   traceAt(9),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			standsIn(t, pool, traceRootPhases, phase.Reviewing, "needs_review")
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-merge",
+				traceEvent(traceBlocker, traceBlocker, "issue.updated", "done", 2), engineStub{})
+		},
+		holds: []string{traceRootPhases, traceRootLink, traceRootP0},
+	}, {
+		name: "the second root's work ends and Dispatch closes it",
+		at:   traceAt(10),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-second-root-closes",
+				traceEvent(traceRootLink, "b", "issue.closed", "done", 3), admission.engine)
+		},
+		holds: []string{traceRootPhases, traceRootP0},
+	}, {
+		name: "the first root's reviewer approves and it moves into accepting",
+		at:   traceAt(11),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			standsIn(t, pool, traceRootPhases, phase.Accepting, "needs_review")
+			tick(t, pool, admission, "the-acceptance")
+		},
+		holds: []string{traceRootP0},
+	}, {
+		name: "the first root's acceptance ends and Dispatch closes it",
+		at:   traceAt(12),
+		run: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyAsTheDaemon(t, pool, admission, "dispatch", "the-first-root-closes",
+				traceEvent(traceRootPhases, "a", "issue.closed", "done", 2), admission.engine)
+		},
+		holds: []string{traceRootP0},
+	}}
+}
+
+// standsIn moves key into the phase at with the Dispatch status a worker of that phase shows,
+// as the engine's own transition leaves the record. The trace drives its phase moves itself, as
+// this package's reading of which phases hold a slot does (TestOnlyPhasesUpToReviewHoldASlot):
+// a phase move is a worker's doing, and what this test compares is the admission pass behind it.
+func standsIn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status string) {
+	t.Helper()
+	stands := issue(t, pool, key)
+	stands.Phase, stands.Status, stands.DispatchStatus = at, status, status
+	putIssue(t, pool, stands)
+}
+
+// traceChild records one child of the P0 root as the architect's filing leaves it: its record at
+// admitted in todo under that root, with its own priority and the priority Dispatch resolves for
+// it, and the mirror row Dispatch's listing writes. It is p0Member with a resolved priority,
+// which is what makes a child with no priority of its own P0 (R10).
+func traceChild(t *testing.T, pool *pgxpool.Pool, key, rank string, priority record.Priority, resolved record.Resolved) {
+	t.Helper()
+	parent := traceRootP0
+	putIssue(t, pool, record.Issue{Key: key, Repo: traceRepo, DefaultBranch: "main", GitHubRepo: traceRepo,
+		Project: testProject, Title: key, Tree: traceRootP0, Parent: &parent, Phase: phase.Admitted, Generation: 1,
+		Status: "todo", DispatchStatus: "todo", Rank: rank, LastDispatchSeq: 1, Priority: priority, Resolved: resolved})
+	seedMirrorChild(t, pool, key, "todo", traceRootP0)
+}
+
+// traceEvent is one Dispatch event of the trace, as dispatchEvent and closeTree write one. It
+// takes the event's kind and its sequence, because the trace gives one issue several events and
+// the mirror keeps each value at the newest sequence that wrote it
+// (record.Store.PutDispatchIssue), and the issue's board rank, because the order of the line is
+// one of the things this comparison reads and an event must leave the rank the trace gave.
+func traceEvent(key, rank, kind, status string, seq int64, waits ...string) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: key, ResolvedRepo: traceRepo, Seq: seq, Type: kind, Status: status,
+		Title: key, Rank: rank, HandedOver: handed, Blockers: waits}
+}
+
+// traceWindow is the same trace as the simulator reads it: the Dispatch facts of each issue over
+// time, and the work, the slots and the merge queue the daemon's own run of the trace recorded.
+// Every moment in it is a moment of traceSteps.
+func traceWindow() window.Window {
+	return window.Window{
+		Format:       window.Format,
+		Project:      testProject,
+		From:         traceAt(0),
+		To:           traceAt(13),
+		TickInterval: window.Duration(time.Hour),
+		GateSteps:    []string{"spec"},
+		Parts: []window.Part{{From: traceAt(0), To: traceAt(13), Release: "fixture",
+			Commit: "0000000", Rule: record.MainRule.Name}},
+		Caps: []window.CapAt{{At: traceAt(-1), Cap: traceCap}},
+		Issues: map[string]*window.Issue{
+			// The root that runs every phase up to its acceptance. Its slot comes back when it
+			// reaches accepting, which keeps none, and it is done when that work ends.
+			traceRootPhases: traceRoot(traceRootPhases, "a", "", 0, window.IssueTimeline{
+				Segments: []window.WorkSegment{
+					traceWork(phase.Admitted, 0, 2),
+					traceWork(phase.Planning, 2, 7),
+					traceWork(phase.Implementing, 7, 8),
+					traceWork(phase.Testing, 8, 9),
+					traceWork(phase.Reviewing, 9, 11),
+					traceWork(phase.Accepting, 11, 12),
+				},
+				Slots:  []window.SlotSpan{{Start: traceAt(0), End: traceAt(11)}},
+				Leaves: []window.Leave{{At: traceAt(12), Status: "done"}},
+			}),
+			// The root that waits on another issue while it implements. Its slot comes back at
+			// the link and it takes one again when the blocker is done.
+			traceRootLink: func() *window.Issue {
+				in := traceRoot(traceRootLink, "b", "", 0, window.IssueTimeline{
+					Segments: []window.WorkSegment{
+						traceWork(phase.Admitted, 0, 2),
+						traceWork(phase.Planning, 2, 3),
+						traceWork(phase.Implementing, 3, 10),
+					},
+					Slots: []window.SlotSpan{
+						{Start: traceAt(0), End: traceAt(5), Kind: "wait", Reason: "blocked_by", ForWait: true},
+						{Start: traceAt(9), End: traceAt(10)},
+					},
+					Waits: []window.Wait{{Kind: "blockers", Start: traceAt(5), End: traceAt(9),
+						EndedBy: "blocker_done", On: []string{traceBlocker}}},
+					Leaves: []window.Leave{{At: traceAt(10), Status: "done"}},
+				})
+				in.BlockedBy = []window.BlockLink{{Blocker: traceBlocker, From: traceAt(5)}}
+				return in
+			}(),
+			// The P0 root. Its architect writes the design, its gate opens with three children
+			// filed under it, and it waits for them, which gives its slot back; it plans when
+			// the last of them closes.
+			traceRootP0: func() *window.Issue {
+				in := traceRoot(traceRootP0, "c", "P0", 1, window.IssueTimeline{
+					Segments: []window.WorkSegment{
+						traceWork(phase.Admitted, 1, 4),
+						traceWork(phase.Planning, 8, -1),
+					},
+					Slots: []window.SlotSpan{
+						{Start: traceAt(1), End: traceAt(4), Kind: "wait", Reason: "children", ForWait: true},
+						{Start: traceAt(8)},
+					},
+					Waits: []window.Wait{{Kind: "children", Start: traceAt(4), End: traceAt(8),
+						EndedBy: "children_closed", On: []string{traceChildP0, traceChildP1, traceChildP3}}},
+				})
+				in.Gates = []window.GateEvent{
+					{At: traceAt(3), Kind: "registered", Artifact: traceArtifact, Step: "spec", Version: 1},
+					{At: traceAt(4), Kind: "opened", Artifact: traceArtifact, Step: "spec", Version: 1, Open: true},
+				}
+				return in
+			}(),
+			// The child with no priority of its own: Dispatch resolves P0 for it, so it starts
+			// outside the cap at the gate's opening, while the other two wait for a slot.
+			traceChildP0: traceMember(traceChildP0, "ca", "", "P0", 3, window.IssueTimeline{
+				Segments: []window.WorkSegment{traceWork(phase.Planning, 4, 6)},
+				Slots:    []window.SlotSpan{{Start: traceAt(4), End: traceAt(6)}},
+				Leaves:   []window.Leave{{At: traceAt(6), Status: "done"}},
+			}),
+			// The P1 child, which takes the slot the link gives back before the P3 child, whose
+			// board rank stands higher: the line bands by priority first.
+			traceChildP1: traceMember(traceChildP1, "cc", "P1", "", 3, window.IssueTimeline{
+				Segments: []window.WorkSegment{traceWork(phase.Planning, 5, 7)},
+				Slots:    []window.SlotSpan{{Start: traceAt(5), End: traceAt(7)}},
+				Leaves:   []window.Leave{{At: traceAt(7), Status: "done"}},
+			}),
+			traceChildP3: traceMember(traceChildP3, "cb", "P3", "", 3, window.IssueTimeline{
+				Segments: []window.WorkSegment{traceWork(phase.Planning, 7, 8)},
+				Slots:    []window.SlotSpan{{Start: traceAt(7), End: traceAt(8)}},
+				Leaves:   []window.Leave{{At: traceAt(8), Status: "done"}},
+			}),
+			// The issue the second root waits on. The daemon runs no work of it; its pull
+			// request merges and Dispatch closes it.
+			traceBlocker: {
+				Key: traceBlocker, Project: testProject, Repo: traceRepo,
+				Status: []window.StatusAt{{At: traceAt(0), Status: "in_progress"}, {At: traceAt(9), Status: "done"}},
+				Rank:   []window.RankAt{{At: traceAt(0), Rank: "z"}},
+			},
+		},
+		Repositories: map[string]*window.Repository{traceRepo: {
+			BaseBranch: "main",
+			PullRequests: []window.PullRequest{{
+				Number: 101, Issue: traceBlocker, State: "closed", Base: "main",
+				Created: traceAt(7), Merged: traceAt(9),
+				QueueStays: []window.QueueStay{{Entered: traceAt(8), Exited: traceAt(9), Merged: true,
+					ExitCause: "merged", ExitCauseSource: "classifier"}},
+			}},
+		}},
+	}
+}
+
+// traceRoot is one root of the trace as the window holds it: the hour it reached todo with the
+// project's label, its board rank, the priority it stands at where it has one, and the work the
+// record shows of it.
+func traceRoot(key, rank, priority string, from int, timeline window.IssueTimeline) *window.Issue {
+	in := &window.Issue{
+		Key: key, Project: testProject, Repo: traceRepo,
+		Status:   []window.StatusAt{{At: traceAt(from), Status: "todo"}},
+		Labels:   []window.LabelsAt{{At: traceAt(from), Labels: []string{"legion"}}},
+		Rank:     []window.RankAt{{At: traceAt(from), Rank: rank}},
+		Timeline: timeline,
+	}
+	if priority != "" {
+		in.Priority = []window.PriorityAt{{At: traceAt(from), Priority: priority}}
+	}
+	return in
+}
+
+// traceMember is one child of the P0 root as the window holds it: the hour its parent filed it
+// in todo, its board rank, its own priority and the priority Dispatch resolves for it where it
+// has either, and the work the record shows of it. A child carries no label: its tree's root
+// carries one for it.
+func traceMember(key, rank, priority, resolved string, from int, timeline window.IssueTimeline) *window.Issue {
+	in := &window.Issue{
+		Key: key, Project: testProject, Repo: traceRepo,
+		Status:   []window.StatusAt{{At: traceAt(from), Status: "todo"}},
+		Rank:     []window.RankAt{{At: traceAt(from), Rank: rank}},
+		Parents:  []window.ParentLink{{Parent: traceRootP0, From: traceAt(from)}},
+		Timeline: timeline,
+	}
+	if priority != "" {
+		in.Priority = []window.PriorityAt{{At: traceAt(from), Priority: priority}}
+	}
+	if resolved != "" {
+		in.ResolvedPriority = []window.ResolvedAt{{At: traceAt(from), Priority: resolved, Recorded: true}}
+	}
+	return in
+}
+
+// traceWork is one recorded work segment of the trace: the phase, the hour its work began and
+// the hour it ended, with a negative hour for work the window's span cuts.
+func traceWork(at phase.Phase, from, to int) window.WorkSegment {
+	segment := window.WorkSegment{Phase: string(at), Role: string(phase.RoleFor(at)),
+		Start: traceAt(from), EndedBy: "move"}
+	if to >= 0 {
+		segment.End = traceAt(to)
+	}
+	return segment
+}
+
+// allowedDifference is one difference the trace allows between the daemon's pass and the
+// simulator's rule: the step and the issue it falls on, the assumption of R3 it rests on by
+// number (sim.Assumptions), and why that assumption makes it.
+type allowedDifference struct {
+	step       string
+	issue      string
+	assumption int
+	why        string
+}
+
+// traceAllows is every difference this trace allows. Any other difference fails the test.
+var traceAllows = []allowedDifference{{
+	step:       "the second root's work ends and Dispatch closes it",
+	issue:      traceRootLink,
+	assumption: 19,
+	why: "The daemon goes on with the phase under way while the issue waits on another issue, so the record " +
+		"shows the second root's implementing ending an hour after its wait ended. The simulator stops that " +
+		"phase at the wait and starts it again from where it stopped, so at this step its work is still " +
+		"running and the slot it took again does not come back.",
+}}
+
+// difference is one issue at one step of the trace that the daemon's pass and the simulator's
+// rule did not do the same thing with.
+type difference struct {
+	step      string
+	issue     string
+	daemon    string
+	simulator string
+}
+
+// moveOf is what a step did with one issue's slot, read from whether it held one before the step
+// and after it: what R13 compares, which is the start and the return of a slot and not the state
+// the two sides stand in once they have differed once.
+func moveOf(before, after bool) string {
+	switch {
+	case !before && after:
+		return "took one of the cap's slots"
+	case before && !after:
+		return "gave its slot back"
+	}
+	return "neither took a slot nor gave one back"
+}
+
+// compareTrace is every difference between what the daemon's passes did with the cap's slots
+// over the trace and what the simulator's did, step by step and issue by issue.
+func compareTrace(steps []traceStep, daemon, simulated []map[string]bool) []difference {
+	var out []difference
+	for at, step := range steps {
+		var keys []string
+		for key := range daemon[at] {
+			keys = append(keys, key)
+		}
+		for key := range simulated[at] {
+			if !daemon[at][key] {
+				keys = append(keys, key)
+			}
+		}
+		for key := range held(daemon, at-1) {
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		for key := range held(simulated, at-1) {
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			byDaemon := moveOf(held(daemon, at-1)[key], daemon[at][key])
+			bySim := moveOf(held(simulated, at-1)[key], simulated[at][key])
+			if byDaemon == bySim {
+				continue
+			}
+			out = append(out, difference{step: step.name, issue: key, daemon: byDaemon, simulator: bySim})
+		}
+	}
+	return out
+}
+
+// held is the holders after step at, and none before the trace's first step.
+func held(holders []map[string]bool, at int) map[string]bool {
+	if at < 0 {
+		return map[string]bool{}
+	}
+	return holders[at]
+}
+
+// daemonHolders runs the trace against admit.Admission on a test Postgres and answers the issues
+// holding one of the cap's slots after each step.
+func daemonHolders(t *testing.T, steps []traceStep) []map[string]bool {
+	t.Helper()
+	pool := migratedPool(t)
+	admission := quiet(t, traceCap)
+	moveTo := steppingClock(admission)
+	holders := make([]map[string]bool, len(steps))
+	for at, step := range steps {
+		moveTo(step.at)
+		step.run(t, pool, admission)
+		holders[at] = map[string]bool{}
+		var holding []string
+		for _, slot := range slots(t, pool) {
+			holders[at][slot.Issue] = true
+			holding = append(holding, slot.Issue)
+		}
+		slices.Sort(holding)
+		if want := slices.Sorted(slices.Values(step.holds)); !slices.Equal(holding, want) {
+			t.Fatalf("after the step %q the daemon's cap holds %v, want %v: the trace does not run as its step says, "+
+				"so the comparison behind it reads another trace", step.name, holding, want)
+		}
+	}
+	return holders
+}
+
+// simulatedHolders runs the same trace through the simulator under opts and answers the issues
+// holding one of the cap's slots at each step's moment, which is the state that moment's passes
+// left.
+func simulatedHolders(t *testing.T, steps []traceStep, opts sim.Options) []map[string]bool {
+	t.Helper()
+	result, err := sim.Run(traceWindow(), opts)
+	if err != nil {
+		t.Fatalf("run the trace through the simulator under %+v: %v", opts, err)
+	}
+	holders := make([]map[string]bool, len(steps))
+	for at, step := range steps {
+		holders[at] = map[string]bool{}
+		for key, issue := range result.Issues {
+			for _, slot := range issue.Slots {
+				if !slot.Taken.After(step.at) && (slot.Given.IsZero() || slot.Given.After(step.at)) {
+					holders[at][key] = true
+				}
+			}
+		}
+	}
+	return holders
+}
+
+// changedRule is the simulator's `main` rule with one of its choices changed, which the
+// comparison must see on the trace: the negative control of the check that holds the rule to the
+// daemon's own code.
+type changedRule struct {
+	sim.AdmissionRule
+	change func(sim.Pass, sim.Decision) sim.Decision
+}
+
+// Pass is `main`'s decision with the subtest's one change made to it.
+func (r changedRule) Pass(p sim.Pass) sim.Decision { return r.change(p, r.AdmissionRule.Pass(p)) }
+
+// reviewingKeepsNoSlot is `main`'s pass with one choice changed: an issue standing in reviewing
+// keeps none of the cap's slots, so each holder there gives its slot back and no start there
+// takes one.
+func reviewingKeepsNoSlot(p sim.Pass, decision sim.Decision) sim.Decision {
+	for _, state := range p.Holding {
+		if state.Phase == phase.Reviewing && !slices.Contains(decision.Release, state.Key) {
+			decision.Release = append(decision.Release, state.Key)
+		}
+	}
+	for at, start := range decision.Start {
+		for _, state := range p.Line {
+			if state.Key == start.Key && state.Phase == phase.Reviewing {
+				decision.Start[at].Slot = false
+			}
+		}
+	}
+	return decision
+}
+
+// traceRules is a registry holding the rules this trace runs under, with the simulator's `main`
+// rule wrapped by change. A run picks all three of its rules from one registry, so a run under a
+// changed choice of `main` needs a registry of its own; every other rule in it is the
+// simulator's own, picked from sim.Rules.
+func traceRules(t *testing.T, change func(sim.Pass, sim.Decision) sim.Decision) *sim.Registry {
+	t.Helper()
+	rules := sim.NewRegistry()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("register a rule of the trace: %v", err)
+		}
+	}
+	must(sim.Register(rules, sim.Admission, sim.Rule[sim.AdmissionRule]{
+		Name: record.MainRule.Name,
+		Doc:  "the daemon's own rule with one of its choices changed",
+		New: func(sim.Params) (sim.AdmissionRule, error) {
+			main, err := sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, record.MainRule.Name)
+			if err != nil {
+				return nil, err
+			}
+			return changedRule{AdmissionRule: main, change: change}, nil
+		},
+	}))
+	must(sim.Register(rules, sim.Merge, sim.Rule[sim.MergeRule]{
+		Name: "recorded",
+		Doc:  "the simulator's own rule that leaves each entry where the record leaves it",
+		New: func(sim.Params) (sim.MergeRule, error) {
+			return sim.Pick[sim.MergeRule](sim.Rules, sim.Merge, "recorded")
+		},
+	}))
+	must(sim.Register(rules, sim.Priority, sim.Rule[sim.PriorityRule]{
+		Name: "priority-first",
+		Doc:  "the simulator's own line banded by the priority admission reads",
+		New: func(sim.Params) (sim.PriorityRule, error) {
+			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "priority-first")
+		},
+	}))
+	return rules
+}
+
+// traceRun is the simulator's own reading of the daemon's rule: `main`, the recorded merges of
+// the window, and the banded line the daemon's own admission orders by.
+var traceRun = sim.Options{Admission: record.MainRule.Name, Merge: "recorded", Priority: "priority-first"}
+
+// On one fixed trace of arrivals, waits, phase moves and a merge, the simulator's admission rule
+// starts the same issues and takes back the same slots as the daemon's own admission pass, save
+// for the differences traceAllows names, each of which rests on one assumption of R3.
+func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
+	steps := traceSteps()
+	daemon := daemonHolders(t, steps)
+	simulated := simulatedHolders(t, steps, traceRun)
+
+	for _, allowed := range traceAllows {
+		if !slices.ContainsFunc(sim.Assumptions, func(a sim.Assumption) bool { return a.Number == allowed.assumption }) {
+			t.Fatalf("the allowed difference at %q names assumption %d, which sim.Assumptions does not hold",
+				allowed.step, allowed.assumption)
+		}
+	}
+	matched := make([]bool, len(traceAllows))
+	for _, found := range compareTrace(steps, daemon, simulated) {
+		at := slices.IndexFunc(traceAllows, func(a allowedDifference) bool {
+			return a.step == found.step && a.issue == found.issue
+		})
+		if at < 0 {
+			t.Errorf("at the step %q the daemon's pass %s of %s and the simulator's rule %s:\n"+
+				"the two decide alike on this trace, and no entry of traceAllows names this step and issue",
+				found.step, found.daemon, found.issue, found.simulator)
+			continue
+		}
+		matched[at] = true
+	}
+	for at, allowed := range traceAllows {
+		if !matched[at] {
+			t.Errorf("traceAllows names a difference of %s at the step %q that the trace no longer shows; "+
+				"take the entry off: %s", allowed.issue, allowed.step, allowed.why)
+		}
+	}
+
+	// The comparison above proves nothing unless it can see a difference. Each rule here changes
+	// one choice of the simulator's reading of the daemon's rule, and the comparison must report
+	// a difference at the step that choice decides.
+	t.Run("the comparison sees one changed choice of the simulator's rule", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			opts sim.Options
+			step string
+		}{{
+			name: "reviewing keeps no slot",
+			opts: sim.Options{Rules: traceRules(t, reviewingKeepsNoSlot), Admission: record.MainRule.Name,
+				Merge: "recorded", Priority: "priority-first"},
+			step: "the blocker's pull request merges and Dispatch closes it, and the first root is reviewed",
+		}, {
+			name: "a link wait keeps the slot",
+			opts: sim.Options{Admission: record.MainRule.Name + "+waits=children", Merge: "recorded",
+				Priority: "priority-first"},
+			step: "the second root takes a blocked_by link on an issue that is not done",
+		}, {
+			name: "the line stands in the recorded releases' order",
+			opts: sim.Options{Admission: record.MainRule.Name, Merge: "recorded", Priority: "rank"},
+			step: "the second root takes a blocked_by link on an issue that is not done",
+		}} {
+			t.Run(tc.name, func(t *testing.T) {
+				var found []difference
+				for _, each := range compareTrace(steps, daemon, simulatedHolders(t, steps, tc.opts)) {
+					if slices.ContainsFunc(traceAllows, func(a allowedDifference) bool {
+						return a.step == each.step && a.issue == each.issue
+					}) {
+						continue
+					}
+					found = append(found, each)
+				}
+				if len(found) == 0 {
+					t.Fatalf("the comparison reports no difference under a rule in which %s: it would pass a "+
+						"simulator that does not decide as the daemon does", tc.name)
+				}
+				if found[0].step != tc.step {
+					t.Fatalf("the comparison's first difference under a rule in which %s falls at the step %q "+
+						"(%s %s, where the daemon %s), want it at %q", tc.name, found[0].step, found[0].issue,
+						found[0].simulator, found[0].daemon, tc.step)
+				}
+			})
+		}
+	})
+}
