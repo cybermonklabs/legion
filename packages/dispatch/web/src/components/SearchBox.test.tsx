@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, type Ref, useRef, useState } from "react";
