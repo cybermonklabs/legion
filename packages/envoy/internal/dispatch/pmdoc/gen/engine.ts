@@ -1,16 +1,13 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { createHeadlessProof, type HeadlessProofOptions } from "@legion/proof-editor/headless";
+import { type BlockIdGenerator, createHeadlessProof } from "@legion/proof-editor/headless";
 import type { Schema } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 
-export function createEngine(
-  readOnly: boolean,
-  blockId: NonNullable<HeadlessProofOptions["blockId"]>
-) {
+export function createEngine(readOnly: boolean, blockId: BlockIdGenerator) {
   const blockSchema = JSON.parse(
     readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
   );
