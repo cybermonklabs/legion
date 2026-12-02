@@ -5797,10 +5797,9 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
       await expect(
         page.locator("[data-inbox-row]"),
-        `${named}: the five questions and the reply thread the row seeded`
-      ).toHaveCount(6);
-      const drawn = await drawnIds(page);
-      const [, second, third, fourth] = drawn;
+        `${named}: the five questions and the two reply threads the row seeded`
+      ).toHaveCount(7);
+      const [, second, third, fourth] = await drawnIds(page);
       const view = readingView(page);
       /** The Inbox's address as the row reads it: the path and the item it has open. */
       const addressOf = (url: string) => {
@@ -5879,21 +5878,23 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       await press("Previous item");
       await opened("Previous opens the items the swipes to the right open", second);
 
-      // A scroll of the reader's own moves the item and opens nothing. The item it opened is
+      // A scroll of the reader's own moves the item and opens nothing. It is read on a
+      // question, which every seeded one is taller than the screen: a reply thread's own view
+      // can be shorter than the screen, and a thumb moves nothing there. The item it opened is
       // read first, two frames after the finger lifted: a step the handler took wrongly has
       // been drawn by then, and it also puts the item back at its top, which the reading of
       // the scroll below would then fail on instead.
+      await page.goto(`/?item=${seed.code.askId}&assignee=everyone`);
+      await opened("the item whose question holds the code block is open", seed.code.askId);
       await scrollItemByThumb(page);
       await nextFrames(page);
-      await opened("a scroll down opens no other item", second);
+      await opened("a scroll down opens no other item", seed.code.askId);
       expect(
         await settledScrollTop(paneScroller(page)),
         `${named}: the thumb scrolled the item down`
       ).toBeGreaterThan(0);
 
       // A pan inside a code block wider than the screen moves that block and opens nothing.
-      await selectRow(page, seed.code.askId);
-      await opened("the item whose question holds the code block is open", seed.code.askId);
       const code = inboxCard(page, seed.code.askId).locator("pre").first();
       await code.scrollIntoViewIfNeeded();
       expect(
@@ -5908,27 +5909,51 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         `${named}: the pan scrolled the code block`
       ).toBeGreaterThan(0);
 
-      // The owner's own item: the reply thread, opened by its address and swiped to the right,
-      // as INFRA-1196's architect's probe opened and swiped his (`preview-probe-ob.mjs`). A
-      // thread is marked read as the reader opens it, so this list is written under the
-      // gesture, which no open question does: one swipe still makes one navigation, to the
-      // item beside it, and the page settles there.
-      const replyAt = drawn.indexOf(seed.reply);
-      const beside =
-        replyAt > 0
-          ? { id: drawn[replyAt - 1], way: "right" as const }
-          : { id: drawn[replyAt + 1], way: "left" as const };
-      expect(
-        beside.id,
-        `${named}: the reply thread has an item beside it to swipe to`
-      ).toBeDefined();
-      await page.goto(`/?item=${seed.reply}&assignee=everyone`);
-      await opened("the reply thread is open", seed.reply);
-      await swipeTo(
-        beside.way,
-        `a swipe to the ${beside.way} on the reply thread opens the item beside it`,
-        beside.id ?? ""
-      );
+      // The owner's own case (c-swipe v46): two reply threads of the default Inbox, no filter
+      // and no view. The first is opened by its own address, so its read mark lands on it; the
+      // read mark drops a reply from the unread state of `GET /api/v1/me/replies`
+      // (`replies.go`'s `myRepliesUnread`), which is what INFRA-1196's architect saw the
+      // owner's two replies leave. Then the second is opened, and the reader goes back to the
+      // first by a swipe and by the strip's step: each is one navigation, to that reply's own
+      // `?item=`, and the page settles there, never at `/`.
+      const [firstReply, secondReply] = seed.replies;
+      if (firstReply === undefined || secondReply === undefined) {
+        throw new Error("the row seeded no two replies");
+      }
+      await page.goto(`/?item=${firstReply}&assignee=everyone`);
+      await opened("the first reply is open", firstReply);
+      // Its read mark has landed once the unread state of the reader's replies no longer holds
+      // it: the state the Inbox's count reads, and the one the architect read it leaving.
+      await expect
+        .poll(
+          async () => {
+            const answer = await page.request.get("/api/v1/me/replies?kind=reply");
+            const read = (await answer.json()) as { rows: { thread_id: string }[] | null };
+            return (read.rows ?? []).some((row) => firstReply.endsWith(row.thread_id));
+          },
+          {
+            message: `${named}: the first reply's read mark has dropped it from the unread replies`,
+            timeout: INBOX_READ_WAIT,
+          }
+        )
+        .toBe(false);
+      // The list keeps it: the Inbox reads its threads in the state that answers what is in the
+      // Inbox, read or not (`inboxThreadsQuery`'s `state: "inbox"`), so the row the reader has
+      // open is still a row of the list and the view is still on it.
+      await opened("the first reply is still open once its read mark has landed", firstReply);
+      await page.goto(`/?item=${secondReply}&assignee=everyone`);
+      await opened("the second reply is open", secondReply);
+      const listed = await drawnIds(page);
+      const back = listed.indexOf(firstReply) < listed.indexOf(secondReply) ? "right" : "left";
+      await swipeTo(back, "a swipe back to the reply the reader read opens it", firstReply);
+      await page.goto(`/?item=${secondReply}&assignee=everyone`);
+      await opened("the second reply is open again", secondReply);
+      const step = back === "right" ? "Previous item" : "Next item";
+      await readingView(page)
+        .locator("[data-inbox-reading-bar]")
+        .getByRole("button", { exact: true, name: step })
+        .click();
+      await opened(`${step} opens the reply the reader read`, firstReply);
     } finally {
       await context.close();
     }

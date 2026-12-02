@@ -2061,11 +2061,11 @@ export interface SwipeItemsSeed {
   readonly asks: readonly OpenAskSeed[];
   /** The one whose question ends in a code block wider than the screen. */
   readonly code: OpenAskSeed;
-  /** The Reply row of the list: the kind of item the owner had open when a swipe to the right
-   *  took him out of it (`preview-probe-ob.mjs`, dispatch://INFRA-1196). A thread is marked
-   *  read as the reader opens it, so the list is written under the gesture, which no open
-   *  question does. */
-  readonly reply: string;
+  /** The two Reply rows of the list, in the order they were seeded: the kind of item the owner
+   *  had open when a swipe to the right took him out of it (c-swipe v46). A thread is marked
+   *  read as the reader opens it, and the read drops it from the unread state of
+   *  `GET /api/v1/me/replies`, which no open question does. */
+  readonly replies: readonly string[];
 }
 
 /** Five open questions, each taller than a phone's screen and one of them holding a code block
@@ -2087,12 +2087,26 @@ export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
   if (code === undefined || first === undefined) {
     throw new Error("the five swiped items were not seeded");
   }
-  const thread = await seedCommentThread(
-    first.issueKey,
-    "The mirror's window moved an hour later last night, and nobody said why.",
-    "The window moves back once the ledger's cap is read."
-  );
-  return { asks, code, reply: replyRowId(thread) };
+  const replies: string[] = [];
+  const threads = [
+    {
+      answer: "The window moves back once the ledger's cap is read.",
+      root: "The mirror's window moved an hour later last night, and nobody said why.",
+    },
+    {
+      answer: "The wait is back under the cap from tonight.",
+      root: "The replica waited three hours after the drain, against the two the cap allows.",
+    },
+  ];
+  for (const [index, words] of threads.entries()) {
+    const thread = await seedCommentThread(
+      first.issueKey,
+      `${words.root} (${index + 1})`,
+      words.answer
+    );
+    replies.push(replyRowId(thread));
+  }
+  return { asks, code, replies };
 }
 
 /** A PNG of `width` by `height`, grey and uncompressed-in-the-zlib-sense, built here because a
