@@ -3,11 +3,17 @@ package docs
 import (
 	"context"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedTextReadRenders is how often a text read of a document a room holds renders it: not at
@@ -235,5 +241,129 @@ func TestStoredTextReadRendersAVersionOfAnotherRendererVersion(t *testing.T) {
 	}
 	if counted != storedTextReadRendersUnserved {
 		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+	}
+}
+
+// A browser's commit is in the room's document, and so in every read of the room (Text), before
+// the room counts it among the updates it has not stored (queueUpdateClass): ygo runs the room's
+// update observer once the commit has released the document's lock, and the observer's drain of
+// the room's update log applies the update to the replica and measures what it changed before it
+// classifies it. A text read in either half of that moment - the commit still in the log, or
+// taken out of it by a drain that has not classified it yet - answers the room's text and the
+// room's token, not the version's: a caller that had read the edit in the room and was then
+// answered the version's token had its guarded write refused as one over a changed document. The
+// observer is held at each half in turn, so no row turns on how fast it ran.
+func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
+	t.Parallel()
+	for _, moment := range []struct {
+		name string
+		// hold has the update observer of the service's one document call held at the moment
+		// the row names.
+		hold func(service *Service, replica *renderedReplica, held func())
+		// logged is how many commits the room's update log holds at that moment.
+		logged int
+	}{
+		{
+			name: "the commit is still in the room's update log",
+			hold: func(service *Service, _ *renderedReplica, held func()) {
+				service.beforeObserveUpdate = func(string) { held() }
+			},
+			logged: 1,
+		},
+		{
+			name: "a drain has taken the commit out of the log and not classified it",
+			hold: func(_ *Service, replica *renderedReplica, held func()) {
+				// A drain reads classify holding the replica's lock (takeLocked), and calls it
+				// once it has applied the update and measured what it changed, holding that lock
+				// still.
+				replica.mu.Lock()
+				defer replica.mu.Unlock()
+				classify := replica.classify
+				replica.classify = func(update crdt.LoggedUpdate, seq uint64, changed bool, asks func() map[string]struct{}) (bool, bool, bool) {
+					held()
+					return classify(update, seq, changed, asks)
+				}
+			},
+		},
+	} {
+		t.Run(moment.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
+			ctx := context.Background()
+			_, versioned, err := service.TextWithToken(ctx, artifactID)
+			if err != nil {
+				t.Fatalf("read the settled document's token: %v", err)
+			}
+			room := service.srv.GetDoc(artifactID)
+			replica := service.replicaOf(room)
+			if replica == nil {
+				t.Fatal("the room keeps no replica, so no observer of it can be held")
+			}
+
+			reached := make(chan struct{})
+			proceed := make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			testcleanup.Add(t, release)
+			var holding atomic.Bool
+			holding.Store(true)
+			moment.hold(service, replica, func() {
+				if holding.CompareAndSwap(true, false) {
+					close(reached)
+					<-proceed
+				}
+			})
+			_, update := peerEdit(t, room, replaceRun("fox.", "dog."))
+			applied := make(chan error, 1)
+			go func() { applied <- crdt.ApplyUpdateV1(room, update, "peer") }()
+			testwait.Receive(t, "the browser edit's update observer to be held where "+moment.name, reached)
+
+			// What makes this the moment under test: the room holds the edit, its log holds what
+			// the row says, and neither count knows of the edit yet.
+			if logged := replica.log.Pending(); logged != moment.logged {
+				t.Fatalf("the room's update log holds %d commits, want %d, so the observer is not held where the row says", logged, moment.logged)
+			}
+			if service.hasPendingUpdates(artifactID) || service.hasDurableAppend(artifactID) {
+				t.Fatal("the room already counts the edit among the updates it has not stored, so nothing here is tested")
+			}
+			tree, err := service.liveTree(artifactID, room)
+			if err != nil {
+				t.Fatalf("read the room: %v", err)
+			}
+			live, err := nodeToken(tree)
+			if err != nil {
+				t.Fatalf("take the room's token: %v", err)
+			}
+			if live == versioned {
+				t.Fatalf("the room's token is still the version's, %s, so the edit is not in the room and nothing here is tested", versioned)
+			}
+
+			const edited = "The quick brown dog.\n"
+			for _, form := range []struct {
+				name string
+				read func() (markdown, token string, err error)
+			}{
+				{"TextWithToken", func() (string, string, error) { return service.TextWithToken(ctx, artifactID) }},
+				{"TextWithAsks", func() (string, string, error) {
+					text, err := service.TextWithAsks(ctx, artifactID, false)
+					return text.Markdown, text.Token, err
+				}},
+			} {
+				markdown, token, err := form.read()
+				if err != nil {
+					t.Errorf("%s: read the document's text: %v", form.name, err)
+					continue
+				}
+				if markdown != edited || token != live {
+					t.Errorf("%s answered %q with token %s, want the room's text %q and the room's token %s; the version's token is %s",
+						form.name, markdown, token, edited, live, versioned)
+				}
+			}
+
+			release()
+			if err := testwait.Receive(t, "the held edit to finish applying", applied); err != nil {
+				t.Fatalf("apply the browser's edit to the room: %v", err)
+			}
+		})
 	}
 }
