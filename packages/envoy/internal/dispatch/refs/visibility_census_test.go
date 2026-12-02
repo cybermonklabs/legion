@@ -179,6 +179,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt":  nodeDetail,
 	"BlockTexts": "it reads the text of each block GET /api/v1/reference-targets has already named through TargetNames, " +
 		"which binds each block's predicate, as CurrentBlockText and CurrentItemBlockText read one, and answers nothing of any other node",
+	"CommentsNamingNoNode": serverWork + " - the comment backfill and the block-index tick read the comments they give a node, " +
+		"under those comments' owner locks",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
