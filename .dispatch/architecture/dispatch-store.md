@@ -53,12 +53,15 @@ Their seeds repeat each index's predicate, so each read takes its seeds through 
 Migration `20261202012639_priority_members` creates and fills the projection for the priorities read: one `priority_members` row per issue and priority, whether the priority is live or gone.
 An issue has `own` when the newest `advances` tuple for the pair asserts the relation, and `carried` when an ancestor within 32 links states it.
 The row also holds its project, status, close time, whether it is claimed and the time of its event at `last_seq` (`priority_members_event_at`).
+`chain_projects` holds the distinct projects, in byte order, from the nearest issue that states the priority through the member issue, including both.
+The policy of dispatch://INFRA-6168 checks every project in that chain so an assertion in a hidden project does not add visible descendants to the reader's counts.
 `priority_members_expected()` computes the rows from the base tables for the backfill, and `priority_members_rebuild()` replaces the projection with those rows when a restore or copy bypassed the triggers.
 Run the rebuild with no writers active.
 
 `priority_members_issue_insert`, `priority_members_issue_parent` and `priority_members_tuple` call `priority_members_refresh` when an insert, parent change or `advances` tuple can change membership.
 It takes the deployment dependency lock, locks the subtree's issue rows deepest first and reads the facts in the next statement before changing the projection.
-`priority_members_issue_facts` updates an issue's copied facts under the row lock that the write already holds, and `priority_members_issue_delete` removes the deleted issue's rows.
+`priority_members_issue_facts` updates an issue's copied facts under the row lock that the write already holds, or refreshes the subtree when a SQL project move changes its chains.
+`priority_members_issue_delete` removes the deleted issue's rows.
 The triggers run in the input write's transaction, so SQL and `COPY` writers and the release before this one keep the projection without knowing about it.
 Each function of the projection runs as its owner (`security definer`) with `search_path` pinned to `pg_catalog, public` and tables named by schema.
 The trigger path must read the whole subtree even when a request writes as `dispatch_app` under a viewer who may not read every issue in it.

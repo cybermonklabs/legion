@@ -130,12 +130,14 @@ func eachRow(t testing.TB, ctx context.Context, q prioritystore.Queryer, name, q
 // Member is one expected or stored row of priority_members.
 type Member struct {
 	IssueKey, PriorityID, ProjectKey, Status string
+	ChainProjects                            []string
 	Own, Carried, Claimed                    bool
 	ClosedAt, NewestEventAt                  *time.Time
 }
 
-// ExpectedMembers chooses the newest tuple of each pair, then walks from each issue towards
-// its ancestors to distinguish its own relations from carried ones. Gone priorities also have rows.
+// ExpectedMembers chooses the newest tuple of each pair, then walks up from each issue.
+// The nearest assertion supplies the chain's projects. Higher assertions still mark the
+// row as carried. Gone priorities also have rows.
 func ExpectedMembers(raw RawRows) []Member {
 	type pair struct{ issue, priority string }
 	newest := make(map[pair]advanceTuple)
@@ -158,7 +160,10 @@ func ExpectedMembers(raw RawRows) []Member {
 		// An issue can state and carry the same relation. Collect both flags in one row.
 		var positions map[string]int
 		// The projection contract reaches at most 32 links above an issue.
-		for ancestor, depth := issue, 0; depth <= 32; depth++ {
+		var projects [33]string
+		for ancestor, depth := issue, 0; depth < len(projects); depth++ {
+			projects[depth] = ancestor.Project
+			var chain []string
 			for _, id := range stated[ancestor.Key] {
 				if i, found := positions[id]; found {
 					result[i].Carried = true
@@ -167,9 +172,14 @@ func ExpectedMembers(raw RawRows) []Member {
 				if positions == nil {
 					positions = make(map[string]int)
 				}
+				if chain == nil {
+					chain = slices.Clone(projects[:depth+1])
+					slices.Sort(chain)
+					chain = slices.Compact(chain)
+				}
 				positions[id] = len(result)
 				result = append(result, Member{IssueKey: key, PriorityID: id,
-					Own: depth == 0, Carried: depth > 0, ProjectKey: issue.Project, Status: issue.Status,
+					Own: depth == 0, Carried: depth > 0, ProjectKey: issue.Project, ChainProjects: chain, Status: issue.Status,
 					ClosedAt: issue.ClosedAt, Claimed: issue.ClaimedBy != nil})
 			}
 			if ancestor.Parent == nil {
@@ -210,14 +220,15 @@ func (raw RawRows) newestEventOf(issue Issue) *time.Time {
 func CheckMembers(t testing.TB, q prioritystore.Queryer, expected []Member) {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `
-		select issue_key, priority_id, own, carried, project_key, status, closed_at, claimed, newest_event_at
+		select issue_key, priority_id, own, carried, project_key, chain_projects, status, closed_at, claimed, newest_event_at
 		from priority_members
 	`)
 	var stored []Member
 	if err == nil {
 		stored, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Member, error) {
 			var m Member
-			err := row.Scan(&m.IssueKey, &m.PriorityID, &m.Own, &m.Carried, &m.ProjectKey, &m.Status, &m.ClosedAt, &m.Claimed, &m.NewestEventAt)
+			err := row.Scan(&m.IssueKey, &m.PriorityID, &m.Own, &m.Carried, &m.ProjectKey, &m.ChainProjects,
+				&m.Status, &m.ClosedAt, &m.Claimed, &m.NewestEventAt)
 			return m, err
 		})
 	}
@@ -243,8 +254,8 @@ func CheckMembers(t testing.TB, q prioritystore.Queryer, expected []Member) {
 				a.IssueKey, a.PriorityID, a.ClosedAt, a.NewestEventAt, b.IssueKey, b.PriorityID, b.ClosedAt, b.NewestEventAt)
 			return
 		}
-		a.ClosedAt, b.ClosedAt, a.NewestEventAt, b.NewestEventAt = nil, nil, nil, nil
-		if a != b {
+		if a.IssueKey != b.IssueKey || a.PriorityID != b.PriorityID || a.Own != b.Own || a.Carried != b.Carried ||
+			a.ProjectKey != b.ProjectKey || !slices.Equal(a.ChainProjects, b.ChainProjects) || a.Status != b.Status || a.Claimed != b.Claimed {
 			t.Errorf("priority_members row = %+v, want %+v", a, b)
 			return
 		}

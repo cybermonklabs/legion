@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -94,6 +96,94 @@ func TestThePriorityMembersTriggersKeepEveryColumnTheyCopy(t *testing.T) {
 	slices.Sort(wantStatuses)
 	if !slices.Equal(statuses, wantStatuses) {
 		t.Errorf("index issues_open_in_flight predicate = %s, want exactly the statuses %v", *predicate, wantStatuses)
+	}
+}
+
+// TestThePriorityMembersCarryTheProjectsOfEachChain holds the inputs to the reader's row
+// policy: the nearest assertion and every project between it and the member, in either
+// direction across project boundaries, before and after the writes that can change them.
+func TestThePriorityMembersCarryTheProjectsOfEachChain(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "OPEN", "HUSH")
+	const priority = "compiler"
+	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Compiler"}, "alice")
+	states := []string{priority}
+
+	hushRoot := seedPriorityIssue(t, handler, "HUSH", "Hidden assertion", "todo", "", states)
+	openLeaf := seedPriorityIssue(t, handler, "OPEN", "Visible child of hidden assertion", "todo", hushRoot, nil)
+	deepRoot := seedPriorityIssue(t, handler, "OPEN", "Visible assertion above two levels", "todo", "", states)
+	hushMiddle := seedPriorityIssue(t, handler, "HUSH", "Hidden middle issue", "todo", deepRoot, nil)
+	deepLeaf := seedPriorityIssue(t, handler, "OPEN", "Visible leaf below hidden middle issue", "todo", hushMiddle, nil)
+	// Create this root last so its issue number is free in HUSH when it moves there.
+	openRoot := seedPriorityIssue(t, handler, "OPEN", "Visible assertion above hidden child", "todo", "", states)
+	hushLeaf := seedPriorityIssue(t, handler, "HUSH", "Hidden child of visible assertion", "todo", openRoot, nil)
+
+	assertChain := func(t *testing.T, chain, key string, want ...string) {
+		t.Helper()
+		var stored, rebuilt []string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select m.chain_projects, e.chain_projects
+			from priority_members m join priority_members_expected() e using (issue_key, priority_id)
+			where m.issue_key = $1 and m.priority_id = $2
+		`, key, priority).Scan(&stored, &rebuilt); err != nil {
+			t.Fatalf("chain %s, read chain_projects of %s: %v", chain, key, err)
+		}
+		if !slices.Equal(stored, want) {
+			t.Fatalf("chain %s: %s chain_projects = %v, want %v", chain, key, stored, want)
+		}
+		if !slices.Equal(rebuilt, want) {
+			t.Fatalf("chain %s: %s rebuilt chain_projects = %v, want %v", chain, key, rebuilt, want)
+		}
+	}
+	check := func(t *testing.T) {
+		t.Helper()
+		prioritytest.CheckMembers(t, database.Pool, prioritytest.ExpectedMembers(prioritytest.ReadRawRows(t, database.Pool)))
+	}
+	if !t.Run("fixture", func(t *testing.T) {
+		assertChain(t, "(a)", openLeaf, "HUSH", "OPEN")
+		assertChain(t, "(b)", hushLeaf, "HUSH", "OPEN")
+		assertChain(t, "(c)", deepLeaf, "HUSH", "OPEN")
+		check(t)
+	}) {
+		return
+	}
+
+	patch := func(t *testing.T, key, field string, value any) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{field: value}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("patch %s %s: status=%d body=%s", key, field, response.Code, response.Body.String())
+		}
+	}
+	for _, step := range []struct {
+		name  string
+		write func(*testing.T)
+	}{
+		{"parent-cleared", func(t *testing.T) { patch(t, openLeaf, "parent", nil) }},
+		{"parent-set", func(t *testing.T) { patch(t, openLeaf, "parent", hushRoot) }},
+		{"project-move", func(t *testing.T) {
+			result, err := database.Pool.Exec(t.Context(), `update issues set project_key = 'HUSH' where key = $1`, openRoot)
+			if err != nil || result.RowsAffected() != 1 {
+				t.Fatalf("move %s to HUSH: %s, %v", openRoot, result, err)
+			}
+			assertChain(t, "(b) after project move", hushLeaf, "HUSH")
+		}},
+		{"parent-moved", func(t *testing.T) { patch(t, hushLeaf, "parent", hushMiddle) }},
+		{"status", func(t *testing.T) { moveTestIssue(t, handler, deepLeaf, "in_progress", "alice") }},
+		{"advance", func(t *testing.T) {
+			patch(t, hushMiddle, "advances", states)
+			assertChain(t, "(c) middle issue's own chain", hushMiddle, "HUSH")
+			assertChain(t, "(b) leaf below nearest assertion", hushLeaf, "HUSH")
+		}},
+		{"retract", func(t *testing.T) { patch(t, hushMiddle, "advances", []string{}) }},
+	} {
+		if !t.Run(step.name, func(t *testing.T) {
+			step.write(t)
+			check(t)
+		}) {
+			break
+		}
 	}
 }
 

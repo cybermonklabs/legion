@@ -14,6 +14,10 @@
 -- Both flags can be true. The base tables still own every fact. Each row copies its issue's
 -- project, status, close time, claim presence and newest event time. The four indexes serve
 -- open work, recent closes, newest events by project, and parked work that originates a priority.
+-- A parent link can cross projects. chain_projects holds the distinct projects from the
+-- nearest issue that states the priority through the member issue, inclusive, in byte order.
+-- Without that chain, a hidden project's stating issue could add visible descendants to a
+-- reader's counts. The row policy in #6138 (dispatch://INFRA-6168) checks every project in it.
 --
 -- priority_members_event_at takes the time of last_seq, from the cached pair when it matches
 -- or from events otherwise. priority_members_expected computes the rows from the base tables
@@ -35,6 +39,7 @@
 --   - priority_members_issue_facts (priority_members_on_issue_facts) updates copied facts
 --     when the issue writes their source columns. An append's AFTER trigger can see the event
 --     inserted by the same statement, even when the appending build leaves the pair stale.
+--     A project move refreshes the subtree because its rows can carry the changed project.
 --   - priority_members_issue_delete (priority_members_on_issue_delete) removes the deleted
 --     issue's rows. The projection needs no foreign key to issues.
 --
@@ -47,7 +52,8 @@
 -- the subtree after taking that lock, and takes issue row locks before touching projection
 -- rows. It reads facts in a later statement, which sees writes that committed during the
 -- row-lock wait. A fact writer arriving later waits for the refresh, then updates the rows it
--- left. The facts trigger takes no dependency lock. A status write updates its child row
+-- left. Ordinary fact writes take no dependency lock; a project move is SQL-only, so its
+-- refresh takes the deployment dependency lock itself. A status write updates its child row
 -- before appending child.status on the parent. Refresh takes its issue row locks deepest first
 -- to match that order. This build's reparent, create under a parent and advances writes take
 -- the deployment dependency lock before any owner lock, so they hold it when the trigger runs.
@@ -73,6 +79,7 @@ create table public.priority_members (
   own boolean not null,
   carried boolean not null,
   project_key text not null,
+  chain_projects text[] not null,
   status text not null,
   closed_at timestamptz,
   claimed boolean not null,
@@ -94,9 +101,11 @@ as $$
          end;
 $$;
 
--- The backfill and rebuild read only base tables. Each asserted current tuple reaches its issue
--- and descendants at most refs.IssueDepthCap links away. Grouping gives a pair both flags when
--- an issue states the same priority it inherits.
+-- The backfill and rebuild read only base tables. Each current assertion reaches its issue
+-- and descendants at most refs.IssueDepthCap links away. A walk stops at a descendant that
+-- restates the priority: it still supplies carried there, but that issue's own walk supplies
+-- the projects of the shorter chain for its descendants. The nearest assertion gives each
+-- row its chain_projects for #6138's reader policy.
 -- The owner reads every issue and tuple so neither operation omits rows hidden from the caller.
 create function public.priority_members_expected() returns setof public.priority_members
 language sql stable security definer set search_path = pg_catalog, public
@@ -106,26 +115,35 @@ as $$
     from public.priority_tuples t
     where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
     order by t.from_id, t.to_id, t.seq desc
-  ), spread(issue_key, priority_id, depth) as (
-    select i.key, n.to_id, 0
-    from newest n join public.issues i on i.key = n.from_id
-    where n.asserted
+  ), stated as materialized (
+    select from_id as issue_key, to_id as priority_id from newest where asserted
+  ), spread(issue_key, priority_id, depth, chain_projects) as (
+    select i.key, o.priority_id, 0, array[i.project_key]
+    from stated o join public.issues i on i.key = o.issue_key
     union all
-    select child.key, s.priority_id, s.depth + 1
+    select child.key, s.priority_id, s.depth + 1,
+           case when child.project_key = any(s.chain_projects) then s.chain_projects
+                else pg_catalog.array_append(s.chain_projects, child.project_key) end
     from spread s join public.issues child on child.parent_key = s.issue_key
-    where s.depth < 32
+    left join stated o on s.depth > 0 and (o.issue_key, o.priority_id) = (s.issue_key, s.priority_id)
+    where s.depth < 32 and o.issue_key is null
   ), members as materialized (
-    select s.issue_key, s.priority_id, pg_catalog.bool_or(s.depth = 0) as own,
-           pg_catalog.bool_or(s.depth > 0) as carried
+    select distinct on (s.issue_key, s.priority_id)
+           s.issue_key, s.priority_id, s.depth = 0 as own,
+           pg_catalog.bool_or(s.depth > 0) over (partition by s.issue_key, s.priority_id) as carried,
+           s.chain_projects
     from spread s
-    group by s.issue_key, s.priority_id
+    order by s.issue_key, s.priority_id, s.depth
   ), facts as materialized (
     select i.key, i.project_key, i.status, i.closed_at, i.claimed_by is not null as claimed,
            public.priority_members_event_at(i.key, i.last_seq, i.last_event_at, i.last_event_at_seq) as newest_event_at
     from public.issues i join (select distinct issue_key from members) m on m.issue_key = i.key
   )
-  select m.issue_key, m.priority_id, m.own, m.carried, f.project_key, f.status,
-         f.closed_at, f.claimed, f.newest_event_at
+  select m.issue_key, m.priority_id, m.own, m.carried, f.project_key,
+         case when pg_catalog.cardinality(m.chain_projects) = 1 then m.chain_projects
+              else array(select project
+                         from pg_catalog.unnest(m.chain_projects) as project order by project collate "C") end,
+         f.status, f.closed_at, f.claimed, f.newest_event_at
   from members m join facts f on f.key = m.issue_key;
 $$;
 
@@ -185,17 +203,18 @@ begin
   for no key update of i;
 
   -- This statement's snapshot sees facts committed by writers that the row locks waited for.
-  -- Seed carried membership from the root's parent and each issue's own relations. Then pass
-  -- carried membership down; UNION coalesces two ancestors stating the same priority. The
+  -- Seed carried membership with the root's parent's stored chains and with each issue's
+  -- own relations. Each step adds the child's project if absent. A descendant that states
+  -- the priority keeps its carried flag, but only its own chain continues below it. The
   -- server limits the entire parent chain to 32 links, so the parent's stored set needs no cut.
   --
   -- Each join to issues, priority_members or priority_tuples is a lateral that the planner
   -- cannot flatten (`offset 0`, `distinct on`), so it probes that table's key once for each row
   -- of the subtree rather than hashing the table.
   with recursive subtree as materialized (
-    select i.key, i.parent_key from public.issues i where i.key = any(subtree_keys)
+    select i.key, i.parent_key, i.project_key from public.issues i where i.key = any(subtree_keys)
   ), own as materialized (
-    select s.key as issue_key, n.to_id as priority_id
+    select s.key as issue_key, n.to_id as priority_id, s.project_key
     from subtree s cross join lateral (
       select distinct on (t.to_id) t.to_id, t.asserted
       from public.priority_tuples t
@@ -203,20 +222,41 @@ begin
       order by t.to_id, t.seq desc
     ) n
     where n.asserted
-  ), carried(issue_key, priority_id) as (
+  ), carried(issue_key, priority_id, chain_projects, steps) as (
+    -- steps bounds the descent at the cap, as every walk of the chain is bounded, so a cycle a
+    -- writer outside the routes committed ends the descent rather than the transaction.
     (
-      select s.key, p.priority_id
+      select s.key, p.priority_id,
+             case when s.project_key = any(p.chain_projects) then p.chain_projects
+                  else pg_catalog.array_append(p.chain_projects, s.project_key) end,
+             1
       from subtree s cross join lateral (
-        select p.priority_id from public.priority_members p where p.issue_key = s.parent_key offset 0
+        select p.priority_id, p.chain_projects from public.priority_members p
+        where p.issue_key = s.parent_key offset 0
       ) p
       where s.key = root
-      union
-      select s.key, o.priority_id from subtree s join own o on o.issue_key = s.parent_key
+      union all
+      select s.key, o.priority_id,
+             case when s.project_key = o.project_key then array[s.project_key]
+                  else array[o.project_key, s.project_key] end,
+             1
+      from subtree s join own o on o.issue_key = s.parent_key
     )
-    union
-    select s.key, c.priority_id from subtree s join carried c on c.issue_key = s.parent_key
+    union all
+    select s.key, c.priority_id,
+           case when s.project_key = any(c.chain_projects) then c.chain_projects
+                else pg_catalog.array_append(c.chain_projects, s.project_key) end,
+           c.steps + 1
+    from subtree s join carried c on c.issue_key = s.parent_key
+    where c.steps < 32 and not exists (
+      select 1 from own o where (o.issue_key, o.priority_id) = (c.issue_key, c.priority_id)
+    )
   ), members as materialized (
-    select issue_key, priority_id, o.issue_key is not null as own, c.issue_key is not null as carried
+    select issue_key, priority_id, o.issue_key is not null as own, c.issue_key is not null as carried,
+           case when o.issue_key is not null then array[o.project_key]
+                when pg_catalog.cardinality(c.chain_projects) = 1 then c.chain_projects
+                else array(select project
+                           from pg_catalog.unnest(c.chain_projects) as project order by project collate "C") end as chain_projects
     from own o full join carried c using (issue_key, priority_id)
   ), facts as materialized (
     select i.key, i.project_key, i.status, i.closed_at, i.claimed_by is not null as claimed,
@@ -229,7 +269,7 @@ begin
       offset 0
     ) i
   ), expected as materialized (
-    select m.issue_key, m.priority_id, m.own, m.carried, f.project_key, f.status,
+    select m.issue_key, m.priority_id, m.own, m.carried, f.project_key, m.chain_projects, f.status,
            f.closed_at, f.claimed, f.newest_event_at
     from members m join facts f on f.key = m.issue_key
   ), removed as (
@@ -240,16 +280,17 @@ begin
   insert into public.priority_members
   select e.* from expected e
   left join lateral (
-    select p.own, p.carried, p.project_key, p.status, p.closed_at, p.claimed, p.newest_event_at
+    select p.own, p.carried, p.project_key, p.chain_projects, p.status, p.closed_at, p.claimed, p.newest_event_at
     from public.priority_members p
     where p.issue_key = e.issue_key and p.priority_id = e.priority_id
     offset 0
   ) p on true
-  where (p.own, p.carried, p.project_key, p.status, p.closed_at, p.claimed, p.newest_event_at)
-        is distinct from (e.own, e.carried, e.project_key, e.status, e.closed_at, e.claimed, e.newest_event_at)
+  where (p.own, p.carried, p.project_key, p.chain_projects, p.status, p.closed_at, p.claimed, p.newest_event_at)
+        is distinct from (e.own, e.carried, e.project_key, e.chain_projects, e.status, e.closed_at, e.claimed, e.newest_event_at)
   on conflict (issue_key, priority_id) do update
   set own = excluded.own, carried = excluded.carried, project_key = excluded.project_key,
-      status = excluded.status, closed_at = excluded.closed_at, claimed = excluded.claimed,
+      chain_projects = excluded.chain_projects, status = excluded.status,
+      closed_at = excluded.closed_at, claimed = excluded.claimed,
       newest_event_at = excluded.newest_event_at;
 end;
 $$;
@@ -298,22 +339,29 @@ $$;
 -- A fact write already holds the issue's row lock. The AFTER trigger sees the event appended by
 -- the same statement, including when an older build leaves the cached pair stale.
 -- The owner updates every projection row of the issue, including rows the writer cannot read.
+-- A project move changes the chains below the issue as well as its own facts. No API route
+-- moves an issue between projects (api/project_scope.go); the SQL write takes the deployment
+-- dependency lock through the refresh.
 create function public.priority_members_on_issue_facts() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
   event_at timestamptz;
 begin
+  if old.project_key is distinct from new.project_key then
+    perform public.priority_members_refresh(new.key);
+    return null;
+  end if;
   if not exists (select 1 from public.priority_members p where p.issue_key = new.key) then
     return null;
   end if;
   event_at := public.priority_members_event_at(new.key, new.last_seq, new.last_event_at, new.last_event_at_seq);
   update public.priority_members p
-  set project_key = new.project_key, status = new.status, closed_at = new.closed_at,
+  set status = new.status, closed_at = new.closed_at,
       claimed = new.claimed_by is not null, newest_event_at = event_at
   where p.issue_key = new.key
-    and (p.project_key, p.status, p.closed_at, p.claimed, p.newest_event_at)
-        is distinct from (new.project_key, new.status, new.closed_at, new.claimed_by is not null, event_at);
+    and (p.status, p.closed_at, p.claimed, p.newest_event_at)
+        is distinct from (new.status, new.closed_at, new.claimed_by is not null, event_at);
   return null;
 end;
 $$;
