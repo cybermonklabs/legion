@@ -66,15 +66,10 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 	return false
 }
 
-// refuseUnreadableAccept refuses a suggestion whose changed document-level block cannot be read
-// from its rendered markdown. backs holds the read-back of each block it reads, which the accept's
-// other checks of the same blocks share (blockReadBacks).
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
 }
 
-// refuseReshapedAccept refuses a suggestion whose changed document-level block reads back as
-// blocks of another shape.
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
 }
@@ -183,12 +178,6 @@ func padsLikeTheBrowser(tree *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockA
 	return ok && blocks == match && len(at.Ancestors) == 1
 }
 
-// acceptSpliceRefusal words the refusal of an accept whose replacement Splice cannot fit, naming
-// what the person accepting can do: an inline replacement running into an ask or callout from the
-// text before it would join the two and leave the ask or callout empty; a replacement no level of
-// the document can hold where the suggestion sits; tables the splice cuts that padding back to
-// their width would pad past the write's limit (pmdoc.ErrTablePadding); and any other join the
-// document cannot hold.
 func acceptSpliceRefusal(err error) error {
 	switch {
 	case errors.Is(err, pmdoc.ErrJoinEmptiesTypedBlock):
@@ -239,7 +228,6 @@ func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Nod
 	)}
 }
 
-// holderName names the block holding a match as a reader names it.
 func holderName(parent *pmdoc.Node) string {
 	if parent.Type == "doc" {
 		return "document"
@@ -247,7 +235,6 @@ func holderName(parent *pmdoc.Node) string {
 	return strings.ReplaceAll(parent.Type, "_", " ")
 }
 
-// emptyTextblock reports whether a textblock holds no text but whitespace.
 func emptyTextblock(textblock *pmdoc.Node) bool {
 	for _, child := range textblock.Children {
 		if child.Type != "text" || strings.TrimSpace(child.Text) != "" {
@@ -268,9 +255,6 @@ type matchBlocks struct {
 	blocks int
 }
 
-// matchedBlocks is where match lies in before, both endpoints found in one walk of its blocks
-// (pmdoc.ValidDocument.BlockIndexes). A match an endpoint lands in no block of is
-// pmdoc.ErrTargetNotFound, as a lookup of that endpoint gives it.
 func matchedBlocks(before pmdoc.ValidDocument, match pmdoc.Range) (matchBlocks, error) {
 	first, last, err := before.BlockIndexes(match)
 	if err != nil {

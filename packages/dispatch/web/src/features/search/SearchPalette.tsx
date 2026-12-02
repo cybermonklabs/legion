@@ -44,6 +44,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -610,6 +611,8 @@ function PaletteDialog({
   // close, so pressing it twice still opens and closes.
   useKeymap(DIALOG_SCOPE, [
     {
+      // The focus goes back to whatever opened the bar.
+      effect: "moves the reader",
       id: "search-close",
       inEditable: true,
       keys: "$mod+k",
@@ -832,7 +835,8 @@ function PaletteDialog({
       return;
     }
     const keepInView = () => {
-      document.getElementById(shownId)?.scrollIntoView({ block: "nearest" });
+      const highlighted = document.getElementById(shownId);
+      if (highlighted !== null) placeInView(highlighted, { block: "nearest" });
     };
     keepInView();
     const list = listRef.current;

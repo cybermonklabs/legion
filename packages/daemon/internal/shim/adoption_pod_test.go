@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -96,7 +97,7 @@ func provisionPodWorkspace(t *testing.T, jj, remote string, budget time.Duration
 	provisioned, err := workspace.Provision(context.Background(), run, workspace.Request{
 		StateDir: filepath.Join(root, "legion"), Repo: podRepository, Issue: "WIDGETS-42", DefaultBranch: "main",
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source:           workspace.ForIssuePod(token, t.TempDir(), "", "", clock.Real(), 0, logf),
+		Source:           workspace.ForIssuePod(token, t.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, logf),
 		Log:              logf,
 	})
 	if err != nil {
