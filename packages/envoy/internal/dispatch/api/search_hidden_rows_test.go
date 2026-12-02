@@ -397,8 +397,8 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsResults(t *testing.T) {
 		searchComment(t, handler, host.Key, "bob", "The astrolabe vernier reads true.")
 		settleHiddenRowsRig(t, database, deps, embedder)
 
-		// Create a private project owned by alice that bob is not in, and probe whether this
-		// base's search already applies project access to its reads (cybermonklabs/legion#6138).
+		// A private project owned by alice that bob is not in. Its issue is one more private row of
+		// the fixture; it decides nothing about whether the row runs.
 		privHost := createInteractionIssue(t, handler, "PRIV", "Privprobe isolated issue", "")
 		if _, err := database.Pool.Exec(t.Context(),
 			`update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`); err != nil {
@@ -406,9 +406,18 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsResults(t *testing.T) {
 		}
 		settleHiddenRowsRig(t, database, deps, embedder)
 
-		probe := runSearchForLogin(t, handler, "bob", url.Values{"q": {"privprobe"}, "keywords_only": {"true"}})
-		if len(probe.Results) > 0 {
-			t.Log("the private-project row did not run because this base's search applies no project access (cybermonklabs/legion#6138, dispatch://INFRA-6168)")
+		// Whether the row runs is read from the migrated catalog, never from search's answer: a
+		// head that carries cybermonklabs/legion#6138 turns on row-level security for
+		// public.issues (its migration 20261128165630_row_security_issue_rows), and nothing on a
+		// base without it does. A probe of search's answer would skip the row exactly where a
+		// keyword list leaks private rows, which is where it must fail.
+		var rowSecurity bool
+		if err := database.Pool.QueryRow(t.Context(),
+			`select relrowsecurity from pg_class where oid = 'public.issues'::regclass`).Scan(&rowSecurity); err != nil {
+			t.Fatalf("read whether row-level security is on for public.issues: %v", err)
+		}
+		if !rowSecurity {
+			t.Log("the private-project row did not run because this base turns on no row-level security for public.issues, so its search applies no project access (cybermonklabs/legion#6138, dispatch://INFRA-6168)")
 			return
 		}
 
