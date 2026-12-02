@@ -445,7 +445,7 @@ func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
 // job no more, while the custom range is sent nothing.
 func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
 	t.Parallel()
-	rig := newHubRig(t, nil)
+	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Checks"})
 	ctx := t.Context()
@@ -488,7 +488,13 @@ func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
 			t.Fatalf("%s: the failures view holds %v, want the job that failed 23 h 59 min ago", sub, got)
 		}
 	}
-	rig.settle(t)
+	for _, sub := range []string{"preset", "custom"} {
+		held[sub] = settleItemsView(t, rig, conns[sub], sub, held[sub], func(applied json.RawMessage) {
+			if got := itemsRowKeys(t, applied); !slices.Equal(got, []string{failingJobKey("acme/widgets", "checks / flaky")}) {
+				t.Fatalf("%s: a recompute before the job left the 24 hours lists %v, want the job that failed 23 h 59 min ago", sub, got)
+			}
+		})
+	}
 	leaves := completed.Add(measures.FailingWindow).Add(time.Nanosecond)
 	if got := itemsViewExpiry(rig, keys["preset"]); !got.Equal(leaves) {
 		t.Fatalf("the preset failures view expires at %s, want %s, just past the run's completion + 24 h", got.Format(time.RFC3339Nano), leaves.Format(time.RFC3339Nano))
