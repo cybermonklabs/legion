@@ -71,6 +71,8 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
+check "and names no admitted call, with no such call in the tree" \
+  "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"
 root=$(fixture tag)
@@ -174,6 +176,8 @@ results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflo
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 1 files is pinned')"
+check "names the admitted call, its file and its uses" \
+  "$(contains "$out" "^every remote action across 1 files is pinned to a commit SHA but the one admitted call ('cybermonklabs/legion/.github/workflows/ci-results.yaml@main' in .github/workflows/ci-results-push.yaml), and no step uses actions/setup-go\$")"
 
 echo "case: another workflow file calling ci-results.yaml at main fails"
 root=$(fixture results-call-other-file)
