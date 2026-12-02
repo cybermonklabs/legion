@@ -101,8 +101,12 @@ It also refuses each fault for which the policy load would refuse a name behind 
 the load's own rules and in its words, one line each, `profile "<name>": <reason>: <detail>` or
 `secret "<name>": <reason>: <detail>`: a `proxy` string that names another kind than its source's
 `proxy` tag, a source only the proxy scopes or an `allow` behind no kind, a way or a `max-grant`
-the kind does not take, an `allow` whose source lacks `proxy-narrowed=true`, a row on a host the
-kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the narrowed rule
+the kind does not take, a `github` or `google` block behind a kind whose ways hold no `mint`, a
+`github` block on a source that serves no GitHub token, a `google` block on a source that is no
+`google-service-account`, a `github` block of `value: app` behind no kind (these three need the
+source's type, which `--secrets-json` gives), an `allow` whose source lacks `proxy-narrowed=true`,
+a row on a host the kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the
+narrowed rule
 (`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
 the load does not serve: refused, absent, or another profile, which is never a source. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting

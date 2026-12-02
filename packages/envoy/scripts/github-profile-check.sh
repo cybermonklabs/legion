@@ -5,16 +5,20 @@
 # starts, and says whether each property passed: p1, that the broker serves the profiles file it
 # was given; p2, that a GitHub profile's token is asked for with its permissions cut to what the
 # installation holds; p3, that a proxied profile's token stays in the proxy and goes only into
-# the requests its proxy block allows; and p4, that a body still carrying the removed github_app
-# field is refused with a code of its own.
+# the requests its kind allows; p4, that a body still carrying the removed github_app field is
+# refused with a code of its own; p5, that a dotted App serves its access words and refuses its
+# own name and a target outside its accounts; and p6, that the App's own token goes only into
+# the GET and HEAD requests under /app.
 #
-# It starts scripts/dev-broker.sh, whose profiles file declares the kind github and names the
-# stack's github-app secrets and the two proxied profiles of DEMO_GITHUB_APP_PROXIED,
-# DEMO_GITHUB_APP's copy tagged proxy=github, with two settings of that script's:
-# DEV_BROKER_GITHUB_PERMISSIONS, so the App's installations hold less than the profiles ask for
-# (INSTALLATION_PERMISSIONS below), and DEV_BROKER_PROXIED_GITHUB_IP, so the stand-in GitHub is
-# served over TLS on port 443 of a loopback address, where the broker's proxy reaches it under the
-# name api.github.test. It is the one driver that passes the stand-in an installation map
+# It starts scripts/dev-broker.sh, whose profiles file declares the kind github and the namespace
+# demo, and names the stack's uppercase github-app secrets, the two proxied profiles of
+# DEMO_GITHUB_APP_PROXIED, DEMO_GITHUB_APP's copy tagged proxy=github, and github.demo.app, the
+# profile of the App's own token of github.demo, a dotted App whose five access words no profile
+# names. It sets two settings of that script's: DEV_BROKER_GITHUB_PERMISSIONS, so the App's
+# installations hold less than the profiles and the words ask for (INSTALLATION_PERMISSIONS
+# below), and DEV_BROKER_PROXIED_GITHUB_IP, so the stand-in GitHub is served over TLS on port 443
+# of a loopback address, where the broker's proxy reaches it under the name api.github.test. It
+# is the one driver that passes the stand-in an installation map
 # (dev-airlock-stands --installation-permissions); every other driver reads the stand's own. It
 # enrols one pod session of the registered service that owns DEMO_GITHUB_APP, as the Legion
 # daemon enrols a worker pod, so every request below is granted without asking.
@@ -23,9 +27,9 @@
 #
 #   - p1: the broker logs `broker: profiles applied` once, serving every entry of the file and
 #     refusing none, with the SHA-256 of the file it read; `broker profiles check` of that file
-#     exits 0 and reports each of its profiles added; and a github-app secret that no profile
-#     names, added to the store while the stack runs, is refused by its name, PROFILE_REFUSED
-#     naming github-app-no-profile, and runs nothing.
+#     exits 0 and reports each of its profiles and the demo namespace added; and an uppercase
+#     github-app secret that no profile names, added while the stack runs, is refused by its
+#     name, PROFILE_REFUSED naming github-app-by-name, and runs nothing.
 #   - p2: DEMO_GITHUB_APP's token request names its permissions cut to what the installation
 #     holds; the broker logs one line for each entry the cut left out, and the values answer
 #     names the same entries (github_left_out); DEMO_GITHUB_APP_CASE_PAIR, whose installations
@@ -44,6 +48,15 @@
 #   - p4: POST /v1/requests and POST /v1/grants/{id}/values, each sent with curl and a body
 #     carrying github_app, are each refused 400 GITHUB_APP_FIELD_REMOVED with its message, the
 #     stack's broker running with BROKER_GITHUB_APP_FIELD=off.
+#   - p5: github.demo.read with --target acme-org runs its child, and the stand-in GitHub is sent
+#     a token request for the read permissions cut to what the installation holds; github.demo
+#     by its own name is refused PROFILE_REFUSED naming github-app-by-name and github.demo.push,
+#     and runs nothing; github.demo.push with --target other-org is refused TARGET_REFUSED, runs
+#     nothing and sends GitHub no token request.
+#   - p6: under github.demo.app, the child's GET /app through the proxy reaches the stand-in
+#     GitHub, which verifies the token as the App's own and answers 200; its POST
+#     /app/installations/<id>/access_tokens is refused by the proxy, 403 APP_TOKEN_REFUSED, and
+#     the stand-in GitHub is sent no such call.
 #
 # It prints one PASS or FAIL line for each property, each naming the exit status or the HTTP
 # status of what it read, because a property that failed and a command that never ran look alike
@@ -70,8 +83,10 @@
 #
 # Its negative control swaps the broker and nothing else: DEV_BROKER_BROKER_BIN, which this
 # script passes to dev-broker.sh as the caller set it, names a broker binary dev-broker.sh starts
-# in place of the one it builds. Built from a commit before the profile mint and the proxy's
-# profile token, it fails p2 and p3.
+# in place of the one it builds. Built from a commit before dotted names, it fails p5 and p6, and
+# the two lines of p1 that want the namespace and the reason github-app-by-name. That broker reads
+# no namespaces list, so dev-broker.sh gives it the profiles file without the list and without
+# github.demo.app, and every other profile stays.
 #
 # Usage: [DEV_BROKER_POSTGRES_URL=postgres://<user>@<host>:<port>/<database>] \
 #          packages/envoy/scripts/github-profile-check.sh [--keep-stack]
@@ -83,10 +98,10 @@
 # GITHUB_PROFILE_CHECK_GITHUB_IP is the loopback address the stand-in GitHub takes port 443 of,
 # 127.0.0.9 unless set, for a machine where another run holds that one.
 #
-# Needs bash, curl, jq, go and setsid, and a machine that lets this user bind port 443 of a
-# loopback address, as a Legion pod does: the broker's proxy decrypts a bound host's port 443
-# alone. On a machine that does not, dev-airlock-stands cannot bind it, the stack does not start,
-# and this script prints UNKNOWN naming the stands' refusal.
+# Needs bash, curl 7.84 or later, jq, go and setsid, and a machine that lets this user bind port
+# 443 of a loopback address, as a Legion pod does: the broker's proxy decrypts a bound host's
+# port 443 alone. On a machine that does not, dev-airlock-stands cannot bind it, the stack does
+# not start, and this script prints UNKNOWN naming the stands' refusal.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -96,7 +111,7 @@ usage() {
 usage: [DEV_BROKER_POSTGRES_URL=postgres://<user>@<host>:<port>/<database>] \
          github-profile-check.sh [--keep-stack]
 
-Runs checks p1 to p4 of the broker's named GitHub profiles on a local stack of its own and prints
+Runs checks p1 to p6 of the broker's named GitHub profiles on a local stack of its own and prints
 one PASS or FAIL line for each property they name.
 
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
@@ -322,9 +337,9 @@ echo "github-profile-check: enrolled pod session $ENROLLMENT_ID (pod $DEV_BROKER
 cat >"$CHILD" <<'EOF'
 #!/usr/bin/env bash
 set -u
-name="$1" direct="$2" proxied="$3" owner="$4" commit="$5"
-shift 5
-value="${!name}"
+name="$1" direct="$2" proxied="$3" owner="$4" commit="$5" installation="$6"
+shift 6
+value="$(printenv "$name")" || exit 1
 case "$value" in
 "{"*) value="$(printf '%s' "$value" | jq -r --arg owner "$owner" '.installations[$owner].token // ""')" ;;
 esac
@@ -341,6 +356,11 @@ for step in "$@"; do
 	keys) call keys "$proxied/repos/$owner/proofs/keys" ;;
 	installations) call installations "$proxied/orgs/$owner/installations" ;;
 	post) call post -X POST -d "$status" "$proxied/repos/$owner/proofs/statuses/$commit" ;;
+	app-get) call app-get "$proxied/app" ;;
+	app-post)
+		call app-post -w '%{http_code}\napp-post-code %header{cipher-proxy-code}' \
+			-X POST -d '{}' "$proxied/app/installations/$installation/access_tokens"
+		;;
 	status) call status --noproxy '*' -X POST -d "$status" "$direct/repos/$owner/proofs/statuses/$commit" ;;
 	status-other) call status-other --noproxy '*' -X POST -d "$status" "$direct/repos/$owner/proofs/statuses/0000000000000000000000000000000000000000" ;;
 	ran) echo ran ;;
@@ -368,7 +388,8 @@ child_of() { # <profile> <step>...
 	local profile="$1"
 	shift
 	run_agent_secrets "$profile" -- bash "$CHILD" "$profile" "$DEV_BROKER_GITHUB_URL" \
-		"$DEV_BROKER_GITHUB_PROXIED_URL" "$OWNER" "$DEV_BROKER_GITHUB_COMMIT" "$@"
+		"$DEV_BROKER_GITHUB_PROXIED_URL" "$OWNER" "$DEV_BROKER_GITHUB_COMMIT" \
+		"$DEV_BROKER_GITHUB_INSTALLATION" "$@"
 }
 
 # records is every request one GitHub stand has been sent so far: the plain one, which the
@@ -378,11 +399,20 @@ child_of() { # <profile> <step>...
 records() { curl -sS "$DEV_BROKER_GITHUB_RECORDS_URL"; }
 tls_records() { curl -sS "$DEV_BROKER_GITHUB_TLS_RECORDS_URL"; }
 
-# token_requests is how many token requests one installation has been sent so far, and
-# asked_permissions the permissions of each one from an index on, one sorted JSON object a line.
-token_requests() { # <installation id>
-	records | jq --arg path "/app/installations/$1/access_tokens" '[(. // [])[] | select(.path == $path)] | length'
+# token_requests counts token requests, for one installation or all installations.
+token_requests() { # [installation id]
+	records | jq --arg id "${1:-}" '[(. // [])[] | select(.method == "POST")
+		| select(if $id == "" then .path | test("^/app/installations/[^/]+/access_tokens$")
+		         else .path == "/app/installations/\($id)/access_tokens" end)] | length'
 }
+
+# tls_calls counts calls of one method and path the proxied GitHub stand received.
+tls_calls() { # <method> <path>
+	tls_records | jq --arg method "$1" --arg path "$2" \
+		'[(. // [])[] | select(.method == $method and .path == $path)] | length'
+}
+
+# asked_permissions prints the permissions of each new request, one sorted JSON object a line.
 asked_permissions() { # <installation id> <index, from 0>
 	records | jq -c --arg path "/app/installations/$1/access_tokens" --argjson at "$2" \
 		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | fromjson? // {} | .permissions // {})' | jq -cS .
@@ -447,15 +477,20 @@ judge "p1 the broker logged one profiles-applied line, serving all $p1_count of 
 	is "{\"served\":$p1_count,\"refused\":0,\"file_digest\":\"$p1_digest\"}" "$p1_lines"
 
 p1_check_status=0
-p1_check="$("$BROKER_BIN" profiles check "$DEV_BROKER_PROFILES_FILE" 2>&1)" || p1_check_status=$?
-p1_added="$(printf '%s\n' "$p1_check" | sed -n 's/^profile "\([A-Z_]*\)": added$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//')"
+# The check needs the store's proxy tags for profiles that inherit their source's kind.
+jq '[.secrets[] | {name: ("projects/1/secrets/agent-secrets-" + (.name | split("/") | last)), annotations: .tags}]' \
+	"$MEMORY_SECRETS_FILE" >"$WORK_DIR/store-tags.json"
+p1_check="$("$BROKER_BIN" profiles check "$DEV_BROKER_PROFILES_FILE" --secrets-json "$WORK_DIR/store-tags.json" 2>&1)" || p1_check_status=$?
+p1_added="$(printf '%s\n' "$p1_check" | sed -n 's/^profile "\([A-Za-z0-9_.-]*\)": added$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//')"
 p1_names="$(jq -r '.profiles[].name' "$DEV_BROKER_PROFILES_FILE" | sort | tr '\n' ' ' | sed 's/ $//')"
 judge "p1 profiles check of the stack's file exits 0 and reports each of its profiles added (it exited $p1_check_status and reported added: ${p1_added:-none})" \
 	both is 0 "$p1_check_status" is "$p1_names" "$p1_added"
+judge 'p1 profiles check reports the demo namespace added' \
+	holds 'namespace "demo": added' "$p1_check"
 
-# A github-app secret no profile names, added to the store as the stack runs: the broker rereads
-# it on the session's signed reread and refuses it by its name, since every GitHub App token it
-# mints is a profile's.
+# An uppercase github-app secret no profile names, added to the store as the stack runs: the
+# broker rereads it on the session's signed reread and refuses it by its name, since an uppercase
+# App has no access words and every GitHub App token it mints is a profile's.
 jq --arg prefix "example/agent-secrets/" '
 	(.secrets[] | select(.name == ($prefix + "demo-github-app"))) as $app
 	| .secrets += [$app | .name = ($prefix + "demo-github-app-unprofiled")]' \
@@ -466,8 +501,8 @@ p1_reread="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Proof: $("$AGEN
 run_agent_secrets DEMO_GITHUB_APP_UNPROFILED -- sh -c 'echo ran'
 judge "p1 a github-app secret no profile names is refused by its name and runs nothing (its reread answered $p1_reread; agent-secrets exited $STATUS)" \
 	failed_without_running "$STATUS" "$CHILD_OUT"
-judge "p1 that refusal is PROFILE_REFUSED and names github-app-no-profile (agent-secrets said: $OUTPUT)" \
-	both holds PROFILE_REFUSED "$OUTPUT" holds github-app-no-profile "$OUTPUT"
+judge "p1 that refusal is PROFILE_REFUSED and names github-app-by-name (agent-secrets said: $OUTPUT)" \
+	both holds PROFILE_REFUSED "$OUTPUT" holds github-app-by-name "$OUTPUT"
 
 # --- p2: a GitHub profile's token is asked for with its permissions cut ----------------------------
 
@@ -578,6 +613,49 @@ judge "p4 that refusal's message says what replaces the field (it said: ${P4_MES
 post_github_app "$AGENT_SECRETS_URL/v1/grants/${P4_GRANT_ID:-none}/values"
 judge "p4 POST /v1/grants/{id}/values with a github_app body is refused 400 GITHUB_APP_FIELD_REMOVED (grant ${P4_GRANT_ID:-none}; it answered $P4_STATUS ${P4_CODE:-with no code})" \
 	both is 400 "$P4_STATUS" is GITHUB_APP_FIELD_REMOVED "$P4_CODE"
+
+# --- p5: a dotted App serves words, not its own name ------------------------------------------
+
+p5_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"
+run_agent_secrets github.demo.read --target "$OWNER" -- sh -c 'echo ran'
+judge "p5 github.demo.read with --target $OWNER runs its child (agent-secrets exited $STATUS)" \
+	ran 0 "$STATUS" "$CHILD_OUT"
+p5_asked="$(asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$p5_mark" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+judge "p5 GitHub got a read token request with the cut $READ_CUT (it got: ${p5_asked:-nothing})" \
+	is "$READ_CUT" "$p5_asked"
+
+run_agent_secrets github.demo -- sh -c 'echo ran; true'
+judge "p5 github.demo by its own name runs nothing (agent-secrets exited $STATUS)" \
+	failed_without_running "$STATUS" "$CHILD_OUT"
+judge "p5 the App is refused PROFILE_REFUSED with github-app-by-name (agent-secrets said: $OUTPUT)" \
+	both holds PROFILE_REFUSED "$OUTPUT" holds 'github-app-by-name' "$OUTPUT"
+judge "p5 the own-name refusal names github.demo.push" holds github.demo.push "$OUTPUT"
+
+p5_mark="$(token_requests)"
+run_agent_secrets github.demo.push --target other-org -- sh -c 'echo ran; true'
+judge "p5 github.demo.push with --target other-org runs nothing (agent-secrets exited $STATUS)" \
+	failed_without_running "$STATUS" "$CHILD_OUT"
+judge "p5 the out-of-scope target is refused TARGET_REFUSED (agent-secrets said: $OUTPUT)" \
+	holds TARGET_REFUSED "$OUTPUT"
+p5_mints="$(($(token_requests) - p5_mark))"
+judge "p5 the refused target sends GitHub no token request (it sent $p5_mints)" is 0 "$p5_mints"
+
+# --- p6: only GET and HEAD under /app can carry the App's own token ---------------------------
+
+p6_mint_path="/app/installations/$DEV_BROKER_GITHUB_INSTALLATION/access_tokens"
+p6_get_before="$(tls_calls GET /app)"
+p6_post_before="$(tls_calls POST "$p6_mint_path")"
+child_of github.demo.app app-get app-post
+p6_get="$(answered app-get "$CHILD_OUT")"
+p6_post="$(answered app-post "$CHILD_OUT")"
+p6_code="$(answered app-post-code "$CHILD_OUT")"
+p6_gets="$(($(tls_calls GET /app) - p6_get_before))"
+p6_posts="$(($(tls_calls POST "$p6_mint_path") - p6_post_before))"
+judge "p6 GitHub verified the App token on GET /app (agent-secrets exited $STATUS; HTTP $p6_get; GitHub recorded $p6_gets GETs)" \
+	both is 200 "$p6_get" is 1 "$p6_gets"
+judge "p6 the proxy refused POST $p6_mint_path with 403 APP_TOKEN_REFUSED (it answered $p6_post $p6_code)" \
+	both is 403 "$p6_post" is APP_TOKEN_REFUSED "$p6_code"
+judge "p6 GitHub received no such POST (it recorded $p6_posts)" is 0 "$p6_posts"
 
 if [ "$PASSED" -eq "$TOTAL" ]; then
 	printf 'all %d assertions passed\n' "$TOTAL"

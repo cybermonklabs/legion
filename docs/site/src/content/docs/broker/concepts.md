@@ -593,10 +593,16 @@ namespace, `BROKER_SECRETS_PREFIX` (such as `production/agent-secrets/`, or
 (`BROKER_SECRETS_KMS_KEY_ARN` in AWS KMS, or `BROKER_SECRETS_KMS_KEY_NAME` in Cloud KMS), and
 marked with tags or annotations:
 
-- **Its name** under the prefix is the name a session asks for, in lowercase with each underscore a
-  hyphen: `production/agent-secrets/deel-api-key`, or
-  `projects/<number>/secrets/agent-secrets-deel-api-key`, is `DEEL_API_KEY`. It is lowercase
-  letters, digits and single hyphens, starting with a letter.
+- **Its name** is what the session asks for. An uppercase name starts with a letter and contains
+  uppercase letters, digits and single underscores between groups. A dotted name has two or more
+  labels joined by dots, up to 200 characters in all. Each label starts with a lowercase letter
+  and contains only lowercase letters, digits and single hyphens between groups.
+  To get the store ID, append the name to the store prefix. Replace dots with underscores in a
+  dotted name (`github.legion` becomes `agent-secrets-github_legion` with prefix `agent-secrets-`).
+  For an uppercase name, lowercase it and replace underscores with hyphens (`TYPESAFE_API_KEY`
+  becomes `agent-secrets-typesafe-api-key`). Profiles and access words have no store IDs of their own.
+  `BROKER_UPPERCASE_NAMES` defaults to `on`. With `off`, each policy load and reread refuses stored
+  secrets and file profiles with uppercase names as `name-malformed`. Other values prevent startup.
 - **`owner`** is `shared`, a person's email in lowercase, the email they sign in to Dispatch with,
   a Google group as `group:` and the group's lowercase email, whose members each decide as the one
   owner does ([A group's secret](#a-groups-secret)), or a service the broker is configured with
@@ -898,6 +904,23 @@ value once for each new version or type of the secret
 refused `UNKNOWN_SECRET` before anyone is asked to approve it, and a live grant of it releases
 nothing until the broker serves the secret again.
 
+A dotted name starts with its kind and namespace, for example `github.alice`.
+If the secret has a `proxy` tag, the first label must match the kind that tag names.
+For a profile, the first label must match the source's tagged kind or, if it has none, the
+profile's `proxy` string. Without a tag or string naming a kind, there is no kind check.
+A mismatch is `name-kind-mismatch`.
+
+The profiles file can declare deployment namespaces in the top-level `namespaces` list beside
+`kinds` and `profiles`, for example `"namespaces": ["acme", "legion"]`.
+In a declared namespace a secret keeps the owner set by its tags.
+In an undeclared namespace a person's email must have that namespace as its local part (before
+`@`): `alice@example.com` can own `github.alice`, but `bob@example.com` cannot
+(`namespace-owner-mismatch`). Shared, service and `group:` owners need a declared namespace
+(`namespace-undeclared`). A profile uses its source's owner for this check. Uppercase names have
+no namespace.
+When rolling back to a broker that predates dotted names, remove `namespaces` and any dotted
+profile entries in the same deployment change. The earlier parser refuses that input.
+
 The profiles file (`BROKER_PROFILES_FILE`) is applied to what the store holds at every load and
 reread: each profile that fits its source is served by its name, as its source's owner, value and
 type with the profile's own scope, and each that does not is refused alone, logged and counted as
@@ -908,16 +931,19 @@ whose value is exactly the profile's source: then the profile is served by the n
 secret is not, whether the broker serves the stored secret, refuses it or waits for its value, which
 is how a deployment moves a name from a key the broker held to the minted tokens that replace it
 and then retires the key; any other value, and no tag, leaves the profile refused),
-`profile-block-mismatch` (a `github` or `google` block that
-does not fit the source's type, `github-owners` or `scopes`), `profile-looser` (looser than the
+`profile-block-mismatch` (a `github` or `google` block that does not fit the source's type,
+`github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
+a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source), one of the airlock's refusals ([The airlock](#the-airlock)), or
+string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
+alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
-such as `admin-tier` for an agent-tier profile of an `admin` source. A source a profile of another
-name uses is served only through its profiles, and a `github-app` secret no profile names is
-refused by its own name (`github-app-no-profile`), as is a `github-installations` one
-(`github-installations-no-profile`), so every GitHub token the broker hands over is a profile's.
+such as `admin-tier` for an agent-tier profile of an `admin` source.
+An uppercase `github-app` secret needs a profile. If none names it, the broker refuses its own
+name with `github-app-by-name`. A `github-installations` secret with no profile is refused
+`github-installations-no-profile`. A dotted App can also be served through
+[access words](#github-app-access-words).
 The profile `DISPATCH_RESULTS_TOKEN`, a name and a proxy block of kind `dpop` and
 nothing else, is served by a CI run's result grant and has no stored secret as its source: the
 policy serves it as nothing, as every dpop profile, with or without a stored secret of its name
@@ -949,6 +975,60 @@ reads it, moves nothing. Whether a project is private is Dispatch's, not the ver
 of a tagged secret is checked again on every release. The version holds no group's members either,
 which change with no change to any tag, so the broker checks every grant of a group's secret again
 at each release and each reuse, whatever the version ([A group's secret](#a-groups-secret)).
+
+### GitHub App access words
+
+For a dotted `github-app` secret such as `github.legion`, the broker creates five names by
+appending an access word, for example `github.legion.read`. You do not add these names to the
+profiles file. Each inherits the App's owner, tier, requesters and `github-owners` accounts.
+GitHub issues an installation token for one account, with the permissions below cut to what the
+installation holds. Use `--target acme` to select an account when the App names more than one.
+Use `--target acme/widgets` to narrow to a repository of an allowed account. A target outside the
+App's accounts is refused with `TARGET_REFUSED` before minting.
+
+| Word | GitHub permissions requested |
+| --- | --- |
+| `read` | `contents`, `metadata`, `pull_requests`, `issues`, `actions`, `checks`, `statuses` and `attestations` at `read` |
+| `admin-read` | Everything in `read`, plus `administration`, `environments`, `secrets`, `actions_variables`, `security_events`, `packages`, `organization_administration`, `organization_self_hosted_runners` and `members` at `read` |
+| `review` | Everything in `read`, with `pull_requests` and `actions` at `write` |
+| `push` | Everything in `review`, with `contents` at `write` |
+| `write` | Everything in `push`, plus `workflows` at `write` |
+
+Ask for an access word or a declared profile, not the dotted App's own name.
+When a caller asks for the App by name, the broker returns `403 PROFILE_REFUSED` with
+`github-app-by-name` and lists the access words, if the App has them.
+It does not count that refusal as an unservable secret when it serves the App through its words.
+The broker also refuses a file profile that tries to take the App's own name.
+
+A dotted name whose first label is `github`, with three or more labels and one of the five words
+as its last, is reserved, even if its App is absent. The broker refuses a stored secret or a
+declared profile of that name as `name-is-access-word`, and still serves the generated word if its
+App allows it. An uppercase App or an App tagged `proxy-narrowed=true` gets no words. The tag
+requires exactly one declared profile with an `allow` list.
+
+If the App's `proxy` tag names a kind, the words use that kind and the command receives a
+placeholder rather than a token. If the App has no `proxy` tag, the command receives the
+installation token. This also applies when the profiles file uses legacy proxy blocks instead
+of kinds: those blocks apply to their declared profiles, not to generated words.
+
+### A GitHub App's own token
+
+A declared profile of a `github-app` source can set `"value": "app"` in its `github` block.
+It must be behind the airlock. The broker signs the App's JSON Web Token at release, without
+calling GitHub, and gives the command only a placeholder. The private key never enters the
+proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
+nor `--target`. An access word never gets this token.
+
+The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
+under `/app/`. The kind's and profile's `allow` rules still apply.
+The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding. This includes
+`POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
+
+The signed token expires nine minutes after signing. Its issuance time is one minute earlier
+than the signing time, for a ten-minute interval between issuance and expiry.
+The proxy reads a grant again when a token is within five minutes of expiry. With an `app`
+profile in the grant, continued use causes another read about every four minutes and the broker
+mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
 
 ### A private project's secrets
 
@@ -1202,9 +1282,9 @@ The broker evaluates every name
   instead, which is not final: ask again once its owner has stored the value. A source asked for
   by its own name while a profile of another name uses it refuses the request with `403`
   `SERVED_ONLY_AS_PROFILES`, naming the profiles of it the broker serves, to ask for instead, or,
-  where the broker refuses each of them, saying so and naming them; and a profile the broker
-  refuses, or a `github-app` secret no profile names, with `403` `PROFILE_REFUSED`, giving the
-  reason and its detail.
+  where the broker refuses each of them, saying so and naming them. A refused profile, a dotted
+  App served through access words, or an App with no profile or words returns `403 PROFILE_REFUSED`
+  with the reason and its detail (`github-app-by-name` for those Apps).
 - A name the policy denies denies the whole request; nothing is ever half-granted. Only a service's
   secret, asked for by anyone but that service, is denied.
 - A request that reaches a person needs a reason. Where a name's answer would be an approval —
@@ -1226,12 +1306,12 @@ The broker evaluates every name
 - A **type secret** has `type=github-app`, `type=github-installations`, `type=google-login`,
   `type=azure-login`, `type=google-service-account` or `type=anthropic-federation`, and a current
   stored value. A GitHub App value holds an App identifier and private key.
-  Every GitHub App token the broker releases is a profile's (the profiles file, above), and a
-  `github-app` secret no profile names is refused by its name (`403 PROFILE_REFUSED`,
-  `github-app-no-profile`). A release holds one installation token for each account in effect,
-  the profile's `github.accounts` or the request's target, cut to the profile's repositories or
-  the target's: a JSON object of installations, or that one account's bare token for a profile
-  whose `github.value` is `token`. A profile that lists `github.repositories` names, in them, a
+  An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
+  To use the App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token).
+  An installation-token release holds one token for each account in effect: the profile's
+  `github.accounts` or the request's target. The profile's repositories or the target narrow
+  those tokens. The release is a JSON object of installations, or that one account's bare token
+  for a profile whose `github.value` is `token`. A profile that lists `github.repositories` names, in them, a
   repository of every account it lists: the profiles file, at the boot and in `profiles check`,
   refuses an account that no repository is of, since the broker would never mint for it.
   The broker asks GitHub for the profile's permissions cut to what
@@ -1258,9 +1338,9 @@ The broker evaluates every name
   answer carries the grant's target back in `locations`, as the request signed it and sorted, and
   leaves the key out for a grant with no target, so a client that signed a target can see that the
   broker applied it. A target
-  outside the profile, a target on a name with no `github` block, and no target on a
-  `value: token` profile of more than one account are refused `400 TARGET_REFUSED` before anybody
-  is asked, naming the profile's accounts and repositories. An approval given after a profiles
+  outside the profile, a target on a name with no `github` block or with `value: app`, and no
+  target on a `value: token` profile of more than one account are refused `400 TARGET_REFUSED`
+  before anybody is asked. An approval given after a profiles
   roll took the target out of its profile is refused the same way and grants nothing, and a
   release of a grant whose target its live profile does not hold answers `400 TARGET_REFUSED`
   too (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing. A body that carries
@@ -1358,7 +1438,9 @@ The broker evaluates every name
   stored token before it asks anybody.
   The exec form puts a profile's release in the command's environment under the profile's name
   as the broker hands it over: the JSON object of installations, or that one account's bare token
-  for a profile whose `github.value` is `token`, which is what a command sends to GitHub.
+  for a profile whose `github.value` is `token`, which is what a command sends to GitHub. A dotted
+  name is no shell variable's name, so a command reads it from its environment by the exact name
+  (`printenv github.legion.push`), and a shell expands none.
   `agent-secrets NAME --target ACCOUNT -- command`, or one `--target ACCOUNT/REPOSITORY` for each
   repository of one account, signs the target into the request and narrows a run of that one
   name; the client refuses a target of two accounts, or a run of two names with a target, with
@@ -1864,7 +1946,12 @@ file is the deployment's own, and the broker reads it once at start, so a change
 brokers; `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>]
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
-hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles.
+hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
+the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their
+own, apart from the `allow` of the kind, and it refuses, as the load does, a block on a profile
+whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),
+a `github` block on a source that serves no GitHub token and a `google` block on a source that is
+no `google-service-account`, a `google-login` one among them.
 Given the broker's values of `BROKER_PROXY_PRIVATE_UPSTREAM` and `BROKER_AIRLOCK_CLUSTER_RANGES`,
 it also holds each dpop block to those destinations and each destination's address to the rule the
 broker holds it to at start; without `--cluster-ranges` it says which address it did not judge
