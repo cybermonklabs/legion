@@ -63,6 +63,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -78,12 +79,14 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
   };
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
- *  `created_at` answers it: neither member is there. While a release rolls out, a page of this
- *  build reads such a row ("Two builds at once", `packages/envoy/cmd/dispatch/README.md`). */
+ *  `created_at` answers it: neither member is there, nor the due date that came after them. While
+ *  a release rolls out, a page of this build reads such a row ("Two builds at once",
+ *  `packages/envoy/cmd/dispatch/README.md`). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
   delete row.created_by;
+  delete row.due_date;
   return row as IssueSummary;
 }
 function savedIssue(key: string): Issue {
