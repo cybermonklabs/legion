@@ -1493,8 +1493,10 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		return full, false, false
 	}
 	// What the pass reads of the sight of the sessions its rows are bound for, once for the
-	// pass (fallbackSight).
+	// pass (fallbackSight), and of the sessions its copies name that their readers may not learn
+	// of (copyMasks).
 	sight := newFallbackSight(ctx, deps, copies, events)
+	masks := newCopyMasks(deps)
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
@@ -1522,7 +1524,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			fail(held)
 			continue
 		}
-		decision, out, err := decideFallbackCopy(ctx, deps, held, event, sight)
+		decision, out, err := decideFallbackCopy(ctx, deps, held, event, sight, masks)
 		if decision != fallbackWaitsForAnEarlierEvent || err != nil {
 			deps.held.forget(held)
 		}
@@ -1692,7 +1694,7 @@ func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, ha
 // kept for a role nobody holds reaches no session here; the handover behind its keep judges the
 // holder it reaches (handOverKeptCopy).
 func decideFallbackCopy(
-	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent, sight *fallbackSight,
+	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent, sight *fallbackSight, masks *copyMasks,
 ) (fallbackDecision, fallbackSend, error) {
 	deliveries, err := mentionDeliveriesOf(ctx, deps.Store.Pool, held.commentID)
 	if err != nil {
@@ -1798,7 +1800,17 @@ func decideFallbackCopy(
 	} else if withdrawn {
 		return fallbackWithdrawn, fallbackSend{}, nil
 	}
-	return fallbackPublishes, fallbackSend{item: item, forward: forward}, nil
+	// The copy carries what its reader may learn of the deliveries the comment names, read once
+	// for the pass (masks, delivery_subjects.go); a copy that is none at all is settled with nothing
+	// sent.
+	masked, skip, err := masks.envelopeFor(ctx, item, destinationReader(held.destination, forward, event.event.Project))
+	if err != nil {
+		return 0, fallbackSend{}, err
+	}
+	if skip {
+		return fallbackSettles, fallbackSend{}, nil
+	}
+	return fallbackPublishes, fallbackSend{item: masked, forward: forward}, nil
 }
 
 // fallbackWithdrawnQuery is fallbackCopyWithdrawn's one statement, named as fallbackClaimQuery is.

@@ -219,14 +219,29 @@ type chainSend struct {
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
 	standIn *contracts.Envelope
+	// masked is the event's envelope as this send's reader reads it, where the event names a
+	// delivery to a session that reader may not learn of, and nil where the reader reads the
+	// event's own (maskChains); skip is a copy that is none at all, answered reached with nothing
+	// published (delivery_subjects.go).
+	masked *contracts.Envelope
+	skip   bool
+}
+
+// envelope is the envelope this send's reader reads (masked), before any stand-in.
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.masked != nil {
+		return *s.masked
+	}
+	return s.event.item
 }
 
 // sent reports whether the send counts as one the batch made: its answer is in, it was not refused
-// for the hold's deadline, and it is not a role route reached with nothing to send
-// (roleForward.skip), which delivers nothing to anyone.
+// for the hold's deadline, and it is neither a role route reached with nothing to send
+// (roleForward.skip) nor a copy that is none at all (chainSend.skip), each of which delivers
+// nothing to anyone.
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	return s.state != unsent && s.state != held && !s.fenced && !skipped && !s.skip
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -528,7 +543,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -537,6 +552,8 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			routed.DedupeKey = send.dest.dedupeKey
 		}
 		switch forward := send.dest.forward; {
+		case send.skip:
+			send.answer = failedAnswer(nil)
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:
@@ -612,7 +629,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return

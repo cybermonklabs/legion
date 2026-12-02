@@ -351,6 +351,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
 	chains := planChains(events)
+	// Each copy carries what its reader may learn of the deliveries its event names
+	// (delivery_subjects.go).
+	if err := maskChains(ctx, deps, chains); err != nil {
+		return batchResult{}, err
+	}
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)

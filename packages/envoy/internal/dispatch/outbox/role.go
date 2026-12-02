@@ -1070,8 +1070,18 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
-		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+	// The kept copy is the envelope its keep stored, masked then for every reader of the role's
+	// kept lane (forwardReader answers them all for a keep), which hides at least what any holder
+	// may not see; a mask restores nothing an earlier one hid. The handover masks it again for the
+	// holder it reaches, as a guard (delivery_subjects.go).
+	masked, skip, err := newCopyMasks(deps).envelopeFor(ctx, item, sessionReader(handover.holder))
+	if err != nil {
+		return fmt.Errorf("judge what role %s's kept copy of %s carries to %s: %w", role, item.EventID, handover.holder, err)
+	}
+	if !skip {
+		if err := <-handover.forward(deps, sender, masked); err != nil {
+			return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+		}
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil
