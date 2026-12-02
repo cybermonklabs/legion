@@ -98,16 +98,16 @@ type MetadataServer struct {
 	requests map[string]int
 }
 
-// metadataTokenPath is where the metadata server hands out the default service account's access
+// MetadataTokenPath is where the metadata server hands out the default service account's access
 // token.
-const metadataTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
+const MetadataTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
 
 // metadataIdentityPath is where the metadata server mints the default service account's identity
 // token.
 const metadataIdentityPath = "/computeMetadata/v1/instance/service-accounts/default/identity"
 
-// metadataEmailPath is where the metadata server names the default service account.
-const metadataEmailPath = "/computeMetadata/v1/instance/service-accounts/default/email"
+// MetadataEmailPath is where the metadata server names the default service account.
+const MetadataEmailPath = "/computeMetadata/v1/instance/service-accounts/default/email"
 
 // metadataAccessToken is the access token both metadata servers hand out, as the real one answers
 // it.
@@ -122,8 +122,8 @@ func StartMetadataServer(t *testing.T, email string) *MetadataServer {
 	t.Helper()
 	m := &MetadataServer{requests: map[string]int{}}
 	answers := map[string]string{
-		metadataTokenPath:                        metadataAccessToken,
-		metadataEmailPath:                        email,
+		MetadataTokenPath:                        metadataAccessToken,
+		MetadataEmailPath:                        email,
 		metadataIdentityPath:                     "metadata-identity-token",
 		"/computeMetadata/v1/project/project-id": "acme-deployment",
 	}
@@ -151,16 +151,19 @@ func (m *MetadataServer) count(r *http.Request) {
 
 // TokenRequests is how many times the default service account's access token was asked for.
 func (m *MetadataServer) TokenRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.requests[metadataTokenPath]
+	return m.RequestsTo(MetadataTokenPath)
 }
 
 // IdentityRequests is how many identity tokens the metadata server minted.
 func (m *MetadataServer) IdentityRequests() int {
+	return m.RequestsTo(metadataIdentityPath)
+}
+
+// RequestsTo is how many times path was asked for.
+func (m *MetadataServer) RequestsTo(path string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.requests[metadataIdentityPath]
+	return m.requests[path]
 }
 
 // TotalRequests is every request the metadata server answered, on any path.
@@ -178,7 +181,8 @@ func (m *MetadataServer) TotalRequests() int {
 type MetadataAnswer int
 
 const (
-	// AnswerHeld holds the request open until the test ends.
+	// AnswerHeld holds the request open until the test lets it go or ends
+	// (StartPartialMetadataServer).
 	AnswerHeld MetadataAnswer = iota
 	// AnswerGoogle is the real server's answer, with Metadata-Flavor: Google.
 	AnswerGoogle
@@ -194,22 +198,34 @@ const (
 // metadata server that answers the default service account's access token path (with
 // metadata-not-a-secret) as token says and its email path (with
 // machine@example.iam.gserviceaccount.com) as email says, and holds every other request open
-// until the test ends.
-func StartPartialMetadataServer(t *testing.T, token, email MetadataAnswer) *MetadataServer {
+// until release is called or the test ends. Before it holds a request it reports the request's
+// path on the channel it answers, which has room for more requests than a sign-in makes here
+// (each path at most once); the report gives way to release and to the request's end, so a full
+// channel never holds the handler past either. release lets every held request go and every later
+// one through at once, as an answer that is not Google's.
+func StartPartialMetadataServer(t *testing.T, token, email MetadataAnswer) (*MetadataServer, <-chan string, func()) {
 	t.Helper()
 	m := &MetadataServer{requests: map[string]int{}}
-	held := make(chan struct{})
+	held, holding := make(chan struct{}), make(chan string, 8)
+	release := sync.OnceFunc(func() { close(held) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.count(r)
 		answer, body := AnswerHeld, ""
 		switch r.URL.Path {
-		case metadataTokenPath:
+		case MetadataTokenPath:
 			answer, body = token, metadataAccessToken
-		case metadataEmailPath:
+		case MetadataEmailPath:
 			answer, body = email, "machine@example.iam.gserviceaccount.com"
 		}
 		switch answer {
 		case AnswerHeld:
+			select {
+			case holding <- r.URL.Path:
+			case <-held:
+				return
+			case <-r.Context().Done():
+				return
+			}
 			select {
 			case <-held:
 			case <-r.Context().Done():
@@ -225,9 +241,9 @@ func StartPartialMetadataServer(t *testing.T, token, email MetadataAnswer) *Meta
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(held) })
+	t.Cleanup(release)
 	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
-	return m
+	return m, holding, release
 }
 
 // UseGcloudConfigurations gives the rest of t a gcloud configuration directory of its own: HOME

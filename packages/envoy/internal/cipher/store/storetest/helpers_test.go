@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// embeddedMigrations is how many migrations the store embeds: the .up.sql files of ../migrations,
-// the directory store embeds. It fails t where there is none, since a copy's count of applied
-// migrations would then have nothing to be compared with.
 func embeddedMigrations(t *testing.T) int {
 	t.Helper()
 	entries, err := os.ReadDir("../migrations")

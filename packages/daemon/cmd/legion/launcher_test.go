@@ -378,7 +378,8 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
-// builds): the cover, the workspace and the budget all reach the refusal of a process that is not
+// builds): the cover, the all-head scope, the workspace and the budget all reach the refusal of a
+// process that is not
 // the init of a PID namespace of its own, exit 1, where a flag the command did not register would
 // end it with its usage. `legion launcher --help` does not offer it. The control is a workspace
 // given as a relative path and a budget of none, each refused by name before that check, so the
@@ -393,7 +394,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 	}
-	argv, err := launcher.WorkspaceReadArgv(cover, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute)
+	argv, err := launcher.WorkspaceReadArgv(cover, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute, true)
 	if err != nil {
 		t.Fatal(err)
 	}

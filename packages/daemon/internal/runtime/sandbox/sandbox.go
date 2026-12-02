@@ -1228,7 +1228,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 		return runtime.WorkspaceWork{}, err
 	}
 	if role == claim.RoleReviewer {
-		return r.launcherWorkspaceWork(ctx, issue, loc.Sandbox.PodUID)
+		return r.launcherWorkspaceWork(ctx, issue, loc.Sandbox.PodUID, false)
 	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
 	if err != nil {

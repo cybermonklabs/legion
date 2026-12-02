@@ -136,6 +136,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -143,6 +147,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {
@@ -3604,6 +3612,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -3611,6 +3623,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {
@@ -11529,6 +11545,10 @@
             ],
             "name": "example-dispatch",
             "object": {
+              "enableDynamicPortAllocation": true,
+              "enableEndpointIndependentMapping": false,
+              "maxPortsPerVm": 65536,
+              "minPortsPerVm": 1024,
               "natIpAllocateOption": "AUTO_ONLY",
               "region": "us-central1",
               "router": "",
@@ -11536,6 +11556,10 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
+              "enableDynamicPortAllocation": {},
+              "enableEndpointIndependentMapping": {},
+              "maxPortsPerVm": {},
+              "minPortsPerVm": {},
               "natIpAllocateOption": {},
               "region": {},
               "router": {
