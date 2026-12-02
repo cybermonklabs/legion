@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	gws "github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,14 +51,61 @@ func (w *sendsWorld) agentsListed(t *testing.T, login, session string) bool {
 // mention's send has settled, and its id.
 func (w *sendsWorld) mentionOn(t *testing.T, login, project, session, delivery string) string {
 	t.Helper()
+	return w.mentionOfRoute(t, login, project, "session:"+session, delivery)
+}
+
+// mentionOfRoute is login's comment on project's issue mentioning route in mode delivery, once its
+// mention's send has settled, and its id.
+func (w *sendsWorld) mentionOfRoute(t *testing.T, login, project, route, delivery string) string {
+	t.Helper()
+	_, name, _ := strings.Cut(route, ":")
 	posted := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", map[string]any{
-		"body": "Over to " + session + ".", "mentions": []map[string]string{{"target": "session:" + session}}, "delivery": delivery,
+		"body": "Over to " + name + ".", "mentions": []map[string]string{{"target": route}}, "delivery": delivery,
 	})
 	if posted.Code != http.StatusCreated {
-		t.Fatalf("a comment on %s mentioning %s: %d %s, want 201", w.issue[project], session, posted.Code, cutBody(posted.Body.String()))
+		t.Fatalf("a comment on %s mentioning %s: %d %s, want 201", w.issue[project], route, posted.Code, cutBody(posted.Body.String()))
 	}
 	w.awaitWork(t)
 	return decodeBody[model.Comment](t, posted).ID
+}
+
+// retitle renames project's issue as rlsOwner (retitleIssue).
+func (w *sendsWorld) retitle(t *testing.T, project, title string) string {
+	t.Helper()
+	return w.retitleIssue(t, w.issue[project], title)
+}
+
+// socketReceipts is each payload of a comment.delivery receipt of the comment id among read's
+// events, in the order the socket sent them.
+func socketReceipts(t *testing.T, read feedRead, id string) []map[string]any {
+	t.Helper()
+	receipts := []map[string]any{}
+	for _, event := range read.events {
+		if event.Type != "comment.delivery" {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode the receipt of event %d: %v", event.ID, err)
+		}
+		if payload["comment_id"] == id {
+			receipts = append(receipts, payload)
+		}
+	}
+	return receipts
+}
+
+// commentListed is the attempts of comment id that login reads in project's issue's comment list,
+// GET /api/v1/issues/{key}/comments.
+func (w *sendsWorld) commentListed(t *testing.T, login, project, id string) []model.CommentDelivery {
+	t.Helper()
+	for _, read := range decodeBody[[]shapedComment](t, w.asOK(t, login, http.MethodGet, "/api/v1/issues/"+w.issue[project]+"/comments", nil, http.StatusOK)) {
+		if read.ID == id {
+			return read.Deliveries
+		}
+	}
+	t.Fatalf("%s's comment list on %s holds no comment %s", login, w.issue[project], id)
+	return nil
 }
 
 // messageTo is login's message on project's issue to session in btw, once its send has settled,
@@ -178,6 +227,15 @@ func sameReads[T any](t *testing.T, what string, hidden, missing []T, shape func
 	}
 }
 
+// shapesOf is what each of reads tells its reader of sendsHidden (shape).
+func shapesOf[T any](reads []T, shape func(T, string) string) []string {
+	shapes := make([]string, len(reads))
+	for index, read := range reads {
+		shapes[index] = shape(read, sendsHidden)
+	}
+	return shapes
+}
+
 // noHiddenTitle fails t if body, a read of rlsOwner's, names sendsHidden's title or what it takes.
 func noHiddenTitle(t *testing.T, what, body string) {
 	t.Helper()
@@ -194,8 +252,11 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // answers a delivery's state (M3). The send and a reader who sees the session are unchanged (M4),
 // and with no private project every reader reads the true state (M5). A broadcast's answer to its
 // writer lists the session as left out, as it lists an id no store holds, sends it nothing as it
-// sends such an id nothing, and stays readable to its writer (M6), and the answers route answers its id as it answers an id that does not
-// exist (M7).
+// sends such an id nothing, and stays readable to its writer (M6), and the answers route answers its
+// id as it answers an id that does not exist (M7). A live socket's events view, subscribed again
+// after the access change that ended it, reads the delivery as a missing one (M8); a kept list
+// answer is served only to a viewer of the same sight (M9); and a mention of a role whose holder
+// the reader does not see reads as a mention of a role nobody holds (M10).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -422,5 +483,123 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			sameReads(t, "GET "+route+"{session_id}/answers", []map[string]any{answers(rlsMember, route, sendsHidden)},
 				[]map[string]any{answers(rlsMember, route, sendsUnknown)}, shape)
 		}
+	})
+	t.Run("M8_the_live_socket_reads_as_a_missing_session", func(t *testing.T) {
+		t.Parallel()
+		// sendsHidden acts in rlsHush, so rlsMover sees it while rlsHush's list names him, and not
+		// once the owner takes him off it.
+		w := newSendsWorld(t, hiddenReadsSessions, nil)
+		seedPeople(t, w.database, rlsMover)
+		placeSessions(t, w.database, rlsHush, sendsHidden)
+		w.listMover(t, rlsHush)
+		url, _ := serveSockets(t, w.rlsServer)
+		client := openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern, asUser(rlsMover)).servedBy(w.database).read()
+		since := subscribeEvents(t, client, "e", nil)
+		hidden := w.mentionOn(t, rlsOwner, rlsOpen, sendsHidden, "btw")
+		missing := w.mentionOn(t, rlsOwner, rlsOpen, sendsUnknown, "btw")
+		seen := feedUntil(t, client, "e", w.retitle(t, rlsOpen, "M8: OPEN retitled while mo sees the session"))
+		requireMarker(t, "mo's feed while he sees "+sendsHidden, seen)
+		if receipts := socketReceipts(t, seen, hidden); len(receipts) != 1 || receipts[0]["state"] != "sent" || receipts[0]["session_id"] != sendsHidden {
+			t.Fatalf("mo, who sees %s, is sent the receipts %v of its mention, want one sent to it: the row proves nothing", sendsHidden, receipts)
+		}
+		w.unlistMover(t, rlsHush)
+		ended := feedUntil(t, client, "e", w.retitle(t, rlsOpen, "M8: OPEN retitled after mo lost HUSH"))
+		requireEndedBehind(t, "mo's feed after he lost "+rlsHush, ended)
+		subscribeEventsStart(t, client, "e", &since)
+		again := feedUntil(t, client, "e", w.retitle(t, rlsOpen, "M8: OPEN retitled after the resubscribe"))
+		requireMarker(t, "mo's feed after the resubscribe", again)
+		shape := func(payload map[string]any, session string) string { return receiptShape(t, payload, session) }
+		sameReads(t, "the comment.delivery receipt on the live socket after the resubscribe", socketReceipts(t, again, hidden), socketReceipts(t, again, missing), shape)
+	})
+	t.Run("M9_a_kept_list_answer_is_kept_per_viewer", func(t *testing.T) {
+		t.Parallel()
+		// M4's world: rlsOwner sees sendsHidden and rlsMember does not.
+		w := newSendsWorld(t, hiddenReadsSessions, nil)
+		placeSessions(t, w.database, rlsHush, sendsHidden)
+		if w.agentsListed(t, rlsMember, sendsHidden) || !w.agentsListed(t, rlsOwner, sendsHidden) {
+			t.Fatalf("%s is listed to rlsMember %t and to rlsOwner %t, want only rlsOwner: the row proves nothing",
+				sendsHidden, w.agentsListed(t, rlsMember, sendsHidden), w.agentsListed(t, rlsOwner, sendsHidden))
+		}
+		// sent reports whether login's read of the attempts tells of a send to sendsHidden.
+		sent := func(attempts []model.CommentDelivery) bool {
+			return len(attempts) == 1 && attempts[0].State == "sent" && deref(attempts[0].SessionID) == sendsHidden
+		}
+		receiptSent := func(receipts []map[string]any) bool {
+			return len(receipts) == 1 && receipts[0]["state"] == "sent" && receipts[0]["session_id"] == sendsHidden
+		}
+		for _, order := range [][2]string{{rlsOwner, rlsMember}, {rlsMember, rlsOwner}} {
+			first, second := order[0], order[1]
+			// A new mention moves both lists' validators, so neither holds an answer kept before.
+			comment := w.mentionOn(t, rlsOwner, rlsOpen, sendsHidden, "btw")
+			for _, list := range []struct {
+				name string
+				read func(login string) bool
+			}{
+				{"GET /api/v1/issues/{key}/comments", func(login string) bool { return sent(w.commentListed(t, login, rlsOpen, comment)) }},
+				{"GET /api/v1/issues/{key}/events", func(login string) bool {
+					return receiptSent(w.receiptsRead(t, login, rlsOpen, "comment.delivery", comment))
+				}},
+			} {
+				if got := list.read(first); got != (first == rlsOwner) {
+					t.Fatalf("%s: %s reads the mention sent %t, want %t: the row proves nothing", list.name, first, got, first == rlsOwner)
+				}
+				kept := w.served.listAnswers.answered()
+				list.read(first)
+				if w.served.listAnswers.answered() == kept {
+					t.Fatalf("%s: %s's second read was not answered from a kept answer: the row proves nothing", list.name, first)
+				}
+				if got := list.read(second); got != (second == rlsOwner) {
+					t.Errorf("%s, read by %s after %s: the mention reads sent %t, want %t, as %s sees %s", list.name, second, first, got, second == rlsOwner, second, sendsHidden)
+				}
+			}
+		}
+	})
+	t.Run("M10_a_role_mention_reads_as_a_role_nobody_holds", func(t *testing.T) {
+		t.Parallel()
+		w := newHiddenReadsWorld(t)
+		w.listener.hold("reviewer", sendsHidden)
+		held := w.mentionOfRoute(t, rlsOwner, rlsOpen, "role:reviewer", "btw")
+		unheld := w.mentionOfRoute(t, rlsOwner, rlsOpen, "role:tester", "btw")
+		if state, _ := w.lastAttempt(t, "comment_deliveries", "comment_id", held); state != "sent" {
+			t.Fatalf("the mention of role:reviewer, which %s holds, is stored %s, want sent: the row proves nothing", sendsHidden, state)
+		}
+		asRole := func(text, role string) string { return strings.ReplaceAll(asIDOf(text, sendsHidden), role, "<role>") }
+		compare := func(what string, hidden, missing []string) {
+			if len(hidden) == 0 || len(hidden) != len(missing) {
+				t.Fatalf("%s: %d reads about role:reviewer and %d about role:tester, want the same number and at least one", what, len(hidden), len(missing))
+			}
+			for index := range hidden {
+				if got, want := asRole(hidden[index], "reviewer"), asRole(missing[index], "tester"); got != want {
+					t.Errorf("%s about role:reviewer, whose holder rlsOwner does not see, reads\n  %s\nwhere the same about role:tester, which nobody holds, reads\n  %s", what, got, want)
+				}
+			}
+		}
+		shape := func(payload map[string]any, session string) string { return receiptShape(t, payload, session) }
+		compare("the comment's deliveries", shapesOf(w.commentDeliveriesRead(t, rlsOwner, held), mentionReadShape),
+			shapesOf(w.commentDeliveriesRead(t, rlsOwner, unheld), mentionReadShape))
+		compare("the comment.delivery receipt", shapesOf(w.receiptsRead(t, rlsOwner, rlsOpen, "comment.delivery", held), shape),
+			shapesOf(w.receiptsRead(t, rlsOwner, rlsOpen, "comment.delivery", unheld), shape))
+		if failure := deref(w.commentDeliveriesRead(t, rlsOwner, held)[0].Error); failure != "no holder for role reviewer" {
+			t.Errorf("the mention of role:reviewer fails %q for rlsOwner, want %q", failure, "no holder for role reviewer")
+		}
+		// A message to each role reads the same way on the message and in its receipt.
+		message := func(role string) string {
+			posted := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[rlsOpen]+"/messages", map[string]any{
+				"body": "A note for whoever takes the role.", "target": "role:" + role, "delivery": "btw",
+			})
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("a message on %s to role:%s: %d %s, want 201", w.issue[rlsOpen], role, posted.Code, cutBody(posted.Body.String()))
+			}
+			w.awaitWork(t)
+			return decodeBody[model.Message](t, posted).ID
+		}
+		heldMessage, unheldMessage := message("reviewer"), message("tester")
+		if state, _ := w.lastAttempt(t, "message_deliveries", "message_id", heldMessage); state != "sent" {
+			t.Fatalf("the message to role:reviewer, which %s holds, is stored %s, want sent: the row proves nothing", sendsHidden, state)
+		}
+		compare("the message's deliveries", shapesOf(w.messageDeliveriesRead(t, rlsOwner, heldMessage), messageReadShape),
+			shapesOf(w.messageDeliveriesRead(t, rlsOwner, unheldMessage), messageReadShape))
+		compare("the message.delivery receipt", shapesOf(w.receiptsRead(t, rlsOwner, rlsOpen, "message.delivery", heldMessage), shape),
+			shapesOf(w.receiptsRead(t, rlsOwner, rlsOpen, "message.delivery", unheldMessage), shape))
 	})
 }

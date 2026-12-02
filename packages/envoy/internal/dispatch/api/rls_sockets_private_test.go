@@ -44,12 +44,18 @@ const rlsNewProject = "NEWP"
 // its viewer may not read, opens with.
 const agentNotResponding = `{"v":1,"responding":false}`
 
-// retitle renames project's issue as its owner, an issue.updated of the project the event feed
-// carries, and answers title, which that event's payload holds and no other event's does.
+// retitleIssue renames issue as rlsOwner, an issue.updated of its project the event feed carries,
+// and answers title, which that event's payload holds and no other event's does.
+func (w *rlsServer) retitleIssue(t *testing.T, issue, title string) string {
+	t.Helper()
+	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": title}, http.StatusOK)
+	return title
+}
+
+// retitle renames project's issue as its owner (retitleIssue).
 func (w *socketWorld) retitle(t *testing.T, project, title string) string {
 	t.Helper()
-	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+w.issue[project], map[string]any{"title": title}, http.StatusOK)
-	return title
+	return w.retitleIssue(t, w.issue[project], title)
 }
 
 // tieSession records person as one the session acts for (session_owners), as a write or a
@@ -67,7 +73,7 @@ func (w *socketWorld) tieSession(t *testing.T, session, person string) {
 // owner's write of an access list or a group runs: the access package's writes append their
 // event (project.access_changed, access_group.changed) and announce store.AccessChangedChannel in
 // it.
-func (w *socketWorld) accessWrite(t *testing.T, what string, write func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
+func (w *rlsServer) accessWrite(t *testing.T, what string, write func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := w.database.Pool.Begin(ctx)
@@ -84,7 +90,7 @@ func (w *socketWorld) accessWrite(t *testing.T, what string, write func(ctx cont
 }
 
 // listMover names rlsMover on project's list through the access package's write.
-func (w *socketWorld) listMover(t *testing.T, project string) {
+func (w *rlsServer) listMover(t *testing.T, project string) {
 	t.Helper()
 	w.accessWrite(t, "list "+rlsMover+" on "+project, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 		_, _, err := access.AddPrincipal(ctx, tx, broker, project, access.PrincipalPerson, rlsMover, by)
@@ -94,7 +100,7 @@ func (w *socketWorld) listMover(t *testing.T, project string) {
 
 // unlistMover takes rlsMover off project's list through the access package's write: an owner's
 // removal, which appends project.access_changed and announces store.AccessChangedChannel.
-func (w *socketWorld) unlistMover(t *testing.T, project string) {
+func (w *rlsServer) unlistMover(t *testing.T, project string) {
 	t.Helper()
 	w.accessWrite(t, "take "+rlsMover+" off "+project, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 		_, _, err := access.RemovePrincipal(ctx, tx, broker, project, access.PrincipalPerson, rlsMover, by)
