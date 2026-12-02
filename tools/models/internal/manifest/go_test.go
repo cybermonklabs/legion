@@ -121,14 +121,14 @@ func TestDerivedReadsIncludeReplacementSymlinkChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	globs := strings.Split(got, "\n")
-	for _, path := range []string{"products/choice", "products/linkedlib", "products/lib/go.mod"} {
+	for _, path := range []string{"products/choice", "products/linkedlib", "products/lib/go.mod", "products/lib/go.sum"} {
 		if !slices.Contains(globs, path) {
 			t.Errorf("replacement path %s missing from read inputs:\n%s", path, got)
 		}
 	}
-	for _, path := range []string{"products/lib/go.sum", "products/lib", "products/lib/**"} {
+	for _, path := range []string{"products/lib", "products/lib/**"} {
 		if slices.Contains(globs, path) {
-			t.Errorf("absent checksum or whole module %s is a read:\n%s", path, got)
+			t.Errorf("whole module %s is a read:\n%s", path, got)
 		}
 	}
 }

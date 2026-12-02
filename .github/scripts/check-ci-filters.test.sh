@@ -97,6 +97,7 @@ from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 from workflow_paths import PathsFilter
@@ -222,6 +223,35 @@ esac
     print("fuzz cache: only deep main saves and prunes; cleanup keeps this attempt, other models, refs and newer entries")
 
 
+def check_model_workspace_closure(reads):
+    with TemporaryDirectory() as scratch, chdir(scratch):
+        files = {
+            "go.work": "go 1.23\nuse (\n  ./app\n  ./library\n)\n",
+            "app/go.mod": "module example.com/app\ngo 1.23\n",
+            "app/replay_test.go": 'package app\nimport (\n  "testing"\n  _ "example.com/library/shared"\n)\nfunc TestReplay(t *testing.T) {}\n',
+            "library/go.mod": "module example.com/library\ngo 1.23\n",
+            "library/shared/shared.go": "package shared\n",
+            "library/unrelated/unrelated.go": "package unrelated\n",
+            "tests/models/manifest.json": json.dumps({"schema": 1, "models": [{
+                "id": "fixture",
+                "properties": [{"go_test": "replay"}],
+                "go_tests": [{"name": "replay", "module": "app", "package": ".", "run": "^TestReplay$"}],
+            }]}),
+        }
+        for name, text in files.items():
+            path = Path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        with patch.object(engine, "REPO", Path.cwd()):
+            runs = reads.formal_model_runs("ci-job-formal-models.yaml", "formal-models-legs")
+            session = engine.Session()
+            patterns = [r.glob for run in runs for r in engine.closure(session, {}, run, set())]
+        rule = PathsFilter(patterns, "some-with-excludes")
+        if "library/shared/*" not in patterns or rule.covers("library/unrelated/unrelated.go"):
+            raise AssertionError(f"expected reads of library/shared/*, not the whole library module; got {patterns}")
+        print("workspace-only test import: library/shared/* selected, unrelated package not selected")
+
+
 def check_formal_models(filters):
     import ci_job_reads as reads
 
@@ -259,6 +289,7 @@ def check_formal_models(filters):
 
     repo = Path.cwd()
     check_fuzz_cache(repo)
+    check_model_workspace_closure(reads)
     gate_file = repo / ".github/ci-gates/formal-models.py"
     with TemporaryDirectory() as scratch, chdir(scratch):
         model_dir = Path("tests/models")

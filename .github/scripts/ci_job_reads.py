@@ -3090,16 +3090,6 @@ def model_validation_reads(why):
                     if not path.is_dir():
                         path = next(parent for parent in path.parents if parent.is_dir())
                     break
-            else:
-                if glob == spelling:
-                    # Do not turn a link into a read of the tree it points to.
-                    if path.is_symlink():
-                        found.append(Read(spelling, why))
-                        continue
-                    # A stale list may still name a removed pin. Only an
-                    # existing pin is a read; its parent tree is not.
-                    if (path.name in ("go.mod", "go.sum") or spelling in ("go.work", "go.work.sum")) and not path.is_file():
-                        continue
             if not path.exists():
                 path = next(parent for parent in path.parents if parent.is_dir())
             if path == Path("."):
@@ -3112,17 +3102,19 @@ def model_validation_reads(why):
 
 
 def formal_model_runs(workflow, legs):
-    """The manifest's property-linked Go test package closures."""
+    """The manifest's property-linked Go test package closures in the root workspace."""
     try:
         tests = model_test_specs(Path("."))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         # The model tree still selects validate, which reports the bad manifest.
         return []
+    # The runner builds from the root go.work's use and replace entries, not a nearer go.work.
+    env = {"GOWORK": str(Path.cwd() / "go.work"), "GOOS": "linux", "GOARCH": "arm64"}
     return [
         script_run("tools/models/internal/runner/go.go",
                    'argv := goTestCommand(test, "-json", "-run", pattern)',
                    at(legs, "Run the formal models", workflow), module, [package],
-                   tags=",".join(tags), env={"GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64"})
+                   tags=",".join(tags), env=env)
         for _, module, package, _, tags in tests
     ]
 

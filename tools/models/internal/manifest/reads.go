@@ -237,12 +237,12 @@ func validationPaths(ctx context.Context, m object, root string, forCopy bool) (
 					paths = append(paths, readPath{input, "Go replacement path"})
 				}
 			}
-			// Cover a missing replacement directory at its nearest existing
-			// parent, but do not turn an absent pin into a source tree.
 			for _, missing := range workspace.Missing {
-				if forCopy || filepath.Base(missing) != "go.mod" {
-					paths = append(paths, readPath{missing, "Go replacement target"})
+				role := "Go replacement target"
+				if filepath.Base(missing) == "go.mod" {
+					role = "Go module pin"
 				}
+				paths = append(paths, readPath{missing, role})
 			}
 		}
 	}
@@ -323,9 +323,8 @@ func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
 			switch {
 			case p.role == "Go replacement path":
 			case p.role == "Go module pin":
-				if !RegularFile(full) {
-					continue
-				}
+				// Keep the pin even when absent; the CI reader covers it
+				// at its nearest existing parent until it is created.
 			case fileKind(full, "file"):
 			case !fileKind(full, "path"):
 				path = filepath.Join(nearestExistingParent(root, path), "**")
