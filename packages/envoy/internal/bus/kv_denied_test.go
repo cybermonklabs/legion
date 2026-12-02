@@ -462,13 +462,14 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // connection's record. The test pins that an open names the refused subject, which the task relay
 // logs as the subject the listener's grant is missing.
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_open"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, accountInfoSubject(), "_INBOX.>")
-	t.Setenv("NATS_NKEY_SEED", seed)
 	// A client's connection, as every caller of OpenKeyValue holds one: the refusal is read from the
-	// record of the client that owns it (clientOwning).
-	client, err := Connect([]string{grant.URL})
+	// record of the client that owns it (clientOwning). The seed comes from a lookup of the test's
+	// own rather than the process environment, so the test runs beside the others.
+	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}
