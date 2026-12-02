@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A step of a task whose role the deployment defines starts that role, takes the report of that
+  role alone, and moves the task on by its verdict: a pass to the next step, a fail back to the
+  implementer or to the earlier step the report names, with the step's report in the next task.
+  While such a step runs, every reader of the open phase's worker (the admission's silence list,
+  a pause's stop, a pod release's backstop, the pod start gate, the catch-up and the CI wake)
+  names the role of that step, and the notice of the finished phase names it too. A hook can
+  name the move back from `step` (`step-implementing`). A task with two such steps is refused
+  until a later release walks it.
+time: 2026-12-02T04:02:53Z
+custom:
+    Issue: pr6766
