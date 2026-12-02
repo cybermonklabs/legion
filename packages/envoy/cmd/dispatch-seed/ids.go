@@ -16,9 +16,10 @@ import (
 // answer 6 to the review findings).
 const randomSeed = 20260325
 
-// baseTime is the instant the seeded history starts at. It is in the past of any run, so no row
-// is dated in the future, and it is a whole second in UTC, so a timestamp survives a dump and a
-// restore unchanged.
+// baseTime is the instant the seeded history starts at. The history runs for seedSpan (365 days)
+// from 2026-01-01, so runs before 2027-01-01 date some rows in the future. The start stays fixed
+// so seeds at different commits have comparable timestamps, and it is a whole second in UTC so
+// a timestamp survives a dump and restore unchanged.
 var baseTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // serverURL is the one Dispatch server address the seeded text writes its mentions against.

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch prunes display trees stored more than 30 days ago and prunes trees from older parser versions once the newer version's fill has been complete for 24 hours.
+  This release replaces the existing tree cache with an empty one; it does not change the source markdown.
+  Document writes no longer store display trees, and reads rebuild missing trees without changing what the API returns.
+time: 2026-12-02T10:52:07Z
+custom:
+    Issue: dispatch-display-tree-retention

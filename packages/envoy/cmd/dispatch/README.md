@@ -1528,7 +1528,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms`, at the block index's pace on a loop of its own), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
+  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms`, at the block index's pace on a loop of its own), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree retention and fill (`texttreefill`, lease `text-tree-fill`)
   — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
@@ -1755,7 +1755,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
-| Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
+| Display tree retention and fill (`textTreePoolSize`) | 2 | The background pass's batched deletes and fill (`Pool.TextTrees`, `texttreefill`): the fill reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight. |
 | Health (`healthPoolSize`) | 1 | The `/healthz` probe. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
@@ -2152,7 +2152,14 @@ A process that finds it held tries again
   a key passes its window by the clock alone, an answer run passes its own by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
-Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period, and the per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
+Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
+The display tree retention and fill (`texttreefill.Run`) also runs every hour from a tick at start and holds the `text-tree-fill` lease for the whole pass.
+The pass deletes trees below the newest parser version at or below this build's whose fill finished at least 24 hours ago, then deletes trees stored more than 30 days ago, both in batches.
+It then fills this build's parser version with trees of non-document texts written in the last 30 days, newest first.
+No document version write stores a display tree; reads that miss parse the markdown and store the resulting trees in the background, except for `/api/v1` text reads at a cut, which store nothing.
+The outbox's publish scan is woken, never periodic (`outbox.Run`), and the settlement resumption still runs every minute.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period.
+The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
@@ -2435,6 +2442,7 @@ the contracting migration — one that drops, renames or narrows — ships no ea
   — ships behind a release that writes only the values the narrower shape admits, and narrows in the release after it.
 
 No migration is an exception to that rule: a change that cannot be written that way is split into releases that can, so no release stops every server process.
+The display tree cache replacement below keeps the same table name and columns for the release before, so its statements still work.
 `0113`, `0117` and `20261111210103` below were each deployed with no server of the earlier release running, under an exception this rule no longer has (`20261111210103` ships in `legion-envoy-v30.11.0`), and a deployment still on a release before one of them crosses it once that way, before it runs more than one replica.
 So a release from a build below `20261111210103` onto this one or any later one is stop-the-world: stop every server process of the old release, then start the new one.
 The two-build guarantee does not cover that release, and it is an outage for as long as the migration and the new release's start take; it covers every release after it.
@@ -4118,6 +4126,34 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### Display tree migrations
+
+These migrations replace the display tree cache with an empty table and drop the original in one release.
+They do not change the markdown that display reads use to rebuild missing trees.
+
+- `20261202100000_text_tree_rebuild_done_at` adds nullable `done_at` to `text_tree_rebuild` and deletes only unfinished cursors, with one row per parser version rather than one row per text.
+  A fill that was part-way at deploy starts again on its next pass and repeats the work it had done within the 30-day window because the following migration retires those trees.
+  Finished cursors stay, and a finished cursor with no timestamp counts as having finished long ago.
+
+- `20261202100001_text_trees_retire` renames `text_trees` to `text_trees_retired` and creates an empty `text_trees` in the same transaction, with the same columns and a primary key that leads with parser version.
+  The rename takes ACCESS EXCLUSIVE on the table, not on its TOAST relation, and has a 500 ms `lock_timeout` so ordinary reads and writes do not queue long behind it.
+  The runner's earlier SHARE UPDATE EXCLUSIVE lock can wait for autovacuum on the table itself without blocking ordinary reads and writes.
+
+- `20261202100002_text_trees_retired_drop` drops the retired table with a 60 s `lock_timeout`.
+  No build uses that table after the rename, so waiting for its TOAST relation does not block reads or writes of the replacement.
+  PostgreSQL cancels a routine autovacuum in the way after `deadlock_timeout`, but does not cancel one preventing transaction ID wraparound.
+  If such a vacuum holds the relation through all attempts, the new build cannot start until the vacuum ends.
+  The drop frees the old relation's files without writing WAL for row deletes; it does not shrink the provisioned disk.
+
+- `20261202100003_text_trees_created_at` builds the replacement's `created_at` index concurrently for the batched age deletes.
+  The census still sees the original table under that name, but the concurrent index build is exempt from the size limit.
+
+A rollback to the release before leaves the replacement table in place.
+That release reads the replacement, parses the markdown for misses and stores their trees.
+Its finished fill cursor remains in place, so it does not fill again.
+If the new build's fill at the rollback build's own parser version is still part-way, the rollback build resumes that cursor without the 30-day limit and fills older texts, including document versions.
+The cache can then grow back toward its previous size until the new build runs again.
+
 ### Pre-deploy census
 
 `envoy-dispatch census` is run before a new image goes out, with the service's `DATABASE_URL` and under the service's own database credentials, and it is a gate:
@@ -4260,7 +4296,8 @@ It refuses:
     The census now admits a table rename, which it refused before for one reason: it reads every pending migration against the database as it stands before any applies, so a later pending migration that names the new name found nothing, and its size and lock holders went unread.
     The census now records each pending table rename and reads a later pending statement that names the new name against the renamed table, its size and its lock holders, so it refuses that statement wherever it refuses it on a table over the limit.
     That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show, so the kind is no weaker check of what the census protects.
-    A rename changes what a later name resolves to, so it turns off the catalog reads of the statements after it, in its own migration and in every later pending one: an added column or a created index there is judged on size.
+    A rename changes what a later name resolves to, so it turns off the catalog reads used to classify the statements after it, both in its own migration and in every later pending migration of the deploy.
+    An unrelated added column on a table over 1 GiB in the same deploy is then judged on size, even though it names neither the old nor the new table.
     `ALTER TABLE` also renames a view, an index or a sequence, with the same parse node; the census refuses each of those.
 
   - `create table`, without `inherits`, `partition of` or `as`:
