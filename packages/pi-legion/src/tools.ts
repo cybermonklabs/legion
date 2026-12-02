@@ -512,7 +512,9 @@ function stateSummary(state: LegionState): string {
  * Undefined while GitHub has not answered both reads (no `apps`), and where it answered both
  * installed. */
 function appsNotInstalled(
-  apps: { readonly implement?: boolean | undefined; readonly review?: boolean | undefined } | undefined,
+  apps:
+    | { readonly implement?: boolean | undefined; readonly review?: boolean | undefined }
+    | undefined,
   repo: string
 ): string | undefined {
   if (apps === undefined) return undefined;
