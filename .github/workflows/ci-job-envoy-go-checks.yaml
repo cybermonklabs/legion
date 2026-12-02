@@ -88,7 +88,7 @@ jobs:
     # The gate reads no script outside .github/scripts/, so it does not price that harness: its
     # figure is a reader's, derived in .github/ci-notes/ci-job-envoy-go-checks.md, and
     # dispatch://INFRA-2899 owns the reach that would make it the check's. The 3416 is the check's
-    # own, and rule 8's job-derivation clause refused this key until it carried it.
+    # own.
     timeout-minutes: 90
     env:
       JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

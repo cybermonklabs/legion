@@ -81,10 +81,7 @@ jobs:
     # runs .github/scripts/release-push.sh and so holds that script's leak-guard fetch at
     # every one of its call sites, 6 call sites of one 450 s fetch = 2700 s, as the sibling
     # release workflows word it, above install-pulumi's one `ci_tools_fetch` of 1708 s and
-    # above the Go module download's 5 x 180 + 150 = 1050 s. This comment named the module
-    # download while a `ci_tools_fetch` was 741 s and that script's fetch was written below
-    # the floor; both moved, and rule 8's job-derivation clause refused this key until it
-    # carried the larger. 2400 + 2700 = 5100 s -> 86 min.
+    # above the Go module download's 5 x 180 + 150 = 1050 s. 2400 + 2700 = 5100 s -> 86 min.
     timeout-minutes: 86
     permissions:
       contents: read
