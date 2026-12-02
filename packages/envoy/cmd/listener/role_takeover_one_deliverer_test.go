@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -792,7 +793,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T.
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client),
+		forwardRole:         startRoleForward(client, clock.Real()),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",

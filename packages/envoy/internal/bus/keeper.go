@@ -211,7 +211,7 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			return
 		}
 		if grantRefused(err) {
-			subject, _ := refusedPublishSubject(err)
+			subject, _ := RefusedPublishSubject(err)
 			if refused.refuse(bucket, subject, c.now()) {
 				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
 					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
