@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -1269,6 +1269,11 @@ type SearchResponse struct {
 	// search applied (api's searchReading, api.searchAppliedFilters).
 	Query   SearchQueryReading `json:"query"`
 	Filters SearchFilters      `json:"filters"`
+	// SearchID is the id of the search's record, made when the route took the search
+	// and before it ran, so the command bar can name the search a person opened a hit of. It is
+	// optional and additive: a client built before it ignores it, and an answer of a build before
+	// it carries none. Set by the search routes alone (api's searchAnswer).
+	SearchID string `json:"search_id,omitempty"`
 }
 
 // SearchCoverage is how much of what meaning search covers has a current vector from the
@@ -4027,27 +4032,14 @@ type ChangedReference struct {
 // A body of at most that many units rides whole and answers false. A longer one is cut at the
 // last blank line inside the bound, else at the last line break inside it, else at the last
 // character boundary, and answers true; a cut that would leave nothing falls through to the rule
-// after it. The walk reads whole characters, so a character whose UTF-16 form is a surrogate
-// pair is carried whole or not at all. A byte that is not valid UTF-8 reads as U+FFFD and counts
-// as the one unit the JSON encoder writes for it, as itemblocks counts it.
+// after it. The head is text.HeadUnits16's, of whole characters, so a character whose UTF-16 form
+// is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
+// U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	// A rune never takes more UTF-16 units than UTF-8 bytes, so a body inside the bound in bytes
-	// is inside it in units and rides whole.
-	if len(body) <= contracts.DispatchEventBodyMax {
+	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	if !cut {
 		return body, false
 	}
-	units, end := 0, -1
-	for index, r := range body {
-		if units+utf16.RuneLen(r) > contracts.DispatchEventBodyMax {
-			end = index
-			break
-		}
-		units += utf16.RuneLen(r)
-	}
-	if end < 0 {
-		return body, false
-	}
-	head := body[:end]
 	if cut := strings.LastIndex(head, "\n\n"); cut > 0 {
 		return head[:cut], true
 	}
