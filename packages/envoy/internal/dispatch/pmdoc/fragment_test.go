@@ -648,8 +648,11 @@ func TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 // the opening line of a fence indented two columns, and the snippet is that line, its carriage
 // return and the line of the match: a line read on to the first line feed would hold `first` and
 // leave out `middle`, a code text the source does not draw. In the second the lines end in CR LF,
-// and the snippet ends before the CR LF that ends the line of the match. Each headline is a window
-// of its source's words with the match marked.
+// and the snippet ends before the CR LF that ends the line of the match. In the third, in a body of
+// line feeds, a lone carriage return ends the line of a fenced block before the line of the match,
+// and the snippet is the fence line and the line of the match: a line started after the last line
+// feed would hold `first` too. Each headline is a window of its source's words with the match
+// marked.
 func TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
@@ -669,6 +672,12 @@ func TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 			source:   "Before" + words.String() + "\r\n\r\n```\r\nfirst\r\nlast zqai" + words.String() + " rest\r\n```\r\n\r\nAfter.",
 			headline: "last " + marked + words.String(),
 			want:     "```\r\nlast " + marked + words.String() + " rest",
+		},
+		{
+			name:     "a lone carriage return before the match's line in a body of line feeds",
+			source:   "Before" + words.String() + "\n\n```\nfirst\rlast zqai" + words.String() + "\n```\n\nAfter.",
+			headline: "last " + marked + words.String(),
+			want:     "```\nlast " + marked + words.String(),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
