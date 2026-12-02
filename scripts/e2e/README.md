@@ -348,12 +348,45 @@ Each item below names a script, then what it proves.
 
 - `hook-prompt-two-builds.sh`
 
-  the daemon that keeps a hook prompt's row waiting while no live session holds its role ships before the listener that refuses to keep a role publish naming no source session, driven through `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` (a real daemon, a real listener binary, a `nats-server` container and a loopback PostgreSQL the caller names) from two trees — the tree of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, which for this proof is `legion-v23.21.0`, the daemon release before that change, and this checkout — with the listener of either tree (`LEGION_E2E_REPO_ROOT`):
-  the base tree's test passes with the base tree's listener, which is the negative control;
-  with this checkout's listener the base tree's test fails on the line that says no message reached the released role's woken session, since that daemon ends each prompt's row at the listener's 404;
-  and this checkout's test passes with this checkout's listener, each prompt reaching the woken session once.
-  Run by hand from a full checkout with go, git, tar and docker.
-  Each case reads its subtest's own result: PASS only with the subtest's `--- PASS` line and `go test` exiting 0, FAIL only with its `--- FAIL` line and a non-zero exit, and SKIP or UNKNOWN, which no case takes, for a skip or anything else; [`lib/hook-prompt-two-builds.test.ts`](lib/hook-prompt-two-builds.test.ts) (`bun test scripts/e2e/lib`) drives that reader over a stand-in `go`
+  Runs `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` with a real daemon, listener binary, NATS JetStream and loopback PostgreSQL.
+  Without `--legacy-case`, it compares three pairs of builds.
+  The script takes `--base-commit` with `git archive` into the run's work directory.
+  For the original comparison, use `legion-v23.21.0`, the daemon release before hook rows waited for a live role holder.
+  The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
+  This checkout's daemon keeps each row waiting and delivers each prompt once with this checkout's listener.
+
+  With `--legacy-case`, use `--base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88` and select one case per invocation.
+  The script patches only the archived tests and builds the listener from this checkout.
+
+  - `keep` enables `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` and requires two HTTP 202 replies before the woken session claims the role and receives both prompts.
+
+  - `keep-with-stopped-agent` requires the same replies and delivery.
+    Before the daemon publishes, the test records an answering project and verifies that the matching agent is stored but not live.
+
+  - `refuse` sets `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=0` and requires two HTTP 404 replies, the subtest's `--- FAIL` line and the original timeout waiting for delivery to the woken session.
+    The script exits 0 and reports `EXPECTED REFUSAL` only when all those checks hold.
+    That result confirms the control, not delivery.
+
+  Run from a full checkout with `go`, `git`, `tar` and `jj`.
+  Set `LEGION_TEST_PG_DSN` to a dedicated loopback PostgreSQL server where the test can create and drop its databases.
+  Never use a sessions database.
+  Leave both NATS URL variables unset to use Docker.
+  To run without Docker, start a dedicated NATS JetStream server with an HTTP monitoring port on loopback.
+  The test empties that server's streams, so do not use a shared server or a local port forward to one.
+  Set both URLs to `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
+
+  ```bash
+  LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
+    LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 \
+    LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
+    bash scripts/e2e/hook-prompt-two-builds.sh \
+      --base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88 \
+      --legacy-case keep
+  ```
+
+  Each legacy run prints the complete Go test log, including the subtest verdict and the recorded HTTP replies.
+  A build failure, skip or missing verdict line cannot count as a delivery result or an expected refusal.
+  [`lib/hook-prompt-two-builds.test.ts`](lib/hook-prompt-two-builds.test.ts) checks the verdict reader and NATS URL guard.
 
 - `verification-results.sh`
 
