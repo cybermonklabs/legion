@@ -320,9 +320,9 @@ func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 }
 
 // The commits of the tests of a check that names its repository whose pull requests merged: the
-// final heads of #69 of acme/widgets, which merged last there though its number is the lower, and
-// of #70 of acme/widgets, which merged before it; of #9 of acme/infra, which holds the time of its
-// merge, and of #10 of acme/infra, which holds none; and the merge commit of #69.
+// final heads of #69 and #70 of acme/widgets and of #9 and #10 of acme/infra, and the merge commit
+// of #69. Each test says itself which of those pull requests holds the time of its merge and which
+// merged last.
 const (
 	ciRepoWidgetsNewest = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 	ciRepoWidgetsOlder  = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
