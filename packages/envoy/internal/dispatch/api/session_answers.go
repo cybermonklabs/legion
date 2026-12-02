@@ -108,7 +108,44 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The trees are registered after the cut has taken out the questions no record at the cut
+	// gives, so a question the answer leaves out carries no tree either.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, response.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// shapeSessionAnswers registers the stored texts of each item with reader: the person's own
+// words, the question of the ask the item answers, declines or replies in, and each label an
+// answer chose, which fills the entry of SelectedTrees at its own index so a reader draws a
+// chosen option from the tree of exactly the label beside it.
+//
+// Every one of them is a stored text - a comment's or a message's body, an ask's answer text, an
+// ask's question, an option's label - so they go through the request's own reader, which copies
+// the bytes the write stored. Dispatch's own words on a decline are no stored text and carry no
+// tree. With no reader every item stays as it stood, so a caller that asked for no trees reads
+// the bytes it read before.
+func shapeSessionAnswers(reader *displayTreeReader, items []model.SessionAnswer) {
+	if reader == nil {
+		return
+	}
+	for index := range items {
+		item := &items[index]
+		reader.text(&item.TextTree, item.Text)
+		if item.Ask != nil {
+			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
+		}
+		if len(item.Selected) == 0 {
+			continue
+		}
+		// The list is made whole before any entry is registered, because each entry must stand
+		// where it will stand when the reader resolves.
+		item.SelectedTrees = make([]model.DisplayTree, len(item.Selected))
+		for at, label := range item.Selected {
+			reader.text(&item.SelectedTrees[at], label)
+		}
+	}
 }
 
 // parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no

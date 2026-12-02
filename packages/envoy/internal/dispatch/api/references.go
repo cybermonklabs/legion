@@ -1026,13 +1026,16 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	// written; the token names the reading and the parser that read the trees too
 	// (referencesETag), so a validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
-	var answer bytes.Buffer
-	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
+	reader := s.readDisplayTrees(r.Context(), trees)
+	shaped := newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
-	}, trees)); err != nil {
+	}, reader, trees)
+	reader.resolve()
+	var answer bytes.Buffer
+	if err := json.NewEncoder(&answer).Encode(shaped); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
@@ -1222,7 +1225,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	answer := artifactReferencesRead{Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: referencedBy}
+	reader.resolve()
+	registerBacklinkExcerpts(answer.ReferencedBy, trees)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.

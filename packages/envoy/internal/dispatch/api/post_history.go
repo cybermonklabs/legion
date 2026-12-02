@@ -36,10 +36,16 @@ import (
 // anywhere, this one included. id is the row's own identity, which /api/v1 never answers and
 // /api/v2 answers beside edited_at as the position of a post's corrections (postCorrectionV2):
 // edited_at is clock_timestamp(), unique per post in no constraint, and the id breaks a tie.
+//
+// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
+// `Dispatch-Trees: 1` and only for a body that is not empty. It stands on this entry rather than
+// on a read shape of its own because no event payload carries a kept body: this entry is the
+// history reads' alone.
 type postHistoryEntry struct {
-	Body     string      `json:"body"`
-	EditedBy model.Actor `json:"edited_by"`
-	EditedAt time.Time   `json:"edited_at"`
+	Body     string            `json:"body"`
+	BodyTree model.DisplayTree `json:"body_tree,omitempty"`
+	EditedBy model.Actor       `json:"edited_by"`
+	EditedAt time.Time         `json:"edited_at"`
 	id       int64
 }
 
@@ -345,6 +351,7 @@ func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of
 // contracts.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
+// Each kept body carries its display tree for a caller that sent the header and for no other.
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := parseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
@@ -360,6 +367,11 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range read.Entries {
+		reader.text(&read.Entries[index].BodyTree, read.Entries[index].Body)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }
 

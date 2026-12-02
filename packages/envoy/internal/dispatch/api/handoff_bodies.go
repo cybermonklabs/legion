@@ -42,9 +42,9 @@ type handoffBody struct {
 // The answer adds each entry's size as it is sent to a count: its body as a JSON string as
 // WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
 // stops before the first entry that would take the count past contracts.HandoffBodiesMaxBytes,
-// and names that id and every id after it in Left. The first id asked is always answered, so the
-// page always moves on; a first entry whose body and trees together pass the limit is sent with
-// its body and no trees, and the page reads that one text itself.
+// and names that id and every id after it in Left. The first id asked is always answered whole,
+// with its body and its trees, whatever their size, so the page always moves on and never reads
+// a text of its own; the entry after it is the first the limit can leave.
 //
 // The ids are held to their rules before anything is read (parseHandoffBodyIDs), and a key that
 // names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
@@ -147,7 +147,9 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 // answerHandoffBodies is the answer for ids, each answered from stored, the bodies of those that
 // are handoffs of the issue. It counts the bodies first, so the trees are read only for the
 // entries whose bodies alone fit; then, for a caller that asked for the trees, it counts each of
-// those entries' trees beside its body and stops again where the two pass the limit.
+// those entries' trees beside its body and stops again at the first entry past the first whose
+// body and trees together pass the limit. The first entry is answered whole whatever its size,
+// bodies and trees alike, so one oversized handoff never stops the page.
 func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
 	entries := make([]handoffBody, 0, len(ids))
 	sizes := make([]int, 0, len(ids))
@@ -187,14 +189,11 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 					return handoffBodies{}, err
 				}
 			}
-			switch {
-			case count+sizes[index]+treesSize <= contracts.HandoffBodiesMaxBytes:
-				entries[index].FieldTrees = reads[index].FieldTrees
-				count += treesSize
-			case index > 0:
+			if index > 0 && count+sizes[index]+treesSize > contracts.HandoffBodiesMaxBytes {
 				return handoffBodies{Bodies: entries[:index], Left: ids[index:]}, nil
 			}
-			count += sizes[index]
+			entries[index].FieldTrees = reads[index].FieldTrees
+			count += sizes[index] + treesSize
 		}
 	}
 	return handoffBodies{Bodies: entries, Left: ids[len(entries):]}, nil

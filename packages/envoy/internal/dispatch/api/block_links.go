@@ -31,7 +31,16 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.BlockLinks{From: documents[0], To: documents[1], Links: links})
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	answer := blockLinksRead{
+		From:  graphNodeRead{GraphNode: documents[0]},
+		To:    graphNodeRead{GraphNode: documents[1]},
+		Links: blockLinkReads(links, reader),
+	}
+	answer.From.shape(reader, graphFootnotes{}, graphPrefixes{})
+	answer.To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // blockLinkDocuments is the document nodes the from and the to of a block-links read name, in

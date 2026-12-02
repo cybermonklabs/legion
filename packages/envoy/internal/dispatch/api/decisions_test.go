@@ -36,7 +36,7 @@ func readIssueDecisions(t *testing.T, handler http.Handler, key string) issueDec
 }
 
 // decisionNamed is the decision whose heading is heading, or a failure naming what the view holds.
-func decisionNamed(t *testing.T, view issueDecisions, heading string) model.Decision {
+func decisionNamed(t *testing.T, view issueDecisions, heading string) decisionRead {
 	t.Helper()
 	for _, decision := range view.Decisions {
 		if decision.Heading == heading {
@@ -48,11 +48,11 @@ func decisionNamed(t *testing.T, view issueDecisions, heading string) model.Deci
 		headings = append(headings, decision.Heading)
 	}
 	t.Fatalf("no decision %q; the view holds %v", heading, headings)
-	return model.Decision{}
+	return decisionRead{}
 }
 
 // staleTargets is each spec block a decision's links mark out of date, by block id.
-func staleTargets(decision model.Decision) []string {
+func staleTargets(decision decisionRead) []string {
 	stale := []string{}
 	for _, link := range decision.Links {
 		if link.Stale {
@@ -63,7 +63,7 @@ func staleTargets(decision model.Decision) []string {
 }
 
 // linkTargets is each spec block a decision links, by block id, in the order the view lists them.
-func linkTargets(decision model.Decision) []string {
+func linkTargets(decision decisionRead) []string {
 	targets := make([]string, 0, len(decision.Links))
 	for _, link := range decision.Links {
 		targets = append(targets, link.To.BlockID)
@@ -589,7 +589,7 @@ func TestAKeptDecisionWaitsForReviewAgainWhenABlockLeavesOrJoinsIt(t *testing.T)
 	if strings.Contains(left.Text, tableParagraph) || !strings.Contains(joined.Text, tableParagraph) {
 		t.Fatalf("the move left the paragraph where it was: %q and %q", left.Text, joined.Text)
 	}
-	for _, decision := range []model.Decision{left, joined} {
+	for _, decision := range []decisionRead{left, joined} {
 		if decision.Kept == nil || decision.Kept.ChangedVersion < decision.ChangedVersion {
 			t.Fatalf("the move moved %q's changed version: kept = %#v, decision = %#v",
 				decision.Heading, decision.Kept, decision)
@@ -629,7 +629,7 @@ func listSection(heading, key string) string {
 // view reads the kept text from that version. It fails t unless the view reads the decision kept,
 // waiting for no review, with its link not out of date, since this build reads that text as the
 // decision's own: the renderer changed and nobody changed the decision.
-func keptAcrossARendererChange(t *testing.T, stamp *int) (decisionsFixture, model.Decision) {
+func keptAcrossARendererChange(t *testing.T, stamp *int) (decisionsFixture, decisionRead) {
 	t.Helper()
 	fixture := newDecisionsFixture(t)
 	handler, database, key, id := fixture.handler, fixture.database, fixture.issue.Key, fixture.decisions.ID
@@ -803,7 +803,7 @@ const calloutDecision = "Ship the notices beside the callout"
 // as text (pmdoc.FragmentReadsAs), so whether the decision stays kept turns only on whether each
 // text stands alone (decisionCut.alone). It answers the decision as the view then reads it, and
 // the version it was kept at.
-func keptAsAnotherRendererStoredIt(t *testing.T, fixture decisionsFixture, now, then, text, kept string) (model.Decision, int) {
+func keptAsAnotherRendererStoredIt(t *testing.T, fixture decisionsFixture, now, then, text, kept string) (decisionRead, int) {
 	t.Helper()
 	handler, database, key, id := fixture.handler, fixture.database, fixture.issue.Key, fixture.decisions.ID
 	if !pmdoc.FragmentReadsAs(kept, text) {
@@ -1621,8 +1621,8 @@ func TestEachDecisionAroundOrInsideATypedBlockStaysKeptAcrossARendererChangeUnle
 const sharedHeading = "Ship the notices once"
 
 // decisionsNamed is each decision of the view whose heading is heading, in document order.
-func decisionsNamed(view issueDecisions, heading string) []model.Decision {
-	named := []model.Decision{}
+func decisionsNamed(view issueDecisions, heading string) []decisionRead {
+	named := []decisionRead{}
 	for _, decision := range view.Decisions {
 		if decision.Heading == heading {
 			named = append(named, decision)
@@ -1635,7 +1635,7 @@ func decisionsNamed(view issueDecisions, heading string) []model.Decision {
 // written into decisions.md, and after it a decision of that heading at the document's level that
 // links hold-it and ends in a loose list. It returns the version that wrote them and the
 // decision at the document's level as the view then read it.
-func afterAQuotedHeading(t *testing.T) (decisionsFixture, model.Version, model.Decision) {
+func afterAQuotedHeading(t *testing.T) (decisionsFixture, model.Version, decisionRead) {
 	t.Helper()
 	fixture := newDecisionsFixture(t)
 	key := fixture.issue.Key

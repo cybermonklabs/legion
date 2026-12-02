@@ -34,8 +34,14 @@ type personNode struct {
 	// session of theirs.
 	Relations []string `json:"relations"`
 	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
-	// author deleted keeps its row with the title "", the body the delete cleared.
-	Title string `json:"title"`
+	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
+	// that line read as the document a reader is shown, present only for a caller that sent
+	// `Dispatch-Trees: 1`: the page draws the row's line through the one renderer every body is
+	// drawn with, so without the tree beside it the browser would parse the line itself. It
+	// stands on this row rather than on a read shape of its own because no event payload carries
+	// a person's node row.
+	Title     string            `json:"title"`
+	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask.
@@ -215,7 +221,21 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	shapePersonNodeTitles(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// shapePersonNodeTitles fills each row's TitleTree where the caller asked for the trees, and
+// leaves every row as it stood where it did not. A title is a cut of a stored text - the first
+// line of a comment's, a message's or an ask's text (personNodeTitleRunes) - which no writer
+// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
+// stored in it.
+func shapePersonNodeTitles(rows []personNode, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			reader.text(&rows[index].TitleTree, rows[index].Title)
+		}
+	})
 }
 
 // readPersonNodes is the page of the person rawLogin names as caller may read it, keeping the
@@ -322,5 +342,6 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	shapePersonNodeTitles(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
 }

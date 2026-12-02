@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -587,7 +588,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, target string
 		}
 	}
 	for _, path := range paths {
-		if !held[path.at()] {
+		if !held[path.at()] && !slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field) {
 			t.Errorf("%s answers %s (%s) and no variant's answer held a text there: the seed holds no such record",
 				name, path.at(), path.entry.reads)
 		}
@@ -629,9 +630,53 @@ type storedTextPlace struct {
 	where       string
 }
 
+// textsNoReadFills is every registry field that no read of this API answers filled, which the
+// rule above exempts - and that rule alone: wherever such a field does hold a text, the tree
+// beside it is held to the same rule as every other, so a read that starts filling it is held at
+// once.
+//
+// Both are a graph node's text and the text its pin recorded. A node of an edge list, of a block
+// link, of a decision's links or of an issue references row is resolved by refs.resolveNodes
+// (refs/graph.go), which sets neither: the nodes it answers carry their kind, their address and
+// their facts, and the text it reads of a node goes into the edge's excerpt instead
+// (refs/graph.go, where edge.Excerpt is set from node.name), and refs.BlockLinks builds a link's
+// two ends from the same map (refs/blocks.go). The one node that carries a text is the node a
+// references read names, and only where that node is a block (api/references.go, where
+// blockReferenceNode and itemBlockReferenceNode set node.Text from refs.CurrentBlockText and
+// refs.CurrentItemBlockText); model.GraphNode's own doc comment states the rule - "Text and Pin
+// are set only on the node a reference read names". Each read drive names an issue or a document
+// at every such route, so no target of this walk reaches that one node either.
+var textsNoReadFills = map[reflect.Type][]string{
+	reflect.TypeOf(model.GraphNode{}): {"Text"},
+	reflect.TypeOf(model.BlockPin{}):  {"Text"},
+}
+
+// snippetFields are the two registry fields whose tree is the snippet's own reading rather than
+// pmdoc.DisplayJSON of the text beside it: a search hit's snippet and a related item's, which
+// carry the match marked (pmdoc.DisplaySnippetJSON, search.go's scanSearchRows, the rule
+// TestASearchHitCarriesTheTreeOfItsSnippet holds). Every other field's tree is the plain reading
+// of exactly the text beside it.
+var snippetFields = map[reflect.Type]string{
+	reflect.TypeOf(model.SearchResult{}):    "Snippet",
+	reflect.TypeOf(model.WriteSuggestion{}): "Snippet",
+}
+
+// snippetSentinels writes the marks a snippet carries back as the sentinels ts_headline left
+// around the match, which markSnippet (search.go) turned into <mark> and </mark>.
+var snippetSentinels = strings.NewReplacer("<mark>", markStart, "</mark>", markEnd)
+
+// snippetMarkdown is the markdown a snippet's tree is read from, recovered from the snippet the
+// answer carries: markSnippet writes the headline HTML-escaped with its sentinels as <mark> and
+// </mark>, so this is that writing undone, and it is what search.go hands
+// pmdoc.DisplaySnippetJSON.
+func snippetMarkdown(snippet string) string {
+	return html.UnescapeString(snippetSentinels.Replace(snippet))
+}
+
 // check holds one place to the rule: the tree beside the text is the tree pmdoc.DisplayJSON makes
-// of exactly that text, in the display mode of the read, and the keyed trees of a handoff's body
-// and of an event's payload are the trees of exactly the texts they hold.
+// of exactly that text, in the display mode of the read - or, beside a snippet, the tree that
+// snippet's own rule makes (snippetFields) - and the keyed trees of a handoff's body and of an
+// event's payload are the trees of exactly the texts they hold.
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
@@ -643,6 +688,9 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 		return
 	}
 	want := sameShape(t, pmdoc.DisplayJSON(place.text, pmdoc.DisplayLatest))
+	if snippetFields[reflect.TypeOf(path.entry.row)] == path.entry.field {
+		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd))
+	}
 	if place.tree == nil {
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.where, path.treeMember())
 		return
@@ -1096,13 +1144,14 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 
 	// An open ask with two options carrying descriptions, which the inbox and the ask lists read,
 	// and an ask declined with a reason.
-	write("an open ask with two described options", http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
-		"question": "Which **reading** does the page draw?",
-		"options": []map[string]string{
-			{"label": "The stored one", "description": "The tree the *write* stored."},
-			{"label": "A fresh one", "description": "A tree read at the `moment` of the read."},
-		},
-	}, http.StatusCreated)
+	described := decodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Which **reading** does the page draw?",
+			"options": []map[string]string{
+				{"label": "The stored one", "description": "The tree the *write* stored."},
+				{"label": "A fresh one", "description": "A tree read at the `moment` of the read."},
+			},
+		}, http.StatusCreated))
 	declined := decodeBody[model.Ask](t, write("an ask to decline", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Shall the drive **stop** here?"}, http.StatusCreated))
 	write("the decline with its reason", http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
@@ -1131,4 +1180,73 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	// snippet of a stored text.
 	write("a comment whose head a reference excerpts", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/comments",
 		map[string]any{"body": "The guide names the **open ask** the issue page lists."}, http.StatusCreated)
+
+	// A reply to the comment the drive's reads name, answering the one block that comment holds,
+	// so every read that carries a reply answers a body and the text of the block it names.
+	write("a reply answering the remark's block", http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "Answering the remark's **block**.", "reply_to": w.values["comment"], "reply_to_block": "b1",
+	}, http.StatusCreated)
+	// The same for the message the drive's reads name.
+	write("a reply answering the message's block", http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+		"body": "Answering the message's **block**.", "in_reply_to": w.values["message"], "in_reply_to_block": "b1",
+	}, http.StatusCreated)
+
+	// The document's own asks, which the document ask reads answer: one with two described
+	// options, answered with a text and a chosen label, and one declined with a reason.
+	guideAsk := decodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["guide"]+"/asks", map[string]any{
+			"question": "Does the **guide** say how the drive runs?",
+			"options": []map[string]string{
+				{"label": "Yes, `it does`", "description": "The guide's *first* section says so."},
+				{"label": "No, it does not", "description": "The **second** section is missing."},
+			},
+		}, http.StatusCreated))
+	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
+		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": nil,
+	}, http.StatusOK)
+	guideDeclined := decodeBody[model.Ask](t, write("an ask on the guide to decline", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["guide"]+"/asks",
+		map[string]any{"question": "Shall the **guide** be split?"}, http.StatusCreated))
+	write("the decline of the guide's ask, with its reason", http.MethodPost, "/api/v1/asks/"+guideDeclined.ID+"/decline",
+		map[string]any{"reason": "The guide stands as **one** document."}, http.StatusOK)
+
+	// A comment written in the anchored ask's thread, which every read of that ask's thread
+	// answers, and a reply of it that answers the comment's block.
+	inThread := decodeBody[model.Comment](t, write("a comment in the ask's thread", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A reply in the **ask's** thread.", "ask_id": ask}, http.StatusCreated))
+	write("a reply answering that comment's block", http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "Answering it.", "reply_to": inThread.ID, "reply_to_block": "b1",
+	}, http.StatusCreated)
+
+	// The open ask reworded over its described options, so the content that edit replaced holds a
+	// question and options with their descriptions, which every read of that ask's history shows.
+	// It is the open one: an ask that has been answered is no longer open and is not edited.
+	write("the open ask reworded over its described options", http.MethodPatch, "/api/v1/asks/"+described.ID, map[string]any{
+		"question": "Which **reading** does the page draw first?",
+		"options": []map[string]string{
+			{"label": "The stored one", "description": "The tree the *write* stored, read back."},
+			{"label": "A fresh one", "description": "A tree read at the `moment` of the read."},
+		},
+	}, http.StatusOK)
+
+	// An ask resolved with a reason, which every read that answers a resolution shows.
+	resolved := decodeBody[model.Ask](t, write("an ask to resolve", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]any{"question": "Shall the drive **count** the rows twice?"}, http.StatusCreated))
+	write("the resolution with its reason", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "The count stands in the **plan** already."}, http.StatusOK)
+
+	// The person the reads are sent as answers an ask of her own with words, and writes in its
+	// thread, which her answer history reads.
+	hers := decodeBody[model.Ask](t, write("an ask the person answers with words", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which **row** does the page draw first?"}, http.StatusCreated))
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/asks/"+hers.ID+"/answer",
+		map[string]any{"text": "The **first** row of the page.", "expected_edited_at": nil}, http.StatusOK)
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "Her **note** in the ask's thread.", "ask_id": hers.ID}, http.StatusCreated)
+
+	// The guide's approval, with the reason its review gave, which every read of that document
+	// and the references reads answer.
+	write("the guide's approval, with its reason", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/reviews",
+		map[string]any{"state": "approved", "reason": "The guide reads **well** enough."}, http.StatusCreated)
 }

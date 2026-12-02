@@ -322,6 +322,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		if rows[index].Markdown != nil {
 			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
 		}
+		shapeTextAsks(reader, rows[index].Asks)
 	}
 	reader.resolve()
 	return rows, nil

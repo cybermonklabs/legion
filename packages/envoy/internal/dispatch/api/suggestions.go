@@ -469,7 +469,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = model.SearchResponse{Results: []model.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded, input.trees != nil)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -728,7 +728,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -783,7 +783,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string, trees bool,
 ) (model.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -793,7 +793,7 @@ func (s *server) relatedMeaningSearch(
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -834,7 +834,7 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
-	excluded []string, meaning ...any,
+	excluded []string, trees bool, meaning ...any,
 ) (model.SearchResponse, error) {
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
@@ -864,9 +864,10 @@ func (s *server) relatedSearch(
 	}
 	defer rows.Close()
 	// A document hit's link opens the document with these words highlighted.
-	// A write's related-item check shows no snippet tree: nothing reads one, and the trees are
-	// the dashboard's to ask for.
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
+	// The snippet carries its tree for a caller that asked for the trees (relatedInput.trees),
+	// which of the reads that run this check is the dashboard's alone: a write's own check asks
+	// for none and pays for none.
+	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 }
 
 // relatedSearchQuery is Suggestions.SearchQuery: the best relatedSearchQueryTerms chosen terms,
@@ -1043,15 +1044,18 @@ func closedOwner(result model.SearchResult) bool {
 	return result.Owner.Kind == "issue" && result.Owner.Status == "done"
 }
 
+// suggestionFromResult is one search hit as the related-item check offers it, with the tree of
+// its snippet where the hit carries one (relatedSearch).
 func suggestionFromResult(result model.SearchResult) model.WriteSuggestion {
 	return model.WriteSuggestion{
-		Kind:     result.Kind,
-		Owner:    result.Owner,
-		Artifact: result.Artifact,
-		ID:       result.ID,
-		Snippet:  result.Snippet,
-		Href:     result.Href,
-		Ask:      result.Ask,
+		Kind:        result.Kind,
+		Owner:       result.Owner,
+		Artifact:    result.Artifact,
+		ID:          result.ID,
+		Snippet:     result.Snippet,
+		SnippetTree: result.SnippetTree,
+		Href:        result.Href,
+		Ask:         result.Ask,
 	}
 }
 

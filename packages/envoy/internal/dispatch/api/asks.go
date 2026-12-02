@@ -769,15 +769,19 @@ type openAskOwner struct {
 	Document *inboxDocument `json:"document,omitempty"`
 }
 
+// openAsk is one open ask of GET /api/v1/asks/open. QuestionTree is the ProseMirror tree
+// Question is shown as, present only for a caller that sent `Dispatch-Trees: 1`: the row stands
+// on no event payload, so the tree stands on it rather than on a read shape of its own.
 type openAsk struct {
-	ID         string    `json:"id"`
-	Ref        string    `json:"ref"`
-	Question   string    `json:"question"`
-	Kind       string    `json:"kind"`
-	Urgency    string    `json:"urgency"`
-	CreatedAt  time.Time `json:"created_at"`
-	AgeSeconds int64     `json:"age_seconds"`
-	Priority   *int      `json:"priority"`
+	ID           string            `json:"id"`
+	Ref          string            `json:"ref"`
+	Question     string            `json:"question"`
+	QuestionTree model.DisplayTree `json:"question_tree,omitempty"`
+	Kind         string            `json:"kind"`
+	Urgency      string            `json:"urgency"`
+	CreatedAt    time.Time         `json:"created_at"`
+	AgeSeconds   int64             `json:"age_seconds"`
+	Priority     *int              `json:"priority"`
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
 	// document's ask, which has no issue.
 	ResolvedPriority *int                `json:"resolved_priority"`
@@ -935,6 +939,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Count = len(response.Asks)
 	openAsksAtTheCut(r.Context(), asks)
+	// The questions are registered after the cut has taken out what the records at the cut do
+	// not give, so a question the answer leaves out carries no tree either.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range asks {
+		reader.text(&asks[index].QuestionTree, asks[index].Question)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 

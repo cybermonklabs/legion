@@ -739,13 +739,21 @@ type Priority struct {
 // Asserted is false on an act that ended what an earlier one stated, which is how a retracted
 // `advances` reads; an attribute write asserts, because the log holds no retraction of one.
 // Actor is who stated it and At is when, so the margin names every act's writer and moment.
+//
+// ValueTree is the ProseMirror tree Value is shown as, present only for a caller that sent
+// `Dispatch-Trees: 1` and only on a `description` act, the one act whose value is a stored text:
+// every other states a title, an owner, a rank, a state, a visibility or an issue, none of which
+// any writer stores a tree of. It stands on this act rather than on a read shape of the api
+// package's own, as Priority.DescriptionTree stands on the priority and for the same reason: no
+// event payload carries an act.
 type PriorityAct struct {
-	Field    string    `json:"field"`
-	Value    string    `json:"value"`
-	Issue    string    `json:"issue"`
-	Asserted bool      `json:"asserted"`
-	Actor    Actor     `json:"actor"`
-	At       time.Time `json:"at"`
+	Field     string      `json:"field"`
+	Value     string      `json:"value"`
+	ValueTree DisplayTree `json:"value_tree,omitempty"`
+	Issue     string      `json:"issue"`
+	Asserted  bool        `json:"asserted"`
+	Actor     Actor       `json:"actor"`
+	At        time.Time   `json:"at"`
 }
 
 // Priorities is the body GET /api/v1/priorities answers, and what GET /api/v2/priorities pages
@@ -1112,6 +1120,13 @@ type IssueSummary struct {
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
+	// ComponentsReasonTree is the tree of the reason this issue's attachment gives for touching
+	// no component (Components.Reason, of mode `none`), present only for a caller that sent
+	// `Dispatch-Trees: 1`. It stands beside the row rather than inside its components because the
+	// components are the shape an event payload carries (Issue.Components) and no payload gains a
+	// field, and it stands last, so an answer to a caller that asked for no trees keeps its
+	// bytes. The issue's own read answers it under the same name (api's issueDetail).
+	ComponentsReasonTree DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
@@ -1161,9 +1176,9 @@ type SearchIssue struct {
 type SearchAsk struct {
 	// State is "open", "answered" or "resolved": it is the asks row's own state, which
 	// asks_state_check holds to those three (migration 0007_ask_resolution).
-	State      string             `json:"state" enum:"open,answered,resolved"`
-	Answer     *AskAnswerWithTree `json:"answer,omitempty"`
-	Resolution *AskResolution     `json:"resolution,omitempty"`
+	State      string                 `json:"state" enum:"open,answered,resolved"`
+	Answer     *AskAnswerWithTree     `json:"answer,omitempty"`
+	Resolution *AskResolutionWithTree `json:"resolution,omitempty"`
 }
 
 // AskAnswerWithTree is an answer a read gives with the trees of its texts: its own text, and the
@@ -1180,6 +1195,18 @@ type AskAnswerWithTree struct {
 	// holds a label. A label is the label of an option the ask held when it was answered, which
 	// the ask's write stored the tree of; it may be one the ask has since renamed or removed.
 	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
+}
+
+// AskResolutionWithTree is why an ask no longer needs an answer, with the tree of that reason.
+// It is the read's own shape rather than fields on AskResolution itself, for the reason
+// AskAnswerWithTree gives: the resolution is part of an event payload's shape, and no payload
+// gains a tree field. Every read that answers a resolution answers it with this shape - an ask
+// read, a search hit's ask and a related item's.
+type AskResolutionWithTree struct {
+	AskResolution
+	// ReasonTree is the ProseMirror tree Reason is shown as, present only for a caller that sent
+	// `Dispatch-Trees: 1`.
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // SearchResult is one ranked Dispatch search hit.
@@ -1361,14 +1388,19 @@ type DuplicateCandidate struct {
 // hit of the asking project in Suggestions.Related, and of another project in
 // Suggestions.OtherProjects. Ask is where an ask item stands (its latest answer, who gave
 // it, when and the options chosen; or its resolution; or open).
+//
+// SnippetTree is the ProseMirror tree Snippet is shown as, with the match marked, as a search
+// hit carries it (SearchResult.SnippetTree): present only for a caller that sent
+// `Dispatch-Trees: 1`, which of the reads that run this check is the dashboard's alone.
 type WriteSuggestion struct {
-	Kind     string          `json:"kind"`
-	Owner    SearchOwner     `json:"owner"`
-	Artifact *SearchArtifact `json:"artifact,omitempty"`
-	ID       string          `json:"id"`
-	Snippet  string          `json:"snippet"`
-	Href     string          `json:"href"`
-	Ask      *SearchAsk      `json:"ask,omitempty"`
+	Kind        string          `json:"kind"`
+	Owner       SearchOwner     `json:"owner"`
+	Artifact    *SearchArtifact `json:"artifact,omitempty"`
+	ID          string          `json:"id"`
+	Snippet     string          `json:"snippet"`
+	SnippetTree DisplayTree     `json:"snippet_tree,omitempty"`
+	Href        string          `json:"href"`
+	Ask         *SearchAsk      `json:"ask,omitempty"`
 }
 
 // Suggestions is the related-item check's result on a newly created issue or ask: the
@@ -2438,15 +2470,22 @@ type ArtifactBlock struct {
 // attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
 // 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
 // words) are present on an answered ask alone.
+//
+// AnswerTree is the ProseMirror tree Answer is shown as and SelectedTrees the trees of the
+// labels the answer chose, one at each label's own index, both present only for a caller that
+// sent `Dispatch-Trees: 1`. They stand on this entry rather than on a read shape of the api
+// package's own because no event payload carries one.
 type TextAsk struct {
-	BlockID            string    `json:"block_id"`
-	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
-	AnsweredBy         string    `json:"answered_by,omitempty"`
-	AnsweredAt         string    `json:"answered_at,omitempty"`
-	Selected           *[]string `json:"selected,omitempty"`
-	Answer             *string   `json:"answer,omitempty"`
-	CopiedFrom         string    `json:"copied_from,omitempty"`
-	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
+	BlockID            string        `json:"block_id"`
+	State              string        `json:"state,omitempty" enum:"open,answered,resolved"`
+	AnsweredBy         string        `json:"answered_by,omitempty"`
+	AnsweredAt         string        `json:"answered_at,omitempty"`
+	Selected           *[]string     `json:"selected,omitempty"`
+	SelectedTrees      []DisplayTree `json:"selected_trees,omitempty"`
+	Answer             *string       `json:"answer,omitempty"`
+	AnswerTree         DisplayTree   `json:"answer_tree,omitempty"`
+	CopiedFrom         string        `json:"copied_from,omitempty"`
+	CopiedFromDocument string        `json:"copied_from_document,omitempty"`
 }
 
 // BlockAttributeValue is one attribute a typed block carries: the name its type declares it
@@ -3134,14 +3173,20 @@ type MyAnswersResponse struct {
 // comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
 // and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
 // its author deleted, whose FirstLine is then empty.
+//
+// FirstLineTree is that line read as the document a reader is shown, present only for a caller
+// that sent `Dispatch-Trees: 1`: the Inbox draws the line through the one renderer every body is
+// drawn with, as it draws the row's subject (MyReplyRow.SubjectTree), and the tree stands on this
+// row for the same reason - no event payload carries a reply row.
 type MyReplyReply struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Author    Actor      `json:"author"`
-	FirstLine string     `json:"first_line"`
-	CreatedAt time.Time  `json:"created_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	ID            string      `json:"id"`
+	Kind          string      `json:"kind"`
+	Author        Actor       `json:"author"`
+	FirstLine     string      `json:"first_line"`
+	FirstLineTree DisplayTree `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	DeletedAt     *time.Time  `json:"deleted_at,omitempty"`
+	DeletedBy     *Actor      `json:"deleted_by,omitempty"`
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the
@@ -3273,9 +3318,12 @@ const (
 
 // SessionAnswerAsk is the ask a session answer item answers, declines or replies in, with its
 // whole question, whoever asked it. The item's relation says whether the ask is the session's own.
+// QuestionTree is the ProseMirror tree Question is shown as, present only for a caller that sent
+// `Dispatch-Trees: 1`; it stands on this row because no event payload carries one.
 type SessionAnswerAsk struct {
-	ID       string `json:"id"`
-	Question string `json:"question"`
+	ID           string      `json:"id"`
+	Question     string      `json:"question"`
+	QuestionTree DisplayTree `json:"question_tree,omitempty"`
 }
 
 // SessionAnswer is one thing a person wrote that Dispatch delivered to a session, on
@@ -3290,6 +3338,12 @@ type SessionAnswerAsk struct {
 // deleted, whose Text is then empty; Ask is set on an answer, on a decline and on a reply in an
 // ask's thread. Owner and Ref are nil for a direct message, which is on no issue and has no
 // dispatch:// address; Href is then /agents/<session>/live.
+//
+// TextTree is the ProseMirror tree Text is shown as and SelectedTrees the trees of the labels
+// the answer chose, one at each label's own index, both present only for a caller that sent
+// `Dispatch-Trees: 1`. They stand on this row rather than on a read shape of the api package's
+// own because no event payload carries a session answer item. DispatchWords are Dispatch's own
+// words, of which no writer stores a tree, and carry none.
 type SessionAnswer struct {
 	Kind     string     `json:"kind"`
 	Relation string     `json:"relation"`
@@ -3302,8 +3356,10 @@ type SessionAnswer struct {
 	DeletedBy     *Actor            `json:"deleted_by,omitempty"`
 	Author        Actor             `json:"author"`
 	Text          string            `json:"text"`
+	TextTree      DisplayTree       `json:"text_tree,omitempty"`
 	DispatchWords string            `json:"dispatch_words,omitempty"`
 	Selected      []string          `json:"selected,omitempty"`
+	SelectedTrees []DisplayTree     `json:"selected_trees,omitempty"`
 	Replaced      bool              `json:"replaced,omitempty"`
 	Ask           *SessionAnswerAsk `json:"ask,omitempty"`
 	Owner         *OpenAskOwner     `json:"owner"`
@@ -3949,16 +4005,21 @@ type ItemBlocks struct {
 // answer reads no changed time for one: the edit that last rewrote a message's block reaches a
 // reader as that block's graph node, whose ChangedAt it is. Embedding is where meaning search
 // stands on the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded).
+//
+// TextTree is the ProseMirror tree Text is shown as, present only for a caller that sent
+// `Dispatch-Trees: 1`. It stands on this block rather than on a read shape of the api package's
+// own (display_trees.go), because no event payload carries an item's blocks.
 type ItemBlock struct {
-	ID              string     `json:"id"`
-	Type            string     `json:"type"`
-	Text            string     `json:"text"`
-	Ref             string     `json:"ref,omitempty"`
-	From            int        `json:"from"`
-	To              int        `json:"to"`
-	ChangedRevision *int       `json:"changed_revision,omitempty"`
-	ChangedAt       *time.Time `json:"changed_at,omitempty"`
-	Embedding       string     `json:"embedding"`
+	ID              string      `json:"id"`
+	Type            string      `json:"type"`
+	Text            string      `json:"text"`
+	TextTree        DisplayTree `json:"text_tree,omitempty"`
+	Ref             string      `json:"ref,omitempty"`
+	From            int         `json:"from"`
+	To              int         `json:"to"`
+	ChangedRevision *int        `json:"changed_revision,omitempty"`
+	ChangedAt       *time.Time  `json:"changed_at,omitempty"`
+	Embedding       string      `json:"embedding"`
 }
 
 // Where meaning search stands on one block (ItemBlock.Embedding, ArtifactBlock.Embedding): every
@@ -4588,14 +4649,18 @@ type ProjectPlans struct {
 	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
-// ReferencedBy identifies a post or artifact that mentions an artifact.
+// ReferencedBy identifies a post or artifact that mentions an artifact. ExcerptTree is the
+// ProseMirror tree Excerpt is shown as, present only for a caller that sent `Dispatch-Trees: 1`:
+// it stands on this row rather than on a read shape of the api package's own because no event
+// payload carries a backlink.
 type ReferencedBy struct {
-	Kind     string  `json:"kind"`
-	ID       string  `json:"id"`
-	IssueKey *string `json:"issue_key"`
-	Project  string  `json:"project"`
-	Excerpt  string  `json:"excerpt"`
-	RefKey   string  `json:"ref_key,omitempty"`
+	Kind        string      `json:"kind"`
+	ID          string      `json:"id"`
+	IssueKey    *string     `json:"issue_key"`
+	Project     string      `json:"project"`
+	Excerpt     string      `json:"excerpt"`
+	ExcerptTree DisplayTree `json:"excerpt_tree,omitempty"`
+	RefKey      string      `json:"ref_key,omitempty"`
 }
 
 // ReferenceVia identifies the item or artifact through which a reference was reached.
@@ -4676,6 +4741,10 @@ type ArtifactReferences struct {
 // time the author of a comment or a message last edited it, nil on a post never edited and on
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
+//
+// A read that shows a node's text answers the tree of that text beside it on a read shape of its
+// own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
+// event payload carries it.
 type GraphNode struct {
 	Kind           string      `json:"kind"`
 	ID             string      `json:"id"`
@@ -4711,6 +4780,8 @@ type NodeParent struct {
 // pinned reference, the block's whole text at that version, and how the block stands now. State
 // is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
 // when no current version holds the block; RemovedVersion is then the version that deleted it.
+// The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
+// does.
 type BlockPin struct {
 	Version        int    `json:"version"`
 	Ref            string `json:"ref"`

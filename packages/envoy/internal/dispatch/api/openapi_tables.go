@@ -68,19 +68,19 @@ var schemaNames = map[reflect.Type]string{
 	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
 	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
-	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
-	reflect.TypeOf(model.AskAnswerWithTree{}): "AskAnswerWithTrees",
-	reflect.TypeOf(askResolutionRead{}):       "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):             "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):     "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):           "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):           "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
-	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	reflect.TypeOf(shapedAsk{}):                   "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):               "AskOptionWithTrees",
+	reflect.TypeOf(model.AskAnswerWithTree{}):     "AskAnswerWithTrees",
+	reflect.TypeOf(model.AskResolutionWithTree{}): "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                 "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):         "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):               "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):               "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):              "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                "ArtifactWithTrees",
+	reflect.TypeOf(artifactApprovalRead{}):        "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):            "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):               "GraphEdgeWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these

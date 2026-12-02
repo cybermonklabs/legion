@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,5 +15,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/references"),
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.ArtifactReferences{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: artifactReferencesRead{}},
 })

@@ -59,9 +59,9 @@ const (
 // questions its spec still holds, and each decision of that document in document order. document
 // is null, with no decisions, when the issue has no decisions.md.
 type issueDecisions struct {
-	Document      *string          `json:"document"`
-	OpenQuestions []issueAskRow    `json:"open_questions"`
-	Decisions     []model.Decision `json:"decisions"`
+	Document      *string        `json:"document"`
+	OpenQuestions []issueAskRow  `json:"open_questions"`
+	Decisions     []decisionRead `json:"decisions"`
 }
 
 // decisionSection is one decision as the document's own blocks give it, before the links, asks and
@@ -89,7 +89,7 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	// answers, so a caller that asked for the trees is given each question's here too. The
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer := issueDecisions{OpenQuestions: []issueAskRow{}, Decisions: []model.Decision{}}
+	answer := issueDecisions{OpenQuestions: []issueAskRow{}, Decisions: []decisionRead{}}
 	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,12 +101,13 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer.Document, answer.Decisions, err = s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
+	document, decisions, err := s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader.resolve()
+	answer.Document, answer.Decisions = document, decisionReads(decisions, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }
 

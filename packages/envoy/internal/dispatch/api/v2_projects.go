@@ -785,7 +785,11 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	if !query.Sort.Descending {
 		slices.Reverse(acts)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(acts, query.pageQuery))
+	page := pageOf(acts, query.pageQuery)
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, page.Items)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, page)
 }
 
 // relatedCheckStatsV2Query is GET /api/v2/related-check-stats's query.

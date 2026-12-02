@@ -150,11 +150,8 @@ type askOptionRead struct {
 	DescriptionTree model.DisplayTree `json:"description_tree,omitempty"`
 }
 
-// askResolutionRead is why an ask no longer needs an answer, with the tree of that reason.
-type askResolutionRead struct {
-	model.AskResolution
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
-}
+// (model.AskResolutionWithTree is why an ask no longer needs an answer, with the tree of that
+// reason: the shape every read of a resolution answers, an ask read's and a search hit's alike.)
 
 // askEditPreviousRead is the content an ask had before an edit, with its question's and its
 // options' trees.
@@ -176,10 +173,10 @@ type askEditRead struct {
 // shapedMessage is not called messageRead.
 type shapedAsk struct {
 	model.Ask
-	QuestionTree model.DisplayTree        `json:"question_tree,omitempty"`
-	Options      []askOptionRead          `json:"options"`
-	Answer       *model.AskAnswerWithTree `json:"answer"`
-	Resolution   *askResolutionRead       `json:"resolution,omitempty"`
+	QuestionTree model.DisplayTree            `json:"question_tree,omitempty"`
+	Options      []askOptionRead              `json:"options"`
+	Answer       *model.AskAnswerWithTree     `json:"answer"`
+	Resolution   *model.AskResolutionWithTree `json:"resolution,omitempty"`
 }
 
 // shape rebuilds the shadowing fields from the ask they stand in front of, and registers each of
@@ -194,7 +191,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = nil
 	if a.Ask.Resolution != nil {
-		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
+		a.Resolution = &model.AskResolutionWithTree{AskResolution: *a.Ask.Resolution}
 	}
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
@@ -506,6 +503,10 @@ type blockPinRead struct {
 // graphNodeRead is one end of a reference-graph edge as the dashboard reads it: the node, the
 // tree of its own text, and the pin carrying the tree of the text it recorded. A reference's
 // title is read from one of those trees, as an ask's and a comment's titles are read from theirs.
+// The tree stands here and not on model.GraphNode because that row is the one the whole
+// deployment shares (TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes), so every read
+// that answers a node - a references read, a block link, a decision's links, an issue's
+// references rows, the item a blocks read names - answers it through this shape.
 type graphNodeRead struct {
 	model.GraphNode
 	TextTree model.DisplayTree `json:"text_tree,omitempty"`
@@ -539,6 +540,195 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 	registerBlockTree(reader, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
 }
 
+// newGraphNodeRead is one node of a list shaped for the dashboard: the node at the end of an
+// edge, of a block link, of a decision's link or of an issue's references row, and the item a
+// blocks read names. Such a node carries no text of its own - refs.resolveNodes sets neither
+// Text nor Pin, and the text it reads of a node goes into the edge's excerpt instead
+// (refs/graph.go) - so it calls no footnote and carries no container prefix; its texts are
+// registered all the same, so a read that starts answering one answers its tree with it.
+func newGraphNodeRead(node model.GraphNode, reader *displayTreeReader) graphNodeRead {
+	read := graphNodeRead{GraphNode: node}
+	read.shape(reader, graphFootnotes{}, graphPrefixes{})
+	return read
+}
+
+// newGraphNodePointerRead is newGraphNodeRead for a node a row may not hold at all, nil staying
+// nil.
+func newGraphNodePointerRead(node *model.GraphNode, reader *displayTreeReader) *graphNodeRead {
+	if node == nil {
+		return nil
+	}
+	read := newGraphNodeRead(*node, reader)
+	return &read
+}
+
+// itemBlocksRead is a comment's or a message's blocks as the dashboard reads it: the item node
+// carrying the trees of its text and its pin's, and every block carrying the tree of its own
+// text. It declares model.ItemBlocks' fields in that row's own order, as graphEdgeRead declares
+// the edge's, so an answer without the trees header is the bytes model.ItemBlocks writes.
+type itemBlocksRead struct {
+	Item     graphNodeRead     `json:"item"`
+	Revision *int              `json:"revision,omitempty"`
+	Indexed  bool              `json:"indexed"`
+	Blocks   []model.ItemBlock `json:"blocks"`
+}
+
+// newItemBlocksRead is a blocks read shaped for the dashboard, every text registered with the
+// request's reader. A block of an item is no document's block, so it carries no container prefix
+// and calls no footnote its document defines outside it.
+func newItemBlocksRead(blocks model.ItemBlocks, reader *displayTreeReader) itemBlocksRead {
+	read := itemBlocksRead{
+		Item: newGraphNodeRead(blocks.Item, reader), Revision: blocks.Revision,
+		Indexed: blocks.Indexed, Blocks: blocks.Blocks,
+	}
+	for index := range read.Blocks {
+		reader.text(&read.Blocks[index].TextTree, read.Blocks[index].Text)
+	}
+	return read
+}
+
+// blockLinkRead is one link from a block of one document to a block of another as the dashboard
+// reads it: the link, with both block nodes carrying the trees of their texts. It declares
+// model.BlockLink's fields in the link's own order, as graphEdgeRead declares the edge's.
+type blockLinkRead struct {
+	Kind           string        `json:"kind"`
+	From           graphNodeRead `json:"from"`
+	To             graphNodeRead `json:"to"`
+	CreatedAt      time.Time     `json:"created_at"`
+	CreatedVersion int           `json:"created_version"`
+}
+
+// blockLinksRead is what GET /api/v1/block-links answers: model.BlockLinks' fields in its own
+// order, the two documents and every link shaped to carry their nodes' trees.
+type blockLinksRead struct {
+	From  graphNodeRead   `json:"from"`
+	To    graphNodeRead   `json:"to"`
+	Links []blockLinkRead `json:"links"`
+}
+
+// blockLinkReads is the links shaped for the dashboard, an absent list staying absent and an
+// empty one empty. The list is made whole before any text is registered, since each tree field
+// must stand where it will still stand when reader resolves.
+func blockLinkReads(links []model.BlockLink, reader *displayTreeReader) []blockLinkRead {
+	if links == nil {
+		return nil
+	}
+	reads := make([]blockLinkRead, len(links))
+	for index := range links {
+		link := &links[index]
+		reads[index] = blockLinkRead{
+			Kind: link.Kind, CreatedAt: link.CreatedAt, CreatedVersion: link.CreatedVersion,
+			From: graphNodeRead{GraphNode: link.From}, To: graphNodeRead{GraphNode: link.To},
+		}
+	}
+	for index := range reads {
+		reads[index].From.shape(reader, graphFootnotes{}, graphPrefixes{})
+		reads[index].To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	}
+	return reads
+}
+
+// decisionLinkRead is one link a decision's blocks hold as the dashboard reads it: the link,
+// with the block it reaches carrying the tree of its text. It declares model.DecisionLink's
+// fields in the link's own order, as blockLinkRead declares the block link's.
+type decisionLinkRead struct {
+	FromBlock      string        `json:"from_block"`
+	To             graphNodeRead `json:"to"`
+	CreatedVersion int           `json:"created_version"`
+	CreatedAt      time.Time     `json:"created_at"`
+	Stale          bool          `json:"stale"`
+}
+
+// decisionRead is one decision as the dashboard reads it: the decision, which carries the tree
+// of its own text already (model.Decision.TextTree), with its links shaped to carry the trees of
+// the blocks they reach. The shadowing list stands after the decision's own members, as every
+// embedding read shape's does.
+type decisionRead struct {
+	model.Decision
+	Links []decisionLinkRead `json:"links"`
+}
+
+// decisionReads is a read's decisions shaped for the dashboard, an absent list staying absent.
+// It runs after the request's reader has resolved, so each decision's own tree
+// (model.Decision.TextTree) is already filled where the read registered it and the rows here
+// carry it. The block a link reaches carries no text of its own (newGraphNodeRead), so its tree
+// is read where it stands (shapeBuilt) and asked of no table.
+func decisionReads(decisions []model.Decision, trees bool) []decisionRead {
+	if decisions == nil {
+		return nil
+	}
+	reads := make([]decisionRead, len(decisions))
+	for index := range decisions {
+		reads[index] = decisionRead{Decision: decisions[index]}
+		if decisions[index].Links == nil {
+			continue
+		}
+		reads[index].Links = make([]decisionLinkRead, len(decisions[index].Links))
+		for at := range decisions[index].Links {
+			link := &decisions[index].Links[at]
+			reads[index].Links[at] = decisionLinkRead{
+				FromBlock: link.FromBlock, To: graphNodeRead{GraphNode: link.To},
+				CreatedVersion: link.CreatedVersion, CreatedAt: link.CreatedAt, Stale: link.Stale,
+			}
+		}
+	}
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range reads {
+			for at := range reads[index].Links {
+				reads[index].Links[at].To.shape(reader, graphFootnotes{}, graphPrefixes{})
+			}
+		}
+	})
+	return reads
+}
+
+// outgoingReferenceRead is one item a document cites as the dashboard reads it: the edge, with
+// the cited document carrying the tree of its approval's reason. It declares
+// model.OutgoingReference's fields in that row's own order, as graphEdgeRead declares the
+// edge's, so an answer without the trees header is the bytes model.OutgoingReference writes.
+type outgoingReferenceRead struct {
+	Kind     string        `json:"kind"`
+	ToID     string        `json:"to_id"`
+	Artifact *artifactRead `json:"artifact,omitempty"`
+}
+
+// artifactReferencesRead is what GET /api/v1/artifacts/{id}/references answers: the items the
+// document cites, each cited document carrying the tree of its approval's reason, and the items
+// that cite it, each carrying the tree of its excerpt (model.ReferencedBy.ExcerptTree).
+type artifactReferencesRead struct {
+	Outgoing     []outgoingReferenceRead `json:"outgoing"`
+	ReferencedBy []model.ReferencedBy    `json:"referenced_by"`
+}
+
+// outgoingReferenceReads is the cited items shaped for the dashboard, each cited document's
+// approval reason registered with the request's reader: the reason is a stored text, whose tree
+// the review that wrote it stored.
+func outgoingReferenceReads(outgoing []model.OutgoingReference, reader *displayTreeReader) []outgoingReferenceRead {
+	reads := make([]outgoingReferenceRead, len(outgoing))
+	for index := range outgoing {
+		edge := &outgoing[index]
+		reads[index] = outgoingReferenceRead{Kind: edge.Kind, ToID: edge.ToID}
+		if edge.Artifact == nil {
+			continue
+		}
+		reads[index].Artifact = &artifactRead{Artifact: *edge.Artifact}
+		reads[index].Artifact.shape(reader)
+	}
+	return reads
+}
+
+// registerBacklinkExcerpts registers each backlink's excerpt with reader. An excerpt is a cut of
+// a stored text - the head of the citing item's text or of the block holding the mention
+// (refs.ReferencedBy) - which no writer stores a tree of, so it is read where it stands
+// (shapeBuilt) and stored nowhere, as an edge's excerpt is (graphEdgeReads).
+func registerBacklinkExcerpts(rows []model.ReferencedBy, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			reader.text(&rows[index].ExcerptTree, rows[index].Excerpt)
+		}
+	})
+}
+
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that
 // has a text carries one, a name's as well as a body's head: the head of a block, of an ask, a
 // comment or a message, or a document's mention at the block holding it, is drawn through the
@@ -560,8 +750,8 @@ type graphExcerptRead struct {
 type graphEdgeRead struct {
 	Kind      string            `json:"kind"`
 	Direction string            `json:"direction"`
-	Node      model.GraphNode   `json:"node"`
-	Block     *model.GraphNode  `json:"block,omitempty"`
+	Node      graphNodeRead     `json:"node"`
+	Block     *graphNodeRead    `json:"block,omitempty"`
 	Excerpt   *graphExcerptRead `json:"excerpt,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
 	SourceSeq *int64            `json:"source_seq"`
@@ -587,7 +777,9 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
-				Kind: edge.Kind, Direction: edge.Direction, Node: edge.Node, Block: edge.Block,
+				Kind: edge.Kind, Direction: edge.Direction,
+				Node:      newGraphNodeRead(edge.Node, reader),
+				Block:     newGraphNodePointerRead(edge.Block, reader),
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
 			if edge.Excerpt != nil {
@@ -617,32 +809,66 @@ type graphReferencesRead struct {
 // header is the bytes model.ReferenceLink writes, and one with it differs only by the `name_tree`
 // that closes each row.
 type referenceLinkRead struct {
-	Node     model.GraphNode    `json:"node"`
+	Node     graphNodeRead      `json:"node"`
 	Name     string             `json:"name"`
 	Kinds    []string           `json:"kinds"`
 	Via      model.ReferenceVia `json:"via"`
 	NameTree model.DisplayTree  `json:"name_tree,omitempty"`
 }
 
-// issueReferencesRead is what GET /api/v1/issues/{key}/references answers: model.IssueReferences'
-// fields in its own order, each row of links and linked_from shaped to carry its name's tree.
-type issueReferencesRead struct {
-	Members    []model.ReferenceMember `json:"members"`
-	Truncated  bool                    `json:"truncated"`
-	Links      []referenceLinkRead     `json:"links"`
-	LinkedFrom []referenceLinkRead     `json:"linked_from"`
+// referenceMemberRead is one document of an issue's references read as the dashboard reads it:
+// the row, with the document carrying the tree of its approval's reason. It declares
+// model.ReferenceMember's fields in the row's own order, as referenceLinkRead declares the
+// link's.
+type referenceMemberRead struct {
+	Artifact artifactRead       `json:"artifact"`
+	Depth    int                `json:"depth"`
+	Via      model.ReferenceVia `json:"via"`
 }
 
-// newIssueReferencesRead is an issue's references read shaped for the dashboard, each row's name
-// read into its tree where it stands for a caller that asked for the trees (shapeBuilt). A name
-// is the words the graph read shows for the far node (refs.Closure): a document's name, an
-// issue's title, or the head of an item's text, a cut no writer stores a tree of. So it is read
-// as graphEdgeReads reads an excerpt, and stored nowhere.
-func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
-	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
-		read.Links = referenceLinkReads(references.Links, reader)
-		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
+// issueReferencesRead is what GET /api/v1/issues/{key}/references answers: model.IssueReferences'
+// fields in its own order, each member's document carrying the tree of its approval's reason and
+// each row of links and linked_from the tree of its name.
+type issueReferencesRead struct {
+	Members    []referenceMemberRead `json:"members"`
+	Truncated  bool                  `json:"truncated"`
+	Links      []referenceLinkRead   `json:"links"`
+	LinkedFrom []referenceLinkRead   `json:"linked_from"`
+}
+
+// referenceMemberReads is the members shaped to carry each document's approval reason, an absent
+// list staying absent. The list is made whole before any reason is registered, since each tree
+// field must stand where it will still stand when reader resolves.
+func referenceMemberReads(members []model.ReferenceMember, reader *displayTreeReader) []referenceMemberRead {
+	if members == nil {
+		return nil
+	}
+	reads := make([]referenceMemberRead, len(members))
+	for index := range members {
+		reads[index] = referenceMemberRead{
+			Artifact: artifactRead{Artifact: members[index].Artifact},
+			Depth:    members[index].Depth,
+			Via:      members[index].Via,
+		}
+	}
+	for index := range reads {
+		reads[index].Artifact.shape(reader)
+	}
+	return reads
+}
+
+// newIssueReferencesRead is an issue's references read shaped for the dashboard. Each row's name
+// is read into its tree where it stands for a caller that asked for the trees (shapeBuilt): a
+// name is the words the graph read shows for the far node (refs.Closure) - a document's name, an
+// issue's title, or the head of an item's text - a cut no writer stores a tree of, so it is read
+// as graphEdgeReads reads an excerpt, and stored nowhere. Each member's approval reason is a
+// stored text instead, whose tree the review that wrote it stored, so it goes through the
+// request's own reader.
+func newIssueReferencesRead(references model.IssueReferences, reader *displayTreeReader, trees bool) issueReferencesRead {
+	read := issueReferencesRead{Members: referenceMemberReads(references.Members, reader), Truncated: references.Truncated}
+	shapeBuilt(trees, func(built *displayTreeReader) {
+		read.Links = referenceLinkReads(references.Links, built)
+		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, built)
 	})
 	return read
 }
@@ -656,8 +882,13 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	}
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
-		reads[index] = referenceLinkRead{Node: row.Node, Name: row.Name, Kinds: row.Kinds, Via: row.Via}
-		reader.text(&reads[index].NameTree, row.Name)
+		reads[index] = referenceLinkRead{
+			Node: graphNodeRead{GraphNode: row.Node}, Name: row.Name, Kinds: row.Kinds, Via: row.Via,
+		}
+	}
+	for index := range reads {
+		reads[index].Node.shape(reader, graphFootnotes{}, graphPrefixes{})
+		reader.text(&reads[index].NameTree, reads[index].Name)
 	}
 	return reads
 }
@@ -791,6 +1022,20 @@ func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
 		return nil
 	}
 	return &model.AskAnswerWithTree{AskAnswer: *answer}
+}
+
+// newAskResolutionWithTree is why an ask no longer needs an answer, with the tree of that
+// reason, and nil where no resolution settled it. A search hit's ask and a related item's ask
+// both read one. An ask read shapes its own resolution and registers that reason with the rest
+// of the ask's texts (shapedAsk.shape), so the one walk names every text of an ask exactly once.
+// Dispatch's own words on a decline are no stored text and carry no tree.
+func newAskResolutionWithTree(resolution *model.AskResolution, reader *displayTreeReader) *model.AskResolutionWithTree {
+	if resolution == nil {
+		return nil
+	}
+	read := &model.AskResolutionWithTree{AskResolution: *resolution}
+	reader.text(&read.ReasonTree, resolution.Reason)
+	return read
 }
 
 // registerChosenLabels registers each label answer chose with reader, each filling the entry of

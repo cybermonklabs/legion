@@ -148,6 +148,9 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.MaxChars != nil {
 		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -163,9 +166,9 @@ type blockLinksV2Query struct {
 // blockLinksV2 is GET /api/v2/block-links's answer: the links in the envelope, the document
 // nodes beside it.
 type blockLinksV2 struct {
-	From model.GraphNode `json:"from"`
-	To   model.GraphNode `json:"to"`
-	page[model.BlockLink]
+	From graphNodeRead `json:"from"`
+	To   graphNodeRead `json:"to"`
+	page[blockLinkRead]
 }
 
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
@@ -186,7 +189,16 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], page: pageOf(links, query.pageQuery)})
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	answer := blockLinksV2{
+		From: graphNodeRead{GraphNode: documents[0]},
+		To:   graphNodeRead{GraphNode: documents[1]},
+		page: pageOf(blockLinkReads(links, reader), query.pageQuery),
+	}
+	answer.From.shape(reader, graphFootnotes{}, graphPrefixes{})
+	answer.To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referenceTargetsV2Query is GET /api/v2/reference-targets's query: the references to resolve,

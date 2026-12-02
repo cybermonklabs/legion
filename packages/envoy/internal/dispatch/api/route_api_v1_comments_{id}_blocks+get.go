@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,5 +15,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   deletedFor(http.MethodGet, "/comments/{id}?include=blocks"),
 	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.ItemBlocks{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: itemBlocksRead{}},
 })

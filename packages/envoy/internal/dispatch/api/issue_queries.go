@@ -1196,6 +1196,18 @@ func (s *server) readIssueListing(
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
+	// The reason an attachment of mode `none` gives is a stored text, read as the issue's own
+	// read reads it (issueDetail.ComponentsReasonTree): every row's reason is one query of the
+	// stored trees, and what it did not hold is stored beside the rest of the request. The rows
+	// are registered after every filter has cut the listing, so a row no reader is answered
+	// carries no tree and costs no reading.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range issues {
+		if issues[index].Components.Mode == "none" {
+			reader.textOf(&issues[index].ComponentsReasonTree, issues[index].Components.Reason)
+		}
+	}
+	reader.resolve()
 	return issues, total, true
 }
 

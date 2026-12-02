@@ -35,6 +35,9 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 	s.writeItemBlocks(w, r, refs.ItemMessage)
 }
 
+// writeItemBlocks answers the blocks read of the post the path's {id} names. Each block carries
+// the display tree of its whole text, and the item node the tree of its own, for a caller that
+// sent the header and for no other (shapeItemBlocks).
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -45,7 +48,10 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	read := newItemBlocksRead(answer, reader)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // itemBlocks is comment or message id's blocks as the blocks routes answer them. A read never

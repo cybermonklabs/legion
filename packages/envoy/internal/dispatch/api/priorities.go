@@ -659,6 +659,9 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, acts)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, acts)
 }
 
@@ -674,6 +677,20 @@ func priorityActsOf(ctx context.Context, q prioritystore.Queryer, id string) ([]
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
 	return acts, nil
+}
+
+// shapePriorityActs registers the description each `description` act states with reader, which
+// fills that act's own ValueTree. It is the one act whose value is a stored text - the
+// description a write of the priority stored the tree of (model.Priority.DescriptionTree) - so it
+// goes through the request's own reader, which copies the stored bytes where the table holds
+// them. Every other act states a title, an owner, a rank, a state, a visibility or an issue, none
+// of which any writer stores a tree of.
+func shapePriorityActs(reader *displayTreeReader, acts []model.PriorityAct) {
+	for index := range acts {
+		if acts[index].Field == prioritystore.AttributeDescription {
+			reader.text(&acts[index].ValueTree, acts[index].Value)
+		}
+	}
 }
 
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its
