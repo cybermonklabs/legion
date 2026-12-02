@@ -1063,7 +1063,7 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 	plain := create(body())
 	extended := body()
-	extended["due_date"] = "2026-11-01"
+	extended["deadline"] = "2026-11-01"
 	extended["reviewers"] = map[string]any{"required": 2}
 	withExtra := create(extended)
 	if !reflect.DeepEqual(withExtra, plain) {
@@ -1086,7 +1086,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "due_date": "2026-11-01",
+		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "deadline": "2026-11-01",
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body.String())
@@ -1107,8 +1107,8 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 		}
 		found = append(found, record.Members...)
 	}
-	if !reflect.DeepEqual(found, []string{"due_date", "reviewers"}) {
-		t.Fatalf("ignored members logged = %v, want [due_date reviewers]; logs:\n%s", found, logs.String())
+	if !reflect.DeepEqual(found, []string{"deadline", "reviewers"}) {
+		t.Fatalf("ignored members logged = %v, want [deadline reviewers]; logs:\n%s", found, logs.String())
 	}
 }
 
