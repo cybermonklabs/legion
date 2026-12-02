@@ -8,6 +8,9 @@
 # request (pull_request_review) and on a dispatch of a branch that selects by its diff, and hands
 # the base it prints to the filter generation as CI_FILTERS_BASE
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# envoy-go-race-api's legs and envoy-go's differential job run it on a dispatch of a branch other
+# than main, for the commit their comparison with the base reads (the API's route and field
+# comparison, and the pmdoc differential), and hand on the base it prints as BASELINE_SHA.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch: the first parent of the commit the run checked out. That

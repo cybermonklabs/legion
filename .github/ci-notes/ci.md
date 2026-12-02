@@ -3813,15 +3813,19 @@ appending them to airlock-mutants-<mutant>.jsonl for the mutated copy or
 airlock-mutants-<mutant>.baseline.jsonl for the unmutated one, with a proxy run's protocol
 (.http-1.1 or .h2) before the .jsonl.
 
-The base revision the script compares against is the merge group's base sha, and on any other run
-the checked-out commit's parent: on a pull request GitHub's merge commit's first parent, since the
-event's own base sha is older whenever main has moved (#the-commit-a-change-is-measured-against),
-and on a dispatch its parent, after a depth-2 fetch. The shallow checkout lacks it, so a step of
-its own fetches it and hands it to the differential step as BASELINE_SHA through its step output,
-not `$GITHUB_ENV`, which check-ci-filters.sh reads as able to move what every later go command
-compiles. The corpus is every tracked `*.md` file of this commit but the in-repo corpus the script
-always reads, built by one python3 process into one JSONL file of `{"id", "md"}` lines. A failed
-gate names each flagged document in report.jsonl alone, so a failure uploads it.
+The base revision the script compares against is the commit the run's change lands onto
+(#the-commit-a-change-is-measured-against): the merge group's base sha; on a dispatch of a branch
+other than main, the branch's merge base with main, which .github/scripts/edited-migrations-base.sh
+finds, since the branch's own parent is the branch before its last merge of main, and main's
+changes since then would read as this change's; and on any other run the checked-out commit's
+parent, after a depth-2 fetch: on a pull request GitHub's merge commit's first parent, since the
+event's own base sha is older whenever main has moved, and on a dispatch of main its parent. The
+shallow checkout lacks it, so a step of its own fetches it and hands it to the differential step as
+BASELINE_SHA through its step output, not `$GITHUB_ENV`, which check-ci-filters.sh reads as able to
+move what every later go command compiles. The corpus is every tracked `*.md` file of this commit
+but the in-repo corpus the script always reads, built by one python3 process into one JSONL file of
+`{"id", "md"}` lines. A failed gate names each flagged document in report.jsonl alone, so a failure
+uploads it.
 
 ## What envoy-go's natslive step runs
 

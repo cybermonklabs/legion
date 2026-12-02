@@ -136,6 +136,11 @@ GATE = gate("envoy_go", "envoy-go", runs=[
      f"{DIFFERENTIAL_SCRIPT_PATH}'s engineRead runs `bun $gen/differential.ts` on every rendering"),
     ("packages/proof-editor/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts imports @legion/proof-editor"),
     ("packages/contracts/src/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts reads the contracts @legion/proof-editor imports"),
+    (EDITED_MIGRATIONS_BASE, f"{at(ENVOY_DIFFERENTIAL_JOB, 'Fetch the base the differential compares with', ENVOY_GO_FILE)} "
+                             "runs it on a dispatch of a branch, for the branch's merge base with main"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at(ENVOY_DIFFERENTIAL_JOB, 'Fetch the base the differential compares with', ENVOY_GO_FILE)}: "
+     "edited-migrations-base.sh fetches the base through it"),
 ) + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)

@@ -110,25 +110,31 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The commit the API's route and field comparison reads its fork point's OpenAPI document at
       # (TestNoRouteOrFieldTheForkPointServedIsGone, no_reach_base_test.go, through
-      # internal/testbaseline): the merge group's base, and on any other run the checked-out
-      # commit's parent - on a pull request GitHub's merge commit's first parent, the main the change
-      # lands on, where the event's own base.sha is older whenever main has moved
-      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The shallow checkout lacks
-      # either, so this step fetches it. Every leg fetches it, whichever group holds the test.
-      # The race step takes it as BASELINE_SHA from this step's output, not from $GITHUB_ENV, which
-      # check-ci-filters.sh reads as able to move what every later go command compiles; the test
-      # fails on GitHub Actions without it (testprereq.Require).
+      # internal/testbaseline): the commit the run's change lands onto
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That is the merge group's
+      # base; on a dispatch of a branch other than main, the branch's merge base with main, which
+      # .github/scripts/edited-migrations-base.sh finds (the branch's own parent would be the branch
+      # before its last merge of main, and main's changes since then would read as removed); and on
+      # any other run the checked-out commit's parent - on a pull request GitHub's merge commit's
+      # first parent, the main the change lands on, where the event's own base.sha is older
+      # whenever main has moved. The shallow checkout lacks each of them, so this step fetches it.
+      # Every leg fetches it, whichever group holds the test. The race step takes it as
+      # BASELINE_SHA from this step's output, not from $GITHUB_ENV, which check-ci-filters.sh reads
+      # as able to move what every later go command compiles; the test fails on GitHub Actions
+      # without it (testprereq.Require).
       - name: Fetch the base the API's route and field comparison reads
         id: base
         env:
           BASELINE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           base=$BASELINE_SHA
-          if [ -z "$base" ]; then
+          if [ -n "$base" ]; then
+            git fetch --no-tags --depth=1 origin "$base"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            base=$(.github/scripts/edited-migrations-base.sh)
+          else
             git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
             base=$(git rev-parse HEAD^)
-          else
-            git fetch --no-tags --depth=1 origin "$base"
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a
