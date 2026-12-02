@@ -38,6 +38,7 @@ const (
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
+	OutboxKindTaskBranch       OutboxKind = "task_branch"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -179,7 +180,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -2252,6 +2253,27 @@ type IssueBranch struct {
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
+type TaskBranch struct {
+	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
+	// one of an earlier generation among them, finishes without acting.
+	Generation uint64 `json:"generation"`
+	// Task is the id of the task, as the plan's rows name it.
+	Task string `json:"task"`
+}
+
+func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
 // The stages of a merge read, in the order the census runs them (MergeReadProgress.Stage). The
 // empty stage is a read not started.
 const (
@@ -3280,6 +3302,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskBranch:
+		value := TaskBranch{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3436,6 +3464,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case TaskBranch:
+		if value.Task == "" {
+			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")

@@ -166,7 +166,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		conn := h.conn()
 		identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 		result := async(func() error {
-			_, err := conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second)
+			_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second)
 			return err
 		})
 		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)

@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The two operation times an overlap's operations carry (JJ_OP_TIMESTAMP). The next jj command
@@ -451,9 +453,16 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 
 	t.Run("the lock held past a start at the branch's budget", func(t *testing.T) {
 		// The start's first jj command snapshots the working copy, so a start that ran it while
-		// an adoption held the lock would be the overlap the lock is for; it runs no jj at all.
-		w := podWorkspace{t: t, home: t.TempDir(), dir: t.TempDir()}
-		if err := os.Mkdir(filepath.Join(w.dir, ".jj"), 0o755); err != nil {
+		// an adoption held the lock would be the overlap the lock is for; it runs no jj at all. The
+		// workspace is in the directory workspace.Location gives WIDGETS-42, from whose name the shim
+		// reads that legion/WIDGETS-42 is its issue's own branch (adoptsBranch), so the start
+		// reaches the lock.
+		located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := podWorkspace{t: t, home: t.TempDir(), dir: located.Dir}
+		if err := os.MkdirAll(filepath.Join(w.dir, ".jj"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		lock := filepath.Join(w.dir, ".jj", "legion-workspace.lock")

@@ -432,10 +432,11 @@ func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }
 
-// Adoption goes over the claim's connection, to the recorded process only, and the runtime answers
-// the shim's account of it unchanged beside the error: the commits in which the update of a stale
-// working copy left the role's edits, which the claim records and the role's next task names,
-// whether the shim then adopted the working copy or refused it.
+// Adoption goes over the claim's connection, to the recorded process only, naming the branch of
+// the task whose working copy it is, and the runtime answers the shim's account of it unchanged
+// beside the error: the commits in which the update of a stale working copy left the role's edits,
+// which the claim records and the role's next task names, whether the shim then adopted the
+// working copy or refused it.
 func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 	t.Parallel()
 	edits := []string{"c45ff7e33d4899a2b99db849241fe128115021b0", "5b1d0c3e8a7f9d2b4c6e0a1f3d5b7c9e2a4f6d8b"}
@@ -456,7 +457,7 @@ func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 			g.conns.Register(workerToken, conn)
 			loc := g.spawn(workerSpec(t))
 			id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
-			adoption, err := g.r.AdoptWorkingCopy(g.ctx, loc, id)
+			adoption, err := g.r.AdoptWorkingCopy(g.ctx, loc, id, "legion/INFRA-1.d")
 			if tc.refusal == nil && err != nil {
 				t.Fatal(err)
 			}
@@ -466,10 +467,10 @@ func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 			if !slices.Equal(adoption.EditsCommits, edits) {
 				t.Fatalf("AdoptWorkingCopy answered the commits %q, want the shim's %q", adoption.EditsCommits, edits)
 			}
-			if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id {
-				t.Fatalf("adoptions %+v", adoptions)
+			if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id || adoptions[0].Branch != "legion/INFRA-1.d" {
+				t.Fatalf("adoptions %+v, want one of %s for legion/INFRA-1.d", adoptions, id.Name)
 			}
-			if _, err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id); err == nil || len(conn.Adoptions()) != 1 {
+			if _, err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id, ""); err == nil || len(conn.Adoptions()) != 1 {
 				t.Fatal("a stale locator's adoption was asked")
 			}
 		})

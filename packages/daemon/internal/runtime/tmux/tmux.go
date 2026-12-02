@@ -888,13 +888,14 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 	return conn, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of its working copy (`jj
-// --ignore-working-copy metaedit --update-author`, or `jj --ignore-working-copy new` over a
-// described `@`, run in the pane's own workspace, after `jj workspace update-stale` where that
-// working copy is stale) over the claim's connection, bounded by the adoption timeout, and
-// answers the shim's account of it beside the error (runtime.Adoption). The recorded process
-// must still verify: the connection is its.
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) (runtime.Adoption, error) {
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own (`jj --ignore-working-copy metaedit --update-author`, or `jj
+// --ignore-working-copy new` over a described `@`, run in that working copy, after `jj workspace
+// update-stale` where it is stale) over the claim's connection, bounded by the adoption timeout,
+// and answers the shim's account of it beside the error (runtime.Adoption). The recorded process
+// must still verify: the connection is its. This release's shim refuses a task's branch, and its
+// daemon sends none (shimwire.AdoptWorkingCopy).
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return runtime.Adoption{}, err
@@ -903,7 +904,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return runtime.Adoption{}, fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	adoption, err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout)
+	adoption, err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout)
 	if err != nil {
 		return adoption, fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}

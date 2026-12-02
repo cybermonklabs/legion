@@ -585,7 +585,7 @@ func TestTheRealShimRefusesAnAdoptionAStaleLockWedges(t *testing.T) {
 
 	_, err = conn.AdoptWorkingCopy(ctx, runtime.GitIdentity{
 		Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com",
-	}, slowCommandTimeout)
+	}, "", slowCommandTimeout)
 
 	var refused *stream.RefusedError
 	if !errors.As(err, &refused) || !errors.Is(err, runtime.ErrAdoptRefused) {
@@ -663,7 +663,7 @@ func TestTheRealShimNamesTheCommitThatHoldsAStaleWorkspacesEdits(t *testing.T) {
 
 	adoption, err := conn.AdoptWorkingCopy(ctx, runtime.GitIdentity{
 		Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com",
-	}, slowCommandTimeout)
+	}, "", slowCommandTimeout)
 	if err != nil || len(adoption.EditsCommits) != 1 {
 		t.Fatalf("AdoptWorkingCopy = %+v, %v; want success naming the one commit that holds the edits; the shim's output:\n%s", adoption, err, shim.output.String())
 	}

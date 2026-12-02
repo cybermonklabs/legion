@@ -183,7 +183,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					_, err := conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 					return err
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
@@ -199,7 +199,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					_, err := conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 					return err
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
@@ -223,7 +223,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					_, err := conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 					return err
 				})
 				p.expect(shimwire.TypeAdoptWorkingCopy)
@@ -921,7 +921,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	var adoption runtime.Adoption
 	adopt := func() error {
 		var err error
-		adoption, err = conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second)
+		adoption, err = conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second)
 		return err
 	}
 	okCommits, refusedCommits := []string{strings.Repeat("c", 40)}, []string{strings.Repeat("d", 40), strings.Repeat("e", 40)}
@@ -950,8 +950,46 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("the adoption the shim refused names the commits %q, want the shim's %q", adoption.EditsCommits, refusedCommits)
 	}
 
-	if _, err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, time.Second); err == nil {
+	if _, err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
 		t.Fatal("AdoptWorkingCopy sent a frame with no identity")
+	}
+	if _, err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
+	}
+}
+
+// The adoption names the branch of the task whose working copy the shim adopts, on the wire:
+// `"branch":"legion/INFRA-1.d"`. The issue's own working copy, "", is a frame with no branch key,
+// the line a shim built before the key reads as it always has.
+func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
+	for _, branch := range []string{"legion/INFRA-1.d", ""} {
+		result := async(func() error {
+			_, err := conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second)
+			return err
+		})
+		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("AdoptWorkingCopy(%q): %v", branch, err)
+		}
+		var line string
+		for _, written := range p.lines() {
+			if strings.Contains(written, `"id":"`+request.ID+`"`) {
+				line = written
+			}
+		}
+		switch {
+		case line == "":
+			t.Fatalf("no line of the wire carries the adoption %s", request.ID)
+		case branch != "" && !strings.Contains(line, `"branch":"`+branch+`"`):
+			t.Errorf("the adoption of %s went on the wire as %s, which names no branch %s", branch, line, branch)
+		case branch == "" && strings.Contains(line, `"branch"`):
+			t.Errorf("the adoption of the issue's own working copy went on the wire as %s, want no branch key", line)
+		}
 	}
 }
 

@@ -457,7 +457,7 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.Duration) (runtime.Adoption, error) {
+func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) (runtime.Adoption, error) {
 	if answer := c.adoption.Load(); answer != nil {
 		return answer.adoption, answer.err
 	}
@@ -1873,7 +1873,7 @@ func TestRealTmuxAdoptionPassesTheShimsEditsCommitsThrough(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn.answerAdoption(runtime.Adoption{EditsCommits: edits}, tc.refusal)
-			adoption, err := r.rt.AdoptWorkingCopy(ctx, loc, id)
+			adoption, err := r.rt.AdoptWorkingCopy(ctx, loc, id, "")
 			if tc.refusal == nil && err != nil {
 				t.Fatal(err)
 			}

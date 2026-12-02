@@ -854,11 +854,12 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 // AdoptWorkingCopy is nothing to do for a proof that leaves adoptWithin zero: its workers commit
 // nothing, and their working directory is no jj workspace, so no update leaves an edit in any
 // commit. A proof that sets it has the pane's own shim adopt the working copy over the claim's
-// connection within that bound, as the tmux runtime has it (runtime/tmux's AdoptWorkingCopy), and
-// answers the shim's account of it beside the error (runtime.Adoption). The recorded process must
-// still run, since the connection is its, and a refusal wraps the connection's own, so the daemon
-// reads the shim's refusal as the far side's answer (runtime.ErrAdoptRefused).
-func (r *localRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) (runtime.Adoption, error) {
+// connection within that bound, naming the branch of the task whose working copy it is, as the
+// tmux runtime has it (runtime/tmux's AdoptWorkingCopy), and answers the shim's account of it
+// beside the error (runtime.Adoption). The recorded process must still run, since the connection
+// is its, and a refusal wraps the connection's own, so the daemon reads the shim's refusal as the
+// far side's answer (runtime.ErrAdoptRefused).
+func (r *localRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	if r.adoptWithin <= 0 {
 		return runtime.Adoption{}, nil
 	}
@@ -872,7 +873,7 @@ func (r *localRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator
 	if !ok {
 		return runtime.Adoption{}, fmt.Errorf("adopt %s's working copy: the claim has no connection to ask over", loc.Claim)
 	}
-	adoption, err := conn.AdoptWorkingCopy(ctx, id, r.adoptWithin)
+	adoption, err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptWithin)
 	if err != nil {
 		return adoption, fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}

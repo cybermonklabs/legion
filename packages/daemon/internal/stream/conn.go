@@ -413,15 +413,15 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// AdoptWorkingCopy asks the shim to set the author of its workspace's working copy. The shim
-// runs the command within timeout; the answer is awaited for that plus the RPC timeout, the
-// round trip (worker-rpc.ts:492-505). The shim's answer names each commit in which bringing a
-// stale working copy up to date left the edits that no jj command had recorded, on a refusal as
-// on a success, and the adoption answers them beside the error; an answer with no such field, a
-// shim of an earlier release's, names none.
-func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, timeout time.Duration) (runtime.Adoption, error) {
+// AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own. The shim runs the command within timeout; the answer is
+// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505). The shim's
+// answer names each commit in which bringing a stale working copy up to date left the edits that
+// no jj command had recorded, on a refusal as on a success, and the adoption answers them beside
+// the error; an answer with no such field, a shim of an earlier release's, names none.
+func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) (runtime.Adoption, error) {
 	id := rand.Text()
-	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
 	if err := frame.Validate(); err != nil {
 		return runtime.Adoption{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}

@@ -2348,7 +2348,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 		return nil, fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
 	}
 	started := m.deps.Clock.Now()
-	adoption, err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id)
+	adoption, err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, "")
 	if err != nil {
 		return adoption.EditsCommits, err
 	}
