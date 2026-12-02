@@ -199,6 +199,7 @@ option '--warning'
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'scripts/e2e/pack-memory-probe.sh'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'docs/site/media/broker/README.md'
+elsewhere 'scripts/e2e/answer-loop.sh' 'the tar of the ubuntu-24.04 GitHub-hosted runner that answer-loop-proof.yaml of theorem-labs/agent-infra runs it on'
 future=$(($(date +%s) + 400 * 86400))
 t --mtime="@$future" -cf future.tar -C src a.txt || fail "tar --mtime=@$future -cf exited $?"
 mkdir quiet loud
