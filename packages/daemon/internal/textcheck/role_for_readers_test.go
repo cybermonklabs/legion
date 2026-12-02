@@ -131,6 +131,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/fix.go", fn: "Engine.ciReaders"}:                         {calls: 1, test: "TestAnIssueAtAdmittedHasNoReaderOfItsCINews"},
 	{file: "internal/workflow/ci_news.go", fn: "Engine.ciReceivers"}:                   {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
 	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
+	{file: "internal/workflow/fix_branches.go", fn: "Engine.UpdatePushes"}:             {calls: 1, test: "TestAnUpdateRoundNamesEachBoundStepByTheRoleOfItsPhase"},
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, test: "TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"},
