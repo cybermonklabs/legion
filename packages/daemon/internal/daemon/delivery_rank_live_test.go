@@ -50,8 +50,8 @@ type rankStep struct {
 }
 
 // TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-// Not parallel: each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
+	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
 		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
