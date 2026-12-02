@@ -566,16 +566,16 @@ func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.C
 	return JudgeDispatchOn(ctx, m.clock(), end)
 }
 
-// JudgeDispatchOn is the one bound every read of Dispatch on the model judge's path runs under,
-// armed on c for a run that ends at end on c: ctx, ended JudgeDispatchBound from c's now or
-// JudgeRowReserve before end, whichever comes first, and marked so a test can tell each read of a
-// run made under it (UnderJudgeDispatch) from one that bypassed it; a zero end is a run with no
-// end of its own. A context already under the bound is answered as it is, so a read inside the
-// judge's phase shares the phase's bound rather than starting one of its own. The run's end is
-// given rather than read from ctx, because a context a clock other than the wall clock made need
-// not report its deadline (a clocktest.Fake's does not). The judge's Dispatch phase is made here,
-// on the judge's clock, and the machine's own reads for the judge on the machine's clock
-// (Machine.judgeDispatch).
+// JudgeDispatchOn is the one bound the model judge's Dispatch phase and its decision's reads of
+// Dispatch run under (the ask read has a bound of its own: judge's dispatchBound), armed on c for
+// a run that ends at end on c: ctx, ended JudgeDispatchBound from c's now or JudgeRowReserve
+// before end, whichever comes first, and marked so a test can tell each read of a run made under
+// it (UnderJudgeDispatch) from one that bypassed it; a zero end is a run with no end of its own. A
+// context already under the bound is answered as it is, so a read inside the judge's phase shares
+// the phase's bound rather than starting one of its own. The run's end is given rather than read
+// from ctx, because a context a clock other than the wall clock made need not report its deadline
+// (a clocktest.Fake's does not). The judge's Dispatch phase is made here, on the judge's clock,
+// and the machine's own reads for the judge on the machine's clock (Machine.judgeDispatch).
 func JudgeDispatchOn(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
