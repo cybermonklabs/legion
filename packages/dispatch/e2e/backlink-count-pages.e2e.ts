@@ -11,30 +11,70 @@
 
 import { readFileSync } from "node:fs";
 
+import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { statusText } from "../web/src/features/project/board-model";
+import { listedSession, setLiveSessions } from "./agents";
 import {
   baseUrl,
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
+  getIssue,
+  listIssues,
+  patchIssue,
   requestApproval,
   userHeaders,
 } from "./api";
 import { AWAITED_SAVE_ROWS, awaitedSaveCases, type IssuePageKind } from "./awaited-saves";
 import {
+  CORPUS_ARM_NAMES,
   CORPUS_ISSUES,
+  CORPUS_PROJECTS,
+  type CorpusArmDelta,
   type CorpusFixture,
+  type CorpusIssueArms,
   corpusHostOf,
   expect,
+  type Locator,
   type Page,
   queryQNull,
+  readCorpusArms,
   readStoredCounts,
   type TestInfo,
   test,
 } from "./corpus-test";
-import { openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails } from "./issue-page";
+import { blockId, connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { inboxPane } from "./inbox-pane";
+import { replyRowId } from "./inbox-threads";
+import { issueDetailsRow, openIssueDetails } from "./issue-details";
+import { closeDetails, gotoIssue, openDetails } from "./issue-page";
+import { nodeRow, nodeRows } from "./issue-page-g";
+import { detailsRow } from "./issue-page-h";
+import { childRow, openPreset } from "./issue-page-i";
+import { composerField, composerTarget } from "./issue-page-l";
+import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { expectHeaderDrawn, issueHeader } from "./issue-page-p";
+import {
+  CHOOSER,
+  loadThreads,
+  NEW_THREAD,
+  NEW_THREAD_BOX,
+  newThreadPanel,
+  openedRecord,
+  recordBox,
+  SEND,
+  threadsList,
+} from "./issue-page-threads";
+import { navigateInApp, pastePicture } from "./sends";
+import { sessionIds } from "./session-ids";
+import { expandedState, settledState, settledValue } from "./settled";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 const PRIMARY_ISSUE = CORPUS_ISSUES[0] ?? "SHAPEA-1";
@@ -505,12 +545,19 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
 test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
 
-  // Seed one unread reply on PRIMARY_ISSUE from bob so the Inbox opens its thread body for alice.
-  // The comment is the issue's own, which its count holds, so the count is read once the worker
-  // has stored it.
+  // Seed a thread on PRIMARY_ISSUE that bob started, alice replied in and bob answered: one of
+  // alice's own threads, which the Inbox lists and opens in its thread body (`ThreadBody.tsx`'s
+  // CommentThreadBody), as `inbox-quoted-range.e2e.ts` seeds one. The comments are the issue's
+  // own, which its count holds, so the count is read once the worker has stored it.
+  const thread = await createComment(
+    PRIMARY_ISSUE,
+    { body: `Inbox thread check for ${PRIMARY_ISSUE}.` },
+    { login: "bob" }
+  );
+  await createComment(PRIMARY_ISSUE, { body: "Which count do you mean?", reply_to: thread.id });
   await createComment(
     PRIMARY_ISSUE,
-    { body: `Inbox thread check for ${PRIMARY_ISSUE} (@alice).` },
+    { body: "The one the header draws.", reply_to: thread.id },
     { login: "bob" }
   );
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
@@ -553,13 +600,12 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     true
   );
 
-  // 3. Navigate to the Inbox in the same browser session and open the thread -> sends no option
-  //    and draws no ReferencedByCountControl.
+  // 3. Open the thread in the Inbox in the same browser session, by the address its row has
+  //    (`?item=`, as `inbox-quoted-range.e2e.ts` opens one) -> sends no option and draws no
+  //    ReferencedByCountControl.
   reads.reset();
-  await page.goto("/");
-  const inboxRow = page.getByText(`Inbox thread check for ${PRIMARY_ISSUE}`).first();
-  await expect(inboxRow).toBeVisible();
-  await inboxRow.click();
+  await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
+  await expect(inboxPane(page).getByText(`Inbox thread check for ${PRIMARY_ISSUE}.`)).toBeVisible();
   await expectLoadSettled(reads);
 
   const inboxIssueReads = reads.requests
@@ -692,363 +738,813 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
 // 11. AwaitedSave/<page>/<act> for every row of e2e/awaited-saves.ts
 // ---------------------------------------------------------------------------
 
-/** Executes one timed run of an awaited save act on `page`, returning the gesture-to-drawn-result
- *  elapsed milliseconds and the corpus issue key whose Q(NULL) changed. */
-async function runAwaitedSaveOnce(
-  page: Page,
-  pageKind: IssuePageKind,
-  rowId: string,
-  runIndex: number,
-  corpus: CorpusFixture
-): Promise<{ readonly elapsedMs: number; readonly targetIssue: string }> {
-  const targetIssue = PRIMARY_ISSUE;
-  const hostIssue = PRIMARY_HOST;
-  const tag = `${rowId}-${pageKind}-run-${runIndex}`;
+// Every act targets the large issue `PRIMARY_ISSUE`: what a run saves cites it, or changes one of
+// its counted relations (its children, the issues that wait on it, its documents). A run makes
+// what its act needs afresh, through `e2e/api.ts` or through the page where the API has no such
+// write, loads the page, and waits for it to draw what the act starts from; only the act's last
+// input - the click, key or paste that saves - to the drawn saved result is timed. The issues a
+// run makes for itself are in the corpus's first project, whose next key is past the seed's.
 
-  switch (rowId) {
-    case "set-or-clear-parent": {
-      const child = await createIssue({ project: "SHAPEA", title: `Parent test child ${tag}` });
-      await openIssueOnPage(page, child.key, pageKind);
-      if (pageKind === "new") {
-        await openDetails(page);
-        await page
-          .getByRole("button", { name: /Set parent|Parent/ })
-          .first()
-          .click();
-      } else {
-        await page
-          .getByRole("button", { name: /Parent|Set parent/i })
-          .first()
-          .click();
-      }
-      const input = page.locator("#issue-parent");
-      await input.fill(targetIssue);
-      const started = performance.now();
-      await input.press("Enter");
-      await expect(page.getByRole("link", { name: new RegExp(targetIssue) }).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { children: 1 });
-      return { elapsedMs, targetIssue };
-    }
+const AWAITED_PROJECT = CORPUS_PROJECTS[0];
+/** How every saved item names the large issue. */
+const CITATION = `dispatch://${PRIMARY_ISSUE}`;
+/** The agent that asks the questions and requests the approvals a person answers here: a person
+ *  answers an agent's question, and an approval request waits on the issue's assignee. */
+const ASKER = {
+  actor: { id: "awaited-save-asker", kind: "session" as const },
+  as: "agent" as const,
+};
 
-    case "save-blocked-by": {
-      const waiter = await createIssue({ project: "SHAPEA", title: `Blocked-by waiter ${tag}` });
-      await openIssueOnPage(page, waiter.key, "new");
-      await openDetails(page);
-      await page
-        .getByRole("button", { name: /Blocked by/i })
-        .first()
-        .click();
-      const box = page.getByRole("textbox", { name: /Blocked by/i }).first();
-      await box.fill(targetIssue);
-      const saveBtn = page.getByRole("button", { name: /^Save$/ }).first();
-      const started = performance.now();
-      await saveBtn.click();
-      await expect(page.getByRole("link", { name: new RegExp(targetIssue) }).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { blocked_issues: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "status-move-unlinks-children": {
-      // Seed a child linked to targetIssue, then move the child or unlink children via status-change.
-      const parent = targetIssue;
-      const child = await createIssue({
-        parent,
-        project: "SHAPEA",
-        title: `Unlink child ${tag}`,
-      });
-      corpus.recordDelta(targetIssue, { children: 1 });
-      await openIssueOnPage(page, parent, pageKind);
-      const statusBtn = page
-        .getByRole("combobox", { name: /Status/i })
-        .or(page.getByRole("button", { name: /Status/i }));
-      await statusBtn.first().click();
-      const doneOption = page
-        .getByRole("option", { name: /Done/i })
-        .or(page.getByRole("menuitemradio", { name: /Done/i }));
-      const started = performance.now();
-      await doneOption.first().click();
-      const unlinkBtn = page.getByRole("button", { name: /Unlink/i });
-      await expect(unlinkBtn).toBeVisible();
-      await unlinkBtn.click();
-      await expect(page.getByText(child.key)).toBeHidden();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { children: -1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "post-citing-item": {
-      await openIssueOnPage(page, hostIssue, pageKind, pageKind === "today" ? "/conversation" : "");
-      const bodyText = `Awaited save citation ${tag} dispatch://${targetIssue}`;
-      const composer = page.getByRole("textbox", { name: /Comment|Message|Reply/i }).first();
-      await composer.fill(bodyText);
-      const sendBtn = page.getByRole("button", { name: /^Send$/ }).first();
-      const started = performance.now();
-      await sendBtn.click();
-      await expect(page.getByText(bodyText).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { comment_block_links: 1, mentions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "edit-comment-citation": {
-      const created = await createComment(hostIssue, {
-        body: `Editable baseline comment ${tag}.`,
-      });
-      await openIssueOnPage(page, hostIssue, pageKind, pageKind === "today" ? "/conversation" : "");
-      await expect(page.getByText(`Editable baseline comment ${tag}.`).first()).toBeVisible();
-      const editBtn = page.getByRole("button", { name: /^Edit$/ }).first();
-      await editBtn.click();
-      const editedText = `Edited comment ${tag} now cites dispatch://${targetIssue}`;
-      const editBox = page.getByRole("textbox", { name: /Edit|Comment/i }).first();
-      await editBox.fill(editedText);
-      const saveBtn = page.getByRole("button", { name: /^Save$/ }).first();
-      const started = performance.now();
-      await saveBtn.click();
-      await expect(page.getByText(editedText).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      expect(created.id).toBeTruthy();
-      corpus.recordDelta(targetIssue, { comment_block_links: 1, mentions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "new-message-thread": {
-      await openIssueOnPage(page, hostIssue, "new", "/threads");
-      const msgText = `New thread message ${tag} cites dispatch://${targetIssue}`;
-      const box = page.getByRole("textbox", { name: /Message|New message/i }).first();
-      await box.fill(msgText);
-      const sendBtn = page.getByRole("button", { name: /^Send$/ }).first();
-      const started = performance.now();
-      await sendBtn.click();
-      await expect(page.getByText(msgText).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { mentions: 1, message_block_links: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "answer-decline-clarify-ask": {
-      await openIssueOnPage(page, hostIssue, pageKind, pageKind === "today" ? "/conversation" : "");
-      const answerText = `Ask answer ${tag} citing dispatch://${targetIssue}`;
-      const answerBox = page.getByRole("textbox", { name: /Answer/i }).first();
-      await answerBox.fill(answerText);
-      const submitBtn = page.getByRole("button", { name: /^Answer$/ }).first();
-      const started = performance.now();
-      await submitBtn.click();
-      await expect(page.getByText(answerText).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { ask_block_links: 1, mentions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "paste-or-drop-file": {
-      await openIssueOnPage(
-        page,
-        targetIssue,
-        pageKind,
-        pageKind === "today" ? "/conversation" : ""
-      );
-      const fileName = `draft-${tag}.txt`;
-      const fileInput = page.locator('input[type="file"]').first();
-      const started = performance.now();
-      await fileInput.setInputFiles({
-        buffer: Buffer.from(`File attached for ${tag}`),
-        mimeType: "text/plain",
-        name: fileName,
-      });
-      await expect(page.getByText(fileName).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { issue_artifacts: 1, issue_versions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "new-document-or-upload": {
-      await openIssueOnPage(page, targetIssue, "today", "/artifacts");
-      await page.getByRole("button", { name: "New document" }).click();
-      const docTitle = `Doc ${tag}`;
-      await page.getByRole("textbox", { name: "Title" }).fill(docTitle);
-      const createBtn = page.getByRole("button", { name: "Create" });
-      const started = performance.now();
-      await createBtn.click();
-      await expect(page.getByText(docTitle).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { issue_artifacts: 1, issue_versions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "remove-document-or-file": {
-      const created = await createIssueArtifact(targetIssue, {
-        name: `removable-${tag}.md`,
-      });
-      corpus.recordDelta(targetIssue, { issue_artifacts: 1, issue_versions: 1 });
-      await openIssueOnPage(page, targetIssue, "today", `/artifacts/${created.artifact.slug}`);
-      const removeBtn = page.getByRole("button", { name: /Remove/i }).first();
-      const started = performance.now();
-      await removeBtn.click();
-      await expect(removeBtn).toBeHidden();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { issue_artifacts: -1, issue_versions: -1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "new-version-or-rebuild": {
-      const doc = await createIssueArtifact(targetIssue, {
-        content: `# Version test ${tag}\n\nCites dispatch://${targetIssue}.\n`,
-        name: `versioned-${tag}.md`,
-      });
-      corpus.recordDelta(targetIssue, { issue_artifacts: 1, issue_versions: 1 });
-      await openIssueOnPage(page, targetIssue, "today", `/artifacts/${doc.artifact.slug}`);
-      await page.getByRole("button", { name: /New version/i }).click();
-      const summary = `Named version ${tag}`;
-      await page.getByRole("textbox", { name: /Summary/i }).fill(summary);
-      const submitBtn = page.getByRole("button", { name: /Save version|Create/i }).first();
-      const started = performance.now();
-      await submitBtn.click();
-      await expect(page.getByText(summary).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { issue_versions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "accept-suggestion": {
-      const doc = await createIssueArtifact(hostIssue, {
-        content: `# Suggestion host ${tag}\n\nReplace this line.\n`,
-        name: `suggest-accept-${tag}.md`,
-      });
-      const suggestion = await createComment(hostIssue, {
-        anchor: { artifact: doc.artifact.slug, quote: "Replace this line." },
-        body: `Suggest citing dispatch://${targetIssue}`,
-        suggestion: { replace_with: `Now cites dispatch://${targetIssue}.` },
-      });
-      await openIssueOnPage(
-        page,
-        hostIssue,
-        pageKind,
-        pageKind === "today" ? `/artifacts/${doc.artifact.slug}` : ""
-      );
-      const acceptBtn = page.getByRole("button", { name: /^Accept$/ }).first();
-      const started = performance.now();
-      await acceptBtn.click();
-      await expect(page.getByText(`Now cites dispatch://${targetIssue}.`).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      expect(suggestion.id).toBeTruthy();
-      return { elapsedMs, targetIssue };
-    }
-
-    case "reject-suggestion": {
-      const doc = await createIssueArtifact(hostIssue, {
-        content: `# Suggestion reject ${tag}\n\nKeep this line.\n`,
-        name: `suggest-reject-${tag}.md`,
-      });
-      const suggestion = await createComment(hostIssue, {
-        anchor: { artifact: doc.artifact.slug, quote: "Keep this line." },
-        body: `Rejectable suggestion citing dispatch://${targetIssue}`,
-        suggestion: { replace_with: `Inserted citation dispatch://${targetIssue}.` },
-      });
-      await openIssueOnPage(page, hostIssue, pageKind, pageKind === "today" ? "/conversation" : "");
-      const rejectBtn = page.getByRole("button", { name: /^Reject$/ }).first();
-      const started = performance.now();
-      await rejectBtn.click();
-      await expect(page.getByText(/Rejected/i).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      expect(suggestion.id).toBeTruthy();
-      return { elapsedMs, targetIssue };
-    }
-
-    case "change-decision-by-comment": {
-      await openIssueOnPage(
-        page,
-        hostIssue,
-        pageKind,
-        pageKind === "today" ? "/conversation" : "/decisions"
-      );
-      const changeBtn = page.getByRole("button", { name: /Change/i }).first();
-      await changeBtn.click();
-      const commentText = `Decision change ${tag} citing dispatch://${targetIssue}`;
-      const box = page.getByRole("textbox").first();
-      await box.fill(commentText);
-      const sendBtn = page.getByRole("button", { name: /Send|Submit/i }).first();
-      const started = performance.now();
-      await sendBtn.click();
-      await expect(page.getByText(commentText).first()).toBeVisible();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { comment_block_links: 1, mentions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    case "request-changes-approval": {
-      const doc = await createIssueArtifact(hostIssue, {
-        content: `# Approval doc ${tag}\n\nReady for review.\n`,
-        name: `approval-${tag}.md`,
-      });
-      await requestApproval(doc.artifact.id, {});
-      await openIssueOnPage(
-        page,
-        hostIssue,
-        pageKind,
-        pageKind === "today" ? `/artifacts/${doc.artifact.slug}` : ""
-      );
-      await page.getByRole("button", { name: "Request changes" }).first().click();
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      const reason = `Needs update citing dispatch://${targetIssue} (${tag})`;
-      await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
-      const submitBtn = dialog.getByRole("button", { name: "Request changes" });
-      const started = performance.now();
-      await submitBtn.click();
-      await expect(dialog).toBeHidden();
-      const elapsedMs = performance.now() - started;
-      corpus.recordDelta(targetIssue, { ask_block_links: 1, mentions: 1 });
-      return { elapsedMs, targetIssue };
-    }
-
-    default:
-      throw new Error(`Unhandled awaited-save row id: ${rowId}`);
-  }
+/** What a step moves on the large issue's arms (`CorpusIssueArms`): `arms` exactly, and with
+ *  `alone` nothing else. Without `alone` the step also moves rows that Dispatch derives from it
+ *  and no act can name ahead: the comments a status change leaves, a closed issue's withdrawn
+ *  question, the blocks and tuples a document's settlement writes. */
+interface ArmMoves {
+  readonly alone: boolean;
+  readonly arms: CorpusArmDelta;
 }
 
+const NOTHING: ArmMoves = { alone: true, arms: {} };
+const COMMENT_CITATION: ArmMoves = { alone: true, arms: { comment_block_links: 1, mentions: 1 } };
+
+/** One run of one case. */
+interface AwaitedRun {
+  readonly page: Page;
+  readonly pageKind: IssuePageKind;
+  /** The `iphone` project's 390 px, where a few controls are behind a panel the act opens first. */
+  readonly phone: boolean;
+  /** Names what this run writes, so no earlier run's item is found in its place. */
+  readonly tag: string;
+}
+
+/** A run set up to the act's last input. */
+interface PreparedAct {
+  /** What making the run's own items moved on the large issue. */
+  readonly setup: ArmMoves;
+  /** Untimed steps taken after the large issue's count is read and just before the act, for an
+   *  act whose setup would reach the count by itself if it were taken earlier. */
+  readonly ready?: () => Promise<void>;
+  /** The act's last input. */
+  readonly save: () => Promise<void>;
+  /** Resolves once the page draws the saved result the row names. */
+  readonly drawn: () => Promise<void>;
+  /** What the act moves on the large issue. */
+  readonly moves: ArmMoves;
+  /** Puts back what the next run must find as the case began, once the act is read. */
+  readonly after?: () => Promise<void>;
+}
+
+interface AwaitedAct {
+  /** Runs once before the case's first run, and answers what puts back what it changed. */
+  readonly beforeRuns?: () => Promise<() => Promise<void>>;
+  readonly prepare: (run: AwaitedRun) => Promise<PreparedAct>;
+}
+
+type IssueInput = Parameters<typeof createIssue>[0];
+
+/** An issue of the run's own, which `force` takes past Dispatch's guard against a likely
+ *  duplicate: each run's title differs from the run before it by the run's number alone. */
+function awaitedIssue(tag: string, fields: Omit<IssueInput, "force" | "project" | "title"> = {}) {
+  return createIssue({
+    ...fields,
+    force: true,
+    project: AWAITED_PROJECT,
+    title: `Awaited save ${tag}`,
+  });
+}
+
+/** The id of `issue`'s primary document, which every issue the API makes holds. */
+function primaryDocument(issue: {
+  readonly key: string;
+  readonly primary_artifact_id?: string | null;
+}): string {
+  const id = issue.primary_artifact_id;
+  if (!id) throw new Error(`${issue.key} holds no primary document`);
+  return id;
+}
+
+/** Loads `key` on the page `pageKind` names, with the new page already turned on for the
+ *  context: today's page at its tab `todayTab` once its title is drawn, and the new page's
+ *  outline once its read of the issue has answered (`gotoIssue`). */
+async function loadIssue(
+  page: Page,
+  pageKind: IssuePageKind,
+  key: string,
+  todayTab = "conversation"
+): Promise<void> {
+  if (pageKind === "new") {
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    return;
+  }
+  await page.goto(`/issues/${key}/${todayTab}`);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+}
+
+/** One turn of today's Conversation that holds `words`: the turn draws a citation as the issue's
+ *  name, so a turn is found by words of its own text before the citation. */
+function conversationTurn(page: Page, words: string): Locator {
+  return page
+    .getByRole("list", { name: "Conversation turns" })
+    .locator(":scope > li")
+    .filter({ hasText: words });
+}
+
+/** Shuts today's review panel where it is open over the page at 390 px, as
+ *  `artifacts.e2e.ts` does before it reaches the Artifacts tab's controls. */
+async function shutReviewPanel(page: Page): Promise<void> {
+  const toggle = page.getByRole("button", { name: /review panel/i });
+  if ((await expandedState("the review panel", toggle)) === "open") await toggle.click();
+}
+
+/** Clears today's margin off the Artifacts tab's controls: at 390 px its review panel
+ *  (`shutReviewPanel`), and at 1440 px the comment margin, which the large issue's open question
+ *  fills and which lies over the tab's Upload (`artifacts.e2e.ts`'s Hide margin and its rail). */
+async function clearMargin(page: Page, phone: boolean): Promise<void> {
+  if (phone) {
+    await shutReviewPanel(page);
+    return;
+  }
+  // The margin stays hidden for the context once a run hid it.
+  const hide = page.getByRole("button", { name: "Hide margin" });
+  const rail = page.getByTestId("margin-rail");
+  const state = await settledState("today's comment margin", [
+    ["shown", hide],
+    ["hidden", rail],
+  ]);
+  if (state === "shown") await hide.click();
+  await expect(rail).toBeVisible();
+}
+
+/** The large issue's arms, read until two reads agree, so a write still landing is not read
+ *  half done. */
+function largeIssueArms(): Promise<CorpusIssueArms> {
+  return settledValue(`${PRIMARY_ISSUE}'s arms`, async () => {
+    const arms = (await readCorpusArms([PRIMARY_ISSUE]))[PRIMARY_ISSUE];
+    if (arms === undefined) throw new Error(`the corpus holds no ${PRIMARY_ISSUE}`);
+    return arms;
+  });
+}
+
+/** Fails unless `step` moved the large issue's arms, since `before`, as `moves` says, then
+ *  records what it moved, so each later run's `corpus.verify()` holds the corpus to it; answers
+ *  the arms read. A step with `alone` names everything it moves, so what it records is what it
+ *  names. */
+async function recordMoves(
+  corpus: CorpusFixture,
+  step: string,
+  before: CorpusIssueArms,
+  moves: ArmMoves
+): Promise<CorpusIssueArms> {
+  const after = await largeIssueArms();
+  const moved: CorpusArmDelta = {};
+  const named: CorpusArmDelta = {};
+  const expected: CorpusArmDelta = {};
+  for (const arm of CORPUS_ARM_NAMES) {
+    moved[arm] = after[arm] - before[arm];
+    if (moves.alone || moves.arms[arm] !== undefined) {
+      named[arm] = moved[arm];
+      expected[arm] = moves.arms[arm] ?? 0;
+    }
+  }
+  expect(named, `${step} moved ${PRIMARY_ISSUE}'s arms otherwise than it names`).toEqual(expected);
+  corpus.recordDelta(PRIMARY_ISSUE, moved);
+  return after;
+}
+
+/**
+ * The act of each row of `AWAITED_SAVE_ROWS`, by its id, on each page the row names. Every
+ * locator is one an existing spec drives the same act with, or the component's own name for it;
+ * each act's comment names where.
+ */
+const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
+  // A child of the run's own takes the large issue as its parent: today's from its header's
+  // Details (`issue.e2e.ts`'s parent rows, `IssueHeaderForms.tsx`), the new page's from Details'
+  // Parent row (`issue-page-h.e2e.ts`'s "(9) TWO's parent", `IssueMargin.tsx`).
+  "set-or-clear-parent": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const child = await awaitedIssue(tag);
+      await loadIssue(page, pageKind, child.key);
+      const row =
+        pageKind === "today"
+          ? {
+              box: issueDetailsRow(page, "parent").getByLabel("Parent", { exact: true }),
+              open: "None, set parent issue",
+              save: "Save parent",
+              scope: issueDetailsRow(page, "parent"),
+            }
+          : {
+              box: detailsRow(page, PROPERTY_LABELS.parent).getByLabel(PROPERTY_LABELS.parent, {
+                exact: true,
+              }),
+              open: CONTROL_LABELS.set_parent,
+              save: CONTROL_LABELS.save_parent,
+              scope: detailsRow(page, PROPERTY_LABELS.parent),
+            };
+      if (pageKind === "today") await openIssueDetails(page);
+      else await openDetails(page);
+      await row.scope.getByRole("button", { exact: true, name: row.open }).click();
+      await row.box.fill(PRIMARY_ISSUE);
+      return {
+        drawn: () =>
+          expect(row.scope.getByRole("link", { exact: true, name: PRIMARY_ISSUE })).toBeVisible(),
+        moves: { alone: true, arms: { children: 1 } },
+        save: () => row.scope.getByRole("button", { exact: true, name: row.save }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // An issue of the run's own waits on the large issue, from Details' Blocked by row
+  // (`issue-page-h.e2e.ts`'s "(11) TWO's blockers", `BlockedByControl.tsx`).
+  "save-blocked-by": {
+    prepare: async ({ page, tag }) => {
+      const waiter = await awaitedIssue(tag);
+      await loadIssue(page, "new", waiter.key);
+      await openDetails(page);
+      const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+      await row.getByRole("button", { name: blockedByControlName(waiter.key, 0) }).click();
+      await row.getByLabel(`Issues ${waiter.key} waits on`, { exact: true }).fill(PRIMARY_ISSUE);
+      return {
+        drawn: () =>
+          expect(row.getByRole("link", { exact: true, name: PRIMARY_ISSUE })).toBeVisible(),
+        moves: { alone: true, arms: { blocked_issues: 1 } },
+        save: () =>
+          row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  "status-move-unlinks-children": statusMoveAct(),
+
+  // A comment citing the large issue, posted on an issue of the run's own: today's from the
+  // Conversation's composer (`conversation.e2e.ts`'s sends, its `turn`), the new page's from the
+  // box at the foot with Enter (`issue-page-l.ts`'s `sendFromComposer`, `issue-page-l.e2e.ts`'s
+  // `expectLandedOn`). Not on the large issue's host, whose page draws the corpus's thousands of
+  // citing items again after every send: the act times the save, which changes the large
+  // issue's count wherever the citing comment stands.
+  "post-citing-item": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const said = `Awaited save ${tag} cites`;
+      const host = await awaitedIssue(tag);
+      await loadIssue(page, pageKind, host.key);
+      if (pageKind === "today") {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        await composer.getByRole("textbox", { name: "Comment" }).fill(`${said} ${CITATION}.`);
+        return {
+          drawn: () => expect(conversationTurn(page, said)).toBeVisible(),
+          moves: COMMENT_CITATION,
+          save: () => composer.getByRole("button", { exact: true, name: "Send" }).click(),
+          setup: NOTHING,
+        };
+      }
+      const field = composerField(page);
+      await field.click();
+      await field.fill(`${said} ${CITATION}.`);
+      return {
+        drawn: () => expect(nodeRows(page).filter({ hasText: said }).first()).toBeVisible(),
+        moves: COMMENT_CITATION,
+        save: () => field.press("Enter"),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // The reader's own comment on an issue of the run's own, citing nothing, edited to cite the
+  // large issue: today's from its Conversation card (`mention-reference.e2e.ts`'s
+  // `expandedComment` and `edit`), the new page's from Details' facts of its row, whose Edit aims
+  // the box at the foot (`issue-page-m.ts`'s `focusedRowFacts`, `FocusedNodeFacts.tsx`'s Edit).
+  // Not on the large issue's host, for the reason the post gives.
+  "edit-comment-citation": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const said = `Awaited save ${tag}`;
+      const host = await awaitedIssue(tag);
+      const comment = await createComment(host.key, { body: `${said} cites nothing yet.` });
+      const edited = `${said} now cites ${CITATION}.`;
+      await loadIssue(page, pageKind, host.key);
+      if (pageKind === "today") {
+        const card = page.locator(`[data-turn="comment:${comment.id}"]`);
+        await card.getByRole("button", { name: "Expand thread" }).click();
+        await card.getByRole("button", { exact: true, name: "Edit" }).click();
+        const field = card.getByRole("textbox", { name: "Edit comment" });
+        await field.fill(edited);
+        return {
+          drawn: async () => {
+            await expect(field).toHaveCount(0);
+            await expect(card).toContainText(`${said} now cites`);
+          },
+          moves: COMMENT_CITATION,
+          save: () => card.getByRole("button", { exact: true, name: "Save" }).click(),
+          setup: NOTHING,
+        };
+      }
+      const facts = await focusedRowFacts(page, comment.id);
+      await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+      await expect(composerTarget(page), "Edit aimed the box at the foot at nothing").toBeVisible();
+      // Details is a sheet over the box at 390 px; closing it leaves the box aimed at the edit.
+      await closeDetails(page);
+      const field = composerField(page);
+      await expect(field).toHaveValue(`${said} cites nothing yet.`);
+      await field.fill(edited);
+      return {
+        drawn: () => expect(nodeRow(page, comment.id).first()).toContainText(`${said} now cites`),
+        moves: COMMENT_CITATION,
+        save: () => field.press("Enter"),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // A new thread on an issue of the run's own whose first message cites the large issue, sent to
+  // an agent the thread's chooser lists, from Threads' New thread (`issue-page-threads.e2e.ts`'s
+  // New thread rows, `issue-page-threads.ts`'s `newThreadPanel` and `openedRecord`,
+  // `threads/MessageBox.tsx`).
+  "new-message-thread": {
+    beforeRuns: async () => {
+      await setLiveSessions([listedSession(sessionIds.planner, "Planner")]);
+      return async () => {};
+    },
+    prepare: async ({ page, tag }) => {
+      const said = `Awaited save ${tag} cites`;
+      // On an issue of the run's own, for the reason the post gives.
+      const host = await awaitedIssue(tag);
+      await loadThreads(page, host.key);
+      await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
+      const panel = newThreadPanel(page);
+      const party = panel
+        .getByRole("listbox", { exact: true, name: CHOOSER })
+        .locator(`[data-thread-party="session:${sessionIds.planner}"]`);
+      await party.click();
+      await expect(party).toHaveAttribute("aria-selected", "true");
+      await panel
+        .getByRole("textbox", { exact: true, name: NEW_THREAD_BOX })
+        .fill(`${said} ${CITATION}.`);
+      const send = panel.getByRole("button", { exact: true, name: SEND });
+      await expect(send).toBeEnabled();
+      return {
+        drawn: () => expect(openedRecord(page)).toContainText(said),
+        moves: { alone: true, arms: { mentions: 1, message_block_links: 1 } },
+        save: () => send.click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // An agent's question on an issue of the run's own, which waits on its assignee, answered with
+  // words that cite the large issue: today's from its Conversation turn (`answers.e2e.ts`'s turn,
+  // `pictures.e2e.ts`'s "Your answer" and Answer), the new page's from the question's record in
+  // Threads, which draws the ask's body (`issue-page-threads.e2e.ts`'s open ask answered in its
+  // ask body, `ThreadRecord.tsx`'s `DashboardAskBody`): the new page's row Answer only marks the
+  // question, and its line at the foot answers no ask (`outline-writer.tsx`'s `answer`). An
+  // ask's own references are its question's, so the answer is one more link of its parts alone.
+  "answer-decline-clarify-ask": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const host = await awaitedIssue(tag, { assignee: "alice" });
+      const ask = await createAsk(
+        host.key,
+        { question: `Awaited save ${tag}: which way does it go?` },
+        ASKER
+      );
+      const said = `Awaited save ${tag} answers with`;
+      if (pageKind === "today") {
+        await loadIssue(page, "today", host.key);
+        const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+        await turn.getByLabel(ASK_FORM_WORDS.your_answer).fill(`${said} ${CITATION}.`);
+        return {
+          drawn: async () => {
+            await expect(turn).toContainText("Answered by alice");
+            await expect(turn).toContainText(said);
+          },
+          moves: { alone: true, arms: { ask_block_links: 1 } },
+          save: () =>
+            turn.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }).click(),
+          setup: NOTHING,
+        };
+      }
+      await loadThreads(page, host.key, ask.id);
+      const body = openedRecord(page).locator("[data-ask-body]");
+      await body.locator("[data-ask-answer]").fill(`${said} ${CITATION}.`);
+      return {
+        // The settled ask's record draws its answer and a reply box at its foot.
+        drawn: async () => {
+          await expect(openedRecord(page)).toContainText(said);
+          await expect(recordBox(page, "foot")).toHaveCount(1);
+        },
+        moves: { alone: true, arms: { ask_block_links: 1 } },
+        save: () => body.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // A picture pasted into the draft of the large issue's own box, which uploads it to the issue
+  // and writes its reference into the draft: today's Conversation composer, the new page's box
+  // at the foot (`pictures.e2e.ts`'s paste rows, `sends.ts`'s `pastePicture`,
+  // `ArtifactUpload.tsx`). The draft is emptied after the act, so no kept draft holds it.
+  "paste-or-drop-file": {
+    prepare: async ({ page, pageKind, tag }) => {
+      await loadIssue(page, pageKind, PRIMARY_ISSUE);
+      const field =
+        pageKind === "today"
+          ? page
+              .getByRole("form", { name: "Comment composer" })
+              .getByRole("textbox", { name: "Comment" })
+          : composerField(page);
+      await field.click();
+      await field.fill("");
+      const name = `awaited-${tag}.png`;
+      const reference = new RegExp(
+        `^!\\[${name.replaceAll(".", "\\.")}\\]\\(dispatch://${PRIMARY_ISSUE}/artifact/[^)]+\\)$`
+      );
+      return {
+        after: () => field.fill(""),
+        drawn: () => expect(field).toHaveValue(reference),
+        moves: { alone: true, arms: { issue_artifacts: 1, issue_versions: 1 } },
+        save: () => pastePicture(field, name),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // A document uploaded on the large issue's Artifacts tab: the picked file is staged, and its
+  // Upload stores it (`artifacts.e2e.ts`'s "Upload artifact", `confirmUpload` and its
+  // `artifact-<slug>` row, with the review panel shut at 390 px).
+  "new-document-or-upload": {
+    prepare: async ({ page, phone, tag }) => {
+      await loadIssue(page, "today", PRIMARY_ISSUE, "artifacts");
+      await clearMargin(page, phone);
+      const name = `awaited-${tag}.md`;
+      await page.getByLabel("Upload artifact").setInputFiles({
+        buffer: Buffer.from(`# Awaited save ${tag}\n`),
+        mimeType: "text/markdown",
+        name,
+      });
+      const upload = page.getByRole("button", { exact: true, name: "Upload" });
+      await expect(upload).toBeVisible();
+      return {
+        drawn: () =>
+          expect(page.getByTestId(`artifact-${name.replace(".", "-")}`)).toContainText(name),
+        moves: { alone: true, arms: { issue_artifacts: 1, issue_versions: 1 } },
+        save: () => upload.click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // A document the run makes on the large issue's Artifacts tab and removes from its row there
+  // while it holds nothing, which is when Dispatch removes one (`document-way-back.e2e.ts`'s
+  // `createDocument` and its row's Remove, `DocumentWayBack.tsx`). A new document's first
+  // version is the settlement's, so each step names its document alone.
+  "remove-document-or-file": {
+    prepare: async ({ page, phone, tag }) => {
+      const documents = `/issues/${PRIMARY_ISSUE}/artifacts`;
+      await loadIssue(page, "today", PRIMARY_ISSUE, "artifacts");
+      await clearMargin(page, phone);
+      await page.getByRole("button", { name: "New document" }).click();
+      const form = page.getByRole("form", { name: "New document" });
+      await form.getByRole("textbox", { name: "Title" }).fill(`Awaited save ${tag}`);
+      await form.getByRole("button", { name: "Create" }).click();
+      await expect(page).toHaveURL(new RegExp(`${documents}/[^/?#]+$`));
+      await expect(documentEditor(page)).toBeAttached();
+      const slug = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      await navigateInApp(page, documents);
+      await clearMargin(page, phone);
+      const row = page.getByTestId(`artifact-${slug}`);
+      const remove = row.getByRole("button", { exact: true, name: "Remove" });
+      await expect(remove).toBeVisible();
+      return {
+        drawn: () => expect(row).toHaveCount(0),
+        moves: { alone: false, arms: { issue_artifacts: -1 } },
+        save: () => remove.click(),
+        setup: { alone: false, arms: { issue_artifacts: 1 } },
+      };
+    },
+  },
+
+  // A version named of a document whose live text holds a citation of the large issue that no
+  // version holds yet, from the document's Name version (`doc.e2e.ts`'s "Name this version"
+  // dialog and its Version picker, `ProofDocument.tsx`'s `nameVersion`). Naming the version
+  // settles the typed text into blocks that cite the issue. The citation is typed only after the
+  // count is read, since the room settles typed text by itself 2 s after the last key
+  // (`docs.DefaultSettle`), and the dialog is filled at once, inside that time.
+  "new-version-or-rebuild": {
+    prepare: async ({ page, tag }) => {
+      const said = `Awaited save ${tag}`;
+      const host = await awaitedIssue(tag, { spec: `${said}: a document to name a version of.\n` });
+      await loadIssue(page, "today", host.key, "spec");
+      await expect(documentEditor(page)).toContainText(said);
+      await expect(connectedDot(page)).toHaveText("connected");
+      const dialog = page.getByRole("dialog", { name: "Name this version" });
+      return {
+        drawn: async () => {
+          await expect(dialog).toHaveCount(0);
+          await expect(page.getByRole("combobox", { name: "Version" })).toContainText(said);
+        },
+        moves: { alone: false, arms: {} },
+        ready: async () => {
+          await typeAtEnd(page, `Cites ${CITATION}.`);
+          await page.getByRole("button", { name: "Name version" }).click();
+          await dialog.getByLabel("What changed?").fill(said);
+        },
+        save: () => dialog.getByRole("button", { name: "Save" }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // A suggestion on an issue of the run's own whose replacement cites the large issue, accepted:
+  // today's from its Conversation card (`threads.e2e.ts`'s "Accept suggestion" and the card it
+  // leaves decided, `ThreadCard.tsx`), the new page's from Details' facts of its row
+  // (`issue-page-m.ts`'s `focusedRowFacts`, `FocusedNodeFacts.tsx`'s Accept). An accept writes
+  // the document's blocks, whose rows the settlement shapes, so the act names none of them.
+  "accept-suggestion": {
+    prepare: async ({ page, pageKind, tag }) =>
+      decideSuggestion(page, pageKind, tag, {
+        today: "Accept suggestion",
+        new: CONTROL_LABELS.accept,
+      }),
+  },
+
+  // The same suggestion, rejected (`margin.e2e.ts`'s "Reject suggestion", `FocusedNodeFacts.tsx`'s
+  // Reject). The page writes only a quote's suggestion, a replace, whose reject leaves the
+  // document as it was (`docs/marks.go`'s `RejectDeletedCommentSuggestion`): only an insert's
+  // reject takes text, and its link, out of the document.
+  "reject-suggestion": {
+    prepare: async ({ page, pageKind, tag }) =>
+      decideSuggestion(page, pageKind, tag, {
+        today: "Reject suggestion",
+        new: CONTROL_LABELS.reject,
+      }),
+  },
+
+  // A decision of an issue of the run's own, which shapes its spec's one statement and waits on
+  // its assignee's review, changed by a comment that cites the large issue: today's from the
+  // Decisions tab's Change (`decision-records.e2e.ts`'s "Waiting for your review", `Change
+  // <decision>` form and Send change), the new page's from the decision's row in the Decisions
+  // view (`issue-page-q.e2e.ts`'s `data-row-action="change"`, "Your change" and Send change,
+  // `DecisionActions.tsx`'s `ChangeComposer`). The saved result is the change drawn: today's
+  // form closed, the new row asking for its change with no Keep and no Change left.
+  "change-decision-by-comment": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const heading = `Awaited save ${tag}`;
+      const host = await awaitedIssue(tag, {
+        assignee: "alice",
+        spec: `:::requirement{#r1}\n${heading} holds one statement.\n:::\n`,
+      });
+      const decisions = await createIssueArtifact(host.key, {
+        content: `## ${heading}\n\nShapes dispatch://${host.key}/spec#b-r1.\n`,
+        name: "decisions.md",
+      });
+      const words = `${heading} asks for a change that cites ${CITATION}.`;
+      if (pageKind === "today") {
+        await loadIssue(page, "today", host.key, "decisions");
+        await page
+          .getByRole("region", { name: "Waiting for your review" })
+          .getByRole("button", { exact: true, name: "Change" })
+          .click();
+        const composer = page.getByRole("form", { name: `Change ${heading}` });
+        await composer.getByRole("textbox").fill(words);
+        return {
+          drawn: () => expect(composer).toBeHidden(),
+          moves: COMMENT_CITATION,
+          save: () => composer.getByRole("button", { name: "Send change" }).click(),
+          setup: NOTHING,
+        };
+      }
+      const decision = blockNodeId(
+        decisions.artifact.slug,
+        await blockId(decisions.artifact.id, `## ${heading}`)
+      );
+      await openPreset(page, host.key, "decisions");
+      const row = nodeRow(page, decision).first();
+      await row.locator('button[data-row-action="change"]').click();
+      await row.getByLabel(CONTROL_LABELS.your_change).fill(words);
+      return {
+        drawn: () => expect(row.locator("button[data-row-action]")).toHaveCount(0),
+        moves: COMMENT_CITATION,
+        save: () =>
+          row.getByRole("button", { exact: true, name: CONTROL_LABELS.send_change }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+
+  // An agent's approval request of the spec of an issue of the run's own, which waits on its
+  // assignee, sent back from the header's Request changes with a reason that cites the large
+  // issue: today's header (`approval.e2e.ts`'s header rows), the new page's (`issue-page-p.e2e.ts`'s
+  // Request changes and its "Changes requested", `ApprovalChip.tsx`). The review answers the
+  // request's ask with the reason, which is one more link of the ask's parts.
+  "request-changes-approval": {
+    prepare: async ({ page, pageKind, tag }) => {
+      const host = await awaitedIssue(tag, {
+        assignee: "alice",
+        spec: `Awaited save ${tag}: the plan to review.\n`,
+      });
+      await requestApproval(primaryDocument(host), {}, ASKER);
+      await loadIssue(page, pageKind, host.key);
+      const header = pageKind === "today" ? page.getByTestId("issue-header") : issueHeader(page);
+      if (pageKind === "new") await expectHeaderDrawn(page);
+      await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+      const dialog = page.getByRole("dialog", { name: "Request changes" });
+      await dialog.getByLabel("Reason").fill(`Awaited save ${tag} needs ${CITATION} first.`);
+      return {
+        drawn: async () => {
+          await expect(dialog).toHaveCount(0);
+          await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
+        },
+        moves: { alone: true, arms: { ask_block_links: 1 } },
+        save: () => dialog.getByRole("button", { exact: true, name: "Request changes" }).click(),
+        setup: NOTHING,
+      };
+    },
+  },
+};
+
+/** Makes an issue of the run's own whose spec holds words a suggestion replaces with words that
+ *  cite the large issue (`threads.e2e.ts`'s anchored suggestions), loads its Conversation, and
+ *  sets the run to decide it with the control `names` gives for the page: on today's page the
+ *  suggestion's Conversation card's, on the new page Details' facts of its row. The saved result
+ *  is the suggestion drawn decided, with neither decision offered any more. */
+async function decideSuggestion(
+  page: Page,
+  pageKind: IssuePageKind,
+  tag: string,
+  names: { readonly new: string; readonly today: string }
+): Promise<PreparedAct> {
+  const host = await awaitedIssue(tag, {
+    spec: `Awaited save ${tag}: these words are replaced.\n`,
+  });
+  const suggestion = await createComment(host.key, {
+    anchor: { artifact: "spec", quote: "these words are replaced" },
+    body: `Awaited save ${tag} suggests a citation.`,
+    suggestion: { replace_with: `these words cite ${CITATION}` },
+  });
+  await loadIssue(page, pageKind, host.key);
+  const control =
+    pageKind === "today"
+      ? page
+          .locator(`[data-turn="comment:${suggestion.id}"]`)
+          .getByTestId(`margin-comment-${suggestion.id}`)
+          .getByRole("button", { name: names.today })
+      : (await focusedRowFacts(page, suggestion.id)).getByRole("button", {
+          exact: true,
+          name: names.new,
+        });
+  await expect(control).toBeVisible();
+  return {
+    drawn: () => expect(control).toHaveCount(0),
+    moves: { alone: false, arms: {} },
+    save: () => control.click(),
+    setup: NOTHING,
+  };
+}
+
+/**
+ * Closing the large issue with Unlink them for the one open child a run gives it: today's from
+ * its header's Close issue and the rule's question (`parent-status-choice.e2e.ts`), the new
+ * page's from its header's actions menu (`IssueHeader.tsx`'s Close issue) and the same question
+ * (`IssueStatusNotes.tsx`'s `ParentStatusDialog`). Unlink them unlinks every open child, so the
+ * seeded children are closed once before the first run, and each run's close is undone after it;
+ * both are put back after the last run. The status change leaves Dispatch's own comments, which
+ * cite the issue, and closing it withdraws its open question, so the act names only the child.
+ */
+function statusMoveAct(): AwaitedAct {
+  let status = "";
+  const reopen = async () => {
+    if ((await getIssue(PRIMARY_ISSUE)).status !== status) {
+      await patchIssue(PRIMARY_ISSUE, { status });
+    }
+  };
+  return {
+    beforeRuns: async () => {
+      status = (await getIssue(PRIMARY_ISSUE)).status;
+      const open = (await listIssues(AWAITED_PROJECT)).filter(
+        (issue) => issue.parent === PRIMARY_ISSUE && issue.status !== "done"
+      );
+      for (const child of open) await patchIssue(child.key, { status: "done" });
+      return async () => {
+        await reopen();
+        for (const child of open) await patchIssue(child.key, { status: child.status });
+      };
+    },
+    prepare: async ({ page, pageKind, tag }) => {
+      const child = await createIssue({
+        force: true,
+        parent: PRIMARY_ISSUE,
+        project: AWAITED_PROJECT,
+        title: `Awaited save ${tag}`,
+      });
+      const question = page.getByRole("dialog", {
+        name: `Move ${PRIMARY_ISSUE} to ${statusText("done")}?`,
+      });
+      let childDrawn: Locator;
+      let closed: Locator;
+      if (pageKind === "today") {
+        await loadIssue(page, "today", PRIMARY_ISSUE, "children");
+        const header = page.getByTestId("issue-header");
+        childDrawn = page
+          .locator("#issue-children-panel")
+          .getByRole("link", { name: `${child.key} · ${child.title}` });
+        closed = header.getByRole("button", { exact: true, name: "Reopen issue" });
+        await expect(childDrawn).toBeVisible();
+        await header.getByRole("button", { exact: true, name: "Close issue" }).click();
+      } else {
+        await loadIssue(page, "new", PRIMARY_ISSUE);
+        await expectHeaderDrawn(page);
+        childDrawn = childRow(page, child.key);
+        closed = issueHeader(page).getByText(STATE_LINES.closed, { exact: true });
+        await expect(childDrawn.first()).toBeVisible();
+        // The new page's Status offers no Done: its header's actions menu closes an issue
+        // (`IssueHeader.tsx`'s close action, `issue-page-p.e2e.ts`'s actions menu).
+        const header = issueHeader(page);
+        await header
+          .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
+          .click();
+        await header.getByRole("button", { exact: true, name: CONTROL_LABELS.close_issue }).click();
+      }
+      // Each choice waits for its own dry run, so the timed press is not the wait for it.
+      const unlink = question.getByRole("button", { exact: true, name: "Unlink them" });
+      await expect(unlink).toBeEnabled();
+      return {
+        after: reopen,
+        drawn: async () => {
+          await expect(closed).toBeVisible();
+          await expect(childDrawn).toHaveCount(0);
+        },
+        moves: { alone: false, arms: { children: -1 } },
+        save: () => unlink.click(),
+        setup: { alone: true, arms: { children: 1 } },
+      };
+    },
+  };
+}
+
+// SLOW(>=2s): ten runs, each making what its act needs, loading the page over the corpus's large
+// issues and reading the corpus by psql around the act, with every corpus issue checked before
+// each run after the first.
 for (const { page: pageKind, row } of awaitedSaveCases(AWAITED_SAVE_ROWS)) {
   test(`AwaitedSave/${pageKind}/${row.act} @corpus @phone`, async ({ corpus, page }, testInfo) => {
+    test.setTimeout(600_000);
     const width = await assertProjectViewport(page, testInfo);
-    const times: number[] = [];
+    const act = AWAITED_ACTS[row.id];
+    if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
+    if (pageKind === "new") await withIssuePage(page.context(), "alice");
 
-    for (let run = 1; run <= AWAITED_SAVE_RUNS; run++) {
-      if (run > 1) {
-        await corpus.verify();
+    const beforeRuns = await largeIssueArms();
+    const restore = await act.beforeRuns?.();
+    await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
+    try {
+      const times: number[] = [];
+      for (let run = 1; run <= AWAITED_SAVE_RUNS; run++) {
+        if (run > 1) {
+          await corpus.verify();
+        }
+        const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
+        const atStart = await largeIssueArms();
+        const prepared = await act.prepare({ page, pageKind, phone: width === 390, tag });
+        const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
+        const beforeQ = await corpus.queryQNull(PRIMARY_ISSUE);
+        await prepared.ready?.();
+
+        const started = performance.now();
+        await prepared.save();
+        await prepared.drawn();
+        const elapsedMs = performance.now() - started;
+
+        // A count Dispatch derives after the write's answer, as a document's settlement does, is
+        // read until it lands.
+        await expect
+          .poll(() => corpus.queryQNull(PRIMARY_ISSUE), {
+            message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${PRIMARY_ISSUE}`,
+            timeout: 30_000,
+          })
+          .not.toBe(beforeQ);
+        const afterQ = await corpus.queryQNull(PRIMARY_ISSUE);
+        await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
+        await prepared.after?.();
+
+        times.push(elapsedMs);
+        console.log(
+          JSON.stringify({
+            act: row.act,
+            after_q: afterQ,
+            before_q: beforeQ,
+            check: "c-page:awaited-save",
+            elapsed_ms: Math.round(elapsedMs * 100) / 100,
+            page: pageKind,
+            run,
+            width,
+          })
+        );
+        expect(
+          elapsedMs,
+          `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px) took ${elapsedMs.toFixed(1)} ms, want <= 200 ms`
+        ).toBeLessThanOrEqual(200);
       }
-      const beforeQ = await corpus.queryQNull(PRIMARY_ISSUE);
-      const { elapsedMs, targetIssue } = await runAwaitedSaveOnce(
-        page,
-        pageKind,
-        row.id,
-        run,
-        corpus
-      );
-      const afterQ = await corpus.queryQNull(targetIssue);
-      expect(
-        afterQ,
-        `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${targetIssue}`
-      ).not.toBe(beforeQ);
 
-      times.push(elapsedMs);
-      console.log(
-        JSON.stringify({
-          act: row.act,
-          after_q: afterQ,
-          before_q: beforeQ,
-          check: "c-page:awaited-save",
-          elapsed_ms: Math.round(elapsedMs * 100) / 100,
-          page: pageKind,
-          run,
-          width,
-        })
-      );
-      expect(
-        elapsedMs,
-        `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px) took ${elapsedMs.toFixed(1)} ms, want <= 200 ms`
-      ).toBeLessThanOrEqual(200);
+      expect(times).toHaveLength(AWAITED_SAVE_RUNS);
+    } finally {
+      await restore?.();
     }
-
-    expect(times).toHaveLength(AWAITED_SAVE_RUNS);
   });
 }
