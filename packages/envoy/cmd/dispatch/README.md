@@ -1963,7 +1963,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
   This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
 
-- **Dependency locks.**
+- **Dependency locks: the protocol record.**
   A build at dependency-lock protocol 1 writes `store.DependencyLockProtocol` to `dashboard_builds.dependency_lock_protocol` at publish and to `server_processes.dependency_lock_protocol` at registration.
   Earlier builds omit the columns and read as protocol 0 (migration `20261202050203_dependency_lock_protocol`).
   A protocol 0 build counts from its dashboard publish, before the boot's parent-status fix can write, and while it has a heartbeat in the last 10 minutes (`processes.PruneAge`) or an arrival mark less than an hour old.
@@ -1971,6 +1971,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The migration seeds the mark from the latest earlier publish if it is within the hour.
   The gate (`store.DependencyLockGateNamespace`, key 0) is separate from the owner-lock gate.
 
+- **Dependency locks: the fleet read and the gate.**
   Before taking locks for a dependency write, a protocol 1 build reads the fleet.
   If it sees no protocol 0 process or mark, it tries the dependency gate shared without waiting and reads the fleet again after a grant, in a separate statement.
   A failed try counts as an earlier build because its arrival holds the gate or is queued for it.
@@ -1978,6 +1979,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A publish waits up to its own deadline; registration waits at most 5 seconds for the gate.
   A registration that times out fails with `55P03` and the process exits, so it can start again after the gate is free.
 
+- **Dependency locks beside an earlier build.**
   Beside a live or arriving protocol 0 build, protocol 1 takes the exclusive project locks of protocol 0 first (`dispatch-issue-dependencies`, in lock-id order for the written issue's project and the foreign projects of the parent and blockers it names), then the exclusive `dispatch-issue-dependencies-deployment` lock, then the tree-lock rounds.
   The earlier build does not take tree locks, so taking its locks first prevents it from moving a root or changing an edge between the new build's walk and commit.
   Both builds continue accepting writes during a rolling release or rollback; they do not refuse writes just because the protocols differ.
@@ -1985,12 +1987,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   If the tree-lock rounds cannot finish in three tries, the issue transaction applies nothing and returns `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`.
   A status-change step may return that refusal after earlier steps committed; repeat the request under the same `Idempotency-Key` to resume the keyed change.
 
+- **What the dependency fence does not see.**
   The fence does not see a protocol 0 process's lapsed row after 10 minutes of silence, once its arrival mark has also expired, until a heartbeat registers it again.
   That heartbeat waits at most 2 seconds before trying again on its next tick; a process can still serve during the lapse.
   A boot that takes more than an hour after publish is not counted between the mark's expiry and registration, unless another protocol 0 arrival or row keeps the fleet in compatibility mode.
   A build with no dashboard first counts at registration, which is after its boot's parent-status fix; the shipped image always serves a dashboard.
 
-  **Rollback floor: `91be99d7ce57`, the first build with `/api/v2`.**
+- **Rollback floor: `91be99d7ce57`, the first build with `/api/v2`.**
   It includes `8b0f29b971df` (the shared deployment lock needed for dependency walks across projects), `dca0357eb174` (owner-lock protocol 1) and `c9af8be14` (dependency locking for priority writes).
   Older builds can miss the locks needed to order a cross-project walk or a priority change against a reparent; the deployment's image floor already excludes them.
   Keep the earlier protocol's locks and the `dispatch-two-builds` pin `earlierDependencyRelease` (`legion-envoy-v35.83.0`) until the rollback floor requires dependency-lock protocol 1 and no protocol 0 build can still serve.
