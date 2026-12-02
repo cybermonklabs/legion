@@ -265,9 +265,14 @@ func visibleWhere(kindExpr, address, param string) string {
 // the author test of a reserved node reads made_by from the index. It answers what
 // visibleWhere answers in every case: a node with no reserved row is visible, which is the answer
 // visibleWhere gives for a project node and for a node with no row, and a reserved node is visible
-// to its author alone (TestBothRenderingsOfTheVisibilityRuleAnswerAlike). Where the planner
-// flattens the `not exists` into an anti-join, its inner side is the reserved rows alone, which
-// the partial index holds, and not the whole table visibleWhere's comment warns of.
+// to its author alone (TestBothRenderingsOfTheVisibilityRuleAnswerAlike).
+//
+// Its subquery ends in `offset 0`, which keeps Postgres from pulling the `exists` up into an
+// anti-join (graph_edges' own `exists` arms end in it for the same reason), so the probe stays a
+// sub-plan keyed on graph_nodes_reserved by (kind, id), as visibleWhere stays a scalar sub-plan
+// over the primary key: its cost grows with the reserved rows of the probed (kind, id) alone and
+// never with the whole index. Without it the planner joined each link against a read of the whole
+// partial index (TestTheReferencesReadReadsOnlyTheIssuesOwnLinks' count three).
 //
 // The references reads alone bind it: the closure's out and in statements (linksOutQuery,
 // linksInQuery) and readEdgeRows' statement, with the arms only that statement renders
@@ -277,5 +282,5 @@ func visibleWhere(kindExpr, address, param string) string {
 func visibleReservedWhere(kindExpr, address, param string) string {
 	return `not exists (select 1 from graph_nodes reserved_node where reserved_node.kind = ` + kindExpr +
 		` and reserved_node.id = ` + address + ` and reserved_node.visibility = '` + graphstore.VisibilityAuthor +
-		`' and not ` + graphstore.AuthorIsSQL(`reserved_node.made_by`, param) + `)`
+		`' and not ` + graphstore.AuthorIsSQL(`reserved_node.made_by`, param) + ` offset 0)`
 }
