@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -44,6 +45,10 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	if target != head {
 		loaded := manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + id}
 		if err := check.CheckRegenerates(ctx, r, head, target, loaded); err != nil {
+			var refusal *refuse.Refusal
+			if errors.As(err, &refusal) {
+				return err
+			}
 			return &refuse.Refusal{
 				Kind:    "unverified-move-head",
 				Subject: id,

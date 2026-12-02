@@ -312,6 +312,33 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	}
 }
 
+func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
+	testrepo.Isolate(t)
+	files := baseFiles()
+	files[newDir+"/a.go"] = "package asks\n\n// A different file already lives here.\n"
+	dir := testrepo.Init(t, files)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+	head := testrepo.Commit(t, dir, map[string]string{
+		manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap()),
+	}, nil, "the move's map")
+	testrepo.Git(t, dir, "checkout", "-q", "main")
+	testrepo.Commit(t, dir, map[string]string{"README.md": "main changed\n"}, nil, "main advances")
+	testrepo.Git(t, dir, "checkout", "-q", "move")
+
+	direct := legionCarry("apply", "-C", dir, moveID)
+	refresh := legionCarry("apply", "-C", dir, moveID, "main")
+	if direct.code != 1 || !strings.Contains(direct.stderr, "REFUSED [occupied-destination]") ||
+		refresh.code != direct.code || refresh.stderr != direct.stderr {
+		t.Fatalf("refresh must keep the transform's refusal and recovery instructions:\ndirect: %s\nrefresh: %s", direct, refresh)
+	}
+	if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("refusal moved HEAD from %s to %s", head, got)
+	}
+	if got := testrepo.Git(t, dir, "status", "--porcelain"); got != "" {
+		t.Fatalf("refusal changed the checkout:\n%s", got)
+	}
+}
+
 // A command line the program does not take is refused like any other refusal: exit 1, with a
 // Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
