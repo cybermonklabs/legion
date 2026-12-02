@@ -418,7 +418,7 @@ func TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour(t *testing.T)
 // document that already holds that mark, so no write of it puts one into a document that holds
 // none; a build at N-1, the release before, declares the check block but neither mark, so it
 // creates none and reads a stored check carrying one as an element it does not know
-// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadAtNAndWrittenFromNPlusOne). Each
+// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom). Each
 // build is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether
 // this build is N or N+1.
 func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
@@ -429,7 +429,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 		{name: "program", markdown: ":::check{#b-c1 program=\"dispatch\"}\nBody.\n:::\n"},
 	} {
 		t.Run(mark.name, func(t *testing.T) {
-			requireReadAtNAndWrittenFromNPlusOne(t, Element{Kind: AttributeElement, Block: "check", Name: mark.name}, n, mark.markdown, "More.\n")
+			requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "check", Name: mark.name}, n, n+1, mark.markdown, "More.\n")
 
 			before := n - 1
 			restore, err := UseManifestForTest(manifestAsOf(t, before))
@@ -468,30 +468,7 @@ func TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 14
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
-	if versions, declared := element.Versions(); !declared || versions != (BlockElementVersions{Since: n - 1, CreatableSince: n + 1}) {
-		t.Fatalf("%s = %+v, %t; want since %d and creatable_since %d", element, versions, declared, n-1, n+1)
-	}
-	refusal := "this Dispatch build reads " + element.String() + " but cannot write it yet"
-	var stored *Node
-	for _, version := range []int{n - 1, n} {
-		restore, err := UseManifestForTest(manifestAsOf(t, version))
-		if err != nil {
-			t.Fatalf("install the manifest as of version %d: %v", version, err)
-		}
-		t.Cleanup(restore)
-		read, err := Parse(markdown)
-		if err != nil {
-			t.Fatalf("a build at version %d reading a stored document that holds %s: %v", version, element, err)
-		}
-		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-			t.Errorf("a build at version %d writing %s into a document that holds none = %v, want ErrSchema saying %q", version, element, err, refusal)
-		}
-		if _, err := ParseForWrite(markdown+"\nMore.\n", read); err != nil {
-			t.Errorf("a build at version %d writing more into a document that already holds %s = %v, want it taken", version, element, err)
-		}
-		restore()
-		stored = read
-	}
+	stored := requireReadFromAndWrittenFrom(t, element, n-1, n+1, markdown, "More.\n")
 	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {
 		t.Fatalf("Parse(%q) = %+v, want one plan_role block", markdown, stored.Children)
 	}
@@ -523,15 +500,6 @@ func TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne(t *testing.T) {
 		t.Fatalf("install the manifest as of version %d: %v", before, err)
 	}
 	t.Cleanup(restore)
-	if _, declared := element.Versions(); declared {
-		t.Fatalf("a build at version %d declares %s, which version %d adds", before, element, n-1)
-	}
-	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), element.Name) {
-		t.Errorf("a build at version %d writing %s = %v, want ErrUnknownElement naming it", before, element, err)
-	}
-	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
-		t.Errorf("a build at version %d reading a stored document that holds %s = %v, want ErrUnknownElement", before, element, err)
-	}
 	if _, err := Parse(":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n"); err != nil {
 		t.Errorf("a build at version %d reading a plan task carrying parent = %v, want no error", before, err)
 	}
@@ -546,7 +514,7 @@ func TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne(t *testing.T) {
 // answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whether this build is N or N+1.
 func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	requireReadAtNAndWrittenFromNPlusOne(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "parent"}, 7,
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "parent"}, 7, 8,
 		":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n",
 		":::plan_task{#t3 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nMore.\n:::\n")
 }
@@ -563,7 +531,7 @@ func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 8
 	const markdown = ":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n"
-	requireReadAtNAndWrittenFromNPlusOne(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "owner"}, n, markdown, ":::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n")
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "owner"}, n, n+1, markdown, ":::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n")
 	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
 		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
 	}
@@ -579,46 +547,51 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	restoreNext()
 }
 
-// requireReadAtNAndWrittenFromNPlusOne holds element to being read from manifest version n and
-// created from n+1, and answers the document a build at n reads markdown as. markdown is a
-// document that holds element, and more is what a write adds beside it. A build at n reads
-// markdown, refuses to write it into no document, saying it reads element but cannot write it
-// yet, and writes more beside it into the document markdown is. A build at n-1 does not declare
-// element, refuses markdown as an element it does not know, naming it, and reads the stored
-// document markdown is as one (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build is
-// the embedded manifest as of its version (manifestAsOf). It puts back the manifest it found.
-func requireReadAtNAndWrittenFromNPlusOne(t *testing.T, element Element, n int, markdown, more string) *Node {
+// requireReadFromAndWrittenFrom holds element to being read from manifest version since and
+// created from creatable, and answers the document a build at creatable-1 reads markdown as.
+// markdown is a document that holds element, and more is what a write adds beside it. A build at
+// each version from since to creatable-1 reads markdown, refuses to write it into no document,
+// saying it reads element but cannot write it yet, and writes more beside it into the document
+// markdown is. A build at since-1 does not declare element, refuses markdown as an element it
+// does not know, naming it, and reads the stored document markdown is as one (ErrUnknownElement,
+// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
+// (manifestAsOf). It puts back the manifest it found.
+func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
 	t.Helper()
-	if versions, declared := element.Versions(); !declared || versions.Since != n || versions.CreatableSince != n+1 {
-		t.Fatalf("%s = %+v, %t; want since %d and creatable_since %d", element, versions, declared, n, n+1)
+	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
+		t.Fatalf("%s = %+v, %t; want since %d and creatable_since %d", element, versions, declared, since, creatable)
 	}
 
-	restoreN, err := UseManifestForTest(manifestAsOf(t, n))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", n, err)
-	}
-	t.Cleanup(restoreN)
-	stored, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("a build at version %d reading a stored document that holds %s: %v", n, element, err)
-	}
 	refusal := "this Dispatch build reads " + element.String() + " but cannot write it yet"
-	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want ErrSchema saying %q", n, element, err, refusal)
+	var stored *Node
+	for version := since; version < creatable; version++ {
+		restoreVersion, err := UseManifestForTest(manifestAsOf(t, version))
+		if err != nil {
+			t.Fatalf("install the manifest as of version %d: %v", version, err)
+		}
+		t.Cleanup(restoreVersion)
+		read, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("a build at version %d reading a stored document that holds %s: %v", version, element, err)
+		}
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("a build at version %d writing %s into a document that holds none = %v, want ErrSchema saying %q", version, element, err, refusal)
+		}
+		if _, err := ParseForWrite(markdown+"\n"+more, read); err != nil {
+			t.Errorf("a build at version %d writing more into a document that already holds %s = %v, want it taken", version, element, err)
+		}
+		restoreVersion()
+		stored = read
 	}
-	if _, err := ParseForWrite(markdown+"\n"+more, stored); err != nil {
-		t.Errorf("a build at version %d writing more into a document that already holds %s = %v, want it taken", n, element, err)
-	}
-	restoreN()
 
-	before := n - 1
+	before := since - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))
 	if err != nil {
 		t.Fatalf("install the manifest as of version %d: %v", before, err)
 	}
 	t.Cleanup(restore)
 	if _, declared := element.Versions(); declared {
-		t.Fatalf("a build at version %d declares %s, which version %d adds", before, element, n)
+		t.Fatalf("a build at version %d declares %s, which version %d adds", before, element, since)
 	}
 	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), element.Name) {
 		t.Errorf("a build at version %d writing %s = %v, want ErrUnknownElement naming it", before, element, err)

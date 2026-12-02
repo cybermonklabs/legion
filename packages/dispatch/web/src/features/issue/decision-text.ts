@@ -46,7 +46,7 @@ export function ownTree(tree: DisplayTree | undefined): DisplayTree | undefined 
 }
 
 /** The block of a decision's own content that names it: the first that holds any words. */
-export function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefined {
+function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefined {
   return content.find((node) => wordsOf(node).trim() !== "");
 }
 

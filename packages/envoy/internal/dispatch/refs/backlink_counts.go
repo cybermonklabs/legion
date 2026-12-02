@@ -703,17 +703,10 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // relation's newest sorts that relation's history once for each tuple, and its generic plan reads
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
-	exclude := ""
-	if len(excludeKinds) > 0 {
-		exclude = ` and not (t.kind = any($4))`
-	}
-	where := `r.asserted
-		and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
-		and ` + blockRefCarries(BlockNodeKind, "r") + ` and ` + liveVisibleNode("block", `r.from_id`)
-	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, `t.from_kind = 'block'
-			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`+exclude)
-	}, where)
+	return currentTupleArm(target, excludeKinds, `t.from_kind = 'block'
+			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
+		and `+blockRefCarries(BlockNodeKind, "r")+` and `+liveVisibleNode("block", `r.from_id`))
 }
 
 // askShapedArm is an answered ask's shaped in the store, read as blockTupleArm reads a block's
@@ -722,12 +715,20 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
+	return currentTupleArm(target, excludeKinds, `t.from_kind = '`+graphstore.KindAsk+`' and t.kind = '`+TupleShaped+`'`,
+		blockRefCarries(graphstore.KindAsk, "r")+` and `+liveVisibleNode(graphstore.KindAsk, `r.from_id`))
+}
+
+// currentTupleArm is the arm blockTupleArm and askShapedArm share: the current relations pointing
+// at the target node that pass relations, the caller's filter of the tuples, less the kinds
+// excludeKinds names, read once for the node (currentRelations), each kept while its newest tuple
+// asserts and where, the caller's own test of it, holds.
+func currentTupleArm(target backlinkTarget, excludeKinds []string, relations, where string) string {
 	exclude := ""
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (t.kind = any($4))`
 	}
-	where := `r.asserted and ` + blockRefCarries(graphstore.KindAsk, "r") + ` and ` + liveVisibleNode(graphstore.KindAsk, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, `t.from_kind = '`+graphstore.KindAsk+`' and t.kind = '`+TupleShaped+`'`+exclude)
-	}, where)
+		return currentRelations(target.kind, toIDIs, relations+exclude)
+	}, `r.asserted and `+where)
 }

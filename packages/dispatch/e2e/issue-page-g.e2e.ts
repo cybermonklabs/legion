@@ -499,8 +499,8 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
       async (route) => {
         const response = await route.fetch();
         const read = (await response.json()) as IssueDecisions;
-        const tied = (read.entries ?? []).find((entry) =>
-          entry.ref.endsWith(`#b-${seeded.tiedOlder}`)
+        const tied = (read.entries ?? []).find(
+          (entry) => entry.document?.block_id === seeded.tiedOlder
         );
         const link = tied?.shaped?.[0];
         if (tied === undefined || link === undefined) {
