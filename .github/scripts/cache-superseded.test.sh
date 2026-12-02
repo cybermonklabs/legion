@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # The earlier dependency build's key is accepted and scopes cleanup to that build and runner.
+#
+# Run from anywhere: .github/scripts/cache-superseded.test.sh
+# CI runs it in ci.yaml's test job.
 set -euo pipefail
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+
 export REF=refs/heads/main GH_REPO=example/test GH_TOKEN=unused
 export PREFIX=dispatch-earlier-dependency-build-Linux-X64-
 printf -v script_hash '%064d' 1
@@ -35,9 +42,6 @@ esac
 SH
 chmod +x "$GH_READ_GH"
 PATH="$work:$PATH" bash "$script_dir/cache-superseded.sh" build
-if [[ $(cat "$DELETED") != $'3\n4' ]]; then
-  printf 'want the older main entry and the pull request entry deleted (3 and 4); got:\n' >&2
-  cat "$DELETED" >&2
-  exit 1
-fi
-printf 'PASS: cleanup accepts the earlier dependency build key and keeps the right entries\n'
+deleted=$(cat "$DELETED")
+check "deletes only the older main entry and the pull request entry (3 and 4)" "$(is "$deleted" $'3\n4')"
+summary "cleanup accepts the earlier dependency build key and keeps the right entries"

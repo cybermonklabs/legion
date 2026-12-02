@@ -215,7 +215,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 }
 
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
+// envoy-dispatch: what each row of build and its lock protocol probe run on.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
 	t.Helper()
 	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
@@ -435,53 +435,75 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 	}
 }
 
-// probedOwnerLockProtocols is the owner lock protocol each previous build registered when
-// previousBuildOwnerLockProtocol booted it, by the build's directory. It lasts as long as the test
-// binary, so the rows that ask boot one probe between them.
-var probedOwnerLockProtocols = struct {
-	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
+type lockProtocols struct {
+	owner, dependency int
+	commit            string
+}
 
-// previousBuildOwnerLockProtocol answers the owner lock protocol build registers, for a row that
-// must know it before build boots on the row's own database. A probe there would be the very thing
-// such a row tests: a build before the owner lock that boots on a database is an arrival there,
-// which stamps the database's mark of an earlier build (owner_lock_legacy_mark) for an hour
-// (store.OwnerLockMarkWindow) and puts every process of this tree on it in the mode beside an
-// earlier build. So the probe boots build once alone, on a database of its own (laneDatabaseAfter, a
-// clone the row's database is not, at this tree's schema in production's order, which build boots
-// on) and a NATS server of its own, reads the protocol its process registers
-// (registeredOwnerLockProtocol), and kills the process. The answer is kept by the build's directory
-// for the rest of the test binary, and a later row reads it without a boot.
+// probedLockProtocols keeps both protocols by build directory for the test binary's lifetime.
+var probedLockProtocols = struct {
+	sync.Mutex
+	byDir map[string]lockProtocols
+}{byDir: map[string]lockProtocols{}}
+
 func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	t.Helper()
-	probed := &probedOwnerLockProtocols
+	return previousBuildLockProtocols(t, build).owner
+}
+
+func previousBuildDependencyLockProtocol(t *testing.T, build previousBuild) int {
+	t.Helper()
+	name := previousBuildProbeName(build)
+	protocols := previousBuildLockProtocols(t, build)
+	if protocols.commit != build.commit {
+		t.Fatalf("the %s registered commit %q, want %q", name, protocols.commit, build.commit)
+	}
+	return protocols.dependencyProtocol(t, name)
+}
+
+func previousBuildProbeName(build previousBuild) string {
+	return "probe of the previous build (" + shortCommit(build.commit) + ")"
+}
+
+// previousBuildLockProtocols boots the previous build alone on a separate database. Booting it on
+// the test's database could stamp the earlier protocol's arrival mark before the test starts.
+func previousBuildLockProtocols(t *testing.T, build previousBuild) lockProtocols {
+	t.Helper()
+	probed := &probedLockProtocols
 	probed.Lock()
 	defer probed.Unlock()
-	if protocol, known := probed.byDir[build.dir]; known {
-		return protocol
+	if protocols, known := probed.byDir[build.dir]; known {
+		return protocols
 	}
-	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
 	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
 	_, nats := multiprocessNATS(t)
 	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
 		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
-	if err := probe.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the %s: %v", name, err)
-	}
-	select {
-	case <-probe.Exited:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the %s was still running 30s after it was killed:\n%s", name, probe.Output.String())
-	}
-	probed.byDir[build.dir] = protocol
-	return protocol
+	probe.waitHealthy(t)
+	protocols := readRegisteredLockProtocols(t, database, probe, previousBuildProbeName(build), nil)
+	stop(t, probe)
+	probed.byDir[build.dir] = protocols
+	return protocols
 }
 
 // registeredDependencyLockProtocol reads the named build's registration. The previous build
 // carries its stamped commit, while cmdtest.Build does not stamp this tree's binary.
 func registeredDependencyLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name, commit string) int {
+	t.Helper()
+	return readRegisteredLockProtocols(t, database, process, name, &commit).dependencyProtocol(t, name)
+}
+
+func (p lockProtocols) dependencyProtocol(t *testing.T, name string) int {
+	t.Helper()
+	if p.dependency == 0 && p.owner != 1 {
+		t.Fatalf("the %s registers owner-lock protocol %d, want 1 for an earlier dependency build", name, p.owner)
+	}
+	return p.dependency
+}
+
+// readRegisteredLockProtocols expects one row for the given commit, or exactly one row
+// in the entire registry if commit is nil.
+func readRegisteredLockProtocols(t *testing.T, database *store.Store, process *dispatchProcess, name string, commit *string) lockProtocols {
 	t.Helper()
 	deadline := time.NewTimer(60 * time.Second)
 	defer deadline.Stop()
@@ -489,14 +511,14 @@ func registeredDependencyLockProtocol(t *testing.T, database *store.Store, proce
 	defer tick.Stop()
 	for {
 		rows, err := database.Pool.Query(context.Background(), `
-			select dependency_lock_protocol, owner_lock_protocol from server_processes where commit = $1`, commit)
+			select owner_lock_protocol, dependency_lock_protocol, commit
+			from server_processes where $1::text is null or commit = $1`, commit)
 		if err != nil {
 			t.Fatalf("read the %s's registration: %v", name, err)
 		}
-		type protocols struct{ dependency, owner int }
-		registered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (protocols, error) {
-			var p protocols
-			err := row.Scan(&p.dependency, &p.owner)
+		registered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (lockProtocols, error) {
+			var p lockProtocols
+			err := row.Scan(&p.owner, &p.dependency, &p.commit)
 			return p, err
 		})
 		if err != nil {
@@ -505,11 +527,7 @@ func registeredDependencyLockProtocol(t *testing.T, database *store.Store, proce
 		switch len(registered) {
 		case 0:
 		case 1:
-			p := registered[0]
-			if p.dependency == 0 && p.owner != 1 {
-				t.Fatalf("the %s registers owner-lock protocol %d, want 1 for an earlier dependency build", name, p.owner)
-			}
-			return p.dependency
+			return registered[0]
 		default:
 			t.Fatalf("the registry holds %d rows for the %s, want one", len(registered), name)
 		}
@@ -521,30 +539,4 @@ func registeredDependencyLockProtocol(t *testing.T, database *store.Store, proce
 		case <-tick.C:
 		}
 	}
-}
-
-var probedDependencyLockProtocols = struct {
-	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
-
-// previousBuildDependencyLockProtocol probes on a separate database, so it does not stamp
-// the arrival mark of a row that needs the fleet to start with no earlier build.
-func previousBuildDependencyLockProtocol(t *testing.T, build previousBuild) int {
-	t.Helper()
-	probed := &probedDependencyLockProtocols
-	probed.Lock()
-	defer probed.Unlock()
-	if protocol, known := probed.byDir[build.dir]; known {
-		return protocol
-	}
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
-	_, nats := multiprocessNATS(t)
-	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	probe.waitHealthy(t)
-	protocol := registeredDependencyLockProtocol(t, database, probe, "probe of the previous build ("+shortCommit(build.commit)+")", build.commit)
-	stop(t, probe)
-	probed.byDir[build.dir] = protocol
-	return protocol
 }

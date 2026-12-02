@@ -5,11 +5,9 @@ import (
 	"testing"
 )
 
-// The fleet test uses processes.Deregister and storetest's lock wait helper, which both import
-// store. Expose the context setter and the migrated fixture to that external test package only.
-var WithAfterFirstFleetReadForTest = withAfterFirstFleetReadForTest
-
-func withAfterFirstFleetReadForTest(ctx context.Context, hook func()) context.Context {
+// WithAfterFirstFleetReadForTest lets the external fleet test commit an arrival
+// between the first read and the gate try.
+func WithAfterFirstFleetReadForTest(ctx context.Context, hook func()) context.Context {
 	return context.WithValue(ctx, afterFirstFleetReadKey{}, hook)
 }
 

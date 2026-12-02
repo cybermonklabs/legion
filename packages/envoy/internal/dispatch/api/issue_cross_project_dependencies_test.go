@@ -28,13 +28,14 @@ type dependencyEdge struct{ issue, target string }
 // another project, so an issue that waits on work tracked elsewhere can record that wait
 // (INFRA-3036). Every refusal that stood before stands across projects too — a ring, a child
 // waiting on its parent, a parent waiting on its descendant and an issue waiting on itself —
-// and concurrent writers that would close a ring between projects meet on the deployment-wide
-// dependency lock every dependency write takes exclusively, so each ends with the write applied
-// or with the cycle refusal, never with a deadlock and never with the ring committed — the pair
-// whose every target is its own project's included, which shares no project lock with the other
-// and has nothing but that one lock to order it. A caller whose credential names one project
-// links a target of another project as a caller whose credential names none does (INFRA-4799),
-// and a link to an issue that does not exist is refused it as it is refused every caller.
+// and concurrent writers that would close a ring between projects order their walks with tree
+// locks: each locks its subject's tree exclusively and takes at least a shared lock on every
+// tree its walk reads. That also orders the pair whose targets are each in its own project.
+// Beside an earlier build, a writer takes the earlier protocol's locks before the tree locks.
+// Each write is either applied or refused as a cycle: none deadlocks or commits the ring.
+// A caller whose credential names one project links a target of another project as a caller
+// whose credential names none does (INFRA-4799), and a link to an issue that does not exist is
+// refused it as it is refused every caller.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -669,9 +670,10 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 
 // TestRacingReparentsAcrossProjectsCommitNoRing: two writes that would close a ring of parents
 // through two projects, an ALPHA issue moved under a BETA issue and that BETA issue moved under
-// the ALPHA one, sent at once. Both take the deployment-wide dependency lock, and each locks the
-// other's project for its parent, so they run one after the other: each round ends with exactly
-// one taken and the other refused as a cycle, never with both committed, never with a deadlock.
+// the ALPHA one, sent at once. Each takes the exclusive tree locks of its subject and its new
+// parent, so they run one after the other. Beside an earlier build, each also takes the earlier
+// protocol's locks first. Each round ends with exactly one taken and the other refused as a
+// cycle, never with both committed, never with a deadlock.
 // The race is replayed crossProjectRaceRounds times, each round on the pair cleared of parents.
 func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	t.Parallel()

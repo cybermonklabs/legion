@@ -895,14 +895,17 @@ func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
 	noEarlierBuild("the row written again after a prune")
 }
 
-// The owner lock counts a row of an earlier build in the fleet for store.OwnerLockLegacyWindow
-// after its last heartbeat, which its documents state as until the row is pruned: the two are one
-// duration, declared in two packages only because the store cannot import this one.
+// Both lock protocols count an earlier build's heartbeat until its row is pruned.
+// The windows repeat PruneAge because store cannot import this package.
 func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	t.Parallel()
 	if store.OwnerLockLegacyWindow != PruneAge {
 		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the owner lock's fleet until it is pruned",
 			store.OwnerLockLegacyWindow, PruneAge)
+	}
+	if store.DependencyLockRowWindow != PruneAge {
+		t.Errorf("store.DependencyLockRowWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the dependency lock's fleet until it is pruned",
+			store.DependencyLockRowWindow, PruneAge)
 	}
 }
 

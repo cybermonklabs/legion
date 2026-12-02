@@ -583,10 +583,9 @@ type waitNode struct {
 	done bool
 }
 
-// refuseBlockedBy returns a missing-target or cycle refusal from the round at the
-// point where the inline walk used to run. It checks the targets before returning
-// the verdict so a bad target still takes precedence over a cycle. If the round
-// found neither, writeBlockedBy performs the final target checks before writing.
+// refuseBlockedBy returns a missing-target or cycle refusal from the round. It
+// checks the targets first, so a bad target takes precedence over a cycle. If
+// the round found neither, writeBlockedBy performs the final target checks.
 func (verdicts dependencyVerdicts) refuseBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
 	verdict := verdicts.blockedBy.err(issue)
 	if verdict == nil && len(verdicts.absent) == 0 {

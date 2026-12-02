@@ -27,7 +27,7 @@ func TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
 	createTestProject(t, rig.handler, "ALPHA")
 	check := func(t *testing.T, row unrelatedDependencyKind, fleet string, earlier bool) {
 		t.Helper()
-		execEarlierDependencySQL(t, rig, `delete from server_processes; delete from dependency_lock_earlier_mark; delete from dashboard_builds`)
+		execDependencySQL(t, rig, `delete from server_processes; delete from dependency_lock_earlier_mark; delete from dashboard_builds`)
 		root := seedDependencyIssue(t, rig, "ALPHA", "root", "", new(3))
 		child := seedDependencyIssue(t, rig, "ALPHA", "child", root, nil)
 		grandchild := seedDependencyIssue(t, rig, "ALPHA", "grandchild", child, nil)
@@ -103,8 +103,7 @@ func checkEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dep
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
 	defer func() { cancel(); running.Wait() }()
-	gate := beginEarlierDependencyTestTx(t, ctx, rig)
-	defer gate.Rollback(context.WithoutCancel(ctx))
+	gate := beginDependencyTestTx(t, ctx, rig)
 	if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
 		t.Fatal(err)
 	}
@@ -156,22 +155,22 @@ func prepareEarlierDependencyFleet(t *testing.T, rig *dependencyRaceRig, fleet s
 		case "current_process":
 			protocol = store.DependencyLockProtocol
 		}
-		execEarlierDependencySQL(t, rig, `insert into server_processes (instance, signing_keys, owner_lock_protocol, dependency_lock_protocol, heartbeat_at)
+		execDependencySQL(t, rig, `insert into server_processes (instance, signing_keys, owner_lock_protocol, dependency_lock_protocol, heartbeat_at)
 			values (gen_random_uuid(), '{fingerprint}', 1, $1, now() - make_interval(secs => $2))`, protocol, age.Seconds())
 		// Isolate the heartbeat from the mark stamped by a protocol-0 insert.
-		execEarlierDependencySQL(t, rig, `delete from dependency_lock_earlier_mark`)
+		execDependencySQL(t, rig, `delete from dependency_lock_earlier_mark`)
 	case "recent_mark", "expired_mark":
-		execEarlierDependencySQL(t, rig, earlierDependencyDashboard)
+		execDependencySQL(t, rig, earlierDependencyDashboard)
 		if fleet == "expired_mark" {
-			execEarlierDependencySQL(t, rig, `update dependency_lock_earlier_mark set seen_at = now() - interval '2 hours'`)
+			execDependencySQL(t, rig, `update dependency_lock_earlier_mark set seen_at = now() - interval '2 hours'`)
 		}
 	case "arrival_holds_gate":
-		arrival := beginEarlierDependencyTestTx(t, ctx, rig)
+		arrival := beginDependencyTestTx(t, ctx, rig)
 		if _, err := arrival.Exec(ctx, earlierDependencyDashboard); err != nil {
 			t.Fatal(err)
 		}
 	case "arrival_queued_for_gate":
-		holder := beginEarlierDependencyTestTx(t, ctx, rig)
+		holder := beginDependencyTestTx(t, ctx, rig)
 		if earlier, err := store.EarlierDependencyLockFleet(ctx, holder); err != nil || earlier {
 			t.Fatalf("hold the dependency gate shared: earlier=%v err=%v", earlier, err)
 		}
@@ -205,7 +204,7 @@ func prepareEarlierDependencyFleet(t *testing.T, rig *dependencyRaceRig, fleet s
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = reg.Deregister(context.WithoutCancel(ctx)) })
-		execEarlierDependencySQL(t, rig, `update server_processes set dependency_lock_protocol = 0 where instance = $1`, reg.ID)
+		execDependencySQL(t, rig, `update server_processes set dependency_lock_protocol = 0 where instance = $1`, reg.ID)
 		if err := reg.Deregister(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -214,14 +213,14 @@ func prepareEarlierDependencyFleet(t *testing.T, rig *dependencyRaceRig, fleet s
 	}
 }
 
-func execEarlierDependencySQL(t *testing.T, rig *dependencyRaceRig, sql string, args ...any) {
+func execDependencySQL(t *testing.T, rig *dependencyRaceRig, sql string, args ...any) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(t.Context(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 }
 
-func beginEarlierDependencyTestTx(t *testing.T, ctx context.Context, rig *dependencyRaceRig) pgx.Tx {
+func beginDependencyTestTx(t *testing.T, ctx context.Context, rig *dependencyRaceRig) pgx.Tx {
 	t.Helper()
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {

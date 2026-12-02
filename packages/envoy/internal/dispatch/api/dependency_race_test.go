@@ -386,15 +386,6 @@ func (fixture dependencyFixture) seed(t *testing.T) ([]string, dependencyRoles) 
 	return projects, fixture.build(t, fixture.rig, projects)
 }
 
-func dependencyEventMark(t *testing.T, rig *dependencyRaceRig) int64 {
-	t.Helper()
-	var mark int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&mark); err != nil {
-		t.Fatalf("mark the end of the fixture's events: %v", err)
-	}
-	return mark
-}
-
 func readDependencyOutcome(t *testing.T, rig *dependencyRaceRig, projects []string, roles dependencyRoles, mark int64, answers [2]dependencyAnswer) dependencyOutcome {
 	t.Helper()
 	byKey := make(map[string]string, len(roles))
@@ -456,7 +447,7 @@ func serialReplay(t *testing.T, fixture dependencyFixture, first, second depende
 	for order := range outcomes {
 		projects, roles := fixture.seed(t)
 		writes := [2]dependencyWriteRequest{first(roles), second(roles)}
-		mark := dependencyEventMark(t, fixture.rig)
+		mark := eventHead(t, fixture.rig.database)
 		var answers [2]dependencyAnswer
 		for _, index := range []int{order, 1 - order} {
 			answers[index] = dependencyAnswerOf(t, writes[index].send(t, fixture.rig))

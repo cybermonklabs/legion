@@ -143,10 +143,7 @@ func newFixRigOn(t *testing.T, options testServerOptions) fixRig {
 	t.Helper()
 	ctx := context.Background()
 	options.parentStatusRule = false
-	options.documentClock = clocktest.Held()
-	handler, database, deps := newTestServer(t, options)
-	createTestProject(t, handler, ruleProject)
-	rig := ruleRig{handler: handler, database: database, deps: deps}
+	rig := newRuleRigOn(t, options)
 	createTestProject(t, rig.handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("testdata", "parent-status-fix", "chains.jsonl"))
 	if err != nil {

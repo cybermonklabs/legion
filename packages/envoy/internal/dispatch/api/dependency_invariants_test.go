@@ -256,7 +256,7 @@ func runDependencyInvariant(t *testing.T, fixture dependencyFixture, names [2]st
 		t.Run(name+"_parks_first", func(t *testing.T) {
 			projects, roles := fixture.seed(t)
 			writes := [2]dependencyWriteRequest{first(roles), second(roles)}
-			mark := dependencyEventMark(t, fixture.rig)
+			mark := eventHead(t, fixture.rig.database)
 			result := raceAtBarrier(t, fixture.rig, writes[order], writes[1-order])
 			var answers [2]dependencyAnswer
 			for i, answer := range result.answers {

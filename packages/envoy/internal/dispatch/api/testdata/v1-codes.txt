@@ -292,10 +292,10 @@ CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's result
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
+DEPENDENCY_CONTENDED 503 # #6769, dependency writes that miss all three lock rounds tell deployed clients to retry
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
-DEPENDENCY_CONTENDED 503 # #6769, dependency writes that miss all three lock rounds tell deployed clients to retry
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project

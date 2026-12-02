@@ -133,28 +133,7 @@ func pauseDependencyCommits(t *testing.T, database *store.Store, application str
 			t.Fatalf("pause the dependency commits of %s: %v", application, err)
 		}
 	}
-	return holdDependencyTestLock(t, database, `select pg_advisory_xact_lock($1)`, key)
-}
-
-func holdDependencyTestLock(t *testing.T, database *store.Store, statement string, args ...any) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
-		t.Fatalf("hold a test lock with %q: %v", statement, err)
-	}
-	return tx
-}
-
-func releaseDependencyTestLock(t *testing.T, tx pgx.Tx) {
-	t.Helper()
-	if err := tx.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	return holdInTransaction(t, database, `select pg_advisory_xact_lock($1)`, key)
 }
 
 type dependencyEdit struct {
@@ -165,7 +144,7 @@ type dependencyEdit struct {
 func blockedByEdit(issue, target string) dependencyEdit {
 	return dependencyEdit{issue: issue, target: target}
 }
-func reparents(issue, target string) dependencyEdit {
+func reparentEdit(issue, target string) dependencyEdit {
 	return dependencyEdit{issue: issue, target: target, reparent: true}
 }
 
@@ -219,7 +198,7 @@ const deploymentDependencyLock = `pg_advisory_xact_lock(hashtext('dispatch-issue
 
 // The queued wait must be a dependency lock held by the first writer, not a later row or owner
 // lock. A build beside protocol 0 must still hold no tree lock while it waits on the earlier ones.
-func requireDependencyLockWait(t *testing.T, database *store.Store, waiter, blocker uint32, pairing dependencyLockPairing, mayWaitOnProject bool, treeRoot string) {
+func requireDependencyLockWait(t *testing.T, database *store.Store, waiter, blocker uint32, pairing dependencyLockPairing, want dependencyRaceWant) {
 	t.Helper()
 	var tree, project, deployment, hasTree bool
 	err := database.Pool.QueryRow(context.Background(), `
@@ -229,16 +208,16 @@ func requireDependencyLockWait(t *testing.T, database *store.Store, waiter, bloc
 		       exists (select 1 from pg_locks held where held.pid = $1 and held.granted
 		               and held.locktype = 'advisory' and held.objsubid = 2 and held.classid::bigint = $3)
 		from pg_locks where pid = $1 and not granted and locktype = 'advisory' and objsubid = 2
-		  and $2::integer = any(pg_blocking_pids(pid))`, waiter, blocker, int64(store.DependencyTreeLockNamespace), treeRoot).Scan(&tree, &project, &deployment, &hasTree)
+		  and $2::integer = any(pg_blocking_pids(pid))`, waiter, blocker, int64(store.DependencyTreeLockNamespace), want.treeRoot).Scan(&tree, &project, &deployment, &hasTree)
 	if err != nil {
 		t.Fatalf("read dependency lock backend %d waits for behind %d: %v", waiter, blocker, err)
 	}
 	if pairing == earlierDependencyPairing {
-		if hasTree || !(deployment || (mayWaitOnProject && project)) {
-			t.Fatalf("backend %d beside the earlier build waits on deployment=%t project=%t, holds tree=%t; want an earlier dependency lock before any tree lock (project allowed: %t)", waiter, deployment, project, hasTree, mayWaitOnProject)
+		if hasTree || !(deployment || (want.projectLockOK && project)) {
+			t.Fatalf("backend %d beside the earlier build waits on deployment=%t project=%t, holds tree=%t; want an earlier dependency lock before any tree lock (project allowed: %t)", waiter, deployment, project, hasTree, want.projectLockOK)
 		}
 	} else if !tree {
-		t.Fatalf("backend %d beside this tree's protocol did not wait on the expected tree lock (root %q; empty means any)", waiter, treeRoot)
+		t.Fatalf("backend %d beside this tree's protocol did not wait on the expected tree lock (root %q; empty means any)", waiter, want.treeRoot)
 	}
 }
 
@@ -256,8 +235,8 @@ func raceDependencyEdits(t *testing.T, builds *twoBuilds, pairing dependencyLock
 	secondAnswer := second.request(builds.current()).send()
 	secondPID, statement := queuedBackend(t, builds.database, pause, currentApplication, dependencyAdvisoryStatement, 20*time.Second)
 	t.Logf("this build's PATCH waits in %q behind the previous build's paused PATCH", statement)
-	requireDependencyLockWait(t, builds.database, secondPID, firstPID, pairing, want.projectLockOK, want.treeRoot)
-	releaseDependencyTestLock(t, pause)
+	requireDependencyLockWait(t, builds.database, secondPID, firstPID, pairing, want)
+	release(t, pause)
 
 	if answer := testwait.Receive(t, "the previous build's PATCH after its pause was released", firstAnswer); answer.status != http.StatusOK {
 		t.Errorf("the previous build's PATCH answered %s; want 200", answer)
@@ -323,7 +302,7 @@ func TestTwoBuildsCommitOneOfTwoCrossingReparents(t *testing.T) {
 		for _, edge := range []dependencyEdit{blockedByEdit(c, n), blockedByEdit(m, p)} {
 			edge.commit(t, previous)
 		}
-		raceDependencyEdits(t, builds, pairing, reparents(c, p), reparents(m, n), dependencyRaceWant{refusal: "DEPENDENCY_CYCLE"})
+		raceDependencyEdits(t, builds, pairing, reparentEdit(c, p), reparentEdit(m, n), dependencyRaceWant{refusal: "DEPENDENCY_CYCLE"})
 	})
 }
 
@@ -351,11 +330,11 @@ func TestAnEarlierBuildsReparentThatMovesARootClosesNoRing(t *testing.T) {
 		rChild := newDependencyIssue(t, previous, projects[0], "R's child")
 		s := newDependencyIssue(t, previous, projects[1], "S")
 		sChild := newDependencyIssue(t, previous, projects[1], "S's child")
-		reparents(rChild, r).commit(t, previous)
-		reparents(sChild, s).commit(t, previous)
+		reparentEdit(rChild, r).commit(t, previous)
+		reparentEdit(sChild, s).commit(t, previous)
 		blockedByEdit(s, w).commit(t, previous)
 		// W waits on its blocker's done, which reaches W's start through S only after R moves.
-		raceDependencyEdits(t, builds, pairing, reparents(r, sChild), blockedByEdit(w, rChild), dependencyRaceWant{refusal: "DEPENDENCY_CYCLE", projectLockOK: true, treeRoot: r})
+		raceDependencyEdits(t, builds, pairing, reparentEdit(r, sChild), blockedByEdit(w, rChild), dependencyRaceWant{refusal: "DEPENDENCY_CYCLE", projectLockOK: true, treeRoot: r})
 	})
 }
 
@@ -386,7 +365,7 @@ func TestTwoBuildsCommitOneOfTwoReparentsThatTogetherPassTheDepthCap(t *testing.
 		mRoot, mEnd := newDependencyChain(t, previous, p[1], "M", 10)
 		bRoot, _ := newDependencyChain(t, previous, p[2], "B", 12)
 		// The two joins together make 34 links, above the 32-link cap.
-		raceDependencyEdits(t, builds, pairing, reparents(mRoot, tEnd), reparents(bRoot, mEnd), dependencyRaceWant{refusal: "PARENT_INPUT", projectLockOK: true, treeRoot: mRoot})
+		raceDependencyEdits(t, builds, pairing, reparentEdit(mRoot, tEnd), reparentEdit(bRoot, mEnd), dependencyRaceWant{refusal: "PARENT_INPUT", projectLockOK: true, treeRoot: mRoot})
 	})
 }
 
@@ -472,7 +451,6 @@ func TestThePreviousBuildsBootWaitsForADependencyWriteInFlight(t *testing.T) {
 		b := newDependencyIssue(t, current, project, "B")
 		c := newDependencyIssue(t, current, project, "C")
 		pause := pauseDependencyCommits(t, builds.database, currentApplication)
-		defer pause.Rollback(context.Background())
 		patched := blockedByEdit(a, b).request(current).send()
 		patchPID, _ := queuedBackend(t, builds.database, pause, currentApplication, dependencyEventInsert, 20*time.Second)
 
@@ -480,9 +458,8 @@ func TestThePreviousBuildsBootWaitsForADependencyWriteInFlight(t *testing.T) {
 		// its own mark before the second PATCH tests the dashboard's mark on its own.
 		previous := startDependencyArrival(t, builds, builds.build.path("web"))
 		awaitDependencyArrival(t, builds, patchPID, "insert into dashboard_builds")
-		registry := holdDependencyTestLock(t, builds.database, `lock table server_processes in share mode`)
-		defer registry.Rollback(context.Background())
-		releaseDependencyTestLock(t, pause)
+		registry := holdInTransaction(t, builds.database, `lock table server_processes in share mode`)
+		release(t, pause)
 		requireDependencyOK(t, patched, "this build's PATCH that held the dependency gate")
 		ctx := context.Background()
 		testwait.Eventually(t, "the previous build's dashboard publish to commit", func() bool {
@@ -503,13 +480,12 @@ func TestThePreviousBuildsBootWaitsForADependencyWriteInFlight(t *testing.T) {
 		if registered || !marked {
 			t.Fatalf("after dashboard publish, earlier process registered=%t and arrival marked=%t; want only the mark", registered, marked)
 		}
-		deployment := holdDependencyTestLock(t, builds.database, `select `+deploymentDependencyLock)
-		defer deployment.Rollback(ctx)
+		deployment := holdInTransaction(t, builds.database, `select `+deploymentDependencyLock)
 		next := blockedByEdit(b, c).request(current).send()
 		pid, _ := queuedBackend(t, builds.database, deployment, currentApplication, regexp.MustCompile(regexp.QuoteMeta(deploymentDependencyLock)), 20*time.Second)
-		requireDependencyLockWait(t, builds.database, pid, deployment.Conn().PgConn().PID(), earlierDependencyPairing, false, "")
-		releaseDependencyTestLock(t, deployment)
-		releaseDependencyTestLock(t, registry)
+		requireDependencyLockWait(t, builds.database, pid, deployment.Conn().PgConn().PID(), earlierDependencyPairing, dependencyRaceWant{})
+		release(t, deployment)
+		release(t, registry)
 		requireDependencyOK(t, next, "this build's PATCH that read the arrival mark")
 		current.WaitForOutput(t, earlierDependencyModeLine)
 		previous.waitHealthy(t)
@@ -533,7 +509,6 @@ func TestThePreviousBuildsRegistrationWaitsForTheDependencyGateNoLongerThanItsBo
 		}
 
 		pause := pauseDependencyCommits(t, builds.database, currentApplication)
-		defer pause.Rollback(ctx)
 		patched := blockedByEdit(a, b).request(current).send()
 		patchPID, _ := queuedBackend(t, builds.database, pause, currentApplication, dependencyEventInsert, 20*time.Second)
 		stopWatch := watchHeartbeat(t, builds.database, instance)
@@ -553,7 +528,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheDependencyGateNoLongerThanItsBo
 		if rest := registrationGateHold - time.Since(waiting); rest > 0 {
 			time.Sleep(rest)
 		}
-		releaseDependencyTestLock(t, pause)
+		release(t, pause)
 		requireDependencyOK(t, patched, "this build's PATCH after the refused registration")
 		watch := stopWatch()
 		t.Logf("this build's heartbeat gaps: %v; row at its oldest: %s", watch.gaps(), watch.oldest.Round(time.Millisecond))
@@ -599,8 +574,8 @@ func TestABuildThatSeesNoEarlierProcessClosesTheRing(t *testing.T) {
 		queuedBackend(t, builds.database, secondPause, currentApplication, dependencyEventInsert, 20*time.Second)
 		// Both walks finished before either write committed. Release the pauses before reading
 		// the answers, so neither build's HTTP reply is part of the barrier.
-		releaseDependencyTestLock(t, firstPause)
-		releaseDependencyTestLock(t, secondPause)
+		release(t, firstPause)
+		release(t, secondPause)
 		requireDependencyOK(t, firstAnswer, "the previous build's PATCH in the negative control")
 		requireDependencyOK(t, secondAnswer, "this build's PATCH in the negative control")
 		for _, edge := range append(committed, first, second) {

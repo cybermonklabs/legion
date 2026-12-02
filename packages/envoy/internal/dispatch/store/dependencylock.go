@@ -31,9 +31,8 @@ const DependencyTreeLockNamespace int32 = 0x54524545
 
 // A heartbeat of an earlier build counts for processes.PruneAge (ten minutes). The arrival mark
 // counts for an hour to cover boot between the dashboard publish and registration. The migration
-// seeds the mark from a publish within the same hour. These are variables so tests can shorten
-// the windows.
-var (
+// seeds the mark from a publish within the same hour.
+const (
 	DependencyLockRowWindow  = 10 * time.Minute
 	DependencyLockMarkWindow = time.Hour
 )

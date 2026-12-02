@@ -271,7 +271,7 @@ func fixBootIssueRecord(t *testing.T, database *store.Store) string {
 
 // holdInTransaction runs statement in a transaction of the test's own, which holds what the
 // statement locks until release ends it, or the test ends.
-func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
+func holdInTransaction(t *testing.T, database *store.Store, statement string, args ...any) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -279,7 +279,7 @@ func holdInTransaction(t *testing.T, database *store.Store, statement string) pg
 		t.Fatalf("begin the transaction for %q: %v", statement, err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(ctx) })
-	if _, err := holder.Exec(ctx, statement); err != nil {
+	if _, err := holder.Exec(ctx, statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 	return holder

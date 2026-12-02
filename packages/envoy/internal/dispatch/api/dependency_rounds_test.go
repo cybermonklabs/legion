@@ -221,12 +221,11 @@ func dependencyTestExec(t *testing.T, q pgx.Tx, sql string, args ...any) {
 
 func holdDependencyTree(t *testing.T, rig *dependencyRaceRig, root string) pgx.Tx {
 	t.Helper()
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
+	ctx := t.Context()
+	holder := beginDependencyTestTx(t, ctx, rig)
+	if err := lockTree(ctx, holder, root, treeExclusive); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) })
-	dependencyTestExec(t, holder, `select pg_advisory_xact_lock($1, hashtext($2))`, store.DependencyTreeLockNamespace, root)
 	return holder
 }
 
@@ -285,9 +284,7 @@ func TestTheDependencyRoundsAnswerEachEventAsTheStateTableSays(t *testing.T) {
 			rig, trace, keys := seedDependencyTrace(t, 4)
 			subject, blocker, newTree, further := keys[0], keys[1], keys[2], keys[3]
 			if row.deep {
-				if _, err := rig.database.Pool.Exec(t.Context(), dependencyTestEdge, blocker, newTree); err != nil {
-					t.Fatal(err)
-				}
+				execDependencySQL(t, rig, dependencyTestEdge, blocker, newTree)
 			}
 			write := dependencyPatch("v1", subject, map[string]any{"blocked_by": []string{blocker}})
 			if !row.hold {
@@ -304,9 +301,7 @@ func TestTheDependencyRoundsAnswerEachEventAsTheStateTableSays(t *testing.T) {
 				}
 			} else {
 				if row.learn {
-					if _, err := rig.database.Pool.Exec(t.Context(), dependencyTestEdge, newTree, further); err != nil {
-						t.Fatal(err)
-					}
+					execDependencySQL(t, rig, dependencyTestEdge, newTree, further)
 				}
 				holder := holdDependencyTree(t, rig, newTree)
 				ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -346,15 +341,13 @@ func TestTheDependencyRoundsAnswerEachEventAsTheStateTableSays(t *testing.T) {
 		rig, trace, keys := seedDependencyTrace(t, 1)
 		createTestProject(t, rig.handler, "BETA")
 		// The API will not create this chain, so seed it directly.
-		if _, err := rig.database.Pool.Exec(t.Context(), `
+		execDependencySQL(t, rig, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'BETA-' || n, 'BETA', n, 'Legacy ' || n,
 			       case when n = 1 then null else 'BETA-' || (n - 1) end,
 			       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
 			from generate_series(1, 41) n order by n
-		`); err != nil {
-			t.Fatal(err)
-		}
+		`)
 		subject := keys[0]
 		answer := dependencyPatch("v1", subject, map[string]any{"blocked_by": []string{"BETA-41"}}).send(t, rig)
 		if got := dependencyAnswerOf(t, answer); got != (dependencyAnswer{409, "DEPENDENCY_CYCLE"}) ||
@@ -429,9 +422,7 @@ func testDependencyWeakLock(t *testing.T) {
 func testDependencyRepeatedTree(t *testing.T) {
 	rig, trace, keys := seedDependencyTrace(t, 3)
 	subject, blocker, other := keys[0], keys[1], keys[2]
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set parent_key = $1 where key = $2`, blocker, other); err != nil {
-		t.Fatal(err)
-	}
+	execDependencySQL(t, rig, `update issues set parent_key = $1 where key = $2`, blocker, other)
 	answer := dependencyPatch("v1", subject, map[string]any{"blocked_by": []string{blocker}}).send(t, rig)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("write: %d %s", answer.Code, answer.Body)
@@ -453,9 +444,7 @@ func testDependencyThreeMisses(t *testing.T) {
 	rig, trace, keys := seedDependencyTrace(t, 6)
 	subject, blocker, first, second, third, original := keys[0], keys[1], keys[2], keys[3], keys[4], keys[5]
 	for _, edge := range [][2]string{{blocker, first}, {subject, original}} {
-		if _, err := rig.database.Pool.Exec(t.Context(), dependencyTestEdge, edge[0], edge[1]); err != nil {
-			t.Fatal(err)
-		}
+		execDependencySQL(t, rig, dependencyTestEdge, edge[0], edge[1])
 	}
 	titleBefore := readTestIssue(t, rig.handler, subject).Title
 	roots := []string{first, second, third}

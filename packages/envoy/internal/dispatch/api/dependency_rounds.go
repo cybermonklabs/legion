@@ -1,5 +1,6 @@
-// A dependency write never waits for the fleet gate. It takes the earlier protocol's
-// project locks in their lock-id order, then its deployment lock, before any tree lock.
+// A dependency write never waits for the fleet gate. Beside a live or arriving
+// earlier build, it takes that protocol's project locks in lock-id order, then its
+// deployment lock, before any tree lock.
 // In a round it waits for tree locks in increasing lock-id order, and only tries new
 // locks it finds while walking. It never upgrades a held lock, and a missed round
 // releases all its tree locks before it can wait again. Neither protocol goes back
@@ -64,10 +65,9 @@ type dependencyChange struct {
 }
 
 // dependencyVerdicts holds the cycle checks and the named keys found missing in a
-// successful round. The caller returns each verdict where the old inline walk
-// returned it, so earlier refusals still come first. The tree locks hold the graph
-// still through commit, and a key found absent cannot become a newly accepted edge
-// without a lock on its tree.
+// successful round. The caller returns each verdict after the refusals that take
+// precedence over it. The tree locks hold the graph still through commit, and a
+// key found absent cannot become a newly accepted edge without a lock on its tree.
 type dependencyVerdicts struct {
 	blockedBy    waitPathVerdict
 	parent       error
