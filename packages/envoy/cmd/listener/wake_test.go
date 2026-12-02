@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -20,9 +22,10 @@ import (
 )
 
 // The wake report's wire shape is what the Legion daemon's decoder reads
-// (packages/daemon/internal/intake/decode.go, decodeListenerWake): a kind, the role token or the
-// session, and the listener's own clock in epoch milliseconds. A role report names no session
-// and an agent report no role, so a daemon never matches one against the wrong claim.
+// (packages/daemon/internal/intake/decode.go, decodeListenerWake): a kind, the listener's own
+// clock in epoch milliseconds, and any role token, session or followed topic the kind needs.
+// A role report names no session and an agent or followed-topic report no role, so a daemon
+// never matches one against the wrong claim.
 func TestTheWakeReportsWireShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -39,6 +42,11 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 			name:   "an agent message",
 			report: wakeReport{Kind: wakeKindAgent, Session: "session-1", At: 1762070400000},
 			want:   map[string]any{"kind": "agent_message", "session": "session-1", "at": float64(1762070400000)},
+		},
+		{
+			name:   "a followed topic",
+			report: wakeReport{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example", At: 1762070400000},
+			want:   map[string]any{"kind": "followed_topic", "session": "session-1", "topic": "notifications.team.example", "at": float64(1762070400000)},
 		},
 		{
 			name:   "the liveness report",
@@ -97,7 +105,7 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 // missing one required field is dropped by publishWakeReport's own Validate, and a dropped
 // listener_ready holds every daemon's release gate shut for ever (the daemon's
 // workflowRuntime.listenerLive). So this reads what actually crossed the bus, for each of the
-// three kinds, and checks every field contracts.Envelope.Validate requires — source_event_id,
+// four kinds, and checks every field contracts.Envelope.Validate requires — source_event_id,
 // the one that was missing, among them.
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
@@ -166,16 +174,31 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 	for i, report := range []wakeReport{
 		{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer"},
 		{Kind: wakeKindAgent, Session: "session-1"},
+		{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example"},
 		{Kind: wakeKindReady},
 	} {
 		// The report's attempt, budget and retry waits and the client's acknowledgement wait run on
 		// a clock nothing moves, so each report is one attempt that ends when the stream answers it,
-		// however late, and the row reads one message per report.
+		// however late, and the row reads one message per report. A followed-topic report is stored
+		// once under its key (storeKeyedWake), as the delivery stores it.
+		logger := logging.New("test")
+		var key string
+		var stored error
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
 			around(i, func() {
-				publishWakeReport(context.Background(), unmovedClock(), client, logging.New("test"), report)
+				if report.Kind != wakeKindFollowed {
+					publishWakeReport(context.Background(), unmovedClock(), client, logger, report)
+					return
+				}
+				now := time.Now()
+				report.At = now.UnixMilli()
+				key = followedWakeID(report.Session, report.Topic, now)
+				stored = storeKeyedWake(context.Background(), unmovedClock(), client, logger, report, key)
 			})
 		})
+		if stored != nil {
+			t.Fatalf("store the followed-topic wake: %v", stored)
+		}
 		message, err := subscription.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("the %s report never reached %s: %v", report.Kind, bus.LegionWakeTopic, err)
@@ -214,6 +237,15 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		}
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
+		}
+		if report.Kind == wakeKindFollowed {
+			if payload["topic"] != report.Topic || payload["session"] != report.Session {
+				t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
+			}
+			if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+				t.Errorf("followed-topic event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
+					item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+			}
 		}
 	}
 }

@@ -203,6 +203,14 @@ workflow's one concurrency group keeps one run of main at a time, so no other ru
 tag between this step and the plugins' build jobs. publish's "legion: Check the linked
 plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
+## How legion_build stamps the contract order
+
+The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
+merge order before dependency code runs. The build links that stamp into the archive.
+The smoke test checks the version, commit and linked plugins, then checks the contract
+count and every entry's number and slug against the stamp. An unstamped archive reports
+`order id`; the smoke test requires `order stamped`, even with no entries.
+
 ## What the legion build writes and why it is static
 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
@@ -216,12 +224,9 @@ publish writes SHA256SUMS over the archives it accepts.
 
 ## What legion_names checks
 
-The private-name check of the changelog entries legion_build rendered, over the very file
-publish writes into the GitHub release's body, through
-.github/workflows/release-notes-names.yaml, whose header says why it is a job of its own and
-what it runs. It runs whenever legion_build released, and checks when that release rendered
-entries. publish needs this job, and its legion steps run only when it succeeded, so a finding
-releases nothing of legion.
+legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
+legion_build produced one. It has its own job so the term list never reaches the build.
+The publish steps for Legion require it to succeed.
 
 ## What pi_envoy_build hands to publish
 
@@ -330,6 +335,20 @@ dependency code (.github/scripts/check-release-credentials.sh reads the actions'
 check fails a push's run without the list. publish needs this job, and its claude-envoy steps
 run only when it succeeded.
 
+## Why the jobs that read a secret run on the release Environment
+
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the
+repository, and the Environment's branch policy admits runs from main alone. A push or a
+dispatched run of any other branch runs that branch's own workflow files, and a pull request's
+jobs run its own, so a repository secret could be printed by any change that edits a workflow
+before a person reviews it; an Environment secret reaches a job only when the run is on main,
+whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself,
+with `deployment: false`. The names jobs call the scanner action from their own steps:
+an Environment secret resolves to an empty string in a reusable workflow if the caller does
+not pass it. .github/scripts/check-workflow-secrets.py disallows forwarding stored secrets.
+The Environment and its branch policy are repository settings.
+
 ## What the publish job runs, and why one job publishes all four packages
 
 Publishes what the four build jobs made, in one job for all four packages, so their release
@@ -344,6 +363,8 @@ private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
+The fetch also retries connection resets, up to three retries. If it cannot fetch the archive
+or verify its pinned digest, the script refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
@@ -484,7 +505,7 @@ released it.
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand DEPLOY_KEY and every other repository secret to a job that runs a
+`inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:

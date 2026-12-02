@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -50,8 +52,10 @@ const (
 	ghVolume        = "gh"
 	roleHomesVolume = "role-homes"
 	roleProbeVolume = "role-probe"
-	// testPGVolume is the disk emptyDir an issue pod keeps its own test PostgreSQL's cluster on
-	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres.
+	// testPGVolume is the volume an issue pod keeps its own test PostgreSQL's cluster on
+	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres: a disk emptyDir, or
+	// a generic ephemeral volume of its own where runtime.kubernetes.test_postgres_disk sizes one
+	// (issuePod.mainVolumes).
 	testPGVolume = "testpg"
 	// workloadIdentityTokenVolume is the projected ServiceAccount token a microVM pod's launcher,
 	// an issue pod's or the controller's, exchanges for a Google one to serve the pod's metadata
@@ -165,16 +169,20 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
-// composed are the main container's variables neither side sets alone: the operator's pod env may
-// set one, the runtime extends the value the operator wrote with what this launch adds
-// (roleOperatorEnv), and a launch spec may not set one. A spec's own pair would be a second pair
-// of that name in the process's environment, where the C library's lookup answers with the first,
-// so the value the runtime composed could go unread — and for the spend attributes the runtime's
-// pairs are written last on purpose (runtime.SpendAttributesVariable). The composing is the shape
-// settingsOverlays has had here all along; what this set adds is the refusal, which the overlays
-// are not held to: no spec has ever been refused for naming PI_CONFIG_FILES, and taking that away
-// is a change of its own.
-var composed = map[string]bool{runtime.SpendAttributesVariable: true}
+// composed are the main container's variables neither side sets alone, each with the text
+// podVariables names its setter by, which CheckPod's refusal of a provider key of that name prints:
+// the operator's pod env may set one, the runtime composes the value the launch's role is told
+// (roleOperatorEnv), and a launch spec may not set one (Runtime.specOwned, which refuses it as
+// `Env sets <name>, which the runtime sets itself`). A spec's own pair would be a second pair of
+// that name in the process's environment, where the C library's lookup answers with the first, so
+// the value the runtime composed could go unread — and for the spend attributes the runtime's
+// pairs are written last on purpose (runtime.SpendAttributesVariable). Oh My Pi refuses to start
+// on a settings overlay whose file is not there, so a spec's own value could start a role on a
+// file its pod lacks.
+var composed = map[string]string{
+	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+}
 
 // runtimeOwnedOrComposed is every variable a launch spec may not set where the deployment names no
 // exchange audience (Runtime.specOwned): the runtime's own and the composed ones together, since
@@ -182,7 +190,9 @@ var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 // the union is built once here rather than per launch.
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
-	maps.Copy(names, composed)
+	for name := range composed {
+		names[name] = true
+	}
 	return names
 }()
 
@@ -444,12 +454,13 @@ type launch struct {
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
 // it: the facets of the pod the role's own start command names, which a pod cannot be changed to
-// carry (INFRA-484). A pod that has drifted from the configuration is replaced by an update round,
-// which first asks every role in it to do the steps of its update message (supervise.UpdateTask)
-// and answer, and not by the launch that finds it; so the launch starts its role as that pod was
-// built, and the role runs degraded — without the secrets broker, without an overlay added
-// since — until the round replaces the pod. It can still do those steps and answer the round,
-// which a process that refused to start could not.
+// carry. A pod that has drifted from the configuration is not replaced by the launch that finds
+// it: an update round replaces it for a drift that breaks, first asking every role in it to do the
+// steps of its update message (supervise.UpdateTask) and answer, and a release of it
+// (its idle release, a close) for a drift that drains. So the launch starts its role as that pod
+// was built, and the role runs degraded — without the secrets broker, without an overlay the pod
+// was not made with or cannot be shown to hold — until the pod is replaced. It can still do those
+// steps and answer a round, which a process that refused to start could not.
 type keptPod struct {
 	// enrolled is the enrollment decision (Runtime.enrollsIn) read of this pod when the launch
 	// began: the runtime enrols its pods and the pod carries that enrollment for the role, both
@@ -461,17 +472,30 @@ type keptPod struct {
 	// token that audience projects (carriesExchangeIdentity), the file the role's
 	// AGENT_SECRETS_MACHINE_TOKEN_FILE would name.
 	trades bool
-	// overlays are the role's own overlay files (Options.RoleConfigFiles) the pod's container
-	// actually holds, in configuration order: the only ones its generation's PI_CONFIG_FILES may
-	// name (heldRoleOverlays, roleOperatorEnv).
-	overlays []string
-	// variantFiles are the overlay files of the project's declared variants
-	// (Options.ExperimentVariants) the pod's container actually holds, in configuration order:
-	// what the pod holds for every role, as overlays is (heldRoleOverlays). Which of them a
-	// launch is told is a launch's own question, and launch.overlays asks it once — a launch
-	// names the files of the arms its unit was drawn into (runtime.SpawnSpec.Variants), and of
-	// those only the ones this list holds, after the role's own (roleOperatorEnv).
-	variantFiles []string
+	// told is the role's whole PI_CONFIG_FILES in this pod, in order (roleOperatorEnv): the entries
+	// the pod's record holds for the role (settingsOverlaysAnnotation), the operator's and then
+	// the role's own as the pod was made with them, or, for a pod with no record the daemon can
+	// read, the configuration's as it reads now; then the files of the arms this launch's unit
+	// was drawn into (runtime.SpawnSpec.Variants). Each is among them only where the pod can be
+	// shown to hold it (overlayHolding, overlayAnswer.told): Oh My Pi refuses to start on an
+	// entry that is not there.
+	told []string
+	// carried are the arms of the launch's unit whose every file is among told, in the unit's
+	// order: the arms the launch's spend attributes name (roleOperatorEnv).
+	carried []runtime.Variant
+	// leftOut is each entry the launch does not tell its role, once, as `<source> <file>: <why>`:
+	// a candidate for told that the pod cannot be shown to hold, and an entry that a launch
+	// building a pod now would tell this role and the pod's record does not hold. source is the
+	// key that names the entry (overlayEntry), and why the reason it is left out
+	// (overlayAnswer.told, overlayNotRecorded). A launch that leaves any out logs them in one line
+	// once its start is sent, with notCarried and overlaysRecord (relaunch).
+	leftOut []string
+	// notCarried is each arm of the launch's unit that carried lacks, as `<experiment>/<arm>`:
+	// the role runs outside such an arm, though it is still told the arm's files that the pod holds.
+	notCarried []string
+	// overlaysRecord is how the launch read the pod's settings overlays record for its role
+	// (recordedOverlays).
+	overlaysRecord overlayRecordState
 	// store is the session store this pod was built under (heldSessionStore), the kind alone: it
 	// is all a start command names, since the URL itself is in the file the pod projects or its
 	// own launcher writes (sessionDSNFile). A pod created before the store was configured carries
@@ -510,6 +534,105 @@ func (l launch) leakChecker(r *Runtime) string {
 		return l.kept.checker
 	}
 	return r.leakCheck.ManifestSHA256
+}
+
+// settingsOverlaysAnnotation records on a pod template's metadata the PI_CONFIG_FILES entries the
+// pod's launches are told (overlayRecord). It is written where the template is built (podTemplate),
+// so exactly when the daemon makes a pod: with the Sandbox's first template and with the template
+// of each pod a launch builds, and never by a launch that keeps a pod. Agent Sandbox makes a pod
+// again from the template its Sandbox stores, so the record describes the pod that runs. A launch
+// that keeps the pod composes its role's PI_CONFIG_FILES from the record (keptBy), so the role is
+// told the settings overlays entries its pod was made for, whatever the configuration names since,
+// each where the pod can be shown to hold its file (keptOverlays). It is no part of the pod's
+// shape (podShapeRecord), and no reading of a pod's drift reads it: a change of the entries alone
+// replaces no pod and opens no round.
+const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
+
+// overlayRecord is what settingsOverlaysAnnotation holds. Roles has a key for each role of the
+// pod's kind (launch.roles), written whatever the role is told, so a role that is told nothing
+// reads apart from a role the record does not know. Arms is one list for the pod: the files of
+// every arm the project declares (Options.ExperimentVariants), which the pod mounts for every role
+// of it. They stand under no role, because the arms a launch runs in are its unit's. Every list is
+// written, an empty one as `[]`, and encoding/json sorts the roles, so equal configurations encode
+// alike.
+type overlayRecord struct {
+	Roles map[claim.Role]roleOverlayRecord `json:"roles"`
+	Arms  []string                         `json:"arms"`
+}
+
+// roleOverlayRecord is the entries one role's launches are told in a pod, as overlayRecord holds
+// them: Operator, the entries of the operator's own PI_CONFIG_FILES (operatorOverlays), then Own,
+// the role's own (Options.RoleConfigFiles), each in its order.
+type roleOverlayRecord struct {
+	Operator []string `json:"operator"`
+	Own      []string `json:"own"`
+}
+
+// overlayRecordState is how a launch that keeps a pod read the pod's settings overlays record for
+// its role (recordedOverlays).
+type overlayRecordState string
+
+const (
+	// overlaysRecorded is a template whose record holds a key for the role: the launch tells the
+	// entries recorded there.
+	overlaysRecorded overlayRecordState = "recorded"
+	// overlaysUnrecorded is a template that carries no record: a pod made before the record
+	// existed, whose launch tells the configuration's entries.
+	overlaysUnrecorded overlayRecordState = "none"
+	// overlaysUnreadable is a template whose record does not decode, or holds no key for the role:
+	// the launch reads it as a pod with no record.
+	overlaysUnreadable overlayRecordState = "unreadable"
+)
+
+// settingsOverlaysRecord is the record of a pod whose kind runs roles, as its template's
+// annotation holds it (overlayRecord): for each of roles, the operator's entries and the role's
+// own as the configuration reads now, and the files of every declared arm. An encoding failure is
+// unreachable — every field is a string — and is logged and answered as "", which leaves the
+// template with no record: a launch that keeps the pod then reads it as one made before the
+// record existed.
+func (r *Runtime) settingsOverlaysRecord(roles []claim.Role) string {
+	operator := recordList(r.operatorOverlays())
+	record := overlayRecord{Roles: make(map[claim.Role]roleOverlayRecord, len(roles)), Arms: recordList(r.variantFiles)}
+	for _, role := range roles {
+		record.Roles[role] = roleOverlayRecord{Operator: operator, Own: recordList(r.roleConfigFiles[role])}
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		r.log.Error("sandbox runtime: the settings overlays record cannot be encoded; the pod is built with none", "error", err)
+		return ""
+	}
+	return string(encoded)
+}
+
+// recordList is files as a record writes a list: an empty list where there is none, which
+// encoding/json writes as `[]`, where it writes a nil one as `null`.
+func recordList(files []string) []string {
+	if files == nil {
+		return []string{}
+	}
+	return files
+}
+
+// recordedOverlays reads the settings overlays record off annotations, a stored pod template's,
+// for role: the entries the pod's launches are told for that role, and the files of the arms the
+// pod was made to hold. A template with no such annotation answers overlaysUnrecorded. One whose
+// annotation does not decode, or holds no key for role, answers overlaysUnreadable with why in
+// err; a launch reads either as a pod with no record, and neither as a template it cannot read
+// (keptBy), since no pod is replaced for its record.
+func recordedOverlays(annotations map[string]string, role claim.Role) (entries roleOverlayRecord, arms []string, state overlayRecordState, err error) {
+	raw, written := annotations[settingsOverlaysAnnotation]
+	if !written {
+		return roleOverlayRecord{}, nil, overlaysUnrecorded, nil
+	}
+	var record overlayRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return roleOverlayRecord{}, nil, overlaysUnreadable, err
+	}
+	entries, named := record.Roles[role]
+	if !named {
+		return roleOverlayRecord{}, nil, overlaysUnreadable, fmt.Errorf("the record holds no key for the role %s", role)
+	}
+	return entries, record.Arms, overlaysRecorded, nil
 }
 
 // enrollsIn is the one decision whether a generation of role started now in a pod holds the
@@ -579,72 +702,40 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 	return r.dispatch.Broker && l.trades(r)
 }
 
-// overlays are this launch's settings overlays, which its generation is told in PI_CONFIG_FILES
-// after the operator's own (roleOperatorEnv): the role's own overlays, then the overlays of each
-// arm this launch's unit was drawn into (runtime.SpawnSpec.Variants), in the order the project's
-// file declares the experiments, which outrank them. They are the ones a kept pod holds, which
-// may be fewer than role_config_files and the declared variants now name, and all of the
-// configuration's for a launch that builds the pod. This is the one place a launch's variants
-// decide what it is told, for a kept pod as for a fresh one: the pod holds every declared
-// variant's overlays for every role of it (keptPod.variantFiles).
+// overlays are this launch's settings overlays, and the arms it runs in.
 //
-// A pod built before an arm's mount was added holds none of that arm's files, so a unit recorded
-// in it starts its role without them — in neither arm, until the pod's idle release, since the
-// overlays and the mounts that carry them drain and open no round — since Oh My Pi refuses to
-// start on an entry that is not there, and a role that never starts does no work at all
-// (INFRA-484). Each such drop is logged once, at the launch that makes it, naming the issue, the
-// role, the experiment and the arm.
+// For a launch that builds its pod, files are what its generation is told in PI_CONFIG_FILES
+// after the operator's own value (roleOperatorEnv): the role's own overlays, then the overlays of
+// each arm this launch's unit was drawn into (runtime.SpawnSpec.Variants), in the order the
+// project's file declares the experiments, which outrank them. carried is every arm of the unit:
+// the pod the launch builds mounts every file the configuration names.
 //
-// carried are the arms the launch runs in: each arm of l.spec.Variants, in its order, of which
-// the launch names every overlay — every arm for a launch that builds its pod, and for one that
-// keeps a pod, each arm none of whose overlays the pod lacks. An arm the pod holds only some of
-// is not carried, though the launch still names the overlays it holds. They are what the launch's
-// spend attributes name as its arms (roleOperatorEnv, runtime.SpendArmsAttribute), so each model
-// call of this generation says which arm's files it ran with, which nothing else records.
+// For a launch that keeps a pod, files are the role's whole PI_CONFIG_FILES in that pod, the
+// operator's entries among them, and carried the arms whose every file is among them: what keptBy
+// read of the pod when the launch began (keptPod.told, keptPod.carried), the entries the pod's
+// record holds, or for a pod with no record the configuration's, then the files of the unit's
+// arms, each where the pod can be shown to hold it. They may be fewer than the configuration now
+// names, and a role started without one works without it until the pod is replaced, where a
+// role told an entry that is not there would not start at all. An arm the pod holds only some of
+// is not carried, though the launch still names the files of it that the pod holds.
+//
+// carried is what the launch's spend attributes name as its arms (roleOperatorEnv,
+// runtime.SpendArmsAttribute), so each model call of this generation says which arm's files it ran
+// with, which nothing else records.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
-	own := r.roleConfigFiles[l.spec.Role]
 	if l.kept != nil {
-		own = l.kept.overlays
+		return l.kept.told, l.kept.carried
 	}
-	var variants []string
-	for _, variant := range l.spec.Variants {
-		held := variant.ConfigFiles
-		var dropped []string
-		if l.kept != nil {
-			held, dropped = splitHeld(l.kept.variantFiles, variant.ConfigFiles)
-		}
-		variants = append(variants, held...)
-		if len(dropped) > 0 {
-			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the pod's idle release",
-				"issue", l.spec.Issue, "role", l.spec.Role, "experiment", variant.Experiment, "variant", variant.Name,
-				"dropped", dropped)
-			continue
-		}
-		carried = append(carried, variant)
-	}
-	return withVariantOverlays(own, variants), carried
+	return withVariantOverlays(r.roleConfigFiles[l.spec.Role], runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
-// splitHeld is want in two, each part in want's order: the files held holds, and the files it
-// does not. For one variant's overlays against a kept pod, that is the share the pod carries,
-// which the launch names, and the share it lacks, which the launch's one log line names.
-func splitHeld(held, want []string) (kept, missing []string) {
-	for _, file := range want {
-		if slices.Contains(held, file) {
-			kept = append(kept, file)
-		} else {
-			missing = append(missing, file)
-		}
-	}
-	return kept, missing
-}
-
-// withVariantOverlays is one PI_CONFIG_FILES list: a role's own overlays and then the variants'
-// own, which outrank them, and own itself where there is no variant overlay to add, so a
-// deployment whose project declares no experiment of its own and writes no `memory` block, and
-// one whose variants name no overlay, hands the launch the list it handed before any experiment
-// existed (launch.overlays, its one caller; the image probe's values are
-// runtime.RoleOverlayValues').
+// withVariantOverlays is the PI_CONFIG_FILES share of a launch that builds its pod, after the
+// operator's value: a role's own overlays and then the variants' own, which outrank them, and own
+// itself where there is no variant overlay to add, so a deployment whose project declares no
+// experiment of its own and writes no `memory` block, and one whose variants name no overlay,
+// hands the launch the list it handed before any experiment existed (launch.overlays, its one
+// caller; a launch that keeps its pod is told keptPod.told instead, and the image probe's values
+// are runtime.RoleOverlayValues').
 func withVariantOverlays(own, variants []string) []string {
 	if len(variants) == 0 {
 		return own
@@ -1044,7 +1135,9 @@ func (r *Runtime) diskSpec(l launch) corev1.PersistentVolumeClaimSpec {
 // microVM issue pod's (MicroVM.StorageClass), and on storageClass
 // (runtime.kubernetes.storage_class) for every other pod, the controller's in either sandbox
 // included. Whatever declares a pod's disk takes its class from here: a launch (diskSpec) and the
-// boot census, which runs before any runtime is built (IssueDisks.templates).
+// boot census, which runs before any runtime is built (IssueDisks.templates). An issue pod's test
+// database disk is claimed here too, at its own size (issuePod.mainVolumes), so the test database's
+// disk is always on the class of the issue's own.
 func claimSpec(storageClass string, size resource.Quantity, kind podKind, microVM *MicroVM) corev1.PersistentVolumeClaimSpec {
 	if class := microVMDiskClass(kind, microVM); class != "" {
 		storageClass = class
@@ -1116,8 +1209,14 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
 // without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
 // that makes the pod too (contractAnnotation), which a later daemon reads against its floor
-// (floorDrift). A microVM pod's labels carry labelSandbox beside its kind's, on the template
-// alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do.
+// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
+// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
+// entries and the role's own, and the files of every arm the project declares, as the
+// configuration reads when the pod is made. This is the one write of that record, so a launch that
+// later keeps the pod tells its role the entries the pod was made with that it can be shown to
+// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
+// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
+// carry exactly the labels a gVisor pod's do.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1158,6 +1257,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
+	}
+	if record := r.settingsOverlaysRecord(l.roles); record != "" {
+		annotations[settingsOverlaysAnnotation] = record
 	}
 	return podTemplate{
 		Metadata: podMetadata{Labels: labels, Annotations: annotations},
@@ -1255,7 +1357,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
 // agentSecretsVolumes are, for a pod the runtime enrolls with the secrets broker
@@ -1576,21 +1678,41 @@ func (r *Runtime) operatorEnv() []corev1.EnvVar {
 	return env
 }
 
+// operatorOverlays are the entries of the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod
+// env) as the configuration reads now, in order, its empty entries left out as Oh My Pi leaves
+// them out (capabilities.OverlayEntries): what a pod's record holds as each role's operator
+// entries (settingsOverlaysRecord), and what a launch that keeps a pod with no record reads its
+// role's entries from (keptOverlays). A launch that builds its pod tells the operator's value as
+// the operator wrote it (roleOperatorEnv).
+func (r *Runtime) operatorOverlays() []string {
+	return capabilities.OverlayEntries(r.pod.Env[settingsOverlays])
+}
+
 // settingsOverlays is Oh My Pi's list of settings overlays, which the operator's pod env may set
 // and a role's own overlays extend (roleOperatorEnv).
 const settingsOverlays = "PI_CONFIG_FILES"
 
-// roleOperatorEnv is operatorEnv as the launch's role is told it: two names carry the operator's
-// own value with this launch's share of it written in — settingsOverlays and
-// runtime.SpendAttributesVariable — and every other entry is the operator's as the operator wrote
-// it. The `composed` set is the subset of those two a launch spec is refused for naming: the
-// spend attributes alone, since no spec has ever been refused for naming PI_CONFIG_FILES.
+// roleOperatorEnv is operatorEnv as the launch's role is told it: two names carry a value this
+// launch composes — settingsOverlays and runtime.SpendAttributesVariable — and every other entry
+// is the operator's as the operator wrote it. Both are `composed`, so a launch spec that names
+// either is refused (Runtime.specOwned).
 //
-// PI_CONFIG_FILES carries the launch's own overlays (launch.overlays, the role's from
-// Options.RoleConfigFiles and then those of the arms its unit was drawn into, from
-// runtime.SpawnSpec.Variants) after the operator's, so each of them outranks the operator's, and
-// is inserted in name order when the operator's pod env names none. A role with none is told
-// operatorEnv unchanged.
+// For a launch that builds its pod, PI_CONFIG_FILES carries the launch's own overlays
+// (launch.overlays, the role's from Options.RoleConfigFiles and then those of the arms its unit
+// was drawn into, from runtime.SpawnSpec.Variants) after the operator's own value, so each of them
+// outranks the operator's, and is inserted in name order when the operator's pod env names none.
+// A role with none is told operatorEnv unchanged.
+//
+// For a launch that keeps a pod, PI_CONFIG_FILES is the entries that pod was made with and can be
+// shown to hold, in the order it was made with — or, for a pod with no record the daemon can read,
+// the configuration's entries it can be shown to hold, in the configuration's order — then the
+// files of the unit's arms it can be shown to hold (keptPod.told, launch.overlays), and it
+// replaces the operator's value: the configuration as it reads now may name a file the pod was
+// made too early to hold, and Oh My Pi refuses to start on an entry that is not there, so a role
+// told that value would never start in the pod its launch keeps. Where nothing is told, a role
+// whose operator sets the variable is told an empty value, never the operator's, and a role whose
+// operator sets none is told no variable. The role runs without each entry left out
+// (keptPod.leftOut) until the pod is replaced.
 //
 // runtime.SpendAttributesVariable carries the launch's issue, its role and the arms it runs in
 // after the operator's own attributes (runtime.SpendResourceAttributes), so a pod's resource
@@ -1601,24 +1723,17 @@ const settingsOverlays = "PI_CONFIG_FILES"
 // Every launch has a role, so this entry is in every role's environment, inserted in name order
 // where the operator sets no attributes at all. It is the launch's own, not the pod's: it travels
 // in the generation's start command (launchEnvironment), so no pod is replaced for it.
-//
-// The overlays are the launch's, not the configuration's, so a role started in a live pod the
-// launch keeps is told only the files that pod holds (keptPod): Oh My Pi refuses to start on an
-// entry that is not there, and a role of a drifted pod that never starts never answers the update
-// round that is to replace that pod (INFRA-484). A role whose kept pod holds none of its overlays
-// is told operatorEnv unchanged, exactly as a role with none configured is, and runs without them
-// until the round replaces its pod.
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	overlays, carried := l.overlays(r)
+	told := strings.Join(overlays, ":")
 	env := composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string {
-		own := strings.Join(overlays, ":")
 		switch {
-		case own == "":
+		case l.kept != nil, operator == "":
+			return told
+		case told == "":
 			return operator
-		case operator == "":
-			return own
 		default:
-			return operator + ":" + own
+			return operator + ":" + told
 		}
 	})
 	spec := l.spec
@@ -1697,8 +1812,8 @@ const scratchRoot = TreeRoot + "/scratch"
 // the issue's, one directory every role of it is told the
 // same: the temporary directory, the cache and data homes and bun's install cache directly under
 // scratchRoot, and the two Go caches (goBuildCache, goModCache), as uv's cache already was
-// (uvCacheDir). A directory per role is what this replaces, by the human's decision of
-// 2026-10-20: the roles of an issue already share the pod, the issue's disk whole, the one
+// (uvCacheDir). A directory per role is what this replaces: the roles of an issue already
+// share the pod, the issue's disk whole, the one
 // workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and
 // write what the others write, so a cache per role bought an isolation the pod does not have and
 // cost a copy of every cache per role. Bun hardlinks out of its install cache into whatever it
@@ -1874,13 +1989,14 @@ func (r *Runtime) LaunchBound() time.Duration {
 // its agents (podKind.agentEnv: a tree agent its tree, issue, workspace and the gh files its
 // credential is read from, the controller LEGION_CONTROLLER=1), then the rest of the variables
 // every tmux pane is told (runtime/tmux/spawn.go, panePairs), then the operator's
-// (runtime.kubernetes.pod, with the two names this runtime composes carrying the launch's share
-// of the operator's own value: the role's overlays after the operator's in PI_CONFIG_FILES, and
-// the launch's issue and role after the operator's attributes in OTEL_RESOURCE_ATTRIBUTES, so
-// every pod's attributes name the issue it serves — roleOperatorEnv), then the spec's own,
-// then one `<NAME>_FILE` pointer per secret into the generation's private launcher directory,
-// then one per providers secret into the providers
-// mount, then OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
+// (runtime.kubernetes.pod, with the two names this runtime composes carrying the launch's own
+// value: in PI_CONFIG_FILES the role's overlays and its arms' after the operator's, or, in a pod
+// the launch keeps, the entries that pod was made with and can be shown to hold in place of the
+// operator's, and in OTEL_RESOURCE_ATTRIBUTES the launch's issue and role after the operator's
+// attributes, so every pod's attributes name the issue it serves — roleOperatorEnv), then the
+// spec's own, then one `<NAME>_FILE` pointer per secret into the generation's private launcher
+// directory, then one per providers secret into the providers mount, then OMP_SESSION_STORAGE=sql
+// and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
 // session database every session is a row in (Options.SessionStore, sessionDSNFile) — of the pod
 // the generation runs in, which is the configuration's store for a launch that builds the pod and
 // the kept pod's own otherwise (launch.sessionStore). Oh My Pi refuses to start on an unreadable

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // Canonical policy for the listener's durable consumer. DeliverSubject is
@@ -421,8 +422,13 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // interest of this machine (the registry's subject index) whose session's consumer does not hold
 // it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
 // no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
-// would deliver it to nobody and report nothing. An interest that matches subject only through a
-// topic its session's consumer filter leaves out is no recipient at all, an earlier build's row,
+// would deliver it to nobody and report nothing. On a listener that is not an edge, a subject
+// also needs it when a stopped row (store.Registry.AnyStopped), or an interest of this machine
+// whose session is gone, follows it and is owed a wake (followedWakeOwed). The fan-out reports
+// that wake (reportFollowedWakes). A subject that reaches a private subject for that follower
+// or whose wake is already stored for the interval needs no decode for that wake. An
+// interest that matches subject only through a topic its session's consumer filter leaves out is
+// no recipient at all, an earlier build's row,
 // and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
 // the message, the message would be acknowledged here, before the fan-out could see it, with no
 // word.
@@ -433,7 +439,25 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
 	}
+	var interval time.Time
+	var overlapsPrivate bool
+	wakeOwed := func(sessionID string) bool {
+		if interval.IsZero() {
+			interval = cfg.now().Truncate(followedWakeInterval)
+			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
+		}
+		key := followedWakeKey{session: sessionID, subject: subject}
+		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
+	}
+	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
+		return true, 0
+	}
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
+		if cfg.edge == nil {
+			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
+				return true, 0
+			}
+		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
 			continue
 		}
