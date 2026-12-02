@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -248,6 +248,10 @@ mkdir -m 700 -- "$part_tmpdir"
 export TMPDIR=$part_tmpdir
 readonly fake=$tmp/fake bin=$tmp/bin
 readonly ns=loadtest-test
+# The runner Job's one pod has a generated name; the fake kubectl answers get pod -l job-name=runner
+# with it, cluster.sh resolves it, and every assertion that names the runner pod reads it here, so
+# no part asserts the old literal "runner".
+readonly runner_pod=runner-7x9kq
 
 # own_steps: each `cluster.sh step` of this suite still running, as "PID COMMAND LINE". The command
 # line alone also names the steps of another copy of this suite running from this checkout at the
@@ -465,6 +469,17 @@ case $verb in
         fi
         [ ! -f "$FAKE_DIR/lock.json" ] || print_json_file "$FAKE_DIR/lock.json"
         ;;
+      *jsonpath*)
+        # Before "-o json", since "-o jsonpath" holds "-o json" as a substring.
+        # get pod -l job-name=runner -o jsonpath: the runner Job's pod name(s), from the file
+        # reset_fake writes (one per line); the two-pod refusal case writes two. Any other jsonpath
+        # is print_resources', answered with the runner container's requests and limits.
+        if [ "$sel" = job-name=runner ]; then
+          [ ! -f "$FAKE_DIR/runner-pods" ] || cat -- "$FAKE_DIR/runner-pods"
+        else
+          printf '%s\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' "$(head -n1 "$FAKE_DIR/runner-pods" 2>/dev/null || echo runner)"
+        fi
+        ;;
       *"-o json"*)
         file=$FAKE_DIR/pods.json
         if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
@@ -474,8 +489,7 @@ case $verb in
         print_json_file "$file"
         ;;
       *"-o name"*) ;;
-      *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
-      *"-o wide"*) printf 'NAME     READY   STATUS\nrunner   1/1     Running\n' ;;
+      *"-o wide"*) printf 'NAME     READY   STATUS\n%s   1/1     Running\n' "$(head -n1 "$FAKE_DIR/runner-pods" 2>/dev/null || echo runner)" ;;
       *) echo "No resources found in $FAKE_NS namespace." >&2 ;;
     esac
     ;;
@@ -521,7 +535,7 @@ case $verb in
     # FAKE_RUNNER_EXEC_FAIL=FILE: once FILE exists, every exec into the runner pod fails the way
     # kubectl answers an exec into a pod that has gone -- the reads of a job's .rc and .log and
     # the kill by its recorded pid alike, so nothing of that pod can be read or killed any more.
-    if [ -n "${FAKE_RUNNER_EXEC_FAIL:-}" ] && [ -f "$FAKE_RUNNER_EXEC_FAIL" ] && [[ " $* " == *" exec runner "* ]]; then
+    if [ -n "${FAKE_RUNNER_EXEC_FAIL:-}" ] && [ -f "$FAKE_RUNNER_EXEC_FAIL" ] && [ "$ctr" = runner ]; then
       echo 'error: cannot exec into a container in a completed pod; current phase is Failed' >&2
       exit 1
     fi
@@ -812,7 +826,7 @@ case $verb in
   logs) echo 'fake log line' ;;
   cp)
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it.
-    dst=$FAKE_DIR/runner${5#runner:}
+    dst=$FAKE_DIR/runner${5#*:}
     mkdir -p "${dst%/*}" && cp "$4" "$dst"
     ;;
   scale | rollout | set | wait | patch) ;;
@@ -1311,7 +1325,7 @@ jq '.seed = null' "$seeded" >"$fake/replay-null.json"
 write_pods() {
   local role roles
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
-  jq -n --argjson r "${1:-0}" --arg reason "${2:-}" '
+  jq -n --argjson r "${1:-0}" --arg reason "${2:-}" --arg rp "$runner_pod" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
     def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
@@ -1325,7 +1339,7 @@ write_pods() {
       pod("nats-2"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-box-7f6d"; "nats-box"; [c("nats-box")]),
       pod("listener-6b8f"; "listener"; [c("envoy-listener")]),
-      pod("runner"; "runner"; [c("runner")])]}' >"$fake/pods.json"
+      pod($rp; "runner"; [c("runner")])]}' >"$fake/pods.json"
   roles=$(jq -r '[.items[].metadata.labels["dispatch-loadtest/role"]] | unique[]' "$fake/pods.json")
   while IFS= read -r role; do
     jq --arg role "$role" "$filter" "$fake/pods.json" >"$fake/pods.role.$role.json"
@@ -1344,6 +1358,9 @@ reset_fake() {
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture"
   write_pods
+  # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
+  # two-pod refusal overwrites this with two names before its up.
+  printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
 }
 
@@ -1409,14 +1426,14 @@ up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --productio
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
 # pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
-# -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each bare
-# Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
+# -- each Deployment's, StatefulSet's and the runner Job's pod template
+# (spec.template.metadata.labels) and each bare Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
 # the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at a file's end;
 # each key's path comes from its indentation, and a block scalar's lines are skipped.
 pod_sessions() {
   awk '
     function flush() {
-      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
+      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod" || kind == "Job") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
       n = 0
       block = -1
@@ -1457,7 +1474,7 @@ pod_sessions() {
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.
 pods_with() {
   local pod
-  for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Pod/runner StatefulSet/nats StatefulSet/postgres; do
+  for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Job/runner StatefulSet/nats StatefulSet/postgres; do
     printf '%s %s\n' "$pod" "$1"
   done
 }
@@ -1940,7 +1957,7 @@ cmp -s "$fake/go-subcommands.go" "$fake/git-files/$commit_ok/$so_registry" || fa
 [ -z "$(find "$LOADTEST_CLUSTER_ROOT" -maxdepth 2 \( -name '.checker.*' -o -name '.build-src.*' \))" ] || fail "up left the build's scratch directory"
 grep -qF "building the stored-order checker, envoy-dispatch (static) of dispatch commit $commit_ok" "$tmp/out" || fail "up did not name the commit it builds the checker from"
 jq -e '.browsertype == null' "$run_dir/state.json" >/dev/null || fail "state.json without --browsertype-commit does not record browsertype null"
-[ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
+[ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch $runner_pod:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "up did not copy envoy-dispatch into the runner"
 pg_password=$(jq -r .secrets.pg_password "$run_dir/state.json")
 
@@ -2083,7 +2100,7 @@ grep -qx -- "args stored-order --since 2026-10-28T10:00:00Z" "$fake/stored-order
 grep -qxF -- "DATABASE_URL postgres://dispatch:$pg_password@postgres.$ns.svc:5432/dispatch?sslmode=disable" "$fake/stored-order.log" ||
   fail "stored-order ran without the copy's DATABASE_URL"
 so_call=$(grep -F '/work/envoy-dispatch stored-order' "$fake/kubectl.log") || fail "no kubectl call ran stored-order in the runner"
-[[ $so_call == "-n $ns exec -i runner -c runner -- sh -c "*" sh 7200 2026-10-28T10:00:00Z" ]] ||
+[[ $so_call == "-n $ns exec -i $runner_pod -c runner -- sh -c "*" sh 7200 2026-10-28T10:00:00Z" ]] ||
   fail "stored-order's kubectl call is not an exec -i in the runner bounded at 7200 s since the window start, over every document: $so_call"
 [ ! -e "$run_dir/steps/smoke/stored-order-typed.json" ] || fail "a step that did not type ran the typed stored-order call"
 ! grep -qF -- "$pg_password" <<<"$so_call" || fail "stored-order's kubectl call carries the Postgres password"
@@ -2181,9 +2198,9 @@ jq -e '.phase == "steps" and .reads_only == true' "$run_dir/steps/reads/copy-met
   fail "a --reads-only step's copy-meta.json does not record reads_only true: $(cat "$run_dir/steps/reads/copy-meta.json")"
 boxes=$(($(grep -c -- "-l dispatch-loadtest/run=$run,dispatch-loadtest/role=nats-box -o json" "$fake/kubectl.log") - boxes))
 ((boxes == 1)) || fail "a step's reset looked up the nats-box pod $boxes times, not once"
-[ "$(grep -c -- "^-n $ns cp $run_dir/seed.json runner:/work/seed.json " "$fake/kubectl.log")" = 1 ] ||
+[ "$(grep -c -- "^-n $ns cp $run_dir/seed.json $runner_pod:/work/seed.json " "$fake/kubectl.log")" = 1 ] ||
   fail "seed.json was copied into the runner again although the runner held it"
-grep -qx -- "-n $ns exec runner -c runner -- rm -rf /work/steps/smoke /work/meta/smoke.json" "$fake/kubectl.log" ||
+grep -qx -- "-n $ns exec $runner_pod -c runner -- rm -rf /work/steps/smoke /work/meta/smoke.json" "$fake/kubectl.log" ||
   fail "step smoke's directory and copy-meta file were not removed from the runner once copied back"
 pass "a step's reset looks up the nats-box pod once, seed.json goes into the runner only when it lacks it, and a step's directory leaves the runner once copied back"
 
@@ -2212,7 +2229,7 @@ FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 jq -e --argjson k "$checker" '. == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null, evidence: []}' \
   "$run_dir/steps/r16/stored-order.json" >/dev/null || fail "a stored-order run with no summary line does not record null counts: $(cat "$run_dir/steps/r16/stored-order.json" 2>/dev/null)"
 grep -qF 'stored-order: open database: failed to connect' "$run_dir/steps/r16/stored-order.txt" || fail "stored-order.txt does not hold the command's standard error"
-[ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
+[ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch $runner_pod:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "envoy-dispatch was copied into the runner again although the runner held it since up"
 ! grep -rlF -- "$pg_password" "$run_dir"/steps/*/stored-order.txt "$run_dir"/steps/*/stored-order.json || fail "a stored-order file holds the Postgres password"
 start=$(grep '^replay-r16 ' "$fake/runner-starts") || fail "replay r16 started no loadgen run in the runner"
@@ -2244,8 +2261,8 @@ jq -e '.template == "dispatch_replay" and .checksum.md5 == "fakemd5"' "$run_dir/
 jq -e --arg dump "$(jq -r .seed.dump_sha256 "$seeded")" '.seed_dump_sha256 == $dump' "$run_dir/steps/r16/last-reset.json" >/dev/null ||
   fail "last-reset.json does not name the seed dump"
 jq -e --arg c "$commit_ok" '.dispatch_commit == $c' "$run_dir/steps/r16/envoy-dispatch.json" >/dev/null || fail "envoy-dispatch.json does not name the commit"
-{ grep -q -- "cp $run_dir/steps/r16/last-reset.json runner:/work/root/replay/last-reset.json" "$fake/kubectl.log" &&
-  grep -q -- "cp $run_dir/steps/r16/envoy-dispatch.json runner:/work/root/bin/envoy-dispatch.json" "$fake/kubectl.log"; } ||
+{ grep -q -- "cp $run_dir/steps/r16/last-reset.json $runner_pod:/work/root/replay/last-reset.json" "$fake/kubectl.log" &&
+  grep -q -- "cp $run_dir/steps/r16/envoy-dispatch.json $runner_pod:/work/root/bin/envoy-dispatch.json" "$fake/kubectl.log"; } ||
   fail "replay r16 did not put last-reset.json and envoy-dispatch.json under the runner's LOADTEST_ROOT"
 cmp -s "$seeded" "$run_dir/replay-manifest.json" || fail "replay-prepare did not keep the manifest as replay-manifest.json"
 grep -qx -- "codepaths -step $run_dir/steps/r16 -out $run_dir/steps/r16 -heap-start $run_dir/steps/r16/heap-start.pprof -heap-end $run_dir/steps/r16/heap-end.pprof -outage-cores 11.1,13.8 -outage-memory 13.8 -residual-notes $run_dir/replay-residual.md -window-offset 0" \
@@ -2259,9 +2276,9 @@ grep -qx -- "codepaths -step $run_dir/steps/r16 -out $run_dir/steps/r16 -heap-st
 grep -qx r16 "$run_dir/phases/replay" || fail "replay r16 is not in the phase replay"
 # The replay's own long write, the bundle into the runner, carries its bound (runner_exec -t) and
 # goes through the guard too.
-guarded_by_lock_read 'exec -i runner -c runner -- tar -C /work -xf -' ||
+guarded_by_lock_read "exec -i $runner_pod -c runner -- tar -C /work -xf -" ||
   fail "the bundle streamed into the runner did not go through runner_exec: no lock read came right before it ($(grep -nF -- 'tar -C /work -xf -' "$fake/kubectl.log" | tail -n1))"
-[ "$(grep -c -- "^-n $ns cp $run_dir/loadgen runner:/work/loadgen " "$fake/kubectl.log")" = 1 ] ||
+[ "$(grep -c -- "^-n $ns cp $run_dir/loadgen $runner_pod:/work/loadgen " "$fake/kubectl.log")" = 1 ] ||
   fail "loadgen was copied into the runner again although the runner held it since up"
 pass "replay-prepare downloads, streams, restores and prepares dispatch_replay; replay r16 resets from it and runs loadgen run -source replay at rate 1 over 0-39m with codepaths beside the outage"
 
@@ -2480,7 +2497,7 @@ grep -qxE -- "GOWORK=off CGO_ENABLED=0 go build -buildvcs=false -o $LOADTEST_CLU
 [ -x "$run_dir/browsertype" ] || fail "up did not move browsertype into $run_dir"
 { [ -s "$fake/go-dispatch.log" ] && [ -x "$run_dir/envoy-dispatch" ]; } || fail "up --browsertype-commit did not build the stored-order checker too"
 [ -z "$(find "$run_dir" -maxdepth 1 -name '.build-src.*')" ] || fail "up left a build's scratch source in the run directory"
-[ "$(grep -c -- "^-n $ns cp $run_dir/browsertype runner:/work/browsertype " "$fake/kubectl.log")" = 1 ] || fail "up did not copy browsertype into the runner"
+[ "$(grep -c -- "^-n $ns cp $run_dir/browsertype $runner_pod:/work/browsertype " "$fake/kubectl.log")" = 1 ] || fail "up did not copy browsertype into the runner"
 dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
@@ -2533,7 +2550,7 @@ job_credentials step-10x-typing
 ! grep -qF -- "$dispatch_token" "$tmp/out" || fail "step --typing printed the agent token"
 # The order in kubectl.log: the document list copied in, browsertype's start, loadgen's start
 # (its warm-up, then its window), the two stored-order commands, then browsertype's SIGTERM.
-docs_at=$(line_of 'runner:/work/typing/10x-typing.docs') bt_at=$(line_of 'sh typing-10x-typing /work/browsertype ') lg_at=$(line_of ' sh step-10x-typing ')
+docs_at=$(line_of "$runner_pod:/work/typing/10x-typing.docs") bt_at=$(line_of 'sh typing-10x-typing /work/browsertype ') lg_at=$(line_of ' sh step-10x-typing ')
 so_at=$(line_of '/work/envoy-dispatch stored-order' last) kill_at=$(line_of 'kill -TERM' last)
 grep -n -- 'kill -TERM' "$fake/kubectl.log" | tail -n1 | grep -qF 'sh typing-10x-typing' || fail "the SIGTERM did not go to typing-10x-typing"
 ((docs_at < bt_at && bt_at < lg_at && lg_at < so_at && so_at < kill_at)) ||
@@ -2950,7 +2967,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   rendered=$(render_all "${nosession[@]}" OMP_SESSION=) || fail "the manifests did not render with an empty session"
   [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with -)" ] && ! grep -q 'theorem.dev/omp-session' <<<"$rendered" ||
     fail "a manifest rendered with an empty session still holds the session label: $(grep -n 'theorem.dev/omp-session' <<<"$rendered")"
-  grep -qxF '    theorem.dev/omp-session: "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" OMP_SESSION=123) ||
+  grep -qxF '        theorem.dev/omp-session: "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" OMP_SESSION=123) ||
     fail "runner.yaml does not write a session of digits in double quotes"
   (render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" "OMP_SESSION=$(printf 'a%.0s' {1..63})") >/dev/null 2>&1 ||
     fail "render refused a session of 63 characters, the most a label value holds"
@@ -3634,7 +3651,7 @@ for f in summary.json meta.json; do
 done
 [ -z "$(find "$cut_dir" -maxdepth 1 -name '.copy-back.*')" ] || fail "the copy-back left its scratch directory in $cut_dir"
 grep -qF 'step cut failed: copy_back' "$tmp/out" || fail "the step did not say that it failed because the copy-back did"
-! grep -q -- "exec runner -c runner -- rm -rf /work/steps/cut " "$fake/kubectl.log" ||
+! grep -q -- "exec $runner_pod -c runner -- rm -rf /work/steps/cut " "$fake/kubectl.log" ||
   fail "the step directory was removed from the runner although the copy back failed"
 run_cluster down --namespace "$ns"
 pass "a step whose copy-back from the runner failed is marked failed with kind copy_back, keeps no truncated file of the cut stream, and leaves its files in the runner"
@@ -3993,7 +4010,7 @@ kill -KILL "$kill_step"
 wait "$kill_step" 2>/dev/null || true
 # The wait's reads of its job's .rc so far, every one made before the kill: it naps at the gate
 # until the gate opens just below, so its next poll is its first after the kill.
-kill_rcs=$(grep -c -- 'exec runner -c runner -- cat /work/logs/step-pgkill.rc' "$fake/kubectl.log" || true)
+kill_rcs=$(grep -c -- "exec $runner_pod -c runner -- cat /work/logs/step-pgkill.rc" "$fake/kubectl.log" || true)
 : >"$fake/root-watchkill.gate"
 # The watcher's own poll after the kill, which it says it stops at, or both subshells gone: no
 # assertion, since a watcher that polls on fails the counts below.
@@ -4022,7 +4039,7 @@ own_kids_gone() {
 }
 wait_for "the killed step's disk watcher and its wait on the runner job (pids ${kill_kids[*]}) to end at their next poll; polling on, the watcher records pg_disk in a dead step's directory and the wait stops the job step-pgkill at the step's deadline, which a later run's step of that name would be" \
   own_kids_gone "${kill_kids[@]}"
-kill_rcs_after=$(grep -c -- 'exec runner -c runner -- cat /work/logs/step-pgkill.rc' "$fake/kubectl.log" || true)
+kill_rcs_after=$(grep -c -- "exec $runner_pod -c runner -- cat /work/logs/step-pgkill.rc" "$fake/kubectl.log" || true)
 [ "$kill_rcs_after" = "$kill_rcs" ] ||
   fail "the killed step's wait on its runner job read the job's .rc $((kill_rcs_after - kill_rcs)) more times after the kill before it ended: it polls on, and at the step's deadline stops the job step-pgkill, which a later run's step of that name would be"
 kill_dfs_after=$(grep -c -- 'df -B1 --output' "$fake/kubectl.log" || true)
@@ -4133,7 +4150,7 @@ grep -qF "step heapcut: $heap_note" "$tmp/out" ||
   fail "the step does not say that heap.txt alone was not copied back: $(cat "$tmp/out")"
 [ "$(cat "$heap_dir/heap-missing.txt" 2>/dev/null)" = "$heap_note" ] ||
   fail "the step directory keeps no heap-missing.txt holding the note: $(cat "$heap_dir/heap-missing.txt" 2>/dev/null)"
-! grep -q -- "exec runner -c runner -- rm -rf /work/steps/heapcut " "$fake/kubectl.log" ||
+! grep -q -- "exec $runner_pod -c runner -- rm -rf /work/steps/heapcut " "$fake/kubectl.log" ||
   fail "the runner's step directory was removed whole although heap.txt stayed in it"
 grep -qx heapcut "$fake/runner-heap-kept" 2>/dev/null ||
   fail "the step's other files were not removed from the runner, heap.txt apart: $(grep -c . "$fake/runner-heap-kept" 2>/dev/null)"
@@ -4152,7 +4169,7 @@ grep -qF "step heapask: $heap_ask_note" "$tmp/out" ||
   fail "the step does not say that the heap.txt existence check failed: $(cat "$tmp/out")"
 [ "$(cat "$heap_dir/heap-missing.txt" 2>/dev/null)" = "$heap_ask_note" ] ||
   fail "the step directory keeps no heap-missing.txt holding that note: $(cat "$heap_dir/heap-missing.txt" 2>/dev/null)"
-{ ! grep -q -- "exec runner -c runner -- rm -rf /work/steps/heapask " "$fake/kubectl.log" && [ ! -s "$fake/runner-heap-kept" ]; } ||
+{ ! grep -q -- "exec $runner_pod -c runner -- rm -rf /work/steps/heapask " "$fake/kubectl.log" && [ ! -s "$fake/runner-heap-kept" ]; } ||
   fail "something of the step was removed from the runner although it is not known whether heap.txt is there"
 # The removal of the step's other files failing too: the note and the marker say that every file
 # of the step stays in the runner, never that they were removed.
@@ -4216,7 +4233,7 @@ guard_out=$tmp/guard.out
   guard_rc=0
   runner_step_remove guard 2>"$guard_out" || guard_rc=$?
   ((guard_rc != 0)) || fail "runner_step_remove returned 0 although the lock names run $other_run"
-  ! grep -q -- 'exec runner -c runner -- rm -rf /work/steps/guard ' "$fake/kubectl.log" ||
+  ! grep -q -- "exec $runner_pod -c runner -- rm -rf /work/steps/guard " "$fake/kubectl.log" ||
     fail "runner_step_remove removed a step directory from run $other_run's runner"
   grep -qF 'they stay at /work/steps/guard' "$guard_out" ||
     fail "runner_step_remove did not say what it left in the runner: $(cat "$guard_out")"
@@ -4395,7 +4412,7 @@ closed_out=$tmp/guard-closed.out
   guard_rc=0
   runner_step_remove closed 2>"$closed_out" || guard_rc=$?
   ((guard_rc != 0)) || fail "runner_step_remove returned 0 although no read of the lock answered"
-  ! grep -q -- 'exec runner -c runner -- rm -rf /work/steps/closed ' "$fake/kubectl.log" ||
+  ! grep -q -- "exec $runner_pod -c runner -- rm -rf /work/steps/closed " "$fake/kubectl.log" ||
     fail "runner_step_remove removed a step directory from a runner pod it could not read the lock for"
   grep -qF 'they stay at /work/steps/closed' "$closed_out" ||
     fail "runner_step_remove did not say what it left in the runner: $(cat "$closed_out")"
@@ -4555,6 +4572,7 @@ copyexec_calls=$tmp/kube-for.log
   source "$cluster"
   NS=$ns
   set_run lt-20261030t101010-cafe
+  RUNNER_POD=$runner_pod
   write_lock "$RUN" "$(utc_now)"
   kube_for() { printf '%s\n' "$*" >>"$copyexec_calls"; }
   : >"$copyexec_calls"
@@ -4568,9 +4586,9 @@ copyexec_calls=$tmp/kube-for.log
     fail "postgres_exec -t 3600 -i returned non-zero although the lock names this run"
   mapfile -t copyexec_got <"$copyexec_calls"
   copyexec_want=(
-    '900 exec -i runner -c runner -- tar -C /work -xf -'
-    '900 exec -i runner -c runner -- tar -C /work -xf -'
-    '300 exec runner -c runner -- rm -rf /work/steps/x'
+    "900 exec -i $runner_pod -c runner -- tar -C /work -xf -"
+    "900 exec -i $runner_pod -c runner -- tar -C /work -xf -"
+    "300 exec $runner_pod -c runner -- rm -rf /work/steps/x"
     '3600 exec -i postgres-0 -c postgres -- sh -c cat >"$1" sh /tmp/dump'
   )
   for i in "${!copyexec_want[@]}"; do
@@ -4598,7 +4616,7 @@ oneread_stop=$tmp/one-read-stop.out
 # lock_reads: how many reads of the lock the fake kubectl has answered for or failed so far.
 lock_reads() { grep -c 'get configmap dispatch-loadtest-lock' "$fake/kubectl.log" || true; }
 # rc_reads JOB: how many times the job's exit status file has been read.
-rc_reads() { grep -c -- "exec runner -c runner -- cat /work/logs/$1.rc" "$fake/kubectl.log" || true; }
+rc_reads() { grep -c -- "exec $runner_pod -c runner -- cat /work/logs/$1.rc" "$fake/kubectl.log" || true; }
 # stop_watchdog PID, stop_watchdog_end: the hang guard of one call of cluster.sh's own bounded
 # waits, which (dd) and (ee) judge by the wait's own clock (timer_now) once the call returns. Where
 # the CI step exports the suite's deadline (proof_guard_from_env), the guard kills PID at that
@@ -4977,7 +4995,7 @@ unreach_stop=$tmp/unreachable-stop.out
 unreach_step=$tmp/unreachable-step.out
 # stop_tries: how many kills of a runner job the fake kubectl has been asked for, delivered or
 # not; kill_tries: how many of those named SIGKILL.
-stop_tries() { grep -c -- 'exec runner -c runner -- sh -c pid=' "$fake/kubectl.log" || true; }
+stop_tries() { grep -c -- "exec $runner_pod -c runner -- sh -c pid=" "$fake/kubectl.log" || true; }
 kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -5622,6 +5640,72 @@ status_at=$(awk -v s="$set_at" 'NR > s && /rollout status deployment\/dispatch/ 
 grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
   fail "rollout did not report the roll: $(cat "$tmp/out")"
 pass "rollout keeps the replicas and the database: it sets Dispatch's image in place and waits for the RollingUpdate, with no scale to zero and no reset"
+}
+
+part_runner_job() {
+# ---- the runner is a Job -------------------------------------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-job
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+
+# The runner manifest up created is a batch/v1 Job named runner with backoffLimit 0, restartPolicy
+# Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished. Only the runner Job is created
+# (the lock's create goes to lock.json), so created.yaml holds it alone.
+grep -qx 'apiVersion: batch/v1' "$fake/created.yaml" || fail "the runner manifest is not batch/v1: $(cat "$fake/created.yaml")"
+grep -qx 'kind: Job' "$fake/created.yaml" || fail "the runner manifest is not a Job"
+grep -qE '^  name: runner$' "$fake/created.yaml" || fail "the runner Job is not named runner"
+grep -qE '^  backoffLimit: 0$' "$fake/created.yaml" || fail "the runner Job has no backoffLimit 0"
+grep -qE '^ +restartPolicy: Never$' "$fake/created.yaml" || fail "the runner Job's pod has no restartPolicy Never"
+grep -qE '^ +activeDeadlineSeconds: 43200$' "$fake/created.yaml" || fail "the runner Job has no activeDeadlineSeconds 43200"
+! grep -qE '^ +ttlSecondsAfterFinished:' "$fake/created.yaml" || fail "the runner Job sets ttlSecondsAfterFinished, so its pod would go before down deletes it"
+! grep -qE '^ +serviceAccountName:' "$fake/created.yaml" || fail "the runner Job names a serviceAccountName"
+grep -qE '^ +automountServiceAccountToken: false$' "$fake/created.yaml" || fail "the runner Job's pod does not keep automountServiceAccountToken false"
+
+# up resolved the Job's one generated pod and recorded it; it waited for the pod by its label and
+# read the name once.
+grep -qF -- "wait --for=condition=Ready pod -l job-name=runner" "$fake/kubectl.log" ||
+  fail "up did not wait for the runner Job's pod by its label"
+grep -qF -- "get pod -l job-name=runner -o jsonpath=" "$fake/kubectl.log" ||
+  fail "up did not read the runner Job's pod name by its label"
+[ "$(jq -r '.runner_pod // ""' "$run_dir/state.json")" = "$runner_pod" ] ||
+  fail "up did not record the runner Job's pod in state.json: $(jq -c .runner_pod "$run_dir/state.json")"
+
+# A step so there are execs and copies into the runner, each of which names the resolved pod and
+# none the bare literal "runner".
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC: $(cat "$tmp/out")"
+run_cluster step --namespace "$ns" smoke 1 --duration 1m
+((RC == 0)) || fail "step exited $RC: $(cat "$tmp/out")"
+grep -q -- "exec $runner_pod -c runner" "$fake/kubectl.log" ||
+  fail "no exec of the part named the resolved runner pod $runner_pod"
+grep -q -- "cp $run_dir/loadgen $runner_pod:/work/loadgen" "$fake/kubectl.log" ||
+  fail "no cp of the part named the resolved runner pod $runner_pod"
+! grep -qE -- "exec (-i )?runner -c runner" "$fake/kubectl.log" ||
+  fail "a call named the runner pod by the old literal: $(grep -nE -- 'exec (-i )?runner -c runner' "$fake/kubectl.log" | head -n1)"
+! grep -qE -- 'cp [^ ]+ runner:/work' "$fake/kubectl.log" ||
+  fail "a cp named the runner pod by the old literal: $(grep -nE -- 'cp [^ ]+ runner:/work' "$fake/kubectl.log" | head -n1)"
+
+# down deletes the Job with --cascade=foreground, so its generated pod goes with it.
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
+grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "$fake/kubectl.log" ||
+  fail "down did not delete the runner Job with --cascade=foreground: $(grep -- 'delete jobs' "$fake/kubectl.log" || echo none)"
+[ ! -f "$fake/lock.json" ] || fail "down left the lock"
+
+# A Job that lists two pods for the label makes up refuse, naming both.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-two
+printf '%s\n%s\n' "$runner_pod" runner-abc12 >"$fake/runner-pods"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) || fail "up accepted a runner Job with two pods"
+{ grep -qF "$runner_pod" "$tmp/out" && grep -qF runner-abc12 "$tmp/out"; } ||
+  fail "up's refusal of a two-pod runner Job does not name both pods: $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimit 0, restartPolicy Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished, resolves and records its one generated pod, every exec and cp names that pod, down deletes the Job with --cascade=foreground, and a Job of two pods makes up refuse naming both"
 }
 
 "part_${cluster_test_part//-/_}"

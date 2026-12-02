@@ -1,48 +1,63 @@
-# runner.yaml: the pod loadgen runs in: 8 CPU / 16Gi, request = limit, with an emptyDir /work into
-# which cluster.sh copies a static loadgen, seed.json and each step's copy-meta file, and from
-# which it copies each step directory back, then removes it. loadgen runs detached inside it
-# through kubectl exec. A bare pod, so a crash is not hidden by a restart; activeDeadlineSeconds
-# ends it 12 hours after it starts. cluster.sh fills every placeholder from validated values.
-apiVersion: v1
-kind: Pod
+# runner.yaml: the Job whose one pod loadgen runs in: 8 CPU / 16Gi, request = limit, with an
+# emptyDir /work into which cluster.sh copies a static loadgen, seed.json and each step's copy-meta
+# file, and from which it copies each step directory back, then removes it. loadgen runs detached
+# inside it through kubectl exec. A Job of one pod (backoffLimit 0, restartPolicy Never), so a
+# crash is not hidden by a restart and leaves a failed pod; activeDeadlineSeconds ends the pod 12
+# hours after it starts. ttlSecondsAfterFinished is unset, so the finished Job and its pod stay
+# until down deletes the Job with --cascade=foreground. The Job's one pod has a generated name, so
+# up waits for it, reads that name once and records it in state.json (runner_pod); every later call
+# that execs or copies into the runner names the pod by that recorded name. cluster.sh fills every
+# placeholder from validated values.
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: runner
   namespace: __NAMESPACE__
+  # No session label here: the session label charges compute to its session and belongs on the
+  # pod, not on the Job object, which incurs no cost. The run label alone lets down delete the Job.
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
-    theorem.dev/omp-session: __OMP_SESSION__
-  annotations:
-    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:
-  automountServiceAccountToken: false
-  enableServiceLinks: false
-  restartPolicy: Never
+  backoffLimit: 0
   activeDeadlineSeconds: 43200
-  terminationGracePeriodSeconds: 5
-  containers:
-    - name: runner
-      image: __RUNNER_IMAGE__
-      command: [sleep, infinity]
-      workingDir: /work
-      env:
-        # loadgen's default root; under -allow-foreign it reads no stack.json from it.
-        - name: LOADTEST_ROOT
-          value: /work
-      resources:
-        requests:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-        limits:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-      volumeMounts:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: runner
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: runner
+          image: __RUNNER_IMAGE__
+          command: [sleep, infinity]
+          workingDir: /work
+          env:
+            # loadgen's default root; under -allow-foreign it reads no stack.json from it.
+            - name: LOADTEST_ROOT
+              value: /work
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+              ephemeral-storage: 5Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+              ephemeral-storage: 5Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
         - name: work
-          mountPath: /work
-  volumes:
-    - name: work
-      emptyDir:
-        sizeLimit: 4Gi
+          emptyDir:
+            sizeLimit: 4Gi

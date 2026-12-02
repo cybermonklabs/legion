@@ -117,7 +117,7 @@
 #       extends that hold.
 #
 # The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
-# the bare runner pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
+# the runner Job's pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
 # dispatch-loadtest/run=<run id> and dispatch-loadtest/role, so the compute spend accounting
 # (agent_spend) charges its cost to the session that ran up. The session is the first of
 # OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, the order this
@@ -246,7 +246,8 @@
 # replay-NAME) and, with --typing, browsertype (typing-NAME) running in the runner pod until they
 # end by themselves after the step's window, grace and drain, still loading the copy. down ends
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
-# step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
+# step, in the runner Job's pod (its generated name is state.json's runner_pod):
+#   kubectl -n NS exec RUNNER_POD -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
 # (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
 # own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
@@ -254,9 +255,11 @@
 # and stopping nothing -- step names, job names and pods repeat across runs, so an orphan of one
 # run must never TERM another run's job of the same name.
 #
-# Every name the copy answers to is fixed -- the pods runner and postgres-0, the deployments
-# dispatch and listener, the lock ConfigMap -- so each of them reaches whatever run holds the
-# namespace now. Everything that writes into, kills in or removes from them goes through six
+# The names the copy answers to are fixed -- the Job runner and the pod postgres-0, the
+# deployments dispatch and listener, the lock ConfigMap -- except the runner Job's one pod, whose
+# generated name up resolves once and records in state.json (runner_pod, RUNNER_POD), so each name
+# reaches whatever run holds the namespace now and the runner pod reaches this run's own pod.
+# Everything that writes into, kills in or removes from them goes through six
 # helpers, each of which reads the lock first (copy_is_ours) and does nothing unless that read
 # names this run or finds no lock: runner_exec and postgres_exec (every kubectl exec that
 # writes, kills or removes in the runner or in postgres-0, the replay's two long streams among
@@ -348,6 +351,10 @@ RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
+# The runner Job's one pod, resolved by up (resolve_runner_pod) and loaded from state.json by
+# set_run; every exec and cp into the runner names it. Bound to "" at load so a context that
+# sources this file without a run (cluster.test.sh) reads it under set -u.
+RUNNER_POD=""
 # The label that names the session that ran up on every pod of the copy (The session label, above).
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
@@ -357,7 +364,7 @@ SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
 # ENVOY_OIDC_AUDIENCE in manifests/listener.yaml, and its life. The life outlasts any run: the
-# runner pod, which every step needs, ends 12 h after up creates it (manifests/runner.yaml), and
+# runner pod, which every step needs, ends 12 h after up starts its Job (manifests/runner.yaml), and
 # the token verifies at no listener but this run's, the one that reads this run's key.
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
 ACCOUNT_TOKEN_LIFETIME=168h
@@ -457,7 +464,9 @@ TYPING_STEP=()
 # read (it may not list replicationcontrollers, daemonsets, horizontalpodautoscalers or
 # cronjobs, so `get all` itself is refused), and the claims, ConfigMaps and Secrets.
 COPY_KINDS=pods,services,deployments,statefulsets,replicasets,jobs,persistentvolumeclaims,configmaps,secrets
-DELETE_KINDS=deployments,statefulsets,jobs,pods,services,persistentvolumeclaims,configmaps,secrets
+# The runner Job is left out: down deletes it with --cascade=foreground (down_run), so its pod goes
+# with it, rather than being orphaned by a background delete that returns before the pod is gone.
+DELETE_KINDS=deployments,statefulsets,pods,services,persistentvolumeclaims,configmaps,secrets
 SSA=(apply --server-side --force-conflicts --field-manager=dispatch-loadtest -f -)
 # The nats-box pod that reset_copy looked up for nats_box; empty outside a reset.
 NATS_BOX_POD=""
@@ -763,8 +772,8 @@ require_own_issuer() {
 }
 
 # apply_manifest NAME [KUBECTL ARGS...]: manifests/NAME rendered from state.json, applied
-# server-side, or given to the kubectl arguments named instead (the runner pod is created: the
-# load-test Role may not patch a pod, and a server-side apply patches). Admission charges every
+# server-side, or given to the kubectl arguments named instead (the runner Job is created, not
+# applied: the load-test Role may not patch it, and a server-side apply patches). Admission charges every
 # new object to the namespace's ResourceQuota, and two objects admitted at once race on the
 # quota's status: the loser is refused with "the object has been modified" and nothing of it is
 # created. That refusal alone is retried, up to 5 tries 3 s apart; any other failure stops.
@@ -944,6 +953,12 @@ set_run() {
   LOADGEN=$RUN_DIR/loadgen
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
+  # The runner Job's one pod, read from state.json so a command run after up in a new shell names
+  # the same generated pod every exec and cp of the run reached; up resolves it (resolve_runner_pod)
+  # and every later call reads it from here. Empty until up has resolved it, or for a run whose
+  # state.json a cluster.sh from before the runner was a Job wrote.
+  RUNNER_POD=""
+  [ ! -f "$STATE" ] || RUNNER_POD=$(jq -r '.runner_pod // ""' "$STATE")
 }
 
 # state FILTER: one value of state.json.
@@ -1931,14 +1946,14 @@ reset_copy() {
 # runner_exec [-t SECONDS] [-i] ARGS: ARGS in the runner pod's runner container, for a call that
 # writes, kills or removes something there (a job started or stopped, a step's files removed,
 # the replay's bundle streamed in), guarded by the lock (copy_exec).
-runner_exec() { copy_exec runner runner "the runner pod" "$@"; }
+runner_exec() { copy_exec "$RUNNER_POD" runner "the runner pod" "$@"; }
 
 # runner_put FILE DEST: FILE copied into the runner as DEST. A kubectl cp is no exec, so this is
 # the one copy into the runner and it reads the lock itself: a command never overwrites the files
 # of the run the runner pod belongs to now.
 runner_put() {
   copy_is_ours "the runner pod" || die "refusing to copy $1 into the runner: the lock does not give this run that pod (above)"
-  kube cp "$1" "runner:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
+  kube cp "$1" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
 }
 
 # runner_has FILE DEST TEST: the runner's DEST passes `test TEST DEST` and has FILE's sha256. /work
@@ -1947,7 +1962,7 @@ runner_put() {
 runner_has() {
   local got
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  got=$(kube_read exec runner -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
+  got=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
   [ "${got%% *}" = "$(sha256_of "$1")" ]
 }
 
@@ -2014,7 +2029,7 @@ runner_stop() {
   copy_is_ours "the runner job $1 in the runner pod" || guard=$?
   ((guard == 0)) || return "$guard"
   # The signal is this shell's, everything else the runner's sh expands.
-  kube_for 300 exec runner -c runner -- \
+  kube_for 300 exec "$RUNNER_POD" -c runner -- \
     sh -c "pid=\$(cat \"/work/logs/\$1.pid\" 2>/dev/null); kill -${2:-TERM} \"\$pid\" 2>/dev/null; exit 0" sh "$1" >/dev/null ||
     return 3
 }
@@ -2074,7 +2089,7 @@ runner_wait() {
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
       return 1
     fi
-    if rc=$(kube_read exec runner -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
+    if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
       ((sent == 0)) || rc=timeout
       break
     fi
@@ -2115,7 +2130,7 @@ runner_wait() {
     fi
     sleep 15
   done
-  kube_read exec runner -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
+  kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
   printf '%s\n' "$rc"
 }
 
@@ -2519,7 +2534,7 @@ stored_order_evidence() {
 stored_order_run() {
   local seconds=$1 since=$2 txt=$3 rc=0
   shift 3
-  printf '%s\n' "$(pg_url)" | kube_for $((seconds + 60)) exec -i runner -c runner -- \
+  printf '%s\n' "$(pg_url)" | kube_for $((seconds + 60)) exec -i "$RUNNER_POD" -c runner -- \
     sh -c "$STORED_ORDER_SCRIPT" sh "$seconds" "$since" "$@" >"$txt" 2>&1 || rc=$?
   ((rc != 124)) || printf 'stored-order: timed out after %s s (exit 124)\n' "$seconds" >>"$txt"
   printf '%s\n' "$rc"
@@ -3052,7 +3067,7 @@ runner_copy_back() {
   for try in 1 2; do
     scratch=$(mktemp -d "$dir/.copy-back.XXXXXX") || return 1
     copied=no
-    if kube exec runner -c runner -- tar -C "$src" --exclude=./heap.txt -czf - . | tar -C "$scratch" -xzf - &&
+    if kube exec "$RUNNER_POD" -c runner -- tar -C "$src" --exclude=./heap.txt -czf - . | tar -C "$scratch" -xzf - &&
       find "$scratch" -mindepth 1 -maxdepth 1 -exec mv -f -t "$dir" -- {} +; then
       copied=yes
     fi
@@ -3062,14 +3077,14 @@ runner_copy_back() {
     note "step $name: copying $src back failed (try $try of 2); retrying"
   done
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  has=$(kube_read exec runner -c runner -- sh -c 'if test -f "$1"; then echo yes; else echo no; fi' sh "$src/heap.txt") || {
+  has=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'if test -f "$1"; then echo yes; else echo no; fi' sh "$src/heap.txt") || {
     runner_heap_note "$name" "$dir" "could not read whether $src/heap.txt exists; the rest of the step is here, and codepaths shows - for the MemStats rows. Nothing of the step was removed from the runner."
     return 0
   }
   if [ "$has" = yes ]; then
     got=no
     for try in 1 2; do
-      if kube exec runner -c runner -- gzip -1 -c "$src/heap.txt" | gzip -d >"$dir/heap.txt.part" &&
+      if kube exec "$RUNNER_POD" -c runner -- gzip -1 -c "$src/heap.txt" | gzip -d >"$dir/heap.txt.part" &&
         mv -- "$dir/heap.txt.part" "$dir/heap.txt"; then
         got=yes
         break
@@ -3550,7 +3565,7 @@ run_replay() {
     die "replay $name: preparing the runner's directories failed"
   tar -C "$RUN_DIR/replay" -cf - bundle | runner_exec -t 900 -i tar -C /work -xf - ||
     die "copying the bundle into the runner failed"
-  kube exec runner -c runner -- /work/loadgen replay-verify-bundle -dir /work/bundle >/dev/null ||
+  kube exec "$RUNNER_POD" -c runner -- /work/loadgen replay-verify-bundle -dir /work/bundle >/dev/null ||
     die "the bundle copied into the runner does not verify"
   runner_put "$dir/last-reset.json" /work/root/replay/last-reset.json
   runner_put "$dir/envoy-dispatch.json" /work/root/bin/envoy-dispatch.json
@@ -3721,6 +3736,12 @@ down_run() {
       for name in sampler heartbeat; do stop_daemon "$name"; done
     fi
   fi
+  # The runner Job first, with --cascade=foreground, so its generated pod goes with it rather than
+  # being orphaned by a background delete that returns before the pod is gone; --wait=false leaves
+  # the poll below to wait for it. Its pod carries the run label too, but a background Job delete
+  # would let the Job object vanish while its pod lingered.
+  kube delete jobs -l "$RUN_LABEL=$RUN" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
+    die "kubectl delete of run $RUN's runner Job failed"
   kube delete "$DELETE_KINDS" -l "$RUN_LABEL=$RUN" --ignore-not-found --wait=false >/dev/null ||
     die "kubectl delete of run $RUN's objects failed"
   deadline=$((EPOCHSECONDS + 900))
@@ -3771,6 +3792,25 @@ up_session() {
     return 0
   done
   note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
+}
+
+# resolve_runner_pod: the runner Job's one pod, once it is Ready. The Job's pod has a generated
+# name, so up reads it here (get pod -l job-name=runner), refuses a count other than one pod, and
+# records it in state.json (runner_pod) and in RUNNER_POD, which every later exec and cp of the
+# run names (runner_exec, runner_put, the unguarded reads of the runner); a command run after up in
+# a new shell reads it from state.json (set_run). Only up calls it, before it execs the runner.
+resolve_runner_pod() {
+  local out
+  out=$(kube get pod -l job-name=runner -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+    die "up: kubectl could not read the runner Job's pod in $NS"
+  local -a pods=()
+  local p
+  while IFS= read -r p; do [ -z "$p" ] || pods+=("$p"); done <<<"$out"
+  ((${#pods[@]} == 1)) ||
+    die "up: the runner Job has ${#pods[@]} pod(s) (${pods[*]:-none}), not one: its backoffLimit is 0 and its restartPolicy Never, so exactly one pod runs loadgen"
+  RUNNER_POD=${pods[0]}
+  state_set '.runner_pod = $p' --arg p "$RUNNER_POD"
+  note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
 }
 
 # up_run: up from OPT (also all's first phase).
@@ -3912,7 +3952,8 @@ up_run() {
   kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
-  kube_for 960 wait --for=condition=Ready pod/runner --timeout=900s >/dev/null || die "the runner was not ready within 15 min"
+  kube_for 960 wait --for=condition=Ready pod -l job-name=runner --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
+  resolve_runner_pod
   kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
     die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
   start_copy
@@ -3984,7 +4025,7 @@ seed_run() {
   runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
   rc=$(runner_wait seed-finish 2400)
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
-  kube_read exec runner -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
+  kube_read exec "$RUNNER_POD" -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
   mv -- "$RUN_DIR/seed.json.tmp" "$RUN_DIR/seed.json"
   local migration counts
   migration=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the seed's migration failed"
