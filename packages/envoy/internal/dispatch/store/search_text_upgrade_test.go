@@ -88,6 +88,7 @@ func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply 0056-0062: %v", err)
 	}

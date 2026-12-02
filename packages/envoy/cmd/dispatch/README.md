@@ -4157,6 +4157,24 @@ its results are two parallel arrays of each result's kind and id in rank order, 
 `search_opened_hits` holds one row for each hit a person opened from a search in the command bar, at its rank, which the opened-hit route writes, the read route reads by its search through `search_opened_hits_search`, and its search's delete deletes (`on delete cascade`).
 It is a new-table migration: the release before it neither reads nor writes either table, so it serves beside this one while the release rolls, its searches storing no record and its answers carrying no `search_id`, and its census answers `0`.
 
+**A database whose search items fill is not done stops at migration `20261202203342_search_items_fill_guard`.**
+Migrations `20261202203342_search_items_fill_guard` and `20261202203343_search_items_search` build `search_items_search`, the GIN index of the search table's vector (`search_items (search)`, [Search](#search)), on the filled table and on no other.
+`20261201082431` records in `search_items_fill` whether the search items fill is done, and a database that held a searchable item when it applied reads not done until the server of that release has filled the table (`store.FillSearchItems`, Background loops, above).
+The guard is one `select` of that record.
+Where the record reads not done, it stops the boot with the line `invalid input syntax for type integer: "dispatch: search_items_fill reads not done, …"`, which names the record and the way out, and the runner stops at the first migration that fails (`migrateThrough` in `internal/dispatch/store/store.go`), so neither migration is recorded and no index is built.
+The way out is the release that holds `20261201082432_search_items_queue` and not the guard:
+boot it, wait until its log says `dispatch: the search items fill finished` (`select done from search_items_fill` reads `true`), then boot this release again.
+A deployment that skipped that release, or stopped it before its fill finished, takes that way;
+a database that held no searchable item when `20261201082431` applied, a new one among them, reads done from that migration and boots straight through.
+The guard's census answers `1` while the fill is not done, so the pre-deploy census stops the deploy before a pod is replaced, and it refuses a database that has not applied `20261201082431`, which has no such record to read.
+The guard raises by casting a text to an integer, not from a `DO` block or a function, so it takes no exemption from the migration after it (`takesLaterExemptions` in `internal/pgmigrate/exempt.go`);
+the text ends with the fill's cursor, read from the record's row, because Postgres folds the cast of a text made of constants alone while it plans the statement, and the guard would then stop every boot, a new database's too.
+It is a migration of its own because a non-transactional migration holds its one concurrent build alone (`concurrentIndex`).
+`20261202203343` builds the index `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because the search items worker writes `search_items` every second in every process:
+a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which none of those writes waits for.
+A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
+Its census answers `0`: an ordinary index refuses and rewrites no row.
+
 Migration `0009_project_artifacts` deletes malformed derived artifact references, reports their count, and re-derives them from source text on the next write.
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
 On success it backfills each artifact's project and generated `ref_key`.
@@ -5109,7 +5127,8 @@ The name is an issue's key and title, joined by `store.SearchNameOfIssue`, or a 
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
-No route reads the table in this release: a later release builds its indexes on the filled table and moves the keyword arms onto it.
+Beside its primary key it holds one index, `search_items_search`, the GIN index of its vector (migration `20261202203343`), built only once the fill is done (`20261202203342`, Database migrations, above);
+no route reads the table yet, and the keyword arms move onto it later.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).

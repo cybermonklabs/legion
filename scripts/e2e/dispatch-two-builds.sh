@@ -15,6 +15,13 @@
 # base build is built from, which is the merge base with the default branch for a change under
 # review; its tree is taken with `git archive` into the run's own work directory, so the checkout
 # is never touched.
+# Between the two boots the run waits, two minutes at most, until the base's search items fill
+# reads done in `search_items_fill`, wherever the base's schema holds that record: this build's
+# migration 20261202203342 stops its boot while that fill is not done, so a deployment boots it
+# only once the earlier release has filled the search table, and so does this run. A base from
+# before migration 20261201082431 has no such record, and the wait is skipped: this build's own
+# 20261201082431 then records the fill not done over the seeded issues, and its guard stops its
+# boot, which is the stop a deployment that skips that release meets.
 # The ports are TWO_BUILDS_BASE_PORT (19071), TWO_BUILDS_HEAD_PORT (19072) and
 # TWO_BUILDS_ENVOY_PORT (19073), each refused when something already answers on it. The work
 # directory, under TMPDIR, holds the base tree, both binaries and every process's log: removed
@@ -180,6 +187,27 @@ while [ "$waited" -lt 45 ]; do
   waited=$((waited + 5))
 done
 note "after ${waited}s under the base build alone, $target_key is referenced by nothing"
+pass
+
+# search_items_fill_done answers 0 when the base build's search items fill reads done in
+# `search_items_fill`, and non-zero while it does not or the read fails, which the bounded wait
+# below takes for "not yet".
+search_items_fill_done() {
+  [ "$(psql "$database_url" -X -tAc 'select done from search_items_fill')" = t ]
+}
+
+begin base-fill
+# This build's guard (migration 20261202203342) stops its boot while the base's search items fill
+# is not done; the header says why the run waits for it here, and why a base without the record
+# skips the wait. The seed above is a handful of items, which a fill writes in well under a second.
+holds_fill=$(psql "$database_url" -X -tAc "select to_regclass('search_items_fill') is not null") ||
+  fail "could not read whether the base build's schema holds search_items_fill"
+if [ "$holds_fill" = t ]; then
+  until_true 120 "the base build's search_items_fill to read done" search_items_fill_done
+  note "the base build's search_items_fill reads done"
+else
+  note "the base build's schema holds no search_items_fill (a base from before migration 20261201082431): no fill to wait for"
+fi
 pass
 
 begin head-build

@@ -192,6 +192,7 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 	assertWrittenVersion(t, store, "a comment the trigger recorded", "comments", raced, new(2))
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
