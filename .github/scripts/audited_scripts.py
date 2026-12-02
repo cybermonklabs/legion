@@ -58,7 +58,6 @@ BACKEND_COUNT_TESTS = (
 # envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS). Which packages each leg runs is
 # go_legs.py's, which the legs step's lister runs.
 UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
-             "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|"
              "TestADeletedBucketFailsAWriteWithinTheBudget|"
              "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|"
              "TestAProcessReportsASilentNATSCutWithinSeconds|"

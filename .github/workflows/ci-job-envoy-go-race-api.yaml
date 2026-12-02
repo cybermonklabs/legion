@@ -116,6 +116,34 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
+      # TestARestoredDumpServesTheSameReads (search_embedding_queue_test.go) dumps a database of
+      # the service with pg_dump and restores it with pg_restore, and fails rather than skips
+      # without them. The runner image's own client is 16, which refuses a dump of the service's
+      # 18, so this installs postgresql-client-18 from apt.postgresql.org, holding the signing key
+      # to the SHA-256 that `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` pins
+      # before apt reads one index it signs, as daemon-go's step for PostgreSQL 18 does. It runs in
+      # every leg: a test no group of .github/go-legs/packages/envoy/internal/dispatch/api.yaml names
+      # runs in the group go_legs.py's `placed` gives it, and a rebalance can move it.
+      - name: Install the PostgreSQL 18 client (the API's dump and restore test)
+        timeout-minutes: 5
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          pg_dump --version
+          pg_restore --version
       # go test counts a skipped test as a pass and, without -v, prints nothing for it, so the
       # package runs through packages/envoy/scripts/database-skips.sh, which runs it with -json
       # and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for

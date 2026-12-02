@@ -319,6 +319,7 @@ packages/envoy:
       - internal/dispatch/refs                  # 186 s
       - internal/dispatch/cireconcile           # 171 s
       - internal/dispatch/embedqueue            # 99 s
+      - internal/dispatch/upkeep                # new in INFRA-7301; not yet measured
       - internal/dispatch/textversions          # 95 s
       - internal/dispatch/files                 # 40 s
       - internal/dispatch/graphstore            # 37 s
@@ -510,6 +511,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/kepttriggers
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
