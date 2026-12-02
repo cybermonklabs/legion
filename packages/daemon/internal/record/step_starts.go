@@ -194,8 +194,8 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 // The update locks the row, so two transactions that end one run at one time end it once: the
 // second finds no open run once the first commits.
 func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit ...string) (StepStart, bool, error) {
-	// Until D1 the end commit is variadic: a caller of the release before gives none, and the
-	// run's end writes the empty commit the column defaults to.
+	// The end commit is variadic for the callers that still pass none: their run's end writes the
+	// empty commit the column defaults to.
 	commit := ""
 	if len(endCommit) > 0 {
 		commit = endCommit[0]
@@ -249,11 +249,12 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 // MarkStepBesideFix writes that fix, a fix of its task, ran beside start number starts of place on
 // issue (StepStart.BesideFix): in the transaction that counted that start (RaiseStepStarts), which
 // writes 0 for every start, where the start named the fix open, and in the transaction that starts
-// the fix, where the start's run was open then. A start that is not the place's open run is
-// refused with ErrStepStartMismatch, and nothing is written.
+// the fix, where the start's run was open then. A fix below 1 is refused, since a fix counts from 1
+// and a BesideFix of 0 is none, and so is a start that is not the place's open run, with
+// ErrStepStartMismatch; neither writes anything.
 func (s *Postgres) MarkStepBesideFix(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, starts int64, fix int) error {
 	describe := fmt.Sprintf("mark start %d of %s %s/%s/%d beside fix %d", starts, issue, place.Task, place.Kind, place.Place, fix)
-	if fix < 0 {
+	if fix < 1 {
 		return fmt.Errorf("%s: a fix counts from 1", describe)
 	}
 	tag, err := tx.Exec(ctx, `update step_starts set beside_fix = $6

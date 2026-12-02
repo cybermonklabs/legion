@@ -102,8 +102,11 @@ func TestAPendingFixTaskOutlivesTheIssuesMove(t *testing.T) {
 	})
 }
 
-// Until D1 Deps.PhaseHolds keeps #6589's four-argument function shape beside the five-argument
-// shape so callers above X5 compile and judge deliveries by phase and generation, as main does.
+// Deps.PhaseHolds keeps the four-argument shape beside the five-argument one for the callers that
+// still pass four arguments: they judge deliveries by phase and generation, as main does. A nil
+// function of either shape is no answer, as nil is, so every delivery holds: a daemon with no
+// workflow sets the field from a function it leaves nil, which an any holds as no nil any, and
+// phaseHolds read such a function as an answer and called it. Any other value panics naming both.
 func TestPhaseHoldsOldShape(t *testing.T) {
 	t.Run("old four-argument shape holds and retires as main does", func(t *testing.T) {
 		h := newBareHarness(t)
@@ -131,6 +134,28 @@ func TestPhaseHoldsOldShape(t *testing.T) {
 		h.wantPrompts(0)
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the claim still holds %+v, want the stale task retired", p)
+		}
+	})
+
+	t.Run("a nil function of either shape holds every delivery", func(t *testing.T) {
+		for _, answer := range []struct {
+			shape string
+			nil   any
+		}{
+			{"five arguments", (func(context.Context, string, phase.Phase, uint64, int) (bool, error))(nil)},
+			{"four arguments", (func(context.Context, string, phase.Phase, uint64) (bool, error))(nil)},
+		} {
+			h := newBareHarness(t)
+			h.deps.PhaseHolds = answer.nil
+			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, Task: "review the head", Phase: phase.Reviewing, Generation: 5})
+			if prompts := h.wantPrompts(1); !strings.Contains(prompts[0].Message, "review the head") {
+				t.Fatalf("a nil function of %s: the prompt is %q, want the task", answer.shape, prompts[0].Message)
+			}
 		}
 	})
 

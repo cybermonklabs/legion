@@ -387,7 +387,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of each
 // worker of the issue's open phase arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), which roles work an issue's open phase, given its phase
-// and whether a fix runs beside its step (workflow.OpenRolesOf), and whether such a worker gets a
+// and whether a fix runs beside its step (OpenRoles), and whether such a worker gets a
 // backstop (GetsBackstop), neither of which the store restates. At is required of every cancel,
 // since whether the project is paused is read inside the cancel's own transaction; a cancel made
 // while the project runs reads nothing else of it. For the same reason a cancel whose Backstop is
@@ -425,14 +425,13 @@ type ReleaseCancelPause struct {
 	At        time.Time
 	Backstop  time.Duration
 	OpenRoles func(phase.Phase, bool) []claim.Role
-	// OpenPhaseRole is the rule before this release, the one role of the open phase, which a
-	// caller that has not been changed yet still sets; openRolesOf reads it where OpenRoles is
-	// nil, and D1 takes it out with the last such caller.
+	// OpenPhaseRole is the older rule, the one role of the open phase, for the callers that still
+	// set it; openRolesOf reads it where OpenRoles is nil.
 	OpenPhaseRole func(phase.Phase) claim.Role
-	// GetsBackstop is held as any until D1: a caller of the release before sets the shape that
-	// reads no fix, func(ctx, tx, at, generation, c) (bool, error), and a caller of this
-	// release the shape this field's own text above describes. getsBackstopOf reads whichever
-	// is set.
+	// GetsBackstop is held as any for the callers that still set the shape before the fix,
+	// func(ctx, tx, at, generation, c) (bool, error), which reads no fix, beside the shape this
+	// field's own text above describes; getsBackstopOf reads either. nil, and a nil function of
+	// either shape, which an any holds as no nil any, are no rule (getsBackstopRule).
 	GetsBackstop      any
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
@@ -449,7 +448,7 @@ func (p ReleaseCancelPause) checkBackstopRules() error {
 	if p.OpenRoles == nil && p.OpenPhaseRole == nil {
 		missing = append(missing, "ReleaseCancelPause.OpenRoles, the workflow's rule of which roles work an issue's open phase")
 	}
-	if p.GetsBackstop == nil {
+	if !p.getsBackstopRule() {
 		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether such a worker gets a backstop")
 	}
 	if len(missing) == 0 {
@@ -847,9 +846,8 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 	return dropped, nil
 }
 
-// openRolesOf is the roles that work the open phase: the rule this release gives (OpenRoles)
-// where the caller sets it, and the one role of the rule before it (OpenPhaseRole)
-// otherwise. D1 takes it out with the last caller of the old rule.
+// openRolesOf is the roles that work the open phase: the rule of the fix (OpenRoles) where the
+// caller sets it, and the one role of the older rule (OpenPhaseRole) otherwise.
 func (p ReleaseCancelPause) openRolesOf(at phase.Phase, fixRunning bool) []claim.Role {
 	if p.OpenRoles != nil {
 		return p.OpenRoles(at, fixRunning)
@@ -864,18 +862,39 @@ func (p ReleaseCancelPause) openRolesOf(at phase.Phase, fixRunning bool) []claim
 	return []claim.Role{role}
 }
 
-// getsBackstopOf asks whether the released worker gets a backstop: the shape this release
-// gives where the caller sets it, and the shape before it, which reads no fix, otherwise.
-// D1 takes it out with the last caller of the old shape.
+// getsBackstopOf asks whether the released worker gets a backstop: the shape of the fix where the
+// caller sets it, and the shape before it, which reads no fix, otherwise. nil, and a nil function
+// of either shape, answer none, as no rule does.
 func (p ReleaseCancelPause) getsBackstopOf(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error) {
 	switch answer := p.GetsBackstop.(type) {
 	case nil:
 		return false, nil
 	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error):
+		if answer == nil {
+			return false, nil
+		}
 		return answer(ctx, tx, at, fixRunning, generation, c)
 	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error):
+		if answer == nil {
+			return false, nil
+		}
 		return answer(ctx, tx, at, generation, c)
 	default:
 		panic(fmt.Sprintf("store.ReleaseCancelPause.GetsBackstop: want func(context.Context, pgx.Tx, phase.Phase, bool, uint64, supervise.Claim) (bool, error) or func(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error), got %T", p.GetsBackstop))
 	}
+}
+
+// getsBackstopRule is whether GetsBackstop holds a rule: a function of either shape that is not
+// nil, or a value of another shape, which getsBackstopOf refuses by name. nil, and a nil function
+// of either shape, hold none.
+func (p ReleaseCancelPause) getsBackstopRule() bool {
+	switch answer := p.GetsBackstop.(type) {
+	case nil:
+		return false
+	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error):
+		return answer != nil
+	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error):
+		return answer != nil
+	}
+	return true
 }
