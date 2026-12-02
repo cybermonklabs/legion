@@ -32,8 +32,8 @@ const (
 // For a scan read, only an error matching fs.ErrNotExist is Gone. A missing
 // stat or smaps can be skipped, but a failed exe or ns/pid read needs a stat
 // reread even on ENOENT. On Linux a leader can exit and lose its exe link
-// while its other threads still hold memory; treating that ENOENT as death
-// dropped a live process without logging it (INFRA-3531 plan version 31).
+// while its other threads still hold memory. Treating that ENOENT as death
+// would drop a live process without logging it.
 // A process can also exit between reads, and gVisor can answer EACCES for a
 // zombie's exe. The scan checks the stat for exit or PID reuse before it
 // counts a failed link read, or a smaps failure other than ENOENT, as unread.
@@ -205,7 +205,7 @@ const (
 // The guard records at most the first refusal of each process.
 //
 // gVisor answers EACCES from cwd on a zombie and from exe once a dying process
-// releases its memory, before it releases its files (dispatch://INFRA-5686/spec#b-r1).
+// releases its memory, before it releases its files.
 // For errors other than ENOENT and ESRCH, check stat under dir: a one-thread
 // zombie or dead task holds no files, but an exiting task can still hold them.
 // A missing stat file in a directory that still exists is not proof of death.

@@ -1,4 +1,7 @@
-package fault
+// Package tlsalert detects TLS alerts sent by the peer or the client, during
+// the handshake or on a later record. An alert means the peer answered, unlike
+// a dial that reached nothing.
+package tlsalert
 
 import (
 	"crypto/tls"
@@ -6,7 +9,7 @@ import (
 	"slices"
 )
 
-// TLSAlert reports whether err carries a TLS alert, the far side's or the client's own, at any point of
+// In reports whether err carries a TLS alert, the far side's or the client's own, at any point of
 // the connection, anywhere in its tree. Over TCP, Go's TLS client returns a fatal alert the far side
 // sent as a *net.OpError whose Op is "remote error", and one it sent itself, on a record or a
 // handshake message of the far side's it could not take, a record that fails to decrypt among
@@ -16,10 +19,7 @@ import (
 // is read, through Unwrap() error and through each error of Unwrap() []error, where errors.As would
 // stop at the first *net.OpError: an error that joins what several addresses or attempts answered
 // can hold a refused dial ahead of the alert.
-//
-// The daemon's StoreOpen policy, NATS authentication, Dispatch, and Cipher use
-// this check. The Envoy module has an equivalent check in its own tlsalert package.
-func TLSAlert(err error) bool {
+func In(err error) bool {
 	switch err := err.(type) {
 	case *net.OpError:
 		if err.Op == "remote error" || err.Op == "local error" {
@@ -30,9 +30,9 @@ func TLSAlert(err error) bool {
 	}
 	switch err := err.(type) {
 	case interface{ Unwrap() error }:
-		return TLSAlert(err.Unwrap())
+		return In(err.Unwrap())
 	case interface{ Unwrap() []error }:
-		return slices.ContainsFunc(err.Unwrap(), TLSAlert)
+		return slices.ContainsFunc(err.Unwrap(), In)
 	}
 	return false
 }

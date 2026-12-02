@@ -1,4 +1,4 @@
-package fault_test
+package tlsalert_test
 
 import (
 	"crypto/tls"
@@ -7,7 +7,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 func TestATLSAlertIsFoundAnywhereInTheErrorTree(t *testing.T) {
@@ -27,8 +27,8 @@ func TestATLSAlertIsFoundAnywhereInTheErrorTree(t *testing.T) {
 		{tls.AlertError(40), true},
 		{errors.Join(dial, fmt.Errorf("handshake: %w", remote)), true},
 	} {
-		if got := fault.TLSAlert(row.err); got != row.want {
-			t.Errorf("TLSAlert(%v) = %t, want %t", row.err, got, row.want)
+		if got := tlsalert.In(row.err); got != row.want {
+			t.Errorf("tlsalert.In(%v) = %t, want %t", row.err, got, row.want)
 		}
 	}
 }

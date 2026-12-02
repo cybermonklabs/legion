@@ -53,8 +53,14 @@ func text(e *pg.PgError, err error, r claim.TurnOutcomeRequest) string {
     _ = fmt.Sprint(status)
     return state
 }
-`, []string{"PostgreSQL: pgconn.PgError.Code", "PostgreSQL: pgconn.PgError.SQLState", "PostgreSQL: fault.SQLState",
-			"/proc: fs.ErrNotExist", "/proc: syscall.ESRCH", "provider: claim.TurnOutcomeRequest.HTTPStatus"})
+`, []plantedBoundaryRead{
+			{19, " PostgreSQL: pgconn.PgError.Code"},
+			{19, " PostgreSQL: pgconn.PgError.SQLState"},
+			{22, " PostgreSQL: fault.SQLState"},
+			{28, " /proc: fs.ErrNotExist"},
+			{28, " /proc: syscall.ESRCH"},
+			{28, " provider: claim.TurnOutcomeRequest.HTTPStatus"},
+		})
 	})
 	t.Run("planted passed proc roots", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_passed_proc_roots.go", `package supervise
@@ -84,6 +90,9 @@ func scan(pid int) bool {
     s := scanner{root: procRoot}
     return readStat(procRoot, pid) || s.scan(pid) || readOther("/tmp", pid)
 }
-`, []string{"/proc: fs.ErrNotExist", "/proc: os.IsPermission"})
+`, []plantedBoundaryRead{
+			{11, " /proc: fs.ErrNotExist"},
+			{15, " /proc: os.IsPermission"},
+		})
 	})
 }

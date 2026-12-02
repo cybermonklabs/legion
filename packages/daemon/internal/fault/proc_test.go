@@ -17,7 +17,8 @@ import (
 )
 
 // TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives drives the same
-// parser and directory checks on the pod's captured rows and the R1 controls.
+// parser and directory checks on the pod's captured rows and the planted dead,
+// dying and live processes.
 func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Parallel()
 	live, zombie, leader, exiting, reaped := procFixture(t, "live"), procFixture(t, "zombie"), procFixture(t, "leader"), procFixture(t, "exiting"), procFixture(t, "reaped")

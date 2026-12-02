@@ -57,6 +57,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/testparallel/**',
     'packages/envoy/testnatscallout/**',
     'packages/envoy/testexec/**',
+    'packages/envoy/tlsalert/**',
     'packages/envoy/lockwaittest/**',
     '.omp-pin',
     '.bun-version',

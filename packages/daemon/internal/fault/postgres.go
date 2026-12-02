@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 // PostgresBoundary identifies PostgreSQL and its client connection.
@@ -19,8 +20,8 @@ const PostgresBoundary Boundary = "postgres"
 
 const (
 	// StoreOpen allows another attempt only when it can clear the failure: the
-	// database gave no answer, or its answer tells the client to try again later
-	// (dispatch://INFRA-2597/spec R3). It reads types, not text.
+	// database gave no answer, or its answer tells the client to try again later.
+	// It reads types, not text.
 	//
 	// A *pgconn.PgError anywhere in the chain is the server's answer, including inside
 	// either the *pgconn.ConnectError pgx wraps a refused connection in or pgdsn.ConnectError.
@@ -112,7 +113,7 @@ const (
 	// still can be read. ClaimWrite instead asks whether the row caused the failure:
 	// a refused write restores the stored row in memory, and an owed write runs again.
 	//
-	// These are the identities measured in the pod on 2026-11-07 with pgx v5.11.0.
+	// These are the identities measured in the pod with pgx v5.11.0.
 	// TestThePostgresPolicySortsEachErrorTheServerGives checks the policy against
 	// the server and pgx. TestTheStorePreservesTheServersRefusalOfAClaimWrite checks
 	// what the store returns, including 25006, 42703, and 42P01.
@@ -353,10 +354,9 @@ func serverStartingOrStopping(code string) bool {
 // TLS failures stop attempts too: a certificate the client cannot verify, a peer
 // that does not answer in TLS (tls.RecordHeaderError), or an alert on the handshake
 // or a later record, sent by either the server or the client.
-// TestTheStoreOpenPolicySortsEachConnectionErrorOfR3 measures what pgx v5.13.0
-// returns through store.Open. A server that demanded a client certificate and
+// With pgx v5.13.0, a server that demanded a client certificate and
 // one that spoke only TLS 1.1 each gave a "remote error". A handshake message
-// of a type TLS does not define gave a "local error". TLSAlert reads those
+// of a type TLS does not define gave a "local error". tlsalert.In reads those
 // from the *net.OpError operation. Check TLS before the network cases: an alert
 // itself can be a *net.OpError, and pgx can join the failure at each address it tried. With
 // sslmode=verify-full at localhost, a certificate refusal at 127.0.0.1 came beside
@@ -384,7 +384,7 @@ func openTransport(err error) (Class, string) {
 	case errors.As(err, &parse):
 		return Permanent, "parse_config"
 	case errors.As(err, &unverified), errors.As(err, &authority), errors.As(err, &hostname),
-		errors.As(err, &invalid), errors.As(err, &header), TLSAlert(err):
+		errors.As(err, &invalid), errors.As(err, &header), tlsalert.In(err):
 		return Permanent, "tls_refused"
 	case errors.Is(err, context.DeadlineExceeded), pgconn.Timeout(err):
 		return Transient, "deadline_exceeded"

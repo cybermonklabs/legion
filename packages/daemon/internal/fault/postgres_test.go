@@ -22,7 +22,7 @@ import (
 // TestThePostgresPolicySortsEachErrorTheServerGives does not generate policy
 // answers by parsing messages. Its live cases ask PostgreSQL or pgx for the
 // actual error. The companion cases hold the identities that are expensive or
-// unsafe to produce on a shared test server, and the old policy tables' rows.
+// unsafe to produce on a shared test server.
 func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 	t.Parallel()
 	t.Run("live PostgreSQL", testLivePostgresPolicy)
@@ -216,8 +216,7 @@ func startupRefusal(t *testing.T, code string) error {
 	return err
 }
 
-// testPostgresCodes keeps the rows of store's open and claim-refusal tests and
-// supervise's owed-write test that depend only on a SQLSTATE or a passed code.
+// testPostgresCodes checks each operation's SQLSTATE or passed-code rows.
 func testPostgresCodes(t *testing.T) {
 	for _, row := range []struct {
 		code            string

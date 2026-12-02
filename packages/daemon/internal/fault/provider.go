@@ -26,15 +26,14 @@ const (
 // the producer could not read one. The provider's prose does not affect the
 // class or the cause, and the caller may pass it separately in err. A
 // refusal's own explanation can be refused when sent back, so it never
-// belongs in a prompt or notice (dispatch://INFRA-956/artifact/cause-evidence-md).
+// belongs in a prompt or notice.
 //
 // The host's cyber_policy code wins even under a gateway's 503. Retrying
 // sends a prompt from outside the session, which ends Oh My Pi's hold and
 // sends the refused content again. A different 4xx can mean the request
 // itself was malformed, so it is permanent unless it is an outage or a
 // credential failure. A provider outage says to retry. A 401 or 403 needs
-// a fleet credential fixed, not a failure against every affected claim
-// (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
+// a fleet credential fixed, not a failure against every affected claim.
 //
 // A statusless content filter can clear after the plugin changes models.
 // A statusless credential failure (empty !command output or temporarily
