@@ -31,6 +31,15 @@ import (
 // LEGION-210, behind one the daemon has never observed and so cannot call finished. LEGION-211
 // waits in the same line on an issue of its own, and is in neither `blocked` nor any judgement:
 // a root carrying a run is work already under way.
+//
+// It carries the two holds before a retro that FixBesideReviewContract added, each on a root of
+// its own tree whose design gate stands open: LEGION-212, held while a fix of its task reads its
+// failed job (`holdReason: fix`), whose held row reads `fix_running` with the fix's check and head
+// as `heldBy`, and LEGION-213, held until each check a CI job runs passes at the head of its open
+// pull request (`holdReason: ci`), whose held row reads `ci_at_head` with each check that has not
+// passed there, a check whose job runs and one whose job failed, and not the one that passed.
+// Both stand from the retro, which keeps no slot, and no lifecycle of theirs is open, so `active`
+// and `trees` stay as above.
 func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	const issue = "LEGION-208"
 	architect, err := claim.NewToken("legion", issue, claim.RoleArchitect)
@@ -119,6 +128,15 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	if !reflect.DeepEqual(state.Admission.Blocked, want) {
 		t.Errorf("the state's blocked = %#v, want %#v: LEGION-211 carries a run and is never judged", state.Admission.Blocked, want)
 	}
+	// The two holds before a retro read their own words, each with what holds it.
+	for _, want := range []api.HeldIssue{
+		{Issue: "LEGION-212", Reason: record.HeldFixRunning, HeldBy: []string{"ci / test (ubuntu-24.04)", fixHead}},
+		{Issue: "LEGION-213", Reason: record.HeldCIAtHead, HeldBy: []string{"ci / build", "ci / test (ubuntu-24.04)"}},
+	} {
+		if got := heldRow(t, state, want.Issue); !reflect.DeepEqual(got, want) {
+			t.Errorf("the held row of %s = %#v, want %#v", want.Issue, got, want)
+		}
+	}
 }
 
 // sandboxLocator is one role process in a Sandbox: the Sandbox's name, the pod's uid, the pod's one
@@ -137,7 +155,8 @@ func sandboxLocator(token claim.Token, sandbox, podUID string, generation uint64
 
 // controllerClaimStore is the store TestTheControllersClaimIsOnNoIssue projects: the tree of
 // LEGION-208, its architect's phases row under architect and its slot admitted at admitted, the
-// two roots waiting in the line, and the mirror of what each waits on.
+// two roots waiting in the line, the mirror of what each waits on, and the two roots held before
+// their retro, LEGION-212 for its task's fix and LEGION-213 for the CI at its head.
 func controllerClaimStore(architect claim.Token, admitted time.Time) projectionStore {
 	const issue = "LEGION-208"
 	return projectionStore{
@@ -146,12 +165,22 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 			{Key: "LEGION-209", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Status: "todo", Phase: phase.Admitted, Generation: 1},
 			{Key: "LEGION-210", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Status: "todo", Phase: phase.Admitted, Generation: 1, Rank: "00010", HandedOver: true},
 			{Key: "LEGION-211", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Status: "todo", Phase: phase.Implementing, Generation: 2, Rank: "00011", HandedOver: true, HandedOverFrom: "LEGION-200"},
+			{Key: "LEGION-212", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-212", Status: "in_progress", Phase: phase.Held, Generation: 1, Rank: "00012", HandedOver: true,
+				Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForFix}},
+			{Key: "LEGION-213", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-213", Status: "in_progress", Phase: phase.Held, Generation: 1, Rank: "00013", HandedOver: true,
+				Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForCI}},
 		},
 		phases: map[string][]record.PhaseRow{issue: {{Issue: issue, Role: claim.RoleArchitect, Claim: architect}}},
 		slots:  []record.Slot{{Issue: issue, Index: 0, AdmittedAt: admitted}},
 		// The tree the architect runs stands open under the workflow, which is what makes it a
 		// live tree now that its slot no longer says so.
 		lifecycles: []string{issue},
+		// The two held roots' design gates stand open, so the held list reads neither of them
+		// under design_gate: each takes the row the ladder gives its hold.
+		gates: map[string]map[record.DesignStep]record.DesignGate{
+			"LEGION-212": openGate("LEGION-212", admitted.Add(-2*time.Hour)),
+			"LEGION-213": openGate("LEGION-213", admitted.Add(-2*time.Hour)),
+		},
 		mirror: []record.DispatchIssueRow{
 			{Key: issue, Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 4},
 			{Key: "LEGION-209", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-300"}, Seq: 5},
@@ -160,5 +189,20 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 8},
 			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Blockers: []string{}, Seq: 9},
 		},
+		// LEGION-212's task and the fix of it that reads its failed job, and LEGION-213's open pull
+		// request with what the daemon holds of its checks at its head.
+		planTasks: []record.PlanTask{{Issue: "LEGION-212", Generation: 1, Task: "a"}},
+		fixes: map[string]record.TaskFix{"LEGION-212": {Issue: "LEGION-212", Generation: 1, Task: "a", Fix: 1,
+			State: record.FixReading, Check: "ci / test (ubuntu-24.04)", Head: fixHead, Place: 1}},
+		pullRequests: map[string]*record.PullRequest{"LEGION-213": {Issue: "LEGION-213", Repo: "acme/widgets", Number: 213,
+			Branch: "legion/LEGION-213", HeadSHA: fixHead, Generation: 1, State: record.PullRequestOpen}},
+		headStates: map[string]map[string]record.HeadStates{"LEGION-213": {fixHead: {
+			Checks: []string{"ci / build", "ci / lint", "ci / test (ubuntu-24.04)"},
+			States: map[string]record.CheckState{
+				"ci / build":               {Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
+				"ci / lint":                {Check: "ci / lint", State: "yes", CICase: "success"},
+				"ci / test (ubuntu-24.04)": {Check: "ci / test (ubuntu-24.04)", State: "no", Reason: "fail", CICase: "failure"},
+			},
+		}}},
 	}
 }
