@@ -93,10 +93,13 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
 			// leader, never ended by that bound: in the control row an ended read keeps the interest.
 			bounds := clocktest.New(time.Now())
-			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, 10*time.Minute)
-			want := map[bool]int{true: 0, false: 1}[tc.registered]
-			if err != nil || reaped != want {
-				t.Errorf("reap interests = %d, %v; want %d", reaped, err, want)
+			sweep, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, 10*time.Minute)
+			var want store.InterestSweep
+			if !tc.registered {
+				want.Reaped = 1
+			}
+			if err != nil || sweep != want {
+				t.Errorf("Reap = %+v, %v; want %+v", sweep, err, want)
 			}
 			_, err = interests.Get(sessionID)
 			switch {

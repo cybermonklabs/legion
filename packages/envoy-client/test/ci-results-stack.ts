@@ -71,8 +71,8 @@ export const WORKFLOW = ".github/workflows/ci-results.yaml";
 const WORKFLOW_REF = "refs/heads/main";
 /** The workflow file at each commit {@link CIResultsStack.setFiles} sets: the jobs go-checks and
  *  lint, which the probe checks name, each with no matrix, so a check run named exactly the job
- *  is that job's (Dispatch reads the file to know which job makes a check run, spec_results.go
- *  `jobOfCheckRun`). */
+ *  is that job's (Dispatch reads the file to know which job makes a check run, `JobOfCheckRun` in
+ *  packages/envoy/internal/dispatch/specresults). */
 const WORKFLOW_FILE = `name: ci-results
 on: push
 jobs:
