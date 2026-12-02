@@ -330,7 +330,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		sameStart("a start that kept none", startTotalsOf(tx), nil)
 		must(t, store.KeepStartTotals(t.Context(), tx, "LEGION-1", testing3, kept))
 		sameStart("the start's own read", startTotalsOf(tx), &kept)
-		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
+		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3, "")
 		if err != nil || !closed {
 			t.Fatalf("EndStepStart = %t, %v; want the run ended now", closed, err)
 		}
