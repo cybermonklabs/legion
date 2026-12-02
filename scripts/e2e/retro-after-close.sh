@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
-# runs that retro after the close, in the way it runs a production check after a merge
-# (INFRA-5602, A1 and A2). The task of an open issue's retro whose pull request merged tells it
-# to report an unmet requirement with report_defect.
+# runs that retro after the close, as it runs a production check after a merge.
+# The task of an open issue's retro whose pull request merged tells it to report an unmet
+# requirement with report_defect.
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
@@ -29,8 +29,8 @@
 #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
 #      200 with rating, claim and session kept with no suspend/resume/spawn, no second retro task.
 #   9. merged-early: a seventh child whose PR merges before merging -> open retro task names
-#      report_defect and the pending-sibling clause, and no architect's topic. The retro
-#      completes, then the child closes on its checks after its merge with no second retro.
+#      report_defect and not T's architect's role topic. The retro completes, then the child
+#      closes on its checks after its merge with no second retro.
 #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
 #      ends failed, no rating), then closed done -> no retro after close.
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
