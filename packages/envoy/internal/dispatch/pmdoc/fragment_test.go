@@ -491,6 +491,67 @@ func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	}
 }
 
+// The run of blocks an answer falls back to marks each match the whole hit's tree marks too. A
+// display read that refuses one of a text's blocks reads each top-level block on its own
+// (displayBlockByBlock): below, the fenced block whose language holds a character reference,
+// `&amp;`, which the browser editor's parser decodes. So the whole hit reads `![zqai][r]` without
+// its definition, as text that marks zqai. The cut, from the definition `[r]: /p.png` on, reads an
+// image whose alt text is zqai, which marks nothing, and so does the run of blocks that holds the
+// cut, which holds no refused block and is read whole: the snippet is the whole source, whose tree
+// marks zqai.
+func TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	source := "Before" + words.String() + "\n\n[r]: /p.png\n\n![zqai][r]" + words.String() + "\n\n```&amp;\nx\n```"
+	headline := "r]: /p.png\n\n![" + marked + "][r]" + words.String()[:strings.Index(words.String(), " w21")]
+	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+	if want := strings.Replace(source, "![zqai]", "!["+marked+"]", 1); got != want {
+		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
+	}
+	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayLatest)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("SearchSnippet(%q, %q) = %q, whose tree %s marks %q, want zqai", headline, source, got, tree, highlighted)
+	}
+}
+
+// A snippet's tree is checked by the headline's own matches alone: a character of the source that
+// is a sentinel's counts as no match (SearchSnippet's stand-ins). In the first row the source
+// holds U+E000 in a paragraph before the cut's, which the whole hit's tree would mark as a match
+// that no cut can, so the hit would fall back to the whole source; a document's snippet is the
+// cut. In the second, a body's, the cut widened to its token is `<!--zqai--!><b>bold</b>`, then the
+// source's U+E000 and `x`: a body draws nothing of the comment `<!--zqai--!>`, so the cut's tree
+// loses the match, and the source's U+E000 would count in its place. The snippet is the paragraph
+// the cut stands in, whose tree marks zqai, and from the source's U+E000 on the rest of the line,
+// since the tree a reader is shown reads every U+E000 as a start.
+func TestASearchSnippetsTreeCountsTheHeadlinesMatchesAlone(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	source := "Earlier " + snippetStart + " note." + words.String() + "\n\nUse `zqai` here" + words.String() + "\n\nAfter."
+	headline := "`" + marked + "` here" + words.String()
+	if got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest); got != headline {
+		t.Errorf("SearchSnippet(%q, %q) of a document = %q, want %q", headline, source, got, headline)
+	}
+	source = "Before" + words.String() + "\n\nTo <!--zqai--!><b>bold</b>" + snippetStart + "x" + words.String() +
+		" and more words here\n\nAfter."
+	headline = marked + "--!> bold"
+	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody)
+	if want := "To <!--" + marked + "--!><b>bold</b>" + snippetStart + "x" + words.String() + " and more words here"; got != want {
+		t.Errorf("SearchSnippet(%q, %q) of a body = %q, want %q", headline, source, got, want)
+	}
+	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayBody)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Contains(highlighted, "zqai") {
+		t.Errorf("SearchSnippet(%q, %q) of a body = %q, whose tree %s marks %q, want zqai among them", headline, source, got, tree, highlighted)
+	}
+}
+
 // A headline SearchSnippet cannot find in its source is read alone, as the snippet was read
 // before the source was: whole when it is shorter than the window, balanced when it is the window
 // wide. ts_headline returns a short body whole (measured: `Use ** for bold and anchor here` ->
@@ -534,6 +595,28 @@ func TestASearchSnippetReadAloneKeepsAMatchACutLinksDestinationHolds(t *testing.
 		if got := SearchSnippet(headline, "a source the headline was not cut from", snippetStart, snippetStop, DisplayLatest); got != headline {
 			t.Errorf("SearchSnippet(%q) read alone = %q, want it as it stands", headline, got)
 		}
+	}
+}
+
+// A headline read alone is the headline as it stands where its balanced text's tree, read in the
+// hit's mode, marks fewer matches than the headline's. Balanced, `*<!--zqai <b>bold</b>` loses its
+// leftover `*`, and its line, which then opens with `<!--`, is a block of HTML of which a body shows
+// nothing, so a body's tree of it marks no match; the headline as it stands is a paragraph whose
+// `<!--` closes nothing and is text, and a body's tree of it marks zqai.
+func TestASearchSnippetReadAloneMarksEachMatchItsHeadlinesTreeMarks(t *testing.T) {
+	t.Parallel()
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	headline := "*<!--" + snippetStart + "zqai" + snippetStop + " <b>bold</b>" + words.String()
+	got := SearchSnippet(headline, "a source the headline was not cut from", snippetStart, snippetStop, DisplayBody)
+	if got != headline {
+		t.Errorf("SearchSnippet(%q) read alone in a body = %q, want it as it stands", headline, got)
+	}
+	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayBody)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("SearchSnippet(%q) read alone in a body = %q, whose tree %s marks %q, want zqai", headline, got, tree, highlighted)
 	}
 }
 
@@ -871,16 +954,16 @@ func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testin
 			end := at + len(plain)
 			from, to := snippetLineStart(test.source, at), snippetLineEnd(test.source, end)
 			setBack := headlineSetBack{headline: headline, start: snippetStart, stop: snippetStop, at: at, end: end}
-			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart).
+			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart, snippetStop).
 				in(setBack.pieces(nil, 0, 0, len(test.source)))
 			cut := test.source[from:at] + headline + test.source[end:to]
 			joined := test.opener + cut
 			pieces := setBack.pieces(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
-			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest, snippetStart), pieces, nil) {
+			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest, snippetStart, snippetStop), pieces, nil) {
 				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
 					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
 			}
-			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest, snippetStart), setBack.pieces(nil, 0, from, to), nil) {
+			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest, snippetStart, snippetStop), setBack.pieces(nil, 0, from, to), nil) {
 				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
 					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}
@@ -996,9 +1079,9 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	for _, test := range hits {
 		t.Run(test.name, func(t *testing.T) {
 			reads := 0
-			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
+			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown, start, stop string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown, test.mode, snippetStart)
+				return readDisplayPlaces(markdown, test.mode, start, stop)
 			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode); got != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got, want)

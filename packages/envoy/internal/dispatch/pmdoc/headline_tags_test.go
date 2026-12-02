@@ -17,7 +17,9 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 	longComment := "<!-- " + strings.Repeat("x", 2100) + " -->"
 	bareComment := "<!--" + strings.Repeat("x", 2100) + "-->"
 	// short is 25 words of no more than three letters, at none of which ts_headline starts or ends
-	// its window (ShortWord, 3 by default), and counted is 23 longer words.
+	// its window (ShortWord, 3 by default), and counted is the 23 words that follow zqai in the
+	// rows' windows, the last of which, twentythree, is longer than three letters, so a window can
+	// end at it.
 	const (
 		short   = " w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25"
 		counted = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +

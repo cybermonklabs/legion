@@ -30,10 +30,11 @@ var (
 // the author's and stays, and nothing inside a code span or a tag (cutSpans) is ever a delimiter
 // or a link's syntax. A search snippet has three fallbacks (SearchSnippet): where the balanced cut
 // marks fewer matches than the cut, it is the cut as it stands; where it would draw code at a place
-// its source draws none, or its tree would mark fewer matches than the whole hit's, it is the run
-// of the source's top-level blocks that holds the cut, and the whole source where that run would
-// too; and a headline found nowhere in its source is read alone, as it stands where its balanced
-// text marks fewer matches, draws code where it draws none or its tree marks fewer matches.
+// its source draws none, or its tree would mark fewer of the headline's matches than the whole
+// hit's, it is the run of the source's top-level blocks that holds the cut, and the whole source
+// where that run would too; and a headline found nowhere in its source is read alone, as it stands
+// where its balanced text marks fewer matches, draws code where it draws none or its tree marks
+// fewer matches.
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -88,6 +89,13 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // holds, and is never put in front. The balancer never runs there, since it would take characters
 // out of code. Any other cut is balanced (balanceCutMarkdown).
 //
+// The cut widened as above never starts or ends inside a tag. The whole lines of a code block are
+// not widened, and neither is the run of top-level blocks an answer falls back to (below), so
+// either can start or end inside a tag the text-search parser reads: in an indented block,
+// `x <a\n    href="y"> zqai`, searched for zqai, is answered as its second line, which starts
+// inside the tag `<a\n    href="y">`. Neither takes a byte out, so the part of a tag either holds
+// stands as the source writes it.
+//
 // Balancing never takes a match out. Where the balanced cut holds fewer start sentinels or fewer
 // stop sentinels than the cut (marksFewer), the answer is the cut as it stands, decided with no
 // read. The text-search parser reads a word after a `#` or a backtick as a word of its own, so
@@ -125,18 +133,38 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // (displayPlaces.run). The run is read once to confirm that it draws code only where the source
 // does, and where it does not, the answer is the whole source.
 //
-// An answer's tree marks every match the whole hit's tree marks. The display read that says where
-// a text draws code counts the matches of the tree a reader is shown too, as DisplaySnippetJSON
-// marks them: the start sentinels its text nodes and its html nodes' values hold after the mode's
-// steps (treeMarks), and none an attribute holds. Where the answer's tree marks fewer than the
-// whole hit's, the answer falls back as for drawn code: the run, which must draw code only where
-// the source does and mark as many matches as the whole hit, else the whole source. A cut can
-// lose a mark so because it reads alone what the source reads in its line: in a body the line
-// `To <!--zqai <b>bold</b>`, searched for zqai, comes back from zqai on, and the cut, widened to
-// `<!--zqai`, opens a block of HTML of which a body shows nothing, where the source's line is a
-// paragraph whose `<!--` closes nothing and is text. A match the whole hit's tree marks none of,
-// one in a fenced block's info string or, in a body, one inside an HTML comment, asks nothing of
-// the answer.
+// An answer's tree marks every match of the headline that the whole hit's tree marks. The display
+// read that says where a text draws code counts the matches of the tree a reader is shown too,
+// after the mode's steps, with the walk that marks them for DisplaySnippetJSON
+// (highlightSnippet): the start sentinels it cuts a text node or an html node's value at. Where
+// the answer's tree marks fewer than the whole hit's, the answer falls back as for drawn code: the
+// run, which must draw code only where the source does and mark as many matches as the whole hit,
+// else the whole source. A cut can lose a mark so because it reads alone what the source reads in
+// its line: in a body the line `To <!--zqai <b>bold</b>`, searched for zqai, comes back from zqai
+// on, and the cut, widened to `<!--zqai`, opens a block of HTML of which a body shows nothing,
+// where the source's line is a paragraph whose `<!--` closes nothing and is text. The tree marks
+// no attribute, so a match inside one, such as a fenced block's info string, a link's address or
+// an image's alt text, is one the whole hit's tree marks none of, and so, in a body, is a match
+// inside an HTML comment, since a body draws no comment: such a match asks nothing of the answer.
+//
+// In the reads that decide the answer, only the headline's sentinels count as matches. A source can
+// hold a sentinel's character as text of its own, which a tree counts as it counts a match: in
+// `Earlier \uE000 note.` outside the cut it is a match the whole hit's tree marks and no cut can,
+// which would send the hit to the whole source; and in a body's cut `<!--zqai--!><b>bold</b>\uE000x`,
+// whose tree loses the match with the comment `<!--zqai--!>`, of which a body draws nothing, it
+// would count for the match lost. So where the source holds start or stop, and each is one
+// character of the private-use area U+E000 to U+F8FF, as the search's are (markStart and markEnd
+// in internal/dispatch/api/search.go), the hit is cut with stand-ins for them set in the headline:
+// the first two characters of that area that neither the headline nor the source holds
+// (sentinelStandIns). Every rule of the cut and of the display read reads the characters of that
+// area alike, by their Unicode category, private use, and their three bytes, so the reads count
+// each stand-in where they would count its sentinel and none of the source's own characters. The
+// answer sets the stand-ins back to start and stop: since neither text held them, each one it
+// holds is one the headline's sentinels were turned into. A sentinel's character that the headline
+// holds is a sentinel of the headline's all the same, since nothing in the headline tells the
+// source's own character from a match's. Where the source holds neither, either sentinel is no
+// character of that area, or the two texts leave fewer than two of its characters free, nothing
+// stands in.
 //
 // The cut can draw code where the source draws none because it reads alone what the source reads
 // in its line or its block: a code span after a comment that starts the line is the text of a
@@ -170,13 +198,18 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
-	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, mode, start)
+	return searchSnippet(headline, source, start, stop, func(markdown, start, stop string) displayPlaces {
+		return readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 
-// searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
+// searchSnippet is SearchSnippet with read for its display reads, which a test counts, handed the
+// sentinels the read counts its tree's matches by.
+func searchSnippet(headline, source, start, stop string, read func(markdown, start, stop string) displayPlaces) string {
+	if standStart, standStop, ok := sentinelStandIns(headline, source, start, stop); ok {
+		snippet := searchSnippet(strings.NewReplacer(start, standStart, stop, standStop).Replace(headline), source, standStart, standStop, read)
+		return strings.NewReplacer(standStart, start, standStop, stop).Replace(snippet)
+	}
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -216,8 +249,8 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
 			return headline
 		}
-		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
-			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
+		if drawn := read(balanced, start, stop); drawn.drawsCode() || drawn.marks < marks {
+			if held := read(headline, start, stop); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
 				return headline
 			}
 		}
@@ -238,7 +271,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	readWhole := func() {
 		if whole == "" {
 			whole = source[:at] + headline + source[end:]
-			held = read(whole).in(setBack.pieces(nil, 0, 0, len(source)))
+			held = read(whole, start, stop).in(setBack.pieces(nil, 0, 0, len(source)))
 		}
 	}
 	// answer is the snippet the hit answers, unless it draws code where source draws none or its
@@ -283,7 +316,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// else where the answer draws some code or marks fewer matches than the headline; the answer;
 	// and the run, where the answer draws code where the source draws none or marks fewer matches
 	// than the source.
-	drawn := read(answer)
+	drawn := read(answer, start, stop)
 	if !drawn.drawsCode() && drawn.marks >= marks {
 		return answer
 	}
@@ -293,11 +326,58 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run := source[from:at] + headline + source[end:to]
-		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
+		if ran := read(run, start, stop); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
 			return run
 		}
 	}
 	return whole
+}
+
+// The private-use area of the Basic Multilingual Plane, U+E000 to U+F8FF, whose characters
+// stand in for a search's sentinels (sentinelStandIns).
+const (
+	privateUseFirst = '\uE000'
+	privateUseLast  = '\uF8FF'
+)
+
+// sentinelStandIns is the two characters that stand in for start and stop where source holds
+// either as text of its own (SearchSnippet): the first two characters of the private-use area
+// (privateUseFirst to privateUseLast) that neither headline nor source holds. ok is false, and
+// nothing stands in, where source holds neither, where start or stop is not one character of that
+// area, or where the two texts hold all of its characters but one or none.
+func sentinelStandIns(headline, source, start, stop string) (standStart, standStop string, ok bool) {
+	if !privateUseCharacter(start) || !privateUseCharacter(stop) ||
+		!strings.Contains(source, start) && !strings.Contains(source, stop) {
+		return "", "", false
+	}
+	// held has a bit for each character of the area that either text holds.
+	var held [(privateUseLast - privateUseFirst + 64) / 64]uint64
+	for _, text := range [...]string{headline, source} {
+		for _, char := range text {
+			if privateUseFirst <= char && char <= privateUseLast {
+				held[(char-privateUseFirst)/64] |= 1 << ((char - privateUseFirst) % 64)
+			}
+		}
+	}
+	var free [2]rune
+	found := 0
+	for char := privateUseFirst; char <= privateUseLast && found < len(free); char++ {
+		if held[(char-privateUseFirst)/64]&(1<<((char-privateUseFirst)%64)) == 0 {
+			free[found] = char
+			found++
+		}
+	}
+	if found < len(free) {
+		return "", "", false
+	}
+	return string(free[0]), string(free[1]), true
+}
+
+// privateUseCharacter reports whether text is one character of the private-use area
+// (privateUseFirst to privateUseLast).
+func privateUseCharacter(text string) bool {
+	char, size := utf8.DecodeRuneInString(text)
+	return size == len(text) && privateUseFirst <= char && char <= privateUseLast
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline
@@ -321,9 +401,9 @@ func (setBack headlineSetBack) pieces(pieces []sourcePiece, offset, from, to int
 // block), every inline link (searchSnippetLink) and every tag of tags, the tags the text-search
 // parser reads in source (headlineTags), that holds from or to strictly inside it. A span, a link
 // or a tag may hold whitespace of its own, and the token past its edge may start another, so the
-// steps repeat until one pass moves neither edge. So a cut never starts or ends inside a tag: in
-// `<a href="x">zqai`, the token zqai stands in starts at `href=`, inside the tag, and the cut takes
-// the tag whole.
+// steps repeat until one pass moves neither edge. So the range it answers never starts or ends
+// inside a tag of tags: in `<a href="x">zqai`, the token zqai stands in starts at `href=`, inside
+// the tag, and the range takes the tag whole.
 func widenSnippet(source string, from, to int, code []text.CodeRange, tags []headlineTag) (int, int) {
 	links := searchSnippetLink.FindAllStringIndex(source, -1)
 	for {

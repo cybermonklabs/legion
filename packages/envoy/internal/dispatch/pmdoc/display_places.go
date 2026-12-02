@@ -29,7 +29,7 @@ type displayPlaces struct {
 	// the front matter, and each block of the body from where it opens to where the next one
 	// opens (displaySpans).
 	blocks []textRange
-	// marks is how many matches the tree the reader is shown marks (treeMarks).
+	// marks is how many matches the tree the reader is shown marks (highlightSnippet).
 	marks int
 }
 
@@ -41,14 +41,16 @@ func (places displayPlaces) drawsCode() bool {
 
 // readDisplayPlaces is the places of markdown's display read in mode, read by ReadForDisplay's own
 // driver (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
-// ReadForDisplay answers marks, start being the sentinel each match opens with: the drawn tree is
-// finished with the mode's steps (displayModeSteps) and its marks counted (treeMarks). A read that
-// leaves no tree, markdown displayRoot refuses as a whole or a panic, is literal text: it draws no
-// code and is one block, and its marks are the literal text's. Each offset of the read is mapped
-// back to the byte of markdown it stands for (offsetsBack).
-func readDisplayPlaces(markdown string, mode DisplayMode, start string) displayPlaces {
+// ReadForDisplay answers marks, start and stop being the sentinels each match opens and closes
+// with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
+// counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
+// this tree, read for nothing else. A read that leaves no tree, markdown displayRoot refuses as a
+// whole or a panic, is literal text: it draws no code and is one block, and its marks are the
+// literal text's. Each offset of the read is mapped back to the byte of markdown it stands for
+// (offsetsBack).
+func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	marks := treeMarks(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start)
+	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
 	if read.noTree {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}
@@ -60,28 +62,6 @@ func readDisplayPlaces(markdown string, mode DisplayMode, start string) displayP
 		blocks:  mappedBack(read.blocks, back),
 		marks:   marks,
 	}
-}
-
-// treeMarks is how many matches node's tree marks as DisplaySnippetJSON marks them
-// (highlightSnippet): the start sentinels its text nodes and its html nodes' values hold. One in
-// an attribute, as a link's address or a code block's language, marks nothing, and an empty start
-// is none.
-func treeMarks(node *Node, start string) int {
-	if node == nil || start == "" {
-		return 0
-	}
-	marks := 0
-	switch node.Type {
-	case "text":
-		marks = strings.Count(node.Text, start)
-	case "html":
-		value, _ := node.Attrs["value"].(string)
-		marks = strings.Count(value, start)
-	}
-	for _, child := range node.Children {
-		marks += treeMarks(child, start)
-	}
-	return marks
 }
 
 // placesRead is readDisplayPlaces's visitor of the display read (displayVisitor): the places of the
