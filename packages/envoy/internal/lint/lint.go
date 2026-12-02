@@ -1,0 +1,13 @@
+// Package lint holds every code-rule analyzer of this module: each rule of the module's Go code
+// that a test once checked by parsing the source is an analyzer of golang.org/x/tools/go/analysis,
+// one package each under internal/lint, and Analyzers lists them. The command cmd/code-rules runs
+// them over the module in CI's vet step, so a change that breaks a rule fails there with the
+// file, the line and the analyzer's name.
+package lint
+
+import "golang.org/x/tools/go/analysis"
+
+// Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
+// rule and only gives other analyzers its facts or its result stays out of the list: the
+// multichecker runs it because the analyzers that require it are here.
+var Analyzers = []*analysis.Analyzer{}
