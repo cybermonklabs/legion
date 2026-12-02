@@ -23,7 +23,7 @@ func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Ad
 // (*nats.Conn).JetStream under that test's core publish.
 func TestADialPastItsDeadlineReturnsAnError(t *testing.T) {
 	t.Parallel()
-	conn, err := connectWithContext(deadlinePassedContext{context.Background()}, slog.Default(), "deadline-test", []string{"nats://127.0.0.1:1"}, nil, nil, clock.Real(), connectCallbacks{}, nil)
+	conn, err := connectWithContext(deadlinePassedContext{context.Background()}, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://127.0.0.1:1"}, nil, nil, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		t.Fatalf("connectWithContext past its deadline returned conn=%v and no error", conn)
 	}

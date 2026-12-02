@@ -839,6 +839,24 @@ exec `+git+` "$@"
 	}
 }
 
+// commitFiles writes files into repo's working tree, each path to its content, a directory a path
+// names made where it is not there, commits the working tree with message, and answers the commit.
+func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.Run(repo, "git", "add", "-A")
+	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+	return fixture.Run(repo, "git", "rev-parse", "HEAD")
+}
+
 // ParseUpdates reads git's own pre-push lines, which is how a `legion leak-check` standing in for
 // a pre-push hook reads what the push would move, and refuses a line of another shape rather than
 // guessing at it.

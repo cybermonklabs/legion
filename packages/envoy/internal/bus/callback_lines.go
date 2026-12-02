@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"sync"
 	"time"
-
-	"github.com/nats-io/nats.go"
 )
 
 // callbackLineBound is how many lines one connection's writer (callbackLines) holds at once, the
@@ -56,13 +54,15 @@ type callbackLines struct {
 	writing bool
 	// dropped counts the lines dropped at the bound since the last WARN of them.
 	dropped int
-	// closed, when not nil, is the close whose line was handed over (handClose). The goroutine
-	// releases it once it has written every line it holds.
-	closed *closeLines
+	// written, when not nil, is the channel of the close whose line was handed over (handClose).
+	// The goroutine closes it once it has written every line it holds.
+	written chan struct{}
 }
 
 // newCallbackLines is the writer of one connection's callback lines, writing to logger. name is
-// the connection's.
+// the connection's. Each connection has one: the caller of its connect builds it where it builds
+// the dial (Dial, startClient, ensureConnWithContext) and passes it to every attempt of that
+// connect (connectTrying) and to connectInBackground's callbacks.
 func newCallbackLines(logger *slog.Logger, name string) *callbackLines {
 	return &callbackLines{logger: logger, name: name}
 }
@@ -73,25 +73,27 @@ func (w *callbackLines) hand(level slog.Level, message string, attrs ...slog.Att
 	w.handOver(callbackLine{at: time.Now(), level: level, message: message, attrs: attrs}, nil)
 }
 
-// handClose is hand for the line of the close that registerClose registered, the last line of its
-// connection. The writer releases the close once it has written that line and every line before it
-// (awaitCloseLines).
-func (w *callbackLines) handClose(closed *closeLines, level slog.Level, message string, attrs ...slog.Attr) {
-	w.handOver(callbackLine{at: time.Now(), level: level, message: message, attrs: attrs}, closed)
+// handClose is hand for the line of the connection's close, the last line of its connection. The
+// writer closes written once it has written that line and every line handed over before it, so the
+// client that keeps written with the close (Client.closeHandled) can wait for the close's lines
+// (closeSettled). Where no client keeps it, as for Dial's connections, the writer closes it all
+// the same and nothing waits on it.
+func (w *callbackLines) handClose(written chan struct{}, level slog.Level, message string, attrs ...slog.Attr) {
+	w.handOver(callbackLine{at: time.Now(), level: level, message: message, attrs: attrs}, written)
 }
 
 // handOver holds line, or counts it as dropped at the bound, and starts the writer's goroutine when
-// it does not run. closed, when not nil, is released once the goroutine has written every line it
+// it does not run. written, when not nil, is closed once the goroutine has written every line it
 // holds.
-func (w *callbackLines) handOver(line callbackLine, closed *closeLines) {
+func (w *callbackLines) handOver(line callbackLine, written chan struct{}) {
 	w.mu.Lock()
 	if len(w.held) < callbackLineBound {
 		w.held = append(w.held, line)
 	} else {
 		w.dropped++
 	}
-	if closed != nil {
-		w.closed = closed
+	if written != nil {
+		w.written = written
 	}
 	start := !w.writing
 	w.writing = true
@@ -102,7 +104,8 @@ func (w *callbackLines) handOver(line callbackLine, closed *closeLines) {
 }
 
 // writeHeld writes the held lines, oldest first, then the WARN of the lines it dropped, if any.
-// It returns once it holds no line, and then releases a close whose line was handed over.
+// It returns once it holds no line, and then closes the channel of a close whose line was handed
+// over.
 func (w *callbackLines) writeHeld() {
 	w.mu.Lock()
 	for {
@@ -125,10 +128,12 @@ func (w *callbackLines) writeHeld() {
 			w.mu.Lock()
 			continue
 		}
-		closed := w.closed
-		w.held, w.closed, w.writing = nil, nil, false
+		written := w.written
+		w.held, w.written, w.writing = nil, nil, false
 		w.mu.Unlock()
-		closed.release()
+		if written != nil {
+			close(written)
+		}
 		return
 	}
 }
@@ -144,52 +149,4 @@ func (w *callbackLines) write(line callbackLine) {
 	record := slog.NewRecord(line.at, line.level, line.message, 0)
 	record.AddAttrs(line.attrs...)
 	_ = handler.Handle(ctx, record)
-}
-
-// closingConnections holds the close of each connection whose close callback has begun and whose
-// writer has not yet written every line of it, by the connection (*nats.Conn to *closeLines). A
-// failed start waits on it, so its close's lines are written before its constructor returns
-// (awaitCloseLines, closeSettled).
-var closingConnections sync.Map
-
-// closeLines is the close of one connection: written is closed once the connection's writer has
-// written the close's line and every line handed over before it.
-type closeLines struct {
-	conn    *nats.Conn
-	written chan struct{}
-}
-
-// registerClose registers the close of nc. The close callback calls it before it reports the
-// close, so from then on awaitCloseLines waits for the close's lines, and it hands the close's line
-// over with handClose.
-func registerClose(nc *nats.Conn) *closeLines {
-	closed := &closeLines{conn: nc, written: make(chan struct{})}
-	closingConnections.Store(nc, closed)
-	return closed
-}
-
-// release records that the close's lines are written. A nil close has nothing to release.
-func (c *closeLines) release() {
-	if c == nil {
-		return
-	}
-	closingConnections.CompareAndDelete(c.conn, c)
-	close(c.written)
-}
-
-// awaitCloseLines waits until the writer of nc's callback lines has written the line of nc's close
-// and every line handed over before it, or until bound fires. It reports whether the lines were
-// written first. It waits for nothing when no close of nc is registered (registerClose): its close
-// callback has not begun, or its lines are all written.
-func awaitCloseLines(nc *nats.Conn, bound <-chan time.Time) bool {
-	registered, ok := closingConnections.Load(nc)
-	if !ok {
-		return true
-	}
-	select {
-	case <-registered.(*closeLines).written:
-		return true
-	case <-bound:
-		return false
-	}
 }

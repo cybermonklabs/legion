@@ -17,8 +17,12 @@ body: |-
     next read now starts once the lost one has been out 250 ms, and the creates that arrive
     together still share one read. The client writes the lines of its connection's events on a
     goroutine of their own, so a lost request's failure waits for no log write of a disconnect or
-    a reconnect, and a line that the reconnect's own work writes can come before the reconnect's
-    line.
+    a reconnect. A line that an event's own work writes can come before that event's line: the
+    reconnect's work before `envoy nats reconnected`, the disconnect hooks before `envoy nats
+    disconnected`, and the recovery a close starts before `envoy nats connection closed`. Each
+    connection's writer holds at most 1,024 lines; it drops the lines past that bound and, once it
+    has written the lines it held, writes one WARN, `envoy nats connection lines dropped at the
+    writer's bound`, that names the connection and counts the lines it dropped.
 time: 2026-11-14T23:49:48.000000000Z
 custom:
     Issue: pr2404
