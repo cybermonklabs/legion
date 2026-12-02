@@ -368,6 +368,10 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     countChanging: false,
     reason: "Updating issues.assignee touches no column read by the backlink count.",
   },
+  "features/issue/issue-field-writes.ts#pickRequest|request|PATCH /api/v1/issues/{key}|due_date": {
+    countChanging: false,
+    reason: "Updating issues.due_date touches no column read by the backlink count.",
+  },
   "features/issue/issue-field-writes.ts#pickRequest|request|PATCH /api/v1/issues/{key}|priority": {
     countChanging: false,
     reason: "Updating issues.priority touches no column read by the backlink count.",
