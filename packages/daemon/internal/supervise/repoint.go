@@ -159,15 +159,16 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 //
 // It takes back the task whose turn the end cut off first, after the record of what the end
 // ended (recordDisplaced), which reads the task before the take-back changes it, as died's
-// recordGoneEnd does; and a take-back the store refused returns here before the decision, as it
-// does in died. The record of this launch stays in memory and goes into the store with the
-// claim's next write, such as the one an Uncertain report makes (judge), so the next report of
-// the process, however it is read, comes back here and decides the end then, after it takes the
-// task back. The stored claim holds no decision over a task still confirmed, so no replay after
-// a restart relaunches it past the take-back (the boot replays only a decided end), and settle
-// retires nothing. Decided before the take-back, the stored claim would hold the decision over a
-// task still confirmed: the replay would relaunch it with no take-back, and settle would retire
-// a task no turn finished.
+// recordGoneEnd does; and a take-back whose write the store did not take returns here before the
+// decision, as it does in died. Where the rule owes that write (sortWriteFailure), the record of
+// this launch stays in memory and goes into the store with the claim's next write, such as the
+// one an Uncertain report makes (judge), so the next report of the process, however it is read,
+// comes back here and decides the end then, after it takes the task back; where the rule refuses
+// it, the record goes (judgedDeath says how). The stored claim holds no decision over a task
+// still confirmed, so no replay after a restart relaunches it past the take-back (the boot
+// replays only a decided end), and settle retires nothing. Decided before the take-back, the
+// stored claim would hold the decision over a task still confirmed: the replay would relaunch it
+// with no take-back, and settle would retire a task no turn finished.
 //
 // It decides the end once. A report over an end already decided (decidedFromOutside, read on
 // entry) — a restarted daemon's first report over a stored decision, or a sweep report over a
@@ -178,12 +179,12 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 // (Claim.LastTurnEnd), would otherwise move to the moment of each such report.
 //
 // The first judgement of the process stands. A report over a death of this launch that died
-// judged first — decided (chargedDeath), or recorded over a take-back the store refused — never
-// comes here, however the runtime read it: judge sends it to died (judgedDeath), which handles
-// it as a later report of that death, so the claim stays that death, charged once, its relaunch
-// waits in the first queue, and the boot raises it as the death's. An end is continued uncharged
-// only where the daemon read it as one from outside the pod before died judged it, so an end
-// decided on entry (Claim.DeathCharged) is one this decided (decidedFromOutside).
+// judged first — decided (chargedDeath), or recorded over a take-back whose write the rule owes —
+// never comes here, however the runtime read it: judge sends it to died (judgedDeath), which
+// handles it as a later report of that death, so the claim stays that death, charged once, its
+// relaunch waits in the first queue, and the boot raises it as the death's. An end is continued
+// uncharged only where the daemon read it as one from outside the pod before died judged it, so
+// an end decided on entry (Claim.DeathCharged) is one this decided (decidedFromOutside).
 //
 // With the task back, over an end not decided yet (Claim.DeathCharged false on entry), it
 // records three things, before the relaunch, because a parked relaunch writes nothing until its
@@ -412,26 +413,31 @@ func (c Claim) chargedDeath() bool {
 // judgedDeath is whether the claim holds a death of the launch it records that died judged: one
 // died decided (chargedDeath), or one died judged and recorded without deciding. died records
 // what the death ended before it takes the task back (recordGoneEnd), typed as a death it judged
-// (EndedWork.Died), and a take-back the store refuses returns before the decision; the confirmed
-// task that take-back was for makes the record whatever else the death ended (recordEnd). So
-// such a claim holds a record of the launch it records (EndedWork.Generation) that says died
-// judged it, over no decision. It reads that typed value and never the record's sentence. The
-// record and the decision go into the store with any write of the claim, so after a restart
-// this holds wherever a write carried either. A verdict that finds the process running clears
-// both, and writes the clear (reportedProcess): the process lives, so the death judged of it is
-// over, and a later end of that process is judged afresh, as one from outside the pod where it
-// is read so.
+// (EndedWork.Died), and a take-back whose write the rule owes (sortWriteFailure) returns before
+// the decision; the confirmed task that take-back was for makes the record whatever else the
+// death ended (recordEnd). So such a claim holds a record of the launch it records
+// (EndedWork.Generation) that says died judged it, over no decision. It reads that typed value
+// and never the record's sentence. The record and the decision go into the store with any write
+// of the claim, so after a restart this holds wherever a write carried either. A verdict that
+// finds the process running clears both, and writes the clear (reportedProcess): the process
+// lives, so the death judged of it is over, and a later end of that process is judged afresh, as
+// one from outside the pod where it is read so.
 //
-// It is the rule that the first judgement of a process stands, in every order. judge sends a
-// report read as from outside the pod (runtime.PodEndNotOurs) to died wherever this holds, and
-// died handles it as the later report of that death it is: it decides a death its take-back left
-// undecided, and raises again the relaunch of one it decided (relaunchDeath). So
-// endedFromOutside never sees a death. The daemon continues a role uncharged where it read the
-// end as one from outside the pod (endedFromOutside); where died judged the end first, the daemon
-// read it as a death. The one death is charged once, its launch failure by the first raise of its
-// relaunch that passes the lifecycle check (deathLaunchFailureCharged), it is told as that death,
-// and its relaunch waits in the first queue (WakeQueue). A claim that holds the record of its end
-// as one from outside the pod (recordedFromOutside) never holds this.
+// A take-back whose write the rule refuses (a row the store refuses, or a server code outside
+// the owed classes) ends the decision with the machine built again over the claim's row
+// (settleRefusal), so the record died or endedFromOutside made goes as at a restart before any
+// write carried it, and the next report is judged as one over no record.
+//
+// It is the rule that the first judgement of a process stands, in every order where its record
+// stays. judge sends a report read as from outside the pod (runtime.PodEndNotOurs) to died
+// wherever this holds, and died handles it as the later report of that death it is: it decides a
+// death its take-back left undecided, and raises again the relaunch of one it decided
+// (relaunchDeath). So endedFromOutside never sees a death. The daemon continues a role uncharged
+// where it read the end as one from outside the pod (endedFromOutside); where died judged the end
+// first, the daemon read it as a death. The one death is charged once, its launch failure by the
+// first raise of its relaunch that passes the lifecycle check (deathLaunchFailureCharged), it is
+// told as that death, and its relaunch waits in the first queue (WakeQueue). A claim that holds
+// the record of its end as one from outside the pod (recordedFromOutside) never holds this.
 func (c Claim) judgedDeath() bool {
 	return c.chargedDeath() || c.EndedWork.Died && c.EndedWork.Generation == c.Generation
 }

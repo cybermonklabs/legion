@@ -5134,15 +5134,16 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // off. The let-go that follows — the launch, the held suspension's or the failure's — finds this
 // launch's record standing, or the end decided, and adds none (recordEnd). The record says it is
 // of a death died judged (EndedWork.Died), so a later report of the process read as from outside
-// the pod, which can come before the decision where the take-back is refused, comes back here
-// (judge, judgedDeath). A record of this launch that no judgement types (unjudgedRecord) — died's
-// record of an earlier death of the same process that a verdict finding it running ended
-// (reportedProcess), or one an earlier daemon stored without the types — is typed as this
-// death's and takes its cause and its kind, keeping its told state (retype), so a record that
-// still tells tells what killed the process in this death's words, its plain sentence where the
-// runtime read one (dispatch://INFRA-1117 R9), rather than the words of a death that was over.
-// The record a running verdict ended stays told: recordEnd records afresh over it a death that
-// ended work worth telling, so this one ended none (EndedWork lists the case).
+// the pod, which can come before the decision where the take-back's write is owed, comes back
+// here (judge, judgedDeath; a refused one loses the record, as judgedDeath says). A record of
+// this launch that no judgement types (unjudgedRecord) — died's record of an earlier death of the
+// same process that a verdict finding it running ended (reportedProcess), or one an earlier
+// daemon stored without the types — is typed as this death's and takes its cause and its kind,
+// keeping its told state (retype), so a record that still tells tells what killed the process in
+// this death's words, its plain sentence where the runtime read one (dispatch://INFRA-1117 R9),
+// rather than the words of a death that was over. The record a running verdict ended stays told:
+// recordEnd records afresh over it a death that ended work worth telling, so this one ended none
+// (EndedWork lists the case).
 //
 // Over an end already decided (Claim.DeathCharged on entry) nothing of the end is recorded
 // again: recordEnd records nothing over a decided end, so the decision's record, or its finding
@@ -6015,8 +6016,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		// charged nothing, however often such ends come. So does every report of a process whose
 		// end the claim records as one from outside the pod, however the runtime read it
 		// (recordedFromOutside): it is that end again, never a death. endedFromOutside makes that
-		// record before its take-back, which the store can refuse, and before its decision, so
-		// the record can stand where no decision does, and the report goes there to decide it.
+		// record before its take-back, whose write the store can fail, and before its decision,
+		// so where that write is owed the record stands where no decision does, and the report
+		// goes there to decide it (a refused write loses the record, as judgedDeath says).
 		// After a daemon restart such a report usually comes before the boot's replay, read
 		// neither way since the reading went with the old daemon's memory, and died would charge
 		// it as a death. The first judgement of a process stands, so a report read as outside over
@@ -6126,7 +6128,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // holds, and the role is told the earlier end. Left standing, the judgement would send an end
 // from outside the pod to died to be charged as a second death (judgedDeath), and the mark would
 // make a later let-go that cuts off no turn record the task's turn as cut off. That holds for a
-// death died charged, and for one it judged over a take-back the store refused, which left the
+// death died charged, and for one it judged over a take-back whose write is owed, which left the
 // task confirmed and with the marks it held before. It leaves the record of an end from outside
 // the pod (EndedWork.FromOutside) as it stands, because no running verdict follows such an end
 // for the launch the claim records (recordedFromOutside says why). This clears processGone and

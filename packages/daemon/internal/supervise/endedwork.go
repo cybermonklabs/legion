@@ -83,9 +83,10 @@ type EndedWork struct {
 	// row passes over the key.
 	FromOutside bool `json:"fromOutside,omitempty"`
 	// Died is whether the end this record is of was a death died judged. died records the end
-	// before its take-back and its decision (recordGoneEnd), and the store can refuse the
-	// take-back, so a record of the claim's launch that says so stands for a judged death whether
-	// or not that death is decided yet. It is written where died judges the end, on the record
+	// before its take-back and its decision (recordGoneEnd), and the store can fail the
+	// take-back's write, so where the rule owes that write a record of the claim's launch that
+	// says so stands for a judged death whether or not that death is decided yet (a refused write
+	// loses it, as judgedDeath says). It is written where died judges the end, on the record
 	// it makes or on the one of the same launch it finds standing (died), as FromOutside is,
 	// never read off Cause, and it is what a later report of the process read as from outside
 	// the pod finds that death by (judge, judgedDeath): the first judgement stands, and a reword
