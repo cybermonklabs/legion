@@ -82,8 +82,8 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // and role is the claim of the agent that works that role's step now (workerToken), a keyed agent
 // on a step of another role included. The claim is read before the machine's lock, so the launch
 // and the task run on its standing (worksStep, supervise.Standing): a step that moved to another
-// claim before the launch is refused 409 with nothing launched and no task given
-// (refuseMovedSpawn), and a claim this spawn stored for it is retired.
+// claim before the launch is refused 409 on the machine's refusal alone (operationFailure), with
+// nothing launched and no task given, once a claim this spawn stored for it is retired.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -136,14 +136,10 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
-		if errors.Is(err, supervise.ErrStepLeft) {
-			if created {
-				if err := m.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
-				}
+		if created && errors.Is(err, supervise.ErrStepLeft) {
+			if err := m.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+				s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
 			}
-			s.refuseMovedSpawn(w, r, req.Issue, req.Role, token)
-			return
 		}
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -691,19 +687,4 @@ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by sup
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
 	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
-}
-
-// refuseMovedSpawn answers a spawn whose launch of token, the claim it read as the worker on
-// role's step of issue, found the step another claim's under the machine's lock
-// (supervise.ErrStepLeft): nothing was launched or sent, and the answer names the claim the record
-// names there now, read again here, so the operator can ask again of the step as it stands.
-func (s *server) refuseMovedSpawn(w http.ResponseWriter, r *http.Request, issue string, role claim.Role, token claim.Token) {
-	now, err := s.workerToken(r.Context(), issue, role)
-	if err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
-		return
-	}
-	s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-		"spawn refused: the %s's step of %s moved from claim %s to claim %s under the request; nothing was launched or sent, so ask again",
-		role, issue, token, now))
 }

@@ -285,6 +285,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
+	// A completion from a claim that does not work its role's step is refused on the row the
+	// position read, before this route records the pull request GitHub shows
+	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
+	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads.

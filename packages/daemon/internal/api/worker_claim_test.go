@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -182,13 +184,29 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	return later
 }
 
+// phasesReadTwice is the record a spawn reads the step's claim from, which answers an issue's
+// phases rows twice, to the route's read and to the judgment under the machine's lock
+// (supervise.Standing), and fails every read after them.
+type phasesReadTwice struct {
+	record.Store
+	reads *int
+}
+
+func (p phasesReadTwice) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
+	if *p.reads++; *p.reads > 2 {
+		return nil, errors.New("the record did not answer")
+	}
+	return p.Store.Phases(ctx, tx, issue)
+}
+
 // An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and
 // a later entry of that step that commits for another agent after the route read the claim and
-// before it launched it moves the step from under the request: the spawn is refused naming both
-// claims, launches nothing and gives the operator's task to no one, and the claim it had just
-// created is retired, so no tree waits on it. The route reads the step's claim again once it holds
-// the claim's machine (supervise.Standing). The control is the same spawn with nothing moving: it
-// launches key a's agent as the tester.
+// before it launched it moves the step from under the request: the spawn is refused 409, launches
+// nothing and gives the operator's task to no one, and the claim it had just created is retired,
+// so no tree waits on it. The route reads the step's claim again once it holds the claim's machine
+// (supervise.Standing), and the refusal is that judgment's: the record here answers no read after
+// it, and a route that read the step again to word its answer would answer 500. The control is
+// the same spawn with nothing moving: it launches key a's agent as the tester.
 func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -210,6 +228,11 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			var later claim.Token
 			if tc.moves {
 				h.supervisor.beforeCreate = func() { later = movesTheTesterStep(t, h) }
+				h.handler = NewServer("127.0.0.1", 8437, Options{
+					Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+					Log:  slog.New(slog.NewTextHandler(h.serverLog, nil)),
+					Pool: h.store.Pool(), Record: phasesReadTwice{Store: record.NewStore(), reads: new(int)}, Releaser: h.runtime, Trees: h.store,
+				}).Handler
 			}
 			spawns := len(h.runtime.CallsOf("Spawn"))
 
@@ -222,14 +245,52 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 				}
 				return
 			}
-			wantRefusal(t, recorder, http.StatusConflict, fmt.Sprintf(
-				"spawn refused: the tester's step of LEGION-209 moved from claim %s to claim %s under the request; nothing was launched or sent, so ask again", keyed, later))
-			if len(launched) != 0 {
-				t.Fatalf("the spawn launched %+v, want nothing: the step it was for moved to %s", launched, later)
+			if recorder.Code != http.StatusConflict {
+				t.Fatalf("the spawn = %d; body %s; want 409 on the machine's refusal alone: the step moved to %s", recorder.Code, recorder.Body, later)
+			}
+			if len(launched) != 0 || len(h.runtime.CallsOf("Resume")) != 0 {
+				t.Fatalf("the spawn launched %+v and resumed %+v, want nothing: the step it was for moved to %s", launched, h.runtime.CallsOf("Resume"), later)
 			}
 			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateRetired || m.Claim().Pending != nil) {
 				t.Fatalf("the claim the spawn created is %s holding %+v, want it retired holding no task", m.Claim().State, m.Claim().Pending)
 			}
 		})
 	}
+}
+
+// A completion from a claim that does not work its role's step is refused before the route reads
+// GitHub (intake.StepWorkerFence). The implementer's row of LEGION-208 runs a step of the plan and
+// names key a's agent, `…-planner`, and the implementer's own claim, of an earlier version of the
+// plan, completes while its branch has an open pull request the daemon has not recorded: the
+// completion is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request
+// is recorded. Refused by the workflow alone, after the route's read of GitHub, the completion
+// would leave that pull request recorded behind an answer that it changed nothing.
+func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.writeHandoff("implement", 2)
+	worker, err := claim.NewToken(testProject, "LEGION-208", claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
+	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
+		row = *stored
+	}
+	row.Claim, row.StepTask, row.StepPlace = worker, "a", 1
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("name %s on the implementer's step of LEGION-208: %v", worker, err)
+	}
+
+	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+
+	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
+		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: %s works the implementer's step",
+			pr, github.serves(), worker)
+	}
+	refused(t, recorder, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
 }

@@ -469,8 +469,9 @@ type standing struct {
 // acts are several decisions under several takings of the lock, so a move that commits after the
 // first finds the request under way, as it would had the whole request run before it, and no
 // request is left half done by a move after it began. A request whose first act is refused did
-// nothing at all. The judgment a suspension makes before it cancels a start in flight (Handle) is
-// a filter, and passes nothing: the one that counts is under the lock.
+// nothing at all. A suspension's cancel of a start in flight is the one act made before the lock
+// (Handle): the judgment before it passes the request where it cancels a start (startCancelled),
+// whose launch the suspension's own row then settles, and is a filter where it cancels none.
 func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
 	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
 }
@@ -497,4 +498,14 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 	}
 	s.passed = pass
 	return nil
+}
+
+// startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
+// start in flight on a judgment that held, so the request is under way and is refused no more.
+func startCancelled(ctx context.Context) {
+	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.mu.Lock()
+		s.passed = true
+		s.mu.Unlock()
+	}
 }

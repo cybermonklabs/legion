@@ -21,33 +21,34 @@ import (
 // the outbox marks it once the ask reached a session (supervise's Machine.PublishUpdateAsk), and
 // without this read every sweep between the enqueue and that mark would enqueue the claim again.
 //
-// A row is read by the claim it is for: the claim it names (record.UpdateAsk.Claim), else its
-// role's own claim, as the outbox delivers it (record.ClaimOrOwn). Two claims of one issue can
-// hold one role — the agent of a key on a step of another role, beside that role's own claim of an
-// earlier version of the plan — and the one's ask in flight is no ask of the other.
+// A row is read by the claim it is for, resolved once, as the outbox delivers it
+// (record.ClaimOrOwn, which this package cannot import: record's own tests import it): the claim
+// it names (record.UpdateAsk.Claim), else the own claim of the role the row was queued for, built
+// as the idle rule builds a row's (heldMessageForNoClaimThisPodAnswers), under the project the
+// issue's key names. The claim's role now is not read: a claim that took another role since its
+// ask was queued is still the claim that row is delivered to. Two claims of one issue can hold one
+// role — the agent of a key on a step of another role, beside that role's own claim of an earlier
+// version of the plan — and the one's ask in flight is no ask of the other.
 //
 // One read answers for every claim of the issue, and it reads the outbox through its issue index
 // (outbox_issue), so it costs one indexed query for an issue the sweep asks and nothing for one it
 // does not.
 func (s *Store) QueuedUpdateAsks(ctx context.Context, issue, round string) (QueuedAsks, error) {
-	queued := QueuedAsks{claims: map[claim.Token]bool{}, roles: map[claim.Role]bool{}}
+	queued := QueuedAsks{}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select coalesce(payload->>'claim', ''), payload->>'role' from outbox
-			where issue = $1 and kind = 'update_ask' and payload->>'round' = $2`, issue, round)
+		rows, err := tx.Query(ctx, `select coalesce(payload->>'claim',
+				'legion-' || lower(split_part(issue, '-', 1)) || '-' || lower(issue) || '-' || (payload->>'role'))
+			from outbox where issue = $1 and kind = 'update_ask' and payload->>'round' = $2`, issue, round)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var token, role string
-			if err := rows.Scan(&token, &role); err != nil {
+			var token claim.Token
+			if err := rows.Scan(&token); err != nil {
 				return err
 			}
-			if token != "" {
-				queued.claims[claim.Token(token)] = true
-				continue
-			}
-			queued.roles[claim.Role(role)] = true
+			queued[token] = true
 		}
 		return rows.Err()
 	})
@@ -57,20 +58,8 @@ func (s *Store) QueuedUpdateAsks(ctx context.Context, issue, round string) (Queu
 	return queued, nil
 }
 
-// QueuedAsks is the asks of one round still queued for an issue's claims (QueuedUpdateAsks): the
-// claims the rows name, and the role of each row that names none, which is for that role's own
-// claim.
-type QueuedAsks struct {
-	claims map[claim.Token]bool
-	roles  map[claim.Role]bool
-}
+// QueuedAsks is the claims an ask of one round is still queued for (QueuedUpdateAsks).
+type QueuedAsks map[claim.Token]bool
 
-// Of is whether an ask of the round still waits for c: a row that names c's claim, or, where c is
-// its role's own claim (claim.NewToken), a row of its role that names none.
-func (q QueuedAsks) Of(c supervise.Claim) bool {
-	if q.claims[c.Token] {
-		return true
-	}
-	own, err := claim.NewToken(c.Project, c.Issue, c.Role)
-	return err == nil && own == c.Token && q.roles[c.Role]
-}
+// Of is whether an ask of the round still waits for c.
+func (q QueuedAsks) Of(c supervise.Claim) bool { return q[c.Token] }

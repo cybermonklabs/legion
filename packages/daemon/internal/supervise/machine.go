@@ -2589,12 +2589,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
 		// A suspension cancels the start in flight before it takes the lock, so a request made on
 		// a reading of the record judges it first (Standing): a start is never cancelled for a
-		// suspension the record no longer asks for. The judgment that decides is the one under
-		// the lock below.
+		// suspension the record no longer asks for. The cancel is the request's first act, so it
+		// passes the request (startCancelled): a request refused under the lock below cut no start.
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		m.stopStart("a suspension of the claim is waiting for its start")
+		if m.stopStart("a suspension of the claim is waiting for its start") {
+			startCancelled(ctx)
+		}
 	}
 	m.mu.Lock()
 	defer m.unlock()

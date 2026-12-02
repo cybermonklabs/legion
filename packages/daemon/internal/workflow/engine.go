@@ -1182,14 +1182,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// beside that role's own claim of an earlier version of the plan — and the role's row names the
 	// one that works its step (record.WorkerClaim). A completion from the other is no report of
 	// the step: taken, it would move the issue and write its own claim on the row, and every later
-	// start and message of the step would reach it. It is refused before anything is written, and
-	// left unspent, so the same report applies should a later entry of the step give it to that
+	// start and message of the step would reach it. It is refused before this transaction writes
+	// anything (intake.StepWorkerFence says what the route can have recorded by then), and left
+	// unspent, so the same report applies should a later entry of the step give it to that
 	// claim. A row that runs no step of the plan names no worker, and a completion that names no
 	// claim, from a route before the claim was carried, is judged by its role as before.
-	if row.StepTask != "" && row.Claim != "" && fact.Claim != "" && fact.Claim != row.Claim {
-		return intake.Result{Refusal: refused("HANDOFF_NOT_THE_STEPS_WORKER", fmt.Sprintf(
-			"%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing",
-			fact.Claim, fact.Role, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
+	if row.StepTask != "" {
+		if refusal := intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, row.Claim); refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
+		}
 	}
 	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil

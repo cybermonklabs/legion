@@ -227,11 +227,12 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 // the tester's, and a merge forward a daemon before this one asked in testing (legacyRoundAsk)
 // lands while the issue is in testing, after the reviewer's step: the one claim of key a gets one
 // landed message for the head the merge left, which tells the tester to go on with its step at
-// that head, and nothing asks that claim, as the reviewer, to review it. The stored merge forward
-// of the pull request records no review asked (no `reviewAsked`), so no merger's merge waits for an
-// approval. The control is the plan `implementer reviewer tester`, whose tester's claim gets the
-// landed, in a row that names no claim and reaches the tester's own (record.ClaimOrOwn), and whose
-// reviewer's claim gets nothing.
+// that head, and nothing asks that claim, as the reviewer, to review it. What the test asserts is
+// what the landing queues: that one landed message and no other, so no review
+// (record.MergeForwardReview), the message a merger's task would wait for an approval of. The
+// control is the plan `implementer reviewer tester`, whose tester's claim gets the landed, in a
+// row that names no claim and reaches the tester's own (record.ClaimOrOwn), and whose reviewer's
+// claim gets nothing.
 func TestTheAgentOfAKeyGetsOneLandedMessageForAMergeThatLandsWhileItTests(t *testing.T) {
 	t.Parallel()
 	keyA := seededClaim(t, claim.RoleReviewer)
@@ -271,13 +272,6 @@ func TestTheAgentOfAKeyGetsOneLandedMessageForAMergeThatLandsWhileItTests(t *tes
 			}
 			if mf == nil || mf.Landed != forwardHead {
 				t.Errorf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
-			}
-			var reviewAsked bool
-			if err := pool.QueryRow(t.Context(), `select coalesce((merge_forward->>'reviewAsked')::boolean, false) from pull_requests where issue = 'LEGION-208'`).Scan(&reviewAsked); err != nil {
-				t.Fatalf("read the stored merge forward: %v", err)
-			}
-			if reviewAsked {
-				t.Errorf("the stored merge forward records the review asked, want no review asked: no merger's merge waits for an approval")
 			}
 		})
 	}
