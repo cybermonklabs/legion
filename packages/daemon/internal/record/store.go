@@ -1585,7 +1585,8 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // HolderClaims reads the claims of one project's slot holders as a slot holder's state reads
 // them, in one statement and no order: for every claim of the project that stands on an issue
 // holding a slot, its identity, its state and who suspended it, its two turn times, the queued
-// time of the task it holds or else of its handshake's first queue, whether it holds a task, and
+// time of the task it holds or else of its handshake's first queue, the created_at of its last
+// start row (claims.last_start_row) while the outbox holds that row, whether it holds a task, and
 // when it stopped (HolderClaim): failed_at for a failed claim, stopped_at, which the claim store
 // writes on the move into suspended or retired, for the other two. Every time column is nullable
 // and reads back as the zero time, a time the record does not hold. The slots are read in the
@@ -1599,9 +1600,10 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // converts to (the interface's own doc).
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
 	rows, err := tx.Query(ctx, `select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start,
-			c.last_turn_end, coalesce(d.queued_at, c.handshake_queued_at), d.claim_token is not null,
+			c.last_turn_end, coalesce(d.queued_at, c.handshake_queued_at), o.created_at, d.claim_token is not null,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		left join outbox o on o.id = c.last_start_row
 		where c.project = $1 and c.issue in (select issue from slots)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
@@ -1610,18 +1612,18 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                  HolderClaim
-			token, role, state, by                string
-			turnStart, turnEnd, queuedAt, stopped *time.Time
+			held                                               HolderClaim
+			token, role, state, by                             string
+			turnStart, turnEnd, queuedAt, startQueued, stopped *time.Time
 		)
-		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &held.Pending,
-			&stopped); err != nil {
+		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startQueued,
+			&held.Pending, &stopped); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
 		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
 		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
-		held.QueuedAt, held.StoppedAt = utcOrZero(queuedAt), utcOrZero(stopped)
+		held.QueuedAt, held.StartQueuedAt, held.StoppedAt = utcOrZero(queuedAt), utcOrZero(startQueued), utcOrZero(stopped)
 		claims = append(claims, held)
 	}
 	if err := rows.Err(); err != nil {
