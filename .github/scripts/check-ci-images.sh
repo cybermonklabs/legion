@@ -130,8 +130,10 @@
 #      holds a recipe ahead of its pin, and every other change the ci_images filter selects,
 #      a change to ci.yaml among them, is refused here, naming the remedy:
 #      `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>`, once
-#      .github/workflows/browser-image-publish.yaml has published the recipe. A dispatch of
-#      main is measured against the migration-base it names, and has no base where it names none.
+#      .github/workflows/browser-image-publish.yaml has published the recipe. The daily run
+#      selects this job without a changed-path filter. It compares main's tip with its first
+#      parent, so it also refuses an older pin if that parent already held the new recipe.
+#      A dispatch of main compares with its migration-base, if supplied.
 #      What this rule does NOT prove is where the pinned bytes came from: it reads only the
 #      image's label, which the build that made the image writes, so it passes any image at the
 #      row's digest whose label carries this tree's recipe hash, whatever built its bytes, and a

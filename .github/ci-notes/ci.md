@@ -1543,6 +1543,10 @@ workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the
 scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
 schedule arm, which keys a scheduled run on its commit.
 
+The browser image pin is a separate cause of failure: the daily run can fail after a new
+recipe merges and before the reviewed pin update merges. See
+[the browser image publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image).
+
 Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
 head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main

@@ -30,6 +30,11 @@ change lands onto holds it (`.github/scripts/edited-migrations-base.sh` picks th
 that commit's own copy of the hash rule, and as the change's tree holds it: the change edits the
 recipe only where the two hashes differ, so a change to the hash rule edits it too.
 
+The daily CI run selects this check regardless of changed paths. If its commit and first
+parent both hold the new recipe but the pin still names the old image, the check fails and
+CI marks other `ci-ok` checks on that main commit failed. It does not change a pull
+request's checks. Merge the reviewed pin update to end this interval.
+
 Removing the write scope from the reviewed workflows stops an honest mistake, not a hostile pull
 request: `pull_request` runs the pull request's own workflow files, and this repository takes no
 fork pull requests, so a same-repository pull request can still grant its own run a package write.

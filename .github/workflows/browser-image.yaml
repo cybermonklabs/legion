@@ -1,20 +1,17 @@
 name: Browser Image
 
 on:
-  # Two callers, and only one of them publishes. ci.yaml's browser-image job calls this file on
-  # every pull request and every merge group whose diff its `browser_image` filter matches, and on
-  # a dispatched run of ci.yaml that selects that job: those runs build the image, probe it and
-  # push nothing. .github/workflows/browser-image-publish.yaml calls it with `export: true` on a
-  # push to main that changes the recipe: there this build hands the image over as an OCI archive,
-  # and that workflow pushes it and attests it as built on main. That attestation is checked only
-  # where a person runs `.github/scripts/mirror-ci-images.sh pin-built`, and pull-request runs
-  # still write this same package through ci.yaml's ci-images job, so the image a row pins is not
-  # yet proven built from main by any CI gate (.github/ci-notes/browser-image-publish.md says
-  # what holds and what does not).
+  # ci.yaml's browser-image job calls this file whenever the changes job selects browser_image.
+  # Those calls build and probe the image without publishing it.
+  # .github/workflows/browser-image-publish.yaml calls it with `export: true` when a push to main
+  # changes the recipe. The build exports an OCI archive. The publisher pushes and attests it.
+  # Only `.github/scripts/mirror-ci-images.sh pin-built` verifies that attestation. CI does not
+  # verify that the pinned image was built on main. Pull request runs can still write to the
+  # package through ci.yaml's ci-images job (.github/ci-notes/browser-image-publish.md).
   workflow_call:
     inputs:
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report reads on a pull request (.github/actions/ci-ok-report); empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), which its build report reads; empty for the publisher
         type: string
         required: false
         default: ""
@@ -40,10 +37,9 @@ on:
         description: The sha256 of the build recipe (ci_images.py's recipe_sha256), which the image carries as its legion.browser-image.source-sha256 label
         value: ${{ jobs.build.outputs.source }}
 
-# No write scope for the registry: this workflow pushes nothing, so a pull request's run of it
-# holds no token that writes the package. `actions: read` and `checks: write` are the scopes of the
-# build's ci-ok report, which runs on every call; GitHub refuses a caller that grants less than
-# this block declares.
+# The build does not publish to the registry. `actions: read` and `checks: write` serve its
+# ci-ok report on ci.yaml calls. GitHub refuses a caller that grants less than this block,
+# even when that caller skips the report.
 permissions:
   contents: read
   actions: read
@@ -75,10 +71,9 @@ jobs:
     # scheduled run would share main's tip's group with the bypass check's dispatch there, and
     # GitHub cancels a pending job of a group when another is queued in it, whatever
     # cancel-in-progress says
-    # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip). Every
-    # other event keys on github.sha, not github.ref, so a pending run of one main commit never
-    # drops another commit's, and no main commit is left without the image its `container:` jobs
-    # pin.
+    # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+    # Other events key on github.sha rather than github.ref. Publishers for different main
+    # commits do not share a group.
     # On a pull request, the run that reaches the group last wins, and GitHub does not guarantee
     # arrival order: two pushes seconds apart, or a re-run of an older head's run, can cancel the
     # newest head's build, and ci.yaml's ci-ok then fails, or is never posted, for that run.
@@ -160,6 +155,9 @@ jobs:
         id: build
         # 92 s measured on the export run, 90 s on ci.yaml's (49 s of it loading the image into
         # Docker): 92 s x 1.15 = 106 s -> 2 min.
+        # A stalled mirror fails this step. The next selected CI run builds again. To recover
+        # from a publisher's mirror failure, rerun its failed jobs. An unrelated push to main
+        # does not start the publisher.
         timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -270,17 +268,10 @@ jobs:
           # The layers are compressed already.
           compression-level: 0
 
-      # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with, on ci.yaml's call alone. ci.yaml calls this workflow on a pull
-      # request, on a merge group and on a dispatched run, and ci-ok is required on the first two,
-      # so this reports on every call of ci.yaml's rather than on pull requests alone. The
-      # publisher's call passes no ci-ok-changes, and .github/scripts/ci-ok-report.sh refuses a
-      # report with no CHANGES, so the checkout and the report skip there, as docs-site.yaml's do
-      # under docs-pages.yaml's call; a failed report there would fail the build and skip the
-      # push and the attestation.
-      # The build checked out the pull request's head, which may predate that step, so the
-      # workspace is first checked out again, .github only, at the commit the run itself checked
-      # out (github.sha), whose ci.yaml and report step the rest of the run reads.
+      # Report this job to ci-ok on every call from ci.yaml. The publisher omits ci-ok-changes
+      # because it has no ci.yaml run to report to, so both steps skip.
+      # A pull request build checks out the branch's head. The report uses the workflow's own
+      # revision (github.sha), so its second checkout reads .github from that revision.
       - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
