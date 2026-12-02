@@ -356,7 +356,7 @@ done
 bash "$rig" rows "$scenario"
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
 # each, so the Job's log says why.
-for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
+for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
   [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
   rig_error_logs "$(dirname -- "$row")"
 done
