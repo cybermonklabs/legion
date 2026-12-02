@@ -198,6 +198,9 @@ type AppContextOptions struct {
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT); see api.Deps.BeforeDeliveryCommit.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -308,6 +311,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LegionStatusScope:      opts.LegionStatusScope,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
+		BeforeDeliveryCommit:   opts.BeforeDeliveryCommit,
 		RouteRosterTTL:         opts.RouteRosterTTL,
 		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
 		HorizonStallAfter:      opts.HorizonStallAfter,

@@ -323,6 +323,13 @@ Each item below names a script, then what it proves.
   a delivered mention of the claimant leaves its topic out, a failed one reaches it, and a failed mention of an ask's follower still reaches the follower.
   Run against a base binary (`DISPATCH_BIN`), it is the change's negative control
 
+- `dispatch-delivery-intents.sh`
+
+  every mention, direct message and broadcast Dispatch commits reaches its session exactly once, from the delivery intent its own write committed, driven over HTTP through the real `envoy-dispatch` against the real Envoy listener built from the checkout, a NATS of the run's own and a loopback PostgreSQL the caller names (INFRA-7343):
+  a mention of a session, a mention of a role, a direct message whose create answers its attempt `sent`, and a broadcast to both sessions each hand one copy to every session the write names, with the server `SIGKILL`ed right after the write's answer and started again as well, and a role whose claim moves while the server is down reaches the holder at delivery and not the holder at the write.
+  A write that rolls back, and a write the server is killed in the middle of, leave no copy and no delivery intent.
+  `--timing` prints p50, p95 and p99 of the server's own time of 200 direct-message creates, and `--build-from <commit>` prints another build's numbers to read beside them
+
 - `dispatch-served-addresses.sh`
 
   Dispatch serves a list of addresses and reads links at its former ones (INFRA-5491), driven through the real `envoy-dispatch` behind a TLS front door the Go test serves for the example hosts, signing in through `dev-oidc-issuer`, against a loopback PostgreSQL the caller names:
@@ -4517,6 +4524,122 @@ DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/dis
 # Built the same way from 15e414ed9b6b:
 # → FAIL mention-failed-claimant and FAIL mention-failed-follower (no agent topic), ok for the
 #   other seven, exit 1
+```
+
+## dispatch-delivery-intents.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/dispatch-delivery-intents.sh [--timing [--build-from <commit>]]
+# → "dispatch delivery intents e2e: PASS in <n>s", exit 0
+```
+
+Runs on any Linux host with `go`, `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](#libheld-portpy) and [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker.
+It is the live proof of dispatch://INFRA-7343:
+every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
+Nothing here is a stand-in for Envoy:
+the listener is the real one, built from the checkout (`packages/envoy/cmd/listener`), and the two sessions hold the consumers it relays to.
+
+Each item below names an input and its default, then what it means.
+
+- `LEGION_TEST_PG_DSN` — required
+
+  a scratch PostgreSQL server with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  The run creates a database of its own there, which every process it starts is given, and drops it on exit
+
+- `DELIVERY_INTENTS_E2E_DISPATCH_PORT` — `19061`
+
+  the server's port, which each of its restarts serves on again; refused when something already answers on it
+
+- `DELIVERY_INTENTS_E2E_ENVOY_PORT` — `19063`
+
+  the Envoy listener's port; refused the same way
+
+- `DELIVERY_INTENTS_E2E_BASE_REPO` — this checkout
+
+  the git repository `--build-from` takes its worktree of that commit from, for a tree extracted without its history (a build Job's)
+
+The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
+It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
+The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the same port.
+
+The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
+it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
+`dintents-a` claims the role `dintents-role` through `POST /v1/roles/set`.
+The person every write names is `delivery-intents`, through the trusted header (`DISPATCH_IDENTITY=header:X-Dispatch-User`), and the issue is `DIN-1`.
+
+Each item below names a case and how it is driven, then what each session's consumer must have been handed for the case to pass.
+
+- `mention-session` — the person comments on `DIN-1` mentioning `session:dintents-a`
+
+  one copy for `dintents-a`, none for `dintents-b`
+
+- `mention-session-killed` — the same, with the server `SIGKILL`ed the moment its answer arrives and started again
+
+  one copy for `dintents-a`, none for `dintents-b`:
+  the intent its write committed is relayed by the process that follows it, exactly once
+
+- `mention-role` — the person comments mentioning `role:dintents-role`, which `dintents-a` holds
+
+  one copy for `dintents-a`, none for `dintents-b`
+
+- `mention-role-moved` — the same, with the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
+
+  one copy for `dintents-b`, none for `dintents-a`:
+  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing (R2)
+
+- `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
+
+  one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending` (R5)
+
+- `message-direct-killed` — the same, with the server `SIGKILL`ed on its answer and started again
+
+  one copy for `dintents-a`:
+  the copy the killed process relayed is not sent a second time
+
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v1/broadcasts`)
+
+  one copy each
+
+- `broadcast-killed` — the same, with the server `SIGKILL`ed on its answer and started again
+
+  one copy each
+
+- `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
+
+  no copy for either session, the write answered no 201, and `delivery_intents` holds the rows it held before it (R1)
+
+- `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
+
+  no copy for either session, and `delivery_intents` holds the rows it held before it:
+  a kill between a write's delivery intents and its commit leaves nothing to deliver (R1)
+
+A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
+one that expects none listens 25 s with the server up and its outbox holding the publisher hold throughout.
+The 60 s is for the kill cases:
+a process that is killed holds its outbox hold until its successor reports it lost, which is within six seconds of its last renewal, and the successor relays the intent on the pass after that.
+
+Every case runs and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
+a summary follows, and any FAIL exits 1.
+The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, the issuer, the listener and every server the driver started:
+removed when the run passes, kept (without the binaries) and named when it fails.
+Every process the run started is stopped on any exit, the server the driver owns among them, and the run's database is dropped.
+
+**The timing run.**
+`--timing` runs no case.
+It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`), which is what R5 of dispatch://INFRA-7343 bounds:
+at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
+`--build-from <commit>` builds `envoy-dispatch` from that commit instead, in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
+those numbers are judged by nothing here, since the bound is this change's to meet.
+It is given with `--timing` alone:
+the cases of a build before this change fail by design, and this script claims no negative control.
+
+```sh
+LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing
+# → timing: 200 direct messages to dintents-a in <n>s; the server's own time of each create:
+#   p50 <n>ms p95 <n>ms p99 <n>ms (min <n>ms, max <n>ms)
+LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing \
+  --build-from 5da5c22c384523dc03c95239debba563dee69f17   # the pull request's base
 ```
 
 ## dispatch-served-addresses.sh

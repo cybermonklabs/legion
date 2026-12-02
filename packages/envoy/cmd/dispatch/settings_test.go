@@ -2602,6 +2602,52 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			})
 		},
+		"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
+			// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit),
+			// which every write that makes a delivery runs before it commits.
+			seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
+				t.Helper()
+				return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
+			}
+			for _, mode := range []string{"hold", "rollback"} {
+				values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": mode}
+				if boot := resolveWith(t, values); boot.DeliveryCommit != mode {
+					t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: DeliveryCommit = %q", mode, boot.DeliveryCommit)
+				}
+				if seamOf(t, values) == nil {
+					t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the router takes no seam, so every delivery write would commit", mode)
+				}
+			}
+			unset := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+			if boot := resolveWith(t, unset); boot.DeliveryCommit != "" {
+				t.Errorf("unset: DeliveryCommit = %q", boot.DeliveryCommit)
+			}
+			if seamOf(t, unset) != nil {
+				t.Error("unset: the router takes a seam, want every delivery write committing")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "1"},
+				`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
+				"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+			// The rollback fails the write it is given, so that write rolls back.
+			rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
+			if err := rollback(context.Background(), "comment", "c-1"); err == nil {
+				t.Error("rollback: the seam answered no error, so the write would commit")
+			}
+			// The hold logs its one line, which an end-to-end run waits for before it kills the
+			// process, and returns once the request ends.
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+			hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
+			ended, endRequest := context.WithCancel(context.Background())
+			endRequest()
+			if err := hold(ended, "comment", "c-2"); !errors.Is(err, context.Canceled) {
+				t.Errorf("hold: the seam of an ended request answered %v, want the request's own error", err)
+			}
+			if line := logged.String(); !strings.Contains(line, deliveryHoldMessage) || !strings.Contains(line, `"post_id":"c-2"`) {
+				t.Errorf("hold: logged %q, want one %q line naming the post", line, deliveryHoldMessage)
+			}
+		},
 	}
 	for _, row := range settings {
 		test, ok := cases[row.Name]
