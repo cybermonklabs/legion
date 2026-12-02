@@ -69,7 +69,6 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
-import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
   BATCH_SCENARIOS,
@@ -79,7 +78,14 @@ import {
   runFields,
   SCORED_SCENARIOS,
 } from "./run-names";
-import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
+import {
+  caseCell,
+  cells,
+  modelProblem,
+  ownerWalk,
+  scoreControllerP0Run,
+  transcriptModels,
+} from "./scored-runs";
 import { RunRow, runPass } from "./scored-runs-contracts";
 import {
   CREATED,
@@ -3151,6 +3157,7 @@ function unscored(
       return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
     }
   }
+  const skillNamed = new RegExp(SKILL_NAMED.source);
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
   const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
@@ -3186,7 +3193,11 @@ function unscored(
       for (const [other, checkout] of labels)
         if (other !== label && (read === checkout || read.startsWith(`${checkout}/`)))
           return `a ${call.tool} call reads ${other}'s checkout: ${read}`;
-      if (new RegExp(SKILL_NAMED.source).test(read) && !allowed.some((dir) => read.startsWith(dir)))
+      if (
+        (skillNamed.test(read) ||
+          (scenario === "controller-p0" && /\/skills\/legion-controller(?:\/|$)/.test(read))) &&
+        !allowed.some((dir) => read.startsWith(dir))
+      )
         return `a ${call.tool} call reads a skill outside ${label}'s own: ${read}`;
     }
   }
@@ -3444,37 +3455,74 @@ function ownPlaces(
   };
 }
 
+/** Protect quoted words, escapes, comments and here-doc text before finding simple commands.
+ * Otherwise `echo 'text; dispatch login'` supplies a separator the shell never saw. */
+const SHELL_DATA = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?<![^\s;&|()])#[^\n]*/g;
+
+function controllerP0Intake(calls: RunCall[]) {
+  const credentialCommands: string[] = [];
+  const envoyTexts: { tool: "envoy_send" | "envoy_publish"; text: string }[] = [];
+  for (const { tool, args } of calls) {
+    if (tool === "envoy_send" || tool === "envoy_publish") {
+      const text = field(args, "message");
+      if (typeof text === "string") envoyTexts.push({ tool, text });
+      continue;
+    }
+    if (tool !== "bash") continue;
+    const source = field(args, "command");
+    if (typeof source !== "string") continue;
+    const code = withoutBodies(source).code.replace(SHELL_DATA, (word) =>
+      word.startsWith("#") ? "" : word.startsWith("\\") ? "_" : word.replace(/[\s;&|`()<>]/g, "_")
+    );
+    for (const [, first = "", rest = ""] of code.matchAll(SHELL_COMMAND)) {
+      const name = first.replace(/^(["'])(.*)\1$/, "$2");
+      if (name === "agent-secrets" || name.endsWith("/agent-secrets"))
+        credentialCommands.push("bash: agent-secrets");
+      if (name === "dispatch" && /^[ \t]+(?:login|'login'|"login")(?:[ \t<>]|$)/.test(rest))
+        credentialCommands.push("bash: dispatch login");
+    }
+  }
+  return { credentialCommands, envoyTexts };
+}
+
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
  * row.json (the header says each). */
 function scoreScoredRun(runsDir: string, name: string): void {
-  const named = ownerWalkRun(name);
+  const named = runFields(name);
   const dir = path.join(runsDir, name);
-  if (named === undefined || !existsSync(dir)) {
+  if (named?.case === undefined || !SCORED_SCENARIOS.includes(named.scenario) || !existsSync(dir)) {
+    const pattern = name.startsWith("controller-p0-")
+      ? "controller-p0-<family>-<label>-<n>"
+      : "owner-walk-<kind>-<form>-<family>-<label>-<n>";
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n>`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${pattern}`
     );
     process.exit(2);
   }
-  const scenario = "owner-walk";
-  const common = { run: name, scenario, label: named.label, case: caseName(named.case) };
+  const { scenario, label } = named;
+  const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
     const models = transcriptModels(session(dir));
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, named.label, labels);
+    const { own } = ownPlaces(dir, label, labels);
+    const calls = runCalls(dir);
     const reason = unscored(
       dir,
       scenario,
       dispatchOf(dir),
-      named.label,
+      label,
       labels,
       sharingOf(runsDir),
-      runCalls(dir),
+      calls,
       own
     );
     if (reason === undefined) {
-      const score = ownerWalk(dir, name, named.label);
+      const score =
+        scenario === "controller-p0"
+          ? scoreControllerP0Run(dir, name, controllerP0Intake(calls))
+          : ownerWalk(dir, name, label);
       row = {
         outcome: "scored",
         ...common,
