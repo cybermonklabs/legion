@@ -240,37 +240,49 @@ export const PHONE_WIDTH = 390;
  *  does. */
 export const DESKTOP_WIDTH = 1440;
 
-/** The CSS pixels in a `rem` at the browser's default font size, which the stylesheet's `rem`
- *  breakpoints assume. */
+/** The CSS pixels in a `rem` at the browser's own default font size, which the stylesheet's `rem`
+ *  breakpoints assume and `stubViewport` reads its `rem` bounds at unless told otherwise. */
 const PX_PER_REM = 16;
 
-/** One `(min-width: …)` or `(max-width: …)` clause, in `px` or `rem`. */
-const WIDTH_CLAUSE = /^\(\s*(min|max)-width\s*:\s*(\d*\.?\d+)(px|rem)\s*\)$/;
+/** One width clause, in `px` or `rem`: a bound, `(min-width: …)` or `(max-width: …)`, or the range
+ *  form Tailwind compiles its breakpoints to and `COMPACT_VIEWPORT_QUERY` is written in,
+ *  `(width < …)`, `(width <= …)`, `(width > …)` or `(width >= …)`. */
+const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
-/** Whether a viewport `widthPx` wide matches `query`, which holds when every clause it joins with
- *  `and` holds. A clause of any other kind throws, naming the query, because a guessed answer
- *  would let a row pass on a layout that no real screen draws. */
-function viewportMatches(widthPx: number, query: string): boolean {
+/** Whether a viewport `widthPx` wide, for a reader at whose default font a `rem` is `remPx`
+ *  pixels, matches `query`, which holds when every clause it joins with `and` holds. A bound
+ *  holds at its own edge, as a browser's does, and so `<=` and `>=` do; `<` and `>` do not. A
+ *  clause of any other kind throws, naming the query, because a guessed answer would let a row
+ *  pass on a layout that no real screen draws. */
+function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
-    const [, bound, value, unit] = match;
-    const px = Number(value) * (unit === "rem" ? PX_PER_REM : 1);
-    return bound === "min" ? widthPx >= px : widthPx <= px;
+    const [, bound, range, value, unit] = match;
+    const px = Number(value) * (unit === "rem" ? remPx : 1);
+    const operator = range ?? (bound === "min" ? ">=" : "<=");
+    if (operator === "<") return widthPx < px;
+    if (operator === "<=") return widthPx <= px;
+    if (operator === ">") return widthPx > px;
+    return widthPx >= px;
   });
 }
 
 /** Answers each media query as a real viewport `widthPx` wide does, until the restore it returns
- *  runs. The width never changes meanwhile, so no `change` is ever sent and the listeners do
- *  nothing. */
-export function stubViewport(widthPx: number): () => void {
+ *  runs. A `rem` bound is read at the reader's default font, `remPx` pixels to a `rem`, as a
+ *  browser reads one: the browser's own 16 px unless the row names another. The width never
+ *  changes meanwhile, so no `change` is ever sent and the listeners do nothing. */
+export function stubViewport(
+  widthPx: number,
+  { remPx = PX_PER_REM }: { readonly remPx?: number } = {}
+): () => void {
   const original = window.matchMedia;
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: viewportMatches(widthPx, query),
+      matches: viewportMatches(widthPx, remPx, query),
       media: query,
       onchange: null,
       removeEventListener: () => {},
