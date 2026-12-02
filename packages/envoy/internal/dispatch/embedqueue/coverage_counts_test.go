@@ -406,7 +406,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	seedComponentsArchitecture(t, q, project, 906)
 	insertComponent(t, q, project, "old-a", 906)
 	insertComponent(t, q, project, "old-b", 906)
-	// A stale issue row, which repairStaleIssues points at its issue's text.
+	// A stale issue row, whose text coverIssues repairs in the queue.
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
 	})
@@ -541,7 +541,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	})
 	queueIssue := func(tx pgx.Tx, key string) {
 		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash)
-			select 'issue', key, body, encode(sha256(convert_to(body,'UTF8')),'hex')
+			select 'issue', key, body, `+contentHash("body")+`
 			from (select key, issue_embedding_text(title, issue_embedding_spec(key)) as body
 				from issues where key = $1) s on conflict (kind,id) do nothing`, key)
 	}
@@ -605,7 +605,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		return 0
 	})
 	var labelled int64
-	if deltas := checkWrite("the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {
+	if marks := checkWrite("the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {
 		tag, err := tx.Exec(ctx, `
 			update embeddings e set project_key = embeddings_owner_project_key(e.kind, e.id)
 			where e.project_key is null and embeddings_owner_project_key(e.kind, e.id) is not null`)
@@ -614,8 +614,8 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		}
 		labelled = tag.RowsAffected()
 		return 0
-	}); deltas != 0 || labelled == 0 {
-		t.Errorf("the project_key fill labelled %d rows and inserted %d delta rows, want rows labelled and no delta row: it moves no count", labelled, deltas)
+	}); marks != 0 || labelled == 0 {
+		t.Errorf("the project_key fill labelled %d rows and inserted %d marks, want rows labelled and no marks: it moves no count", labelled, marks)
 	}
 
 	// components, check_results, handoffs and route_roster.

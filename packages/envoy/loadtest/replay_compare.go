@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 const replayDrainFile = "drain.json"
@@ -21,7 +22,7 @@ func localReplayDB(ctx context.Context, db string) (*pgx.Conn, *stackFile, error
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", st.Ports.Postgres))
+	cfg, err := pgx.ParseConfig(st.Ports.postgresURL())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,8 +83,8 @@ const baseDrainPending = `select exists (
     select from public.embeddings where embedded_hash is distinct from content_hash and not dead
 )`
 
-const headDrainPending = `select exists (
-    select from public.search_upkeep_marks where source in ('issue_text', 'issue_item', 'count', 'window')
+const upkeepDrainPending = `select exists (
+    select from public.search_upkeep_marks where source = any($1)
 ) or exists (select from public.embedding_queue where not dead)`
 
 func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (string, error) {
@@ -97,8 +98,10 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 		return "", err
 	}
 	pendingSQL, path := baseDrainPending, baseOracle
+	var pendingArgs []any
 	if head {
-		pendingSQL, path = headDrainPending, headOracle
+		pendingSQL, path = upkeepDrainPending, headOracle
+		pendingArgs = []any{upkeep.OwnSources}
 	}
 	oracle, err := os.ReadFile(path)
 	if err != nil {
@@ -112,7 +115,7 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 			return "", fmt.Errorf("Dispatch process %d is not running", st.PIDs.Dispatch)
 		}
 		var pending bool
-		if err := conn.QueryRow(ctx, pendingSQL).Scan(&pending); err != nil {
+		if err := conn.QueryRow(ctx, pendingSQL, pendingArgs...).Scan(&pending); err != nil {
 			return detail, err
 		}
 		if pending {
@@ -130,7 +133,7 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 			}
 			if detail == "" {
 				// Do not accept a sample if new work arrived during the two coverage reads.
-				if err := conn.QueryRow(ctx, pendingSQL).Scan(&pending); err != nil {
+				if err := conn.QueryRow(ctx, pendingSQL, pendingArgs...).Scan(&pending); err != nil {
 					return detail, err
 				}
 				if !pending && ctx.Err() == nil {

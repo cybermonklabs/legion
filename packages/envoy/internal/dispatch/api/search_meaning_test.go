@@ -140,12 +140,10 @@ func applySearchUpkeep(t *testing.T, database *store.Store) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, cancel := context.WithCancel(t.Context())
-	serving := make(chan struct{})
-	close(serving)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		upkeep.Run(ctx, upkeep.Config{Leases: leases, Serving: serving})
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the search upkeep worker to stop", done) }()
 	testwait.Eventually(t, "committed issue texts to reach the embedding queue", func() bool {
@@ -904,7 +902,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	// The outage put every row into retry backoff; bring their next attempt to now rather than
 	// wait it out, as the queue's own scan would once the backoff passed.
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)

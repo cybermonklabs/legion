@@ -6,10 +6,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const windowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 const lockUpkeepInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs in access share mode`
 
@@ -20,7 +21,7 @@ func (r *runner) activate(ctx context.Context) error {
 		if err := lockState(ctx, tx); err != nil {
 			return err
 		}
-		g, err := readGate(ctx, tx)
+		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -105,7 +106,7 @@ type item struct{ kind, id string }
 
 const reconcileItems = `with pending as (
 	select kind, id from embeddings
-	where (kind, id) > ($1, $2) and (kind = 'issue' or kind in ` + windowKinds + `)
+	where (kind, id) > ($1, $2) and (kind = 'issue' or kind in ` + refs.WindowKinds + `)
 	  and embedded_hash is distinct from content_hash and not dead
 	order by kind, id limit $3
 ), dead_windows as (
@@ -136,8 +137,8 @@ func (r *runner) reconcile(ctx context.Context, cursor item) (item, error) {
 		if _, err := tx.Exec(ctx, `lock table issues in access share mode`); err != nil {
 			return err
 		}
-		var kept bool
-		if err := tx.QueryRow(ctx, `select `+keptTrigger).Scan(&kept); err != nil || !kept {
+		kept, err := KeptTriggers(ctx, tx)
+		if err != nil || !kept {
 			return err
 		}
 		rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, batchSize)
@@ -275,7 +276,7 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			from search_upkeep_state where id`).Scan(&done, &cursor); err != nil || done {
 			return err
 		}
-		rows, err := tx.Query(ctx, `select kind, id from embeddings where kind in `+windowKinds+`
+		rows, err := tx.Query(ctx, `select kind, id from embeddings where kind in `+refs.WindowKinds+`
 			and (kind, id) > ($1, $2) order by kind, id limit $3`, cursor[0], cursor[1], batchSize)
 		if err != nil {
 			return err
@@ -292,7 +293,7 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, fillWindowAges, kinds, ids); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, kinds, ids); err != nil {
 				return err
 			}
 			last := items[len(items)-1]
@@ -309,10 +310,11 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 	return done, err
 }
 
-const fillWindowAges = `with keys as materialized (
+// RefreshWindowAges repairs the age rows of the supplied (kind, id) pairs under their slot locks.
+const RefreshWindowAges = `with keys as materialized (
 	select k.kind, k.id from unnest($1::text[], $2::text[]) k(kind, id)
 ), kept as materialized (
-	select e.kind, e.id, e.model, coalesce(e.pending_since, now()) as written_at
+	select e.kind, e.id, e.model, e.pending_since as written_at
 	from embeddings e join keys k using (kind, id)
 	where e.embedding is not null and e.embedded_hash = e.content_hash and e.text_snapshot ~ '[^[:space:]]'
 	  and not exists (select from embedding_queue q where q.kind = k.kind and q.id = k.id)
@@ -380,19 +382,22 @@ func (r *runner) fillCounts(ctx context.Context) error {
 const initialCounts = `with windows as (
 	select coalesce(q.kind, e.kind) as kind,
 		coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
-		e.model, coalesce(q.dead, false) as dead
+		e.model, coalesce(q.dead, false) as dead,
+		coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]' as has_text
 	from (select kind, id, text_snapshot, content_hash, embedded_hash, embedding, model
-		from embeddings where kind in ` + windowKinds + `) e
-	full join (select kind, id, text_snapshot, content_hash, dead from embedding_queue where kind in ` + windowKinds + `) q
-	using (kind, id) where coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]'
-), counts as (
+		from embeddings where kind in ` + refs.WindowKinds + `) e
+	full join (select kind, id, text_snapshot, content_hash, dead from embedding_queue where kind in ` + refs.WindowKinds + `) q
+	using (kind, id)
+), counts(kind, model, matched, dead, items) as (` + SourceCounts + `)
+insert into search_upkeep_counts (kind, model, matched, dead, items)
+select kind, model, matched, dead, items from counts order by kind, model, matched, dead`
+
+// SourceCounts totals the searchable items from a windows CTE and the other upkeep inputs.
+const SourceCounts = `
 	select kind, case when matched then coalesce(model, '') else '' end as model, matched, dead, count(*) as items
-	from windows group by 1, 2, 3, 4
+	from windows where has_text group by 1, 2, 3, 4
 	union all select 'issue', model, matched, dead, count(*) from search_upkeep_issues where has_text group by model, matched, dead
 	union all select 'document_version', '', false, false, count(*) from artifact_versions
 	union all select 'result', '', false, false, count(*) from check_results
 	union all select 'handoff', '', false, false, count(*) from handoffs
-	union all select 'component', '', false, false, count(*) from components
-)
-insert into search_upkeep_counts (kind, model, matched, dead, items)
-select kind, model, matched, dead, items from counts order by kind, model, matched, dead`
+	union all select 'component', '', false, false, count(*) from components`

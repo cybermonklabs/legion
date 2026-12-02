@@ -11,7 +11,7 @@ import (
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector holds the recount's window
 // statement, the one statement of the counts that reads every window row, to the bitmap of its two
 // window indexes on the table an embedder change leaves: once the configured identity changes, the
-// coverage pass's identity step (dropForeignVectors) takes every vector the old identity made out
+// coverage pass's coverForeignVectors step takes every vector the old identity made out
 // of its row, so every window row leaves the embedded half for the other one until the queue has
 // embedded it again, which takes hours at production's size. Recounts run all that time, each
 // under its bound (coverageRecountTimeout) and starting at most 11 minutes less that bound after

@@ -1,5 +1,5 @@
 -- A process of the release before uses the kept upkeep, not marks. Disable new marks and
--- deactivate the head's counts in the same transaction as that process's registration.
+-- deactivate upkeep counts in the same transaction as that process's registration.
 set local lock_timeout = '500ms';
 
 create function public.search_upkeep_off() returns trigger

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +33,7 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 				t.Fatalf("the request changed %d head queue, count or issue rows before the worker ran", n)
 			}
 			want := queuedWrite(t, f, issue.Key)
-			f.start(t)
+			f.start(t, nil)
 			testwait.Eventually(t, "the worker to apply the API write", func() bool {
 				return number(t, f, `select count(*) from search_upkeep_enqueues`) == 1 &&
 					number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
@@ -99,7 +100,7 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 	exec(t, f.Pool, `delete from search_upkeep_enqueues`)
 	barrier := holdEvent(t, f, a.Key)
 	answerA := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+a.Key, map[string]any{"title": "A draws its mark first"})
-	blockedBy(t, f, txPID(t, barrier))
+	storetest.WaitForLockWaiters(t, barrier, 1)
 	f.title(t, b.Key, "B commits before A")
 	writeB := queuedWrite(t, f, b.Key)
 	idB := number(t, f, `select id from search_upkeep_marks where source = any($1) and source = 'issue_text' and key = $2`, upkeep.OwnSources, b.Key)
@@ -130,7 +131,7 @@ func TestARolledBackWriteIsNotApplied(t *testing.T) {
 	exec(t, f.Pool, `delete from search_upkeep_enqueues`)
 	barrier := holdTitle(t, f, "Refused title", true)
 	answer := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "Refused title"})
-	blockedBy(t, f, txPID(t, barrier))
+	storetest.WaitForLockWaiters(t, barrier, 1)
 	drain(t, w, f)
 	must(t, barrier.Rollback(t.Context()))
 	answered(t, testwait.Receive(t, "the API write to roll back", answer), http.StatusInternalServerError)
@@ -175,7 +176,7 @@ func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
 	must(t, nextHold.Release(t.Context()))
 	f.title(t, issue.Key, "After batch commit")
 	second := queuedWrite(t, f, issue.Key)
-	f.start(t)
+	f.start(t, nil)
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the restarted worker to apply exactly one new write", func() bool {
 		return number(t, f, `select count(*) from search_upkeep_enqueues`) == 2 &&
 			number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0

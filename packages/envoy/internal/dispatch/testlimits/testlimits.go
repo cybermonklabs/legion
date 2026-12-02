@@ -31,9 +31,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // longest test. Two runs each at 4, 6 and 8, interleaved in one 4-CPU pod with Postgres in it, CI's
 // service flags and no test failing: package 243.6/291.3 s, 251.0/226.7 s and 236.9/237.8 s, using
 // 8-19% of the CPUs. The server cost is connections: 7 x ConnectionsPerProcess (126) +
-// SuiteHeadroom + 3 reserved = 905. Eight held 999 at 122 connections a process; the two holds
-// that search upkeep and the embedding queue take (INFRA-7301) raised a process to 126, at which
-// eight would need 1031, past the 1000.
+// SuiteHeadroom + 3 reserved = 905. Eight cases would need 1031 connections, past
+// the server's 1000-connection limit.
 //
 // The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
 // (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with

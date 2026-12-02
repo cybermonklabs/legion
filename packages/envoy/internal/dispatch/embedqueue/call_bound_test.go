@@ -45,9 +45,10 @@ func TestBothModelCallPathsEndAtTheBound(t *testing.T) {
 // A Bedrock call that gets no answer ends at the queue's bound (callBound) with the context's
 // deadline, marked an outage, while its caller still waits: Bedrock's SDK sets no bound of its
 // own, and an unbounded call would run as long as the service held it.
-// Bedrock answers nothing until the row ends. The bound runs on the queue's clock (Deps.Clock), a
-// fake the test moves to callBound once the stand-in has the call and the bound is armed. The
-// caller gives the call twice callBound on the same fake, the input the bound is checked against,
+// The stand-in for Bedrock answers nothing until the row ends. The bound runs on the
+// queue's clock (Deps.Clock), a fake the test moves to callBound once the stand-in has the call
+// and the bound is armed. The caller gives the call twice callBound on the same fake, the input
+// the bound is checked against,
 // which the fake never reaches: unbounded, the call never returns, and the wait for it fails
 // naming it.
 func TestABedrockCallPastTheBoundEndsWithTheDeadline(t *testing.T) {

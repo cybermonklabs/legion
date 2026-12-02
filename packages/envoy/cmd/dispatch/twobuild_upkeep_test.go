@@ -6,24 +6,19 @@ package main
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql the two-build tests compare the head route with the source
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,11 +65,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	// A restart on filled counts recounts immediately. Hold that recount away
 	// from the API's write, and verify both reads before and after its correction.
 	stop(t, older)
-	recount, err := db.Pool.Begin(t.Context())
-	upkeepRequire(t, err)
-	t.Cleanup(func() { _ = recount.Rollback(context.Background()) })
-	_, err = recount.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`)
-	upkeepRequire(t, err)
+	recount := holdInTransaction(t, db, `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`)
 	older = pair.startPrevious(t, nil)
 	requireHeld(t, recount, "the release before's recount")
 	upkeepVersion(t, older, before.Key, "An old write before its recount commits.")
@@ -94,7 +85,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		embedding_queue q join issues i on q.kind='issue' and q.id=i.key
 		where i.key=$1 and q.project_key=i.project_key and q.content_hash =
 			encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex'))`, before.Key)
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), current)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), current)
 	waitForNoUpkeepMarks(t, db)
 }
 
@@ -157,7 +148,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
 	requireQueueAgreesWithOldShape(t, db)
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), head)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -199,6 +190,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	prepareUpkeepProject(t, db, head)
 	x := createUpkeepIssue(t, head, "Issue X at B")
 	z := createUpkeepIssue(t, head, rejectedUpkeepText)
+	witness := createUpkeepIssue(t, head, "A separate issue that stays searchable")
 	const y = "older-shape#Y"
 	upkeepExec(t, db, `select embedding_window_enqueue('document_block', $1, 'Revision Y', array['Y'])`, y)
 	var post model.Comment
@@ -223,6 +215,8 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	upkeepTitle(t, older, x.Key, "Issue X at C")
 	upkeepWaitFor(t, db, "the earlier embedder to store Y", `select
 		exists (select from embeddings where id=$1 and embedding is not null and embedded_hash=content_hash)`, y)
+	upkeepWaitFor(t, db, "the release before to store the searchable issue's vector", `select
+		exists (select from embeddings where kind='issue' and id=$1 and embedding is not null and embedded_hash=content_hash)`, witness.Key)
 	waitForUpkeepDeath(t, db, "embeddings", z.Key)
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
@@ -235,7 +229,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 		x.Key, z.Key, []string{y, w}) {
 		t.Fatal("activation did not replace X, remove Y and W, preserve Z's dead mark, and leave no vector for B")
 	}
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), head)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	// Run an actual meaning query with an unrelated word: the fixture's
 	// query vector matches every stored vector, and no keyword can match X.
 	stop(t, head)
@@ -245,10 +239,17 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	if search.Degraded != "" {
 		t.Fatalf("meaning search fell back to keywords: %s", search.Degraded)
 	}
+	foundWitness := false
 	for _, hit := range search.Results {
 		if hit.Kind == "issue" && hit.ID == x.Key {
 			t.Fatalf("meaning search returned X before its new text was embedded: %+v", hit)
 		}
+		if hit.Kind == "issue" && hit.ID == witness.Key {
+			foundWitness = true
+		}
+	}
+	if !foundWitness {
+		t.Fatalf("meaning search did not return the embedded control issue %s", witness.Key)
 	}
 	requireNoUpkeepMarks(t, db)
 }
@@ -288,7 +289,7 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 	head = b.startCurrent(t, nil)
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), head)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	modelB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "keep the foreign vector while the test reads its age", http.StatusServiceUnavailable)
 	}))
@@ -297,7 +298,7 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": modelB.URL,
 		"DISPATCH_AZURE_EMBED_KEY": "fixture", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100000",
 	})
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), foreign)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), foreign)
 	for _, p := range []*dispatchProcess{head, foreign} {
 		for _, path := range upkeepCoveragePaths {
 			report := readUpkeepCoverage(t, p, path)
@@ -343,7 +344,7 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 	if !upkeepSQLBool(t, db, `select count(*)=2 and count(distinct id)=2 from test_upkeep_stores where kind='issue' and id=any($1)`, []string{first.Key, second.Key}) {
 		t.Fatal("the scanner and holder did not store one result per issue")
 	}
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), head)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -377,7 +378,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	unedited := seededUpkeepSnapshot(t, db, first, second)
 	// Hold the worker before step 1, then hold only step 3's write to the
 	// counts table. The API can keep committing while both holds stand.
-	gateHold := takeUpkeepLaneHold(t, db, "search-upkeep")
+	gateHold := takeUpkeepLaneHold(t, db)
 	fillHold := coverageHold(t, db, "search_upkeep_counts")
 	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
 	p.waitHealthy(t)
@@ -410,7 +411,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	if got := seededUpkeepSnapshot(t, db, first, second); got != unedited {
 		t.Fatal("first activation changed the embedding state of a seeded item that nobody edited")
 	}
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), p)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	stop(t, p)
 	env, _ := upkeepModel(t, "")
 	p = startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{Env: env})
@@ -419,7 +420,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
 	upkeepWaitFor(t, db, "the model to finish the seed's other waiting items", `select not exists(select from embedding_queue where not dead)`)
 	waitForNoUpkeepMarks(t, db)
-	assertUpkeepRoutes(t, db, headUpkeepSource(t), p)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -431,21 +432,6 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 			t.Fatalf("%s before activation: %s", path, answer)
 		}
 	}
-}
-
-func takeUpkeepLaneHold(t *testing.T, db *store.Store, name string) *duty.Hold {
-	t.Helper()
-	callers, err := db.Pool.Leases()
-	upkeepRequire(t, err)
-	leases, err := callers.For(name + " test")
-	upkeepRequire(t, err)
-	hold, err := duty.TryHold(t.Context(), leases, name, uuid.New(), duty.HoldOptions{TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second})
-	upkeepRequire(t, err)
-	if hold == nil {
-		t.Fatalf("the test could not take %s", name)
-	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	return hold
 }
 
 func requireEarlierUpkeep(t *testing.T, db *store.Store) {
@@ -581,8 +567,6 @@ func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 	})
 }
 
-var upkeepCoveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
-
 func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, path, "", upkeepAgent())
@@ -615,13 +599,6 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 			}
 		}
 	}
-}
-
-func headUpkeepSource(t *testing.T) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(embedqueueTestdata, "head_coverage_query.sql"))
-	upkeepRequire(t, err)
-	return string(data)
 }
 
 // The earlier release and the head both use the real model client's HTTP path.
@@ -661,11 +638,7 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 // Keep a recount from repairing the counts or age table under test.
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
 	t.Helper()
-	tx, err := db.Pool.Begin(t.Context())
-	upkeepRequire(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	_, err = tx.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext('search-upkeep-recount'))`)
-	upkeepRequire(t, err)
+	holdInTransaction(t, db, `select pg_advisory_xact_lock(hashtext('search-upkeep-recount'))`)
 }
 
 func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) string {

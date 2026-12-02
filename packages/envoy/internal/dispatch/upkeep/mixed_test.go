@@ -1,12 +1,11 @@
 package upkeep_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -17,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -95,10 +96,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 			requireItemState(t, f, wantWindows)
 
 			dev := badVectorEmbedder{Embedder: embed.NewDev()}
-			callers, err := f.Pool.Leases()
-			must(t, err)
-			leases, err := callers.For("mixed run embedder hold")
-			must(t, err)
+			leases := storetest.Leases(t, f.Pool)
 			id := uuid.New()
 			hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
 				TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
@@ -133,9 +131,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
 	f := openFixture(t, false)
 	f.api(t)
-	database, err := store.Open(t.Context(), f.Pool.Config().ConnString())
-	must(t, err)
-	t.Cleanup(database.Pool.Close)
+	database := storetest.SecondProcess(t, f.Store)
 	second := &fixture{Store: database}
 	second.registerAPI(t)
 	w, _ := f.worker(t)
@@ -147,10 +143,9 @@ func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
 	// Keep the DDL transaction open after it has taken its locks. A real write
 	// enters while that transaction is open, waits for it, then commits.
 	drop := begin(t, f, pgx.ReadCommitted)
-	pid := txPID(t, drop)
 	exec(t, drop, kepttriggers.DropSQL)
 	during := second.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+other.Key, map[string]any{"title": "Edited across the drop"})
-	blockedBy(t, f, pid)
+	storetest.WaitForLockWaiters(t, drop, 1)
 	must(t, drop.Commit(t.Context()))
 	answered(t, testwait.Receive(t, "the in-flight API write to commit after the drop", during), http.StatusOK)
 	f.title(t, first.Key, "Edited after the drop")
@@ -198,16 +193,11 @@ func (f *fixture) insertedComment(t *testing.T, prefix string, issue model.Issue
 
 func (f *fixture) agentUpload(t *testing.T, path string) {
 	t.Helper()
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	must(t, form.WriteField("name", "notes.txt"))
-	file, err := form.CreateFormFile("file", "notes.txt")
+	body, contentType, err := apitest.MultipartUpload(map[string]string{"name": "notes.txt"},
+		"notes.txt", "application/octet-stream", []byte("A file uploaded to an agent's conversation."))
 	must(t, err)
-	_, err = fmt.Fprint(file, "A file uploaded to an agent's conversation.")
-	must(t, err)
-	must(t, form.Close())
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, &body)
-	req.Header.Set("Content-Type", form.FormDataContentType())
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, body)
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Dispatch-User", "alice")
 	res := httptest.NewRecorder()
 	f.handler.ServeHTTP(res, req)
@@ -240,9 +230,7 @@ func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 	must(t, err)
 	defer tx.Rollback(ctx)
 	want := make(map[itemID]itemState, len(windows))
-	for k, v := range windows {
-		want[k] = v
-	}
+	maps.Copy(want, windows)
 	rows, err := tx.Query(ctx, `select key, issue_embedding_text(title, issue_embedding_spec(key)), project_key from issues`)
 	must(t, err)
 	for rows.Next() {

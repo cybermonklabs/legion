@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-// Gate reports whether the head's queue and counts are ready and whether the preceding
-// release's upkeep triggers still stand.
+// Gate reports whether the upkeep queue and counts are ready and whether the
+// release before's upkeep triggers still stand.
 type Gate struct {
 	On           bool
 	KeptTriggers bool
@@ -23,6 +23,21 @@ type Gate struct {
 
 const keptTrigger = `exists (select from pg_catalog.pg_trigger
 	where tgrelid = 'public.issues'::regclass and tgname = 'issues_embeddings_enqueue')`
+
+// KeptTriggers reports whether the issue enqueue trigger of the release before still stands.
+func KeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var kept bool
+	err := tx.QueryRow(ctx, `select `+keptTrigger).Scan(&kept)
+	return kept, err
+}
+
+// LockActiveState checks whether upkeep is active and holds the state row through commit.
+func LockActiveState(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `select marking and activated_at is not null
+		from search_upkeep_state where id for share`).Scan(&active)
+	return active, err
+}
 
 const gateQuery = `select activated_at is not null, marking,
 	older_seen_at is null or older_seen_at <= now() - interval '150 seconds', ` + keptTrigger + `
@@ -53,10 +68,6 @@ func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
 // ReadGateInTx reads the gate inside an existing transaction so a repeatable-read
 // caller can choose which state to read at that same snapshot.
 func ReadGateInTx(ctx context.Context, tx pgx.Tx) (Gate, error) {
-	return readGate(ctx, tx)
-}
-
-func readGate(ctx context.Context, tx pgx.Tx) (Gate, error) {
 	var g Gate
 	if err := tx.QueryRow(ctx, gateQuery).Scan(&g.On, &g.marking, &g.canStart, &g.KeptTriggers); err != nil {
 		return Gate{}, fmt.Errorf("read search upkeep state: %w", err)
@@ -71,7 +82,7 @@ func readGate(ctx context.Context, tx pgx.Tx) (Gate, error) {
 			break
 		}
 	}
-	// The contract schema cannot serve the earlier build and has no fallback read.
+	// The contract schema cannot serve the release before and has no fallback read.
 	if g.KeptTriggers && g.older {
 		g.On, g.canStart = false, false
 	}

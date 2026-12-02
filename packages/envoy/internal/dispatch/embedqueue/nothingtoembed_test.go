@@ -319,7 +319,7 @@ func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 }
 
 // A row that died with an empty text before the queue settled such rows - under the configured
-// identity, which readmitForeignDead leaves dead, or under none - is settled by the coverage pass
+// identity, which coverForeignDead leaves dead, or under none - is settled by coverDeadBlank
 // with no model call: not dead, and not counted as failed or at all.
 func TestCoverSettlesADeadRowWithNothingToEmbed(t *testing.T) {
 	t.Parallel()

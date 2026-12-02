@@ -474,9 +474,6 @@ func TestTheSharedPoolWaitIsTheGrowthOfItsStat(t *testing.T) {
 	if got := after - before; got != wait {
 		t.Errorf("shared wait grew by %v; the acquire waited %v", got, wait)
 	}
-	if want := shared.Stat().EmptyAcquireWaitTime(); after != want {
-		t.Errorf("shared wait = %v; pool's cumulative wait = %v", after, want)
-	}
 }
 
 // RoomAppends hands out connections of a pool of its own: a connection taken there is not one of

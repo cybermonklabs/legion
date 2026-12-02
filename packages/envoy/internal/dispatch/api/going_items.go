@@ -24,7 +24,7 @@ import (
 // r.issue_title, the title alone, because a snippet is drawn around the query's own words in it,
 // while an answer must be given what meaning search embedded for the issue, which is its title
 // and its primary document - issue_embedding_text(i.title, issue_embedding_spec(i.key)), the
-// expression embedqueue's issueRows and migration 0140's triggers build an issue's vector from.
+// expression that embedqueue's coverIssues and the issue enqueue triggers read.
 // An issue ranked by meaning was ranked on its spec, so showing a model the title alone would
 // show it none of what the hit matched.
 //

@@ -28,7 +28,7 @@ var embeddingProjectKinds = []string{"comment_block", "document_block", "message
 // A write of each kind, and then no row of any of them carries a null project_key. This is what
 // holds every write path to the column: the two enqueue functions migration 20261109120000
 // replaced (embeddings_enqueue and embeddings_enqueue_window, which every window and every
-// issue row goes through) and the coverage pass's own insert (embedqueue's insertMissingIssues).
+// issue row goes through) and the coverage pass's issue repair (embedqueue's coverIssues).
 // A path added later that writes a row by hand, or an enqueue that stops setting the column,
 // fails here with the kind it left behind.
 //

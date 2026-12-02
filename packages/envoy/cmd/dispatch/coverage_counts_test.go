@@ -53,22 +53,24 @@ type coverageOracles struct {
 	before, route, routeSettings string
 }
 
+func readCoverageOracle(t *testing.T, name string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
+	if err != nil {
+		t.Fatalf("read embedqueue's frozen coverage text: %v", err)
+	}
+	return string(text)
+}
+
 // readCoverageOracles reads the two frozen statements and the route's settings from the files
 // embedqueue's tests embed (embedqueueTestdata), so the server's answers are held to the one
 // frozen text the package's own tests hold the report to, and not to a second copy.
 func readCoverageOracles(t *testing.T) coverageOracles {
 	t.Helper()
-	read := func(name string) string {
-		text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
-		if err != nil {
-			t.Fatalf("read embedqueue's frozen coverage text: %v", err)
-		}
-		return string(text)
-	}
 	return coverageOracles{
-		before:        read("main_coverage_query.sql"),
-		route:         read("main_route_coverage_statement.sql"),
-		routeSettings: read("main_route_coverage_settings.sql"),
+		before:        readCoverageOracle(t, "main_coverage_query.sql"),
+		route:         readCoverageOracle(t, "main_route_coverage_statement.sql"),
+		routeSettings: readCoverageOracle(t, "main_route_coverage_settings.sql"),
 	}
 }
 
@@ -93,7 +95,7 @@ func coverageDatabase(t *testing.T) *store.Store {
 			t.Fatalf("seed the coverage corpus: %v\n%s", err, statement)
 		}
 	}
-	holdSearchUpkeep(t, database)
+	takeUpkeepLaneHold(t, database)
 	return database
 }
 
@@ -279,23 +281,24 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	return differences
 }
 
-func holdSearchUpkeep(t *testing.T, database *store.Store) {
+func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
 	t.Helper()
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("coverage test hold")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold, err := duty.TryHold(t.Context(), leases, "search-upkeep", uuid.New(), duty.HoldOptions{
+	leases := storetest.Leases(t, database.Pool)
+	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, uuid.New(), duty.HoldOptions{
 		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
 	})
 	if err != nil || hold == nil {
 		t.Fatalf("take the search upkeep hold: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	return hold
+}
+
+var upkeepCoveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+
+func upkeepCoverageSource(t *testing.T) string {
+	t.Helper()
+	return readCoverageOracle(t, "head_coverage_query.sql")
 }
 
 func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
@@ -312,14 +315,12 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := make(chan struct{})
-	close(serving)
 	worker, stop := context.WithCancel(ctx)
 	defer stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		upkeep.Run(worker, upkeep.Config{Leases: leases, Serving: serving})
+		upkeep.Run(worker, upkeep.Config{Leases: leases})
 	}()
 	testwait.Eventually(t, "coverage to activate before the server starts", func() bool {
 		gate, err := upkeep.ReadGate(ctx, database.Pool)
@@ -330,17 +331,14 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	})
 	stop()
 	testwait.Receive(t, "the search upkeep worker to stop", done)
-	holdSearchUpkeep(t, database)
+	takeUpkeepLaneHold(t, database)
 
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
-	oracle, err := os.ReadFile(filepath.Join(embedqueueTestdata, "head_coverage_query.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	oracle := upkeepCoverageSource(t)
 	assert := func() {
 		t.Helper()
-		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+		for _, path := range upkeepCoveragePaths {
 			data := process.call(t, http.MethodGet, path, "", http.StatusOK)
 			var report model.SearchCoverage
 			if err := json.Unmarshal(data, &report); err != nil {
@@ -350,7 +348,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			differences := statementDifference(t, tx, "head source", string(oracle), "", report)
+			differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
 			_ = tx.Rollback(ctx)
 			if len(differences) != 0 {
 				t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))

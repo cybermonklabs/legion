@@ -400,9 +400,11 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 		mustExec(t, q, `update issues set title = 'Restored title' where key = 'STLE-1'`)
 	})
 	mustExec(t, database.Pool, `
-		update embeddings set dead = true, dead_model = $1, attempt_count = 4, confirmed_failures = 3,
-		       next_attempt_at = now() + interval '1 hour', pending_since = now() - interval '1 day'
-		where kind = 'issue' and id = 'STLE-1'`, configuredIdentity)
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, dead,
+			dead_model, attempt_count, confirmed_failures, next_attempt_at, pending_since)
+		select kind, id, text_snapshot, content_hash, project_key, true, $1, 4, 3,
+			now() + interval '1 hour', now() - interval '1 day'
+		from embeddings where kind = 'issue' and id = 'STLE-1'`, configuredIdentity)
 	fillCounts(t, database)
 
 	started := databaseNow(t, database)
@@ -673,10 +675,11 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	seedIssue(t, database, "FRGN", "FRGN-2", "Pending elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	mustExec(t, database.Pool, `update issues set title = 'Pending elsewhere, edited' where key = 'FRGN-2'`)
+	enqueueLegacyFixtures(t, database)
 	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	waitingSince := time.Now().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	mustExec(t, database.Pool, `
-		update embeddings set attempt_count = 3, next_attempt_at = $1, pending_since = $2
+		update embedding_queue set attempt_count = 3, next_attempt_at = $1, pending_since = $2
 		where kind = 'issue' and id = 'FRGN-2'`, claimedUntil, waitingSince)
 
 	embedder := newPlaceEmbedder(configuredIdentity)
@@ -1026,7 +1029,9 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 	seedIssue(t, database, "ROLL", "ROLL-1", "Rolling title")
 	seedIssue(t, database, "ROLL", "ROLL-2", "Embedded before the roll")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
-	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null, next_attempt_at = now() where id = 'ROLL-1'`)
+	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null where id = 'ROLL-1'`)
+	enqueueLegacyFixtures(t, database)
+	forceEligible(t, database, "issue", "ROLL-1")
 	fake := newQueueClock(t, database)
 	booted := fake.Now()
 	loop := newScanLoop(fake)
@@ -1106,7 +1111,9 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	seedIssue(t, database, "ANSR", "ANSR-1", "Pending here")
 	seedIssue(t, database, "ANSR", "ANSR-2", "Embedded elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
-	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null, next_attempt_at = now() where id = 'ANSR-1'`)
+	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null where id = 'ANSR-1'`)
+	enqueueLegacyFixtures(t, database)
+	forceEligible(t, database, "issue", "ANSR-1")
 	embedder := newSyncEmbedder(configuredIdentity)
 	embedder.setErr(errors.New("simulated: the deployment does not answer yet"))
 	fake := clocktest.New(databaseNow(t, database).Add(-retry.Delay(1)))

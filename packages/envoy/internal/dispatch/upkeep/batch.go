@@ -28,7 +28,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	var selected, issues, numeric int
 	var enqueued, satisfied, repairs int
 	err := r.write(ctx, func(tx pgx.Tx) error {
-		g, err := readGate(ctx, tx)
+		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -47,13 +47,18 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from search_upkeep_enqueues where written_at < now() - interval '7 days'`); err != nil {
+		expired, err := tx.Exec(ctx, `delete from search_upkeep_enqueues where written_at < now() - interval '7 days'`)
+		if err != nil {
 			return err
 		}
 		selected = len(marks)
 		if selected == 0 {
 			// A truncate can leave preserved text without an outstanding mark.
-			return deleteMarkTexts(ctx, tx)
+			deleted, err := deleteMarkTexts(ctx, tx)
+			if err == nil && deleted == 0 && expired.RowsAffected() == 0 {
+				return errNoBatchWrites
+			}
+			return err
 		}
 		first, last = marks[0].id, marks[selected-1].id
 
@@ -109,6 +114,11 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			if err := applyIssueClasses(ctx, tx, keys, deltas); err != nil {
 				return err
 			}
+			// The classes already include the queue writes this batch made.
+			if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1)
+				and source = 'issue_item' and key = any($2) and xid = pg_current_xact_id()`, OwnSources, keys); err != nil {
+				return err
+			}
 		}
 		numeric, err = sumNumericMarks(ctx, tx, ids, deltas)
 		if err != nil {
@@ -122,9 +132,8 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		// Hold the state row through commit. Registration of the release before can
 		// turn marking off while a batch reads its inputs, but cannot pass this check.
-		var active bool
-		if err := tx.QueryRow(ctx, `select marking and activated_at is not null
-			from search_upkeep_state where id for share`).Scan(&active); err != nil {
+		active, err := LockActiveState(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if !active {
@@ -196,10 +205,13 @@ func applyCounts(ctx context.Context, tx pgx.Tx, deltas map[class]int64) error {
 	_, err := tx.Exec(ctx, `insert into search_upkeep_counts as c (kind, model, matched, dead, items)
 		select * from unnest($1::text[], $2::text[], $3::bool[], $4::bool[], $5::bigint[])
 		as d(kind, model, matched, dead, items) order by kind, model, matched, dead
-		on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`,
+	`+AddCountChanges,
 		kinds, models, matched, dead, items)
 	return err
 }
+
+// AddCountChanges adds the incoming class totals to the counts insert's target, aliased c.
+const AddCountChanges = `on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`
 
 func deleteMarks(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	if len(ids) != 0 {
@@ -207,11 +219,12 @@ func deleteMarks(ctx context.Context, tx pgx.Tx, ids []int64) error {
 			return err
 		}
 	}
-	return deleteMarkTexts(ctx, tx)
+	_, err := deleteMarkTexts(ctx, tx)
+	return err
 }
 
-func deleteMarkTexts(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `delete from search_upkeep_mark_texts t
+func deleteMarkTexts(ctx context.Context, tx pgx.Tx) (int64, error) {
+	tag, err := tx.Exec(ctx, `delete from search_upkeep_mark_texts t
 		where not exists (select from search_upkeep_marks m where m.source = any($1) and m.id = t.mark_id)`, OwnSources)
-	return err
+	return tag.RowsAffected(), err
 }

@@ -1,4 +1,4 @@
--- The contract step's schema for tests and replay. Keep the head's mark and truncate
+-- The contract step's schema for tests and replay. Keep the upkeep mark and truncate
 -- triggers, the keyword and block-index triggers, and embeddings.pending_since.
 drop trigger issues_embeddings_enqueue on public.issues;
 drop trigger artifact_versions_issue_embeddings_enqueue on public.artifact_versions;

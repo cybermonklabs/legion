@@ -1220,11 +1220,6 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 		seedIssue(t, database, "POIS", id, fmt.Sprintf("Healthy title %d", i))
 	}
 	seedIssue(t, database, "POIS", "POIS-4", "the poisoned title")
-	if _, err := database.Pool.Exec(context.Background(),
-		`update embeddings set confirmed_failures = 9 where kind = 'issue' and id = 'POIS-4'`,
-	); err != nil {
-		t.Fatalf("prime confirmed_failures: %v", err)
-	}
 	embedder := &canaryAwareEmbedder{
 		rowOK: func(texts []string) bool {
 			for _, text := range texts {
@@ -1236,9 +1231,12 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 		},
 		canaryOK: func() bool { return true },
 	}
-	deps := Deps{Store: database, Embedder: embedder}
+	deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
+	defer releaseTestQueue(t, hold)
+	mustExec(t, database.Pool,
+		`update embedding_queue set confirmed_failures = $1 where kind = 'issue' and id = 'POIS-4'`, retry.DeadLetterAttempts-1)
 
-	succeeded, failed, _, throttled, err := testBatch(t, context.Background(), deps)
+	succeeded, failed, _, throttled, err := ProcessBatch(context.Background(), deps)
 	if err != nil {
 		t.Fatalf("ProcessBatch: %v", err)
 	}

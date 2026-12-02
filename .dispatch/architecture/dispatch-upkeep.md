@@ -1,7 +1,7 @@
 ---
 title: Search upkeep after commit
 parent: dispatch-server
-depends_on: [dispatch-duty, dispatch-store]
+depends_on: [dispatch-duty, dispatch-refs, dispatch-store]
 paths: [packages/envoy/internal/dispatch/upkeep]
 ---
 `internal/dispatch/upkeep` enqueues changed issue text and applies coverage changes after the writer commits.
@@ -14,11 +14,16 @@ After admission, one process takes the renewable `search-upkeep` hold on the lea
 It wakes on `dispatch_upkeep` and checks once a second even without notifications.
 With the gate on it selects up to 500 visible committed marks to start a batch, in id order through the source index.
 It locks the affected issue owners and slots, then rereads each issue's marks so a write that committed before the lock is included and a later write waits.
+Every writer uses `search_upkeep_slot` to choose its slot; a transaction that already updated a slot under its own transaction ID holds it until commit and does not update it again.
 It uses the recorded title and version markdown to reconstruct each text, preferring the copy in `search_upkeep_mark_texts` if a later write replaced or removed the version.
+The version trigger takes the owning issues' slots without locking the artifact row.
+If a primary artifact moved while the trigger waited, it also takes the destination's slot before recording the version change.
 The worker records each changed hash in `search_upkeep_enqueues` under the original write's transaction id, queues the new text or reuses an already stored matching vector, and notifies `dispatch_embeddings` if it queued any text.
 A later mark for the same issue can replace the queued text before the batch commits; each owed change still has its own enqueue record.
 The worker recomputes affected issue classes, adds the signed changes to the base counts, and deletes the applied marks in the same transaction.
+It also deletes any `issue_item` marks its own queue writes left for those issues, since their classes already include the writes.
 It checks the activation and its hold before commit, so losing either cannot publish a batch from a former holder.
+A batch that found no marks and deleted no expired records or orphaned markdown rolls back without taking the final hold lock.
 
 The fleet gate uses `server_processes.search_upkeep` and the single `search_upkeep_state` row.
 This release registers 1; the previous release omits the column and receives 0.

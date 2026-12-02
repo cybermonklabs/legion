@@ -37,6 +37,9 @@ declare
   v_count bigint := 0;
   v_artifacts uuid[];
   v_owners text[];
+  v_seen_primary text[];
+  v_held text[] := array[]::text[];
+  v_next text[];
   v_primary text[];
 begin
   if tg_op = 'INSERT' then
@@ -50,18 +53,25 @@ begin
     v_artifacts := array[old.artifact_id, new.artifact_id];
   end if;
 
-  -- Stabilize the owning issues while choosing slots: an artifact move can otherwise move a
-  -- version from one issue's slot to another between this lookup and the markdown read.
-  select pg_catalog.array_agg(distinct a.issue_key),
-         pg_catalog.array_agg(distinct a.issue_key) filter (where a.is_primary)
-  into v_owners, v_primary
-  from (select issue_key, is_primary from public.artifacts
-        where id = any(v_artifacts) and issue_key is not null order by id for share) a;
-  if tg_op = 'INSERT' then
-    perform public.search_upkeep_touch_issues(v_primary);
-  else
+  -- Take the owning issues' slots without locking the artifact row. At READ COMMITTED
+  -- a primary move may have committed while we waited for the old slot: look again
+  -- after touching and take any new slots before emitting for the union of primary
+  -- owners we saw. A move from a primary owner whose slot we hold must wait for us.
+  -- At REPEATABLE READ a move after the snapshot instead conflicts on the slot update.
+  loop
+    select pg_catalog.array_agg(distinct issue_key) filter (where tg_op <> 'INSERT' or is_primary),
+           pg_catalog.array_agg(distinct issue_key) filter (where is_primary)
+    into v_owners, v_seen_primary
+    from public.artifacts where id = any(v_artifacts) and issue_key is not null;
+    v_primary := v_primary || v_seen_primary;
+    v_next := array(select key from pg_catalog.unnest(v_owners) as owners(key) where key <> all(v_held));
+    exit when pg_catalog.cardinality(v_next) = 0;
+    perform public.search_upkeep_touch_issues(v_next);
+    exit when not v_marking;
+    v_held := v_held || v_next;
+  end loop;
+  if tg_op <> 'INSERT' then
     -- Preserve previously committed marks even if the gate has since stopped new marks.
-    perform public.search_upkeep_touch_issues(v_owners);
     if tg_op = 'DELETE' then
       insert into public.search_upkeep_mark_texts (mark_id, markdown)
       select m.id, v.markdown from old_rows v
@@ -85,11 +95,7 @@ language plpgsql as $$
 begin
   -- Wait for every mark writer before reading the retained text, even one that committed
   -- while TRUNCATE was waiting. At repeatable read this instead raises 40001.
-  with locked as materialized (
-    select slot from public.search_upkeep_window_slots order by slot for no key update
-  )
-  update public.search_upkeep_window_slots s set touched = s.touched + 1
-  from locked where s.slot = locked.slot;
+  perform public.search_upkeep_touch_slots(array(select pg_catalog.generate_series(0, 65535)));
   insert into public.search_upkeep_mark_texts (mark_id, markdown)
   select m.id, v.markdown from public.search_upkeep_marks m
   join public.artifact_versions v on v.id = m.version_id where m.source = 'issue_text'

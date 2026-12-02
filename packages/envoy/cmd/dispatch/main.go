@@ -1581,8 +1581,8 @@ func main() {
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
-	// Keep folding and recounting the previous release's counts while its triggers stand.
-	// Separately repair the head's counts after the upkeep worker activates them. Both
+	// Keep folding and recounting the release before's counts while its triggers stand.
+	// Separately repair upkeep counts after the upkeep worker activates them. Both
 	// loops start after serving, with or without an embedder, and stop before the pool closes.
 	// The DISPATCH_TEST_COVERAGE_* settings exercise the kept fill and the route's bound.
 	if boot.CoverageFillTimeout > 0 {
@@ -1729,7 +1729,7 @@ func main() {
 	upkeepStopped := make(chan struct{})
 	go func() {
 		defer close(upkeepStopped)
-		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Serving: serving, Wake: upkeepWake})
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake})
 	}()
 	embeddingStopped := make(chan struct{})
 	go func() {
@@ -1737,7 +1737,7 @@ func main() {
 		// Only background calls share the queue's pace; API query embeddings use the
 		// same client unwrapped so a background throttle does not delay searches.
 		embedqueue.Run(ctx, embedqueue.Deps{
-			Store: database, Embedder: embedder, Leases: embeddingLeases, Serving: serving,
+			Store: database, Embedder: embedder, Leases: embeddingLeases,
 			Wake: embeddingsWake,
 		}.Paced())
 	}()

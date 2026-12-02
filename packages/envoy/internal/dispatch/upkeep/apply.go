@@ -190,23 +190,27 @@ func clearIssueQueue(ctx context.Context, tx pgx.Tx, key string) error {
 	return err
 }
 
+// SaveIssueClasses removes missing issue rows and saves changed classes from the
+// previous and current CTEs, in issue key order.
+const SaveIssueClasses = `removed as (
+	delete from search_upkeep_issues s using previous p where s.key = p.key
+	and not exists (select from current c where c.key = p.key)
+), saved as (
+	insert into search_upkeep_issues as s (key, has_text, matched, model, dead, waited_since)
+	select key, has_text, matched, model, dead, waited_since from current order by key
+	on conflict (key) do update set has_text = excluded.has_text, matched = excluded.matched,
+	  model = excluded.model, dead = excluded.dead, waited_since = excluded.waited_since
+	where (s.has_text, s.matched, s.model, s.dead, s.waited_since) is distinct from
+	  (excluded.has_text, excluded.matched, excluded.model, excluded.dead, excluded.waited_since)
+)`
+
 func applyIssueClasses(ctx context.Context, tx pgx.Tx, keys []string, deltas map[class]int64) error {
 	rows, err := tx.Query(ctx, `with previous as materialized (
 		select key, has_text, matched, model, dead from search_upkeep_issues
 		where key = any($1) order by key for update
 	), current as materialized (
 		select * from search_upkeep_issue_classes($1)
-	), removed as (
-		delete from search_upkeep_issues s using previous p where s.key = p.key
-		and not exists (select from current c where c.key = p.key)
-	), saved as (
-		insert into search_upkeep_issues as s (key, has_text, matched, model, dead, waited_since)
-		select key, has_text, matched, model, dead, waited_since from current order by key
-		on conflict (key) do update set has_text = excluded.has_text, matched = excluded.matched,
-		  model = excluded.model, dead = excluded.dead, waited_since = excluded.waited_since
-		where (s.has_text, s.matched, s.model, s.dead, s.waited_since) is distinct from
-		  (excluded.has_text, excluded.matched, excluded.model, excluded.dead, excluded.waited_since)
-	)
+	), `+SaveIssueClasses+`
 	select model, matched, dead, sum(items)::bigint from (
 		select model, matched, dead, -1 as items from previous where has_text
 		union all select model, matched, dead, 1 from current where has_text

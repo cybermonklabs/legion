@@ -29,13 +29,6 @@ func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
 	}
-	if deps.Serving != nil {
-		select {
-		case <-deps.Serving:
-		case <-ctx.Done():
-			return
-		}
-	}
 	for ctx.Err() == nil {
 		gate, err := upkeep.ReadGate(ctx, deps.Leases)
 		if err == nil && gate.On {

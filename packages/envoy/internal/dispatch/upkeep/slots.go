@@ -30,12 +30,13 @@ func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 	if len(slots) == 0 {
 		return nil
 	}
-	keys := make([]string, len(slots))
+	args := make([]string, 2*len(slots))
+	kinds, owners := args[:len(slots)], args[len(slots):]
 	for i, slot := range slots {
-		keys[i] = slot.Kind + ":" + slot.Owner
+		kinds[i], owners[i] = slot.Kind, slot.Owner
 	}
 	_, err := tx.Exec(ctx, `select public.search_upkeep_touch_slots(array(
-		select hashtext(key) & 65535 from unnest($1::text[]) as k(key)))`, keys)
+		select public.search_upkeep_slot(kind, owner) from unnest($1::text[], $2::text[]) as k(kind, owner)))`, kinds, owners)
 	if err != nil {
 		return fmt.Errorf("lock search upkeep slots: %w", err)
 	}

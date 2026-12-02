@@ -51,7 +51,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 		addMarks(t, f, 1)
 		gate(t, f, false, true)
-		f.start(t)
+		f.start(t, nil)
 		testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
 			return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
 				number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
@@ -215,7 +215,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		registerOlder(t, f)
 		gate(t, f, true, false)
 		var output logtest.Buffer
-		f.start(t, upkeep.Config{Logger: slog.New(slog.NewTextHandler(&output, nil))})
+		f.start(t, slog.New(slog.NewTextHandler(&output, nil)))
 		logtest.AwaitLogged(t, &output, "the unsupported process warning",
 			"an older process registered without the kept triggers")
 	})
@@ -253,9 +253,9 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	const held = "Title whose write was in flight at registration"
 	barrier := holdTitle(t, f, held, false)
 	write := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": held})
-	blockedBy(t, f, txPID(t, barrier))
+	storetest.WaitForLockWaiters(t, barrier, 1)
 	older := registerOlder(t, f)
-	f.start(t)
+	f.start(t, nil)
 	must(t, barrier.Rollback(t.Context()))
 	answered(t, testwait.Receive(t, "the in-flight title to commit", write), http.StatusOK)
 	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard the in-flight write's marks", func() bool {
@@ -284,7 +284,7 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	})
 	requireNoMarkLeft(t, f)
 	requireHeadCounts(t, f)
-	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+	for _, path := range coveragePaths {
 		data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
 		var got model.SearchCoverage
 		must(t, json.Unmarshal(data, &got))

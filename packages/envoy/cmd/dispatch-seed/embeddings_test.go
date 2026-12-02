@@ -97,11 +97,10 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			seedRequire(t, err)
 			leases, err := upkeep.ReserveLeases(callers)
 			seedRequire(t, err)
-			serving, done := make(chan struct{}), make(chan struct{})
-			close(serving)
+			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				upkeep.Run(ctx, upkeep.Config{Leases: leases, Serving: serving})
+				upkeep.Run(ctx, upkeep.Config{Leases: leases})
 			}()
 			t.Cleanup(func() { testwait.Receive(t, "seed activation worker to stop", done) })
 			testwait.Eventually(t, "the seeded database to activate", func() bool {

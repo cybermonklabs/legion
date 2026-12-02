@@ -18,8 +18,8 @@ import (
 // do, and answers how many sources it recorded.
 func recordOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	var recorded int64
-	if err := recordSources(context.Background(), database, &recorded); err != nil {
+	recorded, err := recordSources(context.Background(), database)
+	if err != nil {
 		t.Fatalf("record the issues' sources: %v", err)
 	}
 	return recorded

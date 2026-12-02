@@ -1,10 +1,17 @@
+-- Map every issue or window owner to the same slot in all writers.
+create function public.search_upkeep_slot(p_kind text, p_owner text) returns int
+language sql immutable strict parallel safe
+return pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535;
+
 -- Touch each slot in numerical order, before looking at an item's other input rows. The
 -- physical update makes a repeatable-read writer retry if a competing write passed its snapshot.
+-- A slot this transaction updated is already held to commit.
 create function public.search_upkeep_touch_slots(p_slots int[]) returns void
 language plpgsql as $$
 begin
   with locked as materialized (
     select s.slot from public.search_upkeep_window_slots s where s.slot = any(p_slots)
+      and s.xmin <> pg_catalog.pg_current_xact_id()::xid
     order by s.slot for no key update
   )
   update public.search_upkeep_window_slots s set touched = s.touched + 1
@@ -18,7 +25,7 @@ language plpgsql as $$
 declare
   v_hash text := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_text, 'UTF8')), 'hex');
 begin
-  perform public.search_upkeep_touch_slots(array[pg_catalog.hashtext(p_kind || ':' || pg_catalog.split_part(p_id, '#', 1)) & 65535]);
+  perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot(p_kind, pg_catalog.split_part(p_id, '#', 1))]);
 
   if exists (select from pg_catalog.pg_trigger where tgrelid = 'public.issues'::pg_catalog.regclass
              and tgname = 'issues_embeddings_enqueue') then

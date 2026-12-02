@@ -1,4 +1,4 @@
--- Add the head's after-commit state without changing what the release before reads or writes.
+-- Add search upkeep state without changing what the release before reads or writes.
 -- embedding_queue keeps waiting text and retry state away from the stored vector. The due,
 -- waiting-age and owner indexes serve the embedder, coverage reads and whole-owner deletion.
 create table public.embedding_queue (

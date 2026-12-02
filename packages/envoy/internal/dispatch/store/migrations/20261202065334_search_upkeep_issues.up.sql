@@ -6,7 +6,7 @@ set local lock_timeout = '500ms';
 create function public.search_upkeep_touch_issues(p_keys text[]) returns void
 language sql volatile as $$
   select public.search_upkeep_touch_slots(array(
-    select distinct pg_catalog.hashtext('issue:' || key) & 65535 from pg_catalog.unnest(p_keys) as k(key)
+    select distinct public.search_upkeep_slot('issue', key) from pg_catalog.unnest(p_keys) as k(key)
   ))
 $$;
 

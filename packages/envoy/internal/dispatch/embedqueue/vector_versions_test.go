@@ -121,12 +121,18 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 				statement = strings.ReplaceAll(statement, ", q.pending_since", "")
 				statement = strings.ReplaceAll(statement, " = excluded.pending_since", "")
 			}
-			tx, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+			write := func(q querier) {
+				mustExec(t, q, statement, kinds, ids, hashes, []string{embed.Literal(oneVector())}, configuredIdentity, false)
+				mustExec(t, q, deleteStoredQueueRows, kinds, ids, hashes)
 			}
-			defer tx.Rollback(ctx)
-			if tc.replica {
+			if !tc.replica {
+				withTablesTriggersOff(t, db, []string{"embeddings", "embedding_queue"}, write)
+			} else {
+				tx, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
 				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 					var pgErr *pgconn.PgError
 					if errors.As(err, &pgErr) && pgErr.Code == "42501" && os.Getenv("GITHUB_ACTIONS") == "" {
@@ -134,25 +140,19 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 					}
 					t.Fatal(err)
 				}
-			} else {
-				mustExec(t, tx, `alter table embeddings disable trigger user; alter table embedding_queue disable trigger user`)
+				write(tx)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
-			mustExec(t, tx, statement, kinds, ids, hashes, []string{embed.Literal(oneVector())}, configuredIdentity, false)
-			mustExec(t, tx, deleteStoredQueueRows, kinds, ids, hashes)
-			if !tc.replica {
-				mustExec(t, tx, `alter table embeddings enable trigger user; alter table embedding_queue enable trigger user`)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if n := queueLength(t, db); n != 0 {
+			if n := pendingCount(t, db); n != 0 {
 				t.Fatalf("store left %d queue rows", n)
 			}
 			var ages int
 			if err := db.Pool.QueryRow(ctx, `select count(*) from search_upkeep_window_ages`).Scan(&ages); err != nil || ages != 0 {
 				t.Fatalf("triggers-off write left %d ages: %v", ages, err)
 			}
-			active, err := (CountsDeps{Store: db}).recountHead(ctx)
+			active, err := (CountsDeps{Store: db}).recountUpkeep(ctx)
 			if err != nil || !active {
 				t.Fatalf("recount: active %t, %v", active, err)
 			}

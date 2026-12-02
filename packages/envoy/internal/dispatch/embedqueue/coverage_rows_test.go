@@ -192,7 +192,7 @@ func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Sto
 // explainRead explains the report's statement for identity as Coverage runs it - in a read-only
 // transaction, under its statement_timeout and the settings planCoverage sets - with ANALYZE and
 // BUFFERS when analyze, and answers its plan.
-func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
+func explainRead(t *testing.T, database *store.Store, statement string, args []any, useUpkeep, analyze bool) []byte {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -204,8 +204,10 @@ func explainRead(t *testing.T, database *store.Store, statement string, args []a
 	if err := planCoverage(ctx, tx); err != nil {
 		t.Fatalf("plan the statement as Coverage does: %v", err)
 	}
-	if statement == headCoverageReadStatement {
-		mustExec(t, tx, `set local enable_bitmapscan = off`)
+	if useUpkeep {
+		if err := planUpkeepCoverage(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	options := "format json"
 	if analyze {
@@ -254,7 +256,7 @@ func requireAnswers(t *testing.T, database *store.Store, identity string, want e
 
 func (s coverageRouteState) reportStatement(identity string) (string, []any) {
 	if s.head {
-		return headCoverageReadStatement, []any{identity, upkeep.OwnSources}
+		return upkeepCoverageReadStatement, []any{identity, upkeep.OwnSources}
 	}
 	return coverageReadStatement, []any{identity}
 }
@@ -281,7 +283,7 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 					stage := fmt.Sprintf("%d items of every kind, identity %q", size, identity)
 					requireAnswers(t, database, identity, state.answers, stage)
 					statement, args := state.reportStatement(identity)
-					rows, deltas, named := rowsRead(t, explainRead(t, database, statement, args, true))
+					rows, deltas, named := rowsRead(t, explainRead(t, database, statement, args, state.head, true))
 					if deltas > coverageDeltaBound+1 || deltas != float64(min(state.deltas, coverageDeltaBound+1)) {
 						t.Errorf("%s: the report read %v delta rows of the %d it holds, want them all and at most %d",
 							stage, deltas, state.deltas, coverageDeltaBound+1)
@@ -363,7 +365,7 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 			tables := indexTables(t, database)
 			for _, identity := range []string{configuredIdentity, ""} {
 				statement, args := state.reportStatement(identity)
-				plan := explainRead(t, database, statement, args, false)
+				plan := explainRead(t, database, statement, args, state.head, false)
 				if growing := unkeyedScansOfGrowingTables(t, plan, tables); len(growing) > 0 {
 					t.Errorf("identity %q: the report's statement reads a table that grows with the corpus by a scan with no index condition: %s",
 						identity, strings.Join(growing, "; "))
@@ -434,7 +436,7 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 						// Fleet metadata chooses the statement; it never reads the corpus.
 					case strings.HasPrefix(text, "select"), strings.HasPrefix(text, "with"):
 						reads++
-						plan := explainRead(t, database, sent.sql, sent.args, false)
+						plan := explainRead(t, database, sent.sql, sent.args, state.head, false)
 						if growing := unkeyedScansOfGrowingTables(t, plan, tables); len(growing) > 0 {
 							t.Errorf("identity %q: a statement the route sent reads a table that grows with the corpus by a scan with no index condition: %s\n%s",
 								identity, strings.Join(growing, "; "), sent.sql)
@@ -481,7 +483,7 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 		requireHeadAnswer(t, db, "at the mark bound", false)
 		topUpMarks(t, db, coverageDeltaBound+1)
 		requireAnswers(t, db, configuredIdentity, ErrCoverageFoldBehind, "above the mark bound")
-		_, n, scans := rowsRead(t, explainRead(t, db, headCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true))
+		_, n, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true, true))
 		if n != coverageDeltaBound+1 {
 			t.Errorf("read %v marks, want the bound plus one: %v", n, scans)
 		}
@@ -512,7 +514,7 @@ func TestOneAppendReadsOneMarkWhateverItsOwnersSize(t *testing.T) {
 			stop()
 			addVersion(t, db.Pool, id, n+1, "One appended version")
 			requireHeadAnswer(t, db, "after one append", true)
-			read, marks, scans := rowsRead(t, explainRead(t, db, headCoverageReadStatement, []any{"", upkeep.OwnSources}, true))
+			read, marks, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{"", upkeep.OwnSources}, true, true))
 			if marks != 1 || previous != 0 && read != previous {
 				t.Errorf("%d versions: read %v marks and %v rows, want one and %v rows: %v", n, marks, read, previous, scans)
 			}

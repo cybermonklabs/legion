@@ -158,9 +158,9 @@ func TestEveryTriggerOfTheSchemaIsListed(t *testing.T) {
 	compareCatalogLists(t, catalogList(t, ctx, db, dispatchTriggerQuery), want)
 }
 
-// Apart from the triggers, section 3 lists only these objects. Child objects owned by a
-// dropped table (for example, its primary key index) go with the table.
-var sectionThreeObjects = []string{
+// Apart from triggers, kepttriggers/drop.sql drops these objects. Child objects
+// owned by a dropped table (for example, its primary key index) go with it.
+var droppedObjects = []string{
 	"function embeddings_enqueue_issue()",
 	"function embeddings_enqueue_issue_spec()",
 	"function embeddings_enqueue(text, text, text)",
@@ -229,7 +229,7 @@ func TestTheDropScriptIsSectionThreesList(t *testing.T) {
 	before := catalogList(t, ctx, db, contractCatalog)
 	applyTriggerDrop(t, ctx, db)
 	after := catalogList(t, ctx, db, contractCatalog)
-	want := slices.Clone(sectionThreeObjects)
+	want := slices.Clone(droppedObjects)
 	for _, trigger := range dispatchTriggers() {
 		if trigger.class == keptUpkeep || trigger.class == keptRollback {
 			want = append(want, "trigger "+trigger.table+"."+trigger.name)

@@ -33,14 +33,12 @@ func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := make(chan struct{})
-	close(serving)
 	return func() func() {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			upkeep.Run(ctx, upkeep.Config{Leases: leases, Serving: serving, Wake: wake})
+			upkeep.Run(ctx, upkeep.Config{Leases: leases, Wake: wake})
 		}()
 		stop := sync.OnceFunc(func() {
 			cancel()
@@ -91,7 +89,7 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 	mustExec(t, q, `with source as (
 		select key, issue_embedding_text(title, issue_embedding_spec(key)) as text from issues where key = $1
 	), input as (
-		select key, text, encode(sha256(convert_to(text, 'UTF8')), 'hex') as hash from source
+		select key, text, `+contentHash("text")+` as hash from source
 	)
 	insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, pending_since)
 	select 'issue', key, text, hash, hash, $2::vector, $3, now(), now() from input
@@ -116,8 +114,11 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge boo
 		_, want := coverageRowsOf(t, tx, headCoverageQuery, identity)
 		var report model.SearchCoverage
 		inSavepoint(t, tx, func(tx pgx.Tx) {
-			mustExec(t, tx, coverageSettings+`; set local enable_bitmapscan = off`)
-			report, err = queryCoverage(ctx, tx, headCoverageReadStatement, identity, upkeep.OwnSources)
+			mustExec(t, tx, coverageSettings)
+			if err := planUpkeepCoverage(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			report, err = queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
 			if err != nil {
 				t.Fatalf("%s, %q: %v", stage, identity, err)
 			}
@@ -266,7 +267,7 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	withTableTriggersOff(t, db, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'REPR-1'`)
 	})
-	active, err := (CountsDeps{Store: db}).recountHead(t.Context())
+	active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context())
 	if err != nil || !active {
 		t.Fatalf("recount returned active=%t, %v", active, err)
 	}

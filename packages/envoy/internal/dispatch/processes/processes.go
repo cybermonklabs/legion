@@ -24,8 +24,8 @@
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
 // before it takes a project's starting point (EarlierLegionIntake).
-// SearchUpkeep is the capability that lets the held worker activate the head's queue and counts
-// once the release that writes only the old shape is gone (migration 20261202065151).
+// SearchUpkeep lets the held worker activate the upkeep queue and counts once
+// the release before, which writes only the old shape, is gone (migration 20261202065151).
 package processes
 
 import (

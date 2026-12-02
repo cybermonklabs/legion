@@ -22,6 +22,7 @@ import (
 )
 
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
+	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
 		for _, edit := range []string{"title", "spec"} {
 			t.Run(schema+"/"+edit, func(t *testing.T) {
@@ -104,6 +105,7 @@ func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 }
 
 func TestARestoredDumpServesTheSameReads(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"pg_dump", "pg_restore"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("the restore test needs %s from PostgreSQL 18 or later on PATH: %v", name, err)
@@ -211,6 +213,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 // The SQL-level test in embedqueue also runs the replica role and the control
 // that omits the write time. Here both HTTP routes must keep the recovered age.
 func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	ctx := t.Context()
 	exec := func(sql string, args ...any) {

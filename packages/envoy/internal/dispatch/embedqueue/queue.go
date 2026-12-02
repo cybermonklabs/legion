@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,8 +52,6 @@ type Deps struct {
 	Embedder embed.Embedder
 	// Leases takes and renews Run's hold and reads the fleet gate while the holder idles.
 	Leases *pgxpool.Pool
-	// Serving closes once the process listens and the registry admits it.
-	Serving <-chan struct{}
 	// Holder identifies the hold already taken by a caller of ProcessBatch or Cover.
 	// Run takes its own hold.
 	Holder uuid.UUID
@@ -207,7 +206,7 @@ func (d Deps) batchReady(ctx context.Context) (bool, error) {
 	if err != nil || !gate.On {
 		return false, err
 	}
-	if err := d.checkHold(ctx, d.Store.Pool, false); err != nil {
+	if err := duty.CheckHolder(ctx, d.Store.Pool, HoldName, d.Holder, false); err != nil {
 		return false, err
 	}
 	active, _, err := d.embedderActive(ctx)

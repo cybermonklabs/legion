@@ -136,7 +136,7 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 //     (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 //   - embedder: the configured embedder changes to changedEmbedderIdentity, and its pass's
 //     identity step drops every vector another identity made, over every covered kind
-//     (dropForeignVectors over coverageKinds, as runIdentitySteps runs it), so every window row
+//     (coverForeignVectors over coverageKinds, as runIdentitySteps runs it), so every window row
 //     leaves the embedded half for the other until the queue embeds it again, which takes hours at
 //     production's size; with no ANALYZE after it, so the statistics are the stale state's.
 //     INFRA-4241's tester found an earlier version of this statement, which had the bitmap from

@@ -75,6 +75,10 @@ type stackPorts struct {
 	Metrics     int `json:"metrics"` // Dispatch's DISPATCH_METRICS_ADDR port
 }
 
+func (p stackPorts) postgresURL() string {
+	return fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", p.Postgres)
+}
+
 type stackPIDs struct {
 	Postgres   int `json:"postgres"`
 	Proxy      int `json:"proxy"`
@@ -669,7 +673,7 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 		{"-nats-mon", strings.TrimRight(f.natsMon, "/"), local("http", sv.Ports.NATSMonitor), &e.natsMon, false},
 		{"-pprof", strings.TrimRight(f.pprof, "/"), local("http", sv.Ports.Pprof), &e.pprof, false},
 		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Metrics), &e.metrics, true},
-		{"-pg", f.pg, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", sv.Ports.Postgres), &e.pg, false},
+		{"-pg", f.pg, sv.Ports.postgresURL(), &e.pg, false},
 		{"-token-file", f.token, sv.DispatchToken, &e.token, false},
 		{"-listener-token-file", f.listenerToken, sv.ListenerToken, &e.listenerToken, false},
 	}

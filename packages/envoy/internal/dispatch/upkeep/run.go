@@ -17,8 +17,9 @@ import (
 
 const (
 	// Channel carries commit notifications from the search upkeep mark triggers.
-	Channel      = "dispatch_upkeep"
-	holdName     = "search-upkeep"
+	Channel = "dispatch_upkeep"
+	// HoldName is the exclusive hold of the search upkeep worker.
+	HoldName     = "search-upkeep"
 	pollInterval = time.Second
 )
 
@@ -27,53 +28,42 @@ func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 	return callers.ForAll("search upkeep", "search upkeep hold renewal")
 }
 
-// Config joins the worker to the server's notification hub and serving lifetime.
+// Config joins the worker to the server's lease pool and notification hub.
 type Config struct {
-	Leases  *pgxpool.Pool
-	Serving <-chan struct{}
-	Wake    <-chan struct{}
-	Logger  *slog.Logger
+	Leases *pgxpool.Pool
+	Wake   <-chan struct{}
+	Logger *slog.Logger
 }
 
 type runner struct {
 	Config
 	holder               uuid.UUID
+	warnedOlder          bool
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context) error
 	beforeReconcileWrite func(context.Context) error
 }
 
-// Run waits for the process to serve, then runs search upkeep until ctx ends.
+// Run runs search upkeep until ctx ends. Start it after the process begins serving.
 func Run(ctx context.Context, cfg Config) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
 	r := runner{Config: cfg, holder: uuid.New()}
-	select {
-	case <-ctx.Done():
-		return
-	case <-cfg.Serving:
-	}
-
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
-	warned := false
 	for ctx.Err() == nil {
 		g, err := ReadGate(ctx, cfg.Leases)
 		if err == nil {
-			unexpected := g.older && !g.KeptTriggers
-			if unexpected && !warned {
-				r.Logger.Warn("dispatch upkeep: an older process registered without the kept triggers")
-			}
-			warned = unexpected
+			r.noteGate(g)
 			var hold *duty.Hold
-			hold, err = duty.TryHold(ctx, cfg.Leases, holdName, r.holder, duty.HoldOptions{
+			hold, err = duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
 				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
 			})
 			if hold != nil {
 				r.Logger.Info("dispatch upkeep: took the hold", "holder", r.holder)
-				err = r.underHold(ctx, hold, tick.C, &warned)
+				err = r.underHold(ctx, hold, tick.C)
 				release, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 				if releaseErr := hold.Release(release); releaseErr != nil {
 					r.Logger.Warn("dispatch upkeep: release the hold", "error", releaseErr)
@@ -92,7 +82,15 @@ func Run(ctx context.Context, cfg Config) {
 	}
 }
 
-func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time, warned *bool) error {
+func (r *runner) noteGate(g Gate) {
+	unexpected := g.older && !g.KeptTriggers
+	if unexpected && !r.warnedOlder {
+		r.Logger.Warn("dispatch upkeep: an older process registered without the kept triggers")
+	}
+	r.warnedOlder = unexpected
+}
+
+func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	go func() {
@@ -108,11 +106,7 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 	for ctx.Err() == nil {
 		g, err := ReadGate(ctx, r.Leases)
 		if err == nil {
-			unexpected := g.older && !g.KeptTriggers
-			if unexpected && !*warned {
-				r.Logger.Warn("dispatch upkeep: an older process registered without the kept triggers")
-			}
-			*warned = unexpected
+			r.noteGate(g)
 			switch {
 			case g.On:
 				var more bool
@@ -154,20 +148,15 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 
 var errGateChanged = errors.New("the search upkeep gate changed")
 
+// errNoBatchWrites returns an empty batch without taking the final hold lock.
+var errNoBatchWrites = errors.New("the batch made no writes")
+
 func (r *runner) checkHold(ctx context.Context, tx pgx.Tx, lock bool) error {
-	query := `select holder = $2 and expires_at > clock_timestamp() from duty_holds where name = $1`
-	if lock {
-		query += ` for share`
-	}
-	var mine bool
-	err := tx.QueryRow(ctx, query, holdName, r.holder).Scan(&mine)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !mine {
-		return duty.ErrHoldLost
-	}
-	if err != nil {
+	err := duty.CheckHolder(ctx, tx, HoldName, r.holder, lock)
+	if err != nil && err != duty.ErrHoldLost {
 		return fmt.Errorf("check the search upkeep hold: %w", err)
 	}
-	return nil
+	return err
 }
 
 // write does not take the hold's share lock until its last statement, so a batch
@@ -182,6 +171,9 @@ func (r *runner) write(ctx context.Context, work func(pgx.Tx) error) error {
 		return err
 	}
 	if err := work(tx); err != nil {
+		if err == errNoBatchWrites {
+			return nil // The deferred rollback releases this read-only batch.
+		}
 		return err
 	}
 	if err := r.checkHold(ctx, tx, true); err != nil {
@@ -195,7 +187,7 @@ func (r *runner) gateOff(ctx context.Context) error {
 		if err := lockState(ctx, tx); err != nil {
 			return err
 		}
-		g, err := readGate(ctx, tx)
+		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
 			return err
 		}

@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -15,25 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-type holdReader interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func (d Deps) checkHold(ctx context.Context, db holdReader, lock bool) error {
-	query := `select holder = $2 and expires_at > clock_timestamp() from duty_holds where name = $1`
-	if lock {
-		query += ` for share`
-	}
-	var mine bool
-	err := db.QueryRow(ctx, query, HoldName, d.Holder).Scan(&mine)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !mine {
-		return duty.ErrHoldLost
-	}
-	return err
-}
-
 // writeHeld fences a result before any change. The share lock keeps a takeover from passing an
-// accepted write. The final gate check serializes its commit against an older process registering.
+// accepted write. The final gate check serializes its commit against registration by the release before.
 func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -44,14 +26,14 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if err := d.checkHold(ctx, tx, true); err != nil {
+	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
 		return err
 	}
 	if err := write(tx); err != nil {
 		return err
 	}
-	var on bool
-	if err := tx.QueryRow(ctx, `select marking and activated_at is not null from search_upkeep_state where id for share`).Scan(&on); err != nil {
+	on, err := upkeep.LockActiveState(ctx, tx)
+	if err != nil {
 		return err
 	}
 	if !on {
@@ -99,13 +81,13 @@ const lockQueueRows = `select from embedding_queue q
 	join unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash) using (kind, id, content_hash)
 	order by q.kind, q.id for update of q`
 
-const currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = 'issue' then
+var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = 'issue' then
 	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
 	else true end`
 
 // storeQueuedVector writes one row version per result. The subsequent queue delete must be a
 // separate statement: the two transition triggers read each other's tables in write order.
-const storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
+var storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
 	covers, project_key, model, embedding, embedded_at, pending_since)
 	select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash,
 		q.covers, q.project_key, $5, v.embedding::vector, now(), q.pending_since
@@ -161,6 +143,23 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 	return stored, nil
 }
 
+const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`
+
+var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
+	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
+
+var retryQueueRows = retryUpdate + retryInput
+
+var confirmQueueFailures = retryUpdate + `, confirmed_failures = q.confirmed_failures + 1,
+	dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end` +
+	retryInput + ` returning q.kind, q.id, q.dead`
+
+var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
+	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
+	join embedding_queue q using (kind, id)
+	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
+	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
+
 // retryRows leaves the vector untouched. Only a confirmed failure advances that separate
 // counter. In the expand release, reaching the dead threshold also tells the old scanner.
 func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
@@ -183,17 +182,12 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		identity := deps.Embedder.Identity()
 		if permanent {
-			var kept bool
-			if err := tx.QueryRow(ctx, `select exists (select from pg_catalog.pg_trigger
-				where tgrelid = 'public.issues'::regclass and tgname = 'issues_embeddings_enqueue')`).Scan(&kept); err != nil {
+			kept, err := upkeep.KeptTriggers(ctx, tx)
+			if err != nil {
 				return err
 			}
 			if kept {
-				if _, err := tx.Exec(ctx, `update embeddings e set dead = true, dead_model = $4
-					from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
-					join embedding_queue q using (kind, id)
-					where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
-					  and `+currentQueueHash+` and not q.dead and q.confirmed_failures + 1 >= $5`,
+				if _, err := tx.Exec(ctx, markKeptRowsDead,
 					kinds, ids, hashes, identity, retry.DeadLetterAttempts); err != nil {
 					return err
 				}
@@ -204,16 +198,11 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			_, delay := nextAttempt(row)
 			next[i] = deps.clock().Now().Add(delay)
 		}
-		const retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
-			where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
-		const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`
 		if !permanent {
-			_, err := tx.Exec(ctx, retryUpdate+retryInput, kinds, ids, hashes, next)
+			_, err := tx.Exec(ctx, retryQueueRows, kinds, ids, hashes, next)
 			return err
 		}
-		updated, err := tx.Query(ctx, retryUpdate+`, confirmed_failures = q.confirmed_failures + 1,
-			dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end`+
-			retryInput+` returning q.kind, q.id, q.dead`, kinds, ids, hashes, next, retry.DeadLetterAttempts, identity)
+		updated, err := tx.Query(ctx, confirmQueueFailures, kinds, ids, hashes, next, retry.DeadLetterAttempts, identity)
 		if err != nil {
 			return err
 		}

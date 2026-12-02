@@ -22,20 +22,21 @@ const repairIssueInputs = `
 	       when e.id is not null then true
 	       else s.body ~ ` + somethingToEmbedPattern + ` end`
 
-const repairIssueText = `cross join lateral (
-	select body, encode(sha256(convert_to(body, 'UTF8')), 'hex') as hash
+var repairIssueText = `cross join lateral (
+	select body, ` + contentHash("body") + ` as hash
 	from (select ` + issueText + ` as body) x
 ) s`
 
-func coverIssues(ctx context.Context, deps Deps) (int64, error) {
-	const pick = `select 'issue', i.key, s.hash from issues i ` + repairIssueText + repairIssueInputs + ` order by i.key limit $2`
-	const satisfied = `delete from embedding_queue waiting using embeddings e, issues i ` + repairIssueText + `
+var pickIssuesToRepair = `select 'issue', i.key, s.hash from issues i ` + repairIssueText + repairIssueInputs + ` order by i.key limit $2`
+
+var satisfyIssueRepair = `delete from embedding_queue waiting using embeddings e, issues i ` + repairIssueText + `
 		where i.key = any($2) and (waiting.kind,waiting.id) = ('issue',i.key)
 		  and (e.kind,e.id,e.embedded_hash) = (waiting.kind,waiting.id,s.hash)
 		  and waiting.content_hash is distinct from s.hash
 		  and not exists (select from search_upkeep_marks m
 		    where m.source = any($1) and m.source = 'issue_text' and m.key = i.key)`
-	const enqueue = `insert into embedding_queue as waiting (kind, id, text_snapshot, content_hash, project_key)
+
+var enqueueIssueRepair = `insert into embedding_queue as waiting (kind, id, text_snapshot, content_hash, project_key)
 		select 'issue', i.key, s.body, s.hash, i.project_key
 		from (select * from issues where key = any($2)) i ` + repairIssueText + repairIssueInputs + `
 		on conflict (kind,id) do update set text_snapshot = excluded.text_snapshot,
@@ -43,16 +44,18 @@ func coverIssues(ctx context.Context, deps Deps) (int64, error) {
 			attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(),
 			dead = false, dead_model = null, pending_since = now()
 		where waiting.content_hash is distinct from excluded.content_hash`
-	return coverMutation(ctx, deps, "repair issues", pick, []any{upkeep.OwnSources, coverageStatementRows},
+
+func coverIssues(ctx context.Context, deps Deps) (int64, error) {
+	return coverMutation(ctx, deps, "repair issues", pickIssuesToRepair, []any{upkeep.OwnSources, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, _ []string) (int64, error) {
 			if _, err := tx.Exec(ctx, lockQueueItems, kinds, ids); err != nil {
 				return 0, err
 			}
-			deleted, err := tx.Exec(ctx, satisfied, upkeep.OwnSources, ids)
+			deleted, err := tx.Exec(ctx, satisfyIssueRepair, upkeep.OwnSources, ids)
 			if err != nil {
 				return 0, err
 			}
-			enqueued, err := tx.Exec(ctx, enqueue, upkeep.OwnSources, ids)
+			enqueued, err := tx.Exec(ctx, enqueueIssueRepair, upkeep.OwnSources, ids)
 			return deleted.RowsAffected() + enqueued.RowsAffected(), err
 		})
 }
@@ -204,19 +207,18 @@ func recordKeptSources(ctx context.Context, deps Deps) (int64, error) {
 	if err != nil || !gate.On || !gate.KeptTriggers {
 		return 0, err
 	}
-	var recorded int64
-	err = recordSources(ctx, deps.Store, &recorded)
-	return recorded, err
+	return recordSources(ctx, deps.Store)
 }
 
-// The source cache serves only the preceding release's refresh and recount. It writes no vector
+// The source cache serves only the release before's refresh and recount. It writes no vector
 // or queue row, and a cache entry describes all inputs it read, so a concurrent edit invalidates it.
-func recordSources(ctx context.Context, database *store.Store, recorded *int64) error {
+func recordSources(ctx context.Context, database *store.Store) (int64, error) {
+	var recorded int64
 	for {
 		tag, err := database.Pool.Exec(ctx, recordIssueSources, coverageStatementRows)
 		if err != nil || tag.RowsAffected() == 0 {
-			return err
+			return recorded, err
 		}
-		*recorded += tag.RowsAffected()
+		recorded += tag.RowsAffected()
 	}
 }

@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,17 +174,9 @@ func (f *fixture) named(t *testing.T, issue model.Issue) {
 
 func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {
 	t.Helper()
-	callers, err := f.Pool.Leases()
-	must(t, err)
-	// The production wiring reserves these names once. A test that changes holder
-	// keeps the underlying lease pool and changes only the holder uuid.
-	leases, err := callers.For("upkeep test transactions")
-	if err != nil {
-		leases, err = callers.For("upkeep test successor")
-	}
-	must(t, err)
+	leases := storetest.Leases(t, f.Pool)
 	id := uuid.New()
-	hold, err := duty.TryHold(t.Context(), leases, "search-upkeep", id, duty.HoldOptions{
+	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, id, duty.HoldOptions{
 		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
 	})
 	must(t, err)
@@ -194,31 +187,23 @@ func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {
 	return upkeep.NewTestWorker(leases, id), hold
 }
 
-func (f *fixture) start(t *testing.T, logger ...upkeep.Config) func() {
+func (f *fixture) start(t *testing.T, logger *slog.Logger) {
 	t.Helper()
 	callers, err := f.Pool.Leases()
 	must(t, err)
 	leases, err := upkeep.ReserveLeases(callers)
 	must(t, err)
-	cfg := upkeep.Config{Leases: leases}
-	if len(logger) != 0 {
-		cfg.Logger = logger[0].Logger
-	}
-	serving := make(chan struct{})
-	close(serving)
-	cfg.Serving = serving
+	cfg := upkeep.Config{Leases: leases, Logger: logger}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		upkeep.Run(ctx, cfg)
 	}()
-	stop := sync.OnceFunc(func() {
+	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "search upkeep to stop", done)
 	})
-	t.Cleanup(stop)
-	return stop
 }
 
 func drain(t *testing.T, worker *upkeep.TestWorker, f *fixture) {
@@ -295,7 +280,7 @@ func saveVector(t *testing.T, f *fixture, key, body string) {
 	exec(t, f.Pool, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
 
-var vector = "[1" + strings.Repeat(",0", 1535) + "]"
+var vector = "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
 
 func hash(body string) string {
 	sum := sha256.Sum256([]byte(body))
@@ -324,7 +309,7 @@ func requireAudits(t *testing.T, f *fixture, want ...audit) {
 		return a, err
 	})
 	must(t, err)
-	if len(got) != len(want) || len(got) != 0 && !reflect.DeepEqual(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("enqueues = %+v, want %+v", got, want)
 	}
 }
@@ -343,14 +328,6 @@ func sqlState(t *testing.T, err error, want string) {
 	if !errors.As(err, &pg) || pg.Code != want {
 		t.Fatalf("%v, want SQLSTATE %s", err, want)
 	}
-}
-
-func blockedBy(t *testing.T, f *fixture, pid int32) {
-	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("a database statement to wait behind backend %d", pid), func() bool {
-		return number(t, f, `select count(*) from pg_stat_activity where datname = current_database()
-			and $1 = any(pg_blocking_pids(pid))`, pid) != 0
-	})
 }
 
 // Hold a write after it has drawn its event id and its marks' ids.

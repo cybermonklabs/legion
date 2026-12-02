@@ -846,22 +846,22 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 // mark trigger sees the other table as it stood at that step. The enqueue names only kept
 // windows, and fixes their old shape before writing their queue rows while the triggers stand.
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
 	b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
-	b.Queue("lock the window slot", `select search_upkeep_touch_slots(array[hashtext($1::text || ':' || $2::text) & 65535])`, kind, ownerKey)
+	b.Queue("lock the window slot", `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
 		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
-	`, kind, ownerKey, args[3])
+	`, kind, ownerKey, ids)
 	return nil
 }
 
 // windowsStatement settles the block state, deletes dropped vectors and enqueues the new
 // windows in the same statement. The deletes and enqueues name disjoint ids.
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
+func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
@@ -875,7 +875,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
+		return "", nil, nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
 		with state as (
@@ -894,7 +894,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		)
 		select embedding_window_enqueue($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
+	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
 }
 
 // documentBlockState is the state of a document's blocks that its windows are stamped with

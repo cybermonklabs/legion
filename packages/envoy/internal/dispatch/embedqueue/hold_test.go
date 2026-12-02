@@ -66,7 +66,7 @@ func TestTheQueueEmbedsOnlyUnderItsHold(t *testing.T) {
 			if got := testwait.Receive(t, "a call made under the queue hold", embedded); got != "One owed window" {
 				t.Fatalf("model received %q", got)
 			}
-			testwait.Eventually(t, "the held model result to be stored", func() bool { return queueLength(t, db) == 0 })
+			testwait.Eventually(t, "the held model result to be stored", func() bool { return pendingCount(t, db) == 0 })
 		})
 	}
 }
@@ -84,15 +84,6 @@ func (m *oneTextEmbedder) Limits() embed.Limits {
 
 func (m *oneTextEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	return m.call(texts[0])
-}
-
-func queueLength(t *testing.T, db *store.Store) int {
-	t.Helper()
-	var n int
-	if err := db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
@@ -146,15 +137,15 @@ func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 			}
 			var stores, attempts int
 			if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
-				(select coalesce(sum(attempt_count),0) from embedding_queue)`).Scan(&stores, &attempts); err != nil || stores != 0 || attempts != 0 || queueLength(t, db) != 3 {
+				(select coalesce(sum(attempt_count),0) from embedding_queue)`).Scan(&stores, &attempts); err != nil || stores != 0 || attempts != 0 || pendingCount(t, db) != 3 {
 				t.Fatalf("former holder left %d stores and %d attempts: %v", stores, attempts, err)
 			}
 			if n, failed, _, _, err := ProcessBatch(t.Context(), second); err != nil || n != 3 || failed != 0 {
 				t.Fatalf("successor stored %d, failed %d, %v", n, failed, err)
 			}
 			var repeated int
-			if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*)-count(distinct id) from embed_stores`).Scan(&stores, &repeated); err != nil || stores != 3 || repeated != 0 || queueLength(t, db) != 0 {
-				t.Fatalf("want one store per item, got %d stores, %d repeats and %d still queued: %v", stores, repeated, queueLength(t, db), err)
+			if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*)-count(distinct id) from embed_stores`).Scan(&stores, &repeated); err != nil || stores != 3 || repeated != 0 || pendingCount(t, db) != 0 {
+				t.Fatalf("want one store per item, got %d stores, %d repeats and %d still queued: %v", stores, repeated, pendingCount(t, db), err)
 			}
 		})
 	}
@@ -222,7 +213,7 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				t.Fatalf("failure: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
 			assertUnchanged("a failed call and its retry")
-			if _, err := (CountsDeps{Store: db}).recountHead(t.Context()); err != nil {
+			if _, err := (CountsDeps{Store: db}).recountUpkeep(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			assertUnchanged("recount")

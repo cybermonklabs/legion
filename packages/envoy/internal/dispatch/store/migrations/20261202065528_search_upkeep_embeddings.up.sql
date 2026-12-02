@@ -18,15 +18,15 @@ declare
   v_marks bigint;
 begin
   if tg_op <> 'INSERT' then
-    select pg_catalog.array_agg(distinct pg_catalog.hashtext(kind || ':' ||
-        case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end) & 65535),
+    select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
+        case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
         pg_catalog.bool_or(kind <> 'issue')
     into v_old_slots, v_old_windows from old_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
   end if;
   if tg_op <> 'DELETE' then
-    select pg_catalog.array_agg(distinct pg_catalog.hashtext(kind || ':' ||
-        case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end) & 65535),
+    select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
+        case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
         pg_catalog.bool_or(kind <> 'issue')
     into v_new_slots, v_new_windows from new_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
