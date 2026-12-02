@@ -1021,14 +1021,32 @@ type mixSourceRef struct {
 	ID   string
 }
 
-// mixPools are the copy's own values a request draws that copy.json does not hold: the ids of
-// each uuid table, the question-map sources of each clone issue (replica 0), and the words of its
-// text. A dry plan makes its own (dryMixPools).
+// mixPools are the copy's own values a request draws that copy.json does not hold: the ids of each
+// uuid table, the question-map sources of each clone issue (replica 0), the words of its text, and
+// the documents, handoffs, blocks, versions and repositories a document, handoff, block, version
+// or github route names (correlate). A dry plan makes its own (dryMixPools).
 type mixPools struct {
 	ids     map[string][]string
 	sources map[string][]mixSourceRef
 	words   []string
-	dry     bool
+	// docs is each owner's documents, keyed by the owner the route names: an issue by its source
+	// (replica 0) key, since a replica issue holds the same slugs, or a project by its key, whose
+	// slugs already hold the replica suffix K4 gives a project document.
+	docs         map[string][]mixDoc
+	docIssues    []string            // issue source keys that hold a document
+	docProjects  []string            // project keys that hold a document
+	phases       map[string][]string // issue source key -> its handoff phases
+	phaseIssues  []string
+	blockPairs   [][2]string // (artifact id, block id) the copy holds
+	versionPairs [][2]string // (artifact id, version number) the copy holds
+	repos        [][2]string // (owner, repo) the copy holds
+	dry          bool
+}
+
+// mixDoc is one document of an owner: its slug and the version numbers it holds.
+type mixDoc struct {
+	slug     string
+	versions []string
 }
 
 // dryMixPools are the pools of a plan that sends nothing: made-up ids, n of each table, and words.
@@ -1043,6 +1061,174 @@ func dryMixPools(n int) mixPools {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
 	}
 	return p
+}
+
+// correlate draws a document, handoff, block, version or repository of the copy for a route whose
+// holes name one, so its path points at an item the copy holds rather than a redacted placeholder
+// (the slug, phase, owner, repo and block holes mix-fetch cannot keep). It returns each hole's
+// value and source value, how many draws the copy could not pair (remapped), and the issue key the
+// path names; nil for a route that names no such item, which the per-hole resolvers fill.
+func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
+	s := d.s
+	holes := routeHoles(e.Route)
+	has := func(h string) bool { return slices.Contains(holes, h) }
+	switch {
+	case has("owner") && has("repo"):
+		o, p := s.drawRepo(r)
+		return map[string]string{"owner": o, "repo": p}, map[string]string{"owner": o, "repo": p}, 0, ""
+	case has("block_id"):
+		id, blk := s.drawBlock(r)
+		return map[string]string{"id": id, "block_id": blk}, map[string]string{"id": id, "block_id": blk}, 0, ""
+	case has("slug"):
+		return d.correlateDoc(r, e, has("number"))
+	case has("phase"):
+		return d.correlatePhase(r, e)
+	case has("number") && has("id"):
+		id, num := s.drawVersion(r)
+		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
+	}
+	return nil, nil, 0, ""
+}
+
+// keyHole is entry e's {key} hole draw, nil when it has none.
+func (s *mixSetup) keyHole(e *mixEntry) *mixHoleDraw {
+	for _, h := range s.holes[e.Name] {
+		if h.hole == "key" {
+			return h
+		}
+	}
+	return nil
+}
+
+// correlateDoc draws a document of the owner e's key spread names (a project when its {key} is a
+// project, else an issue), and a version number when withNumber: an issue by its source key among
+// the issues that hold a document, then one of that issue's slugs, which a replica issue holds the
+// same; a project the same over its documents, whose slugs already hold the replica suffix. A key
+// the copy cannot pair with a document is redrawn from the owners that hold one, and counted
+// remapped.
+func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	res, _ := holeResolver(e.Route, "key")
+	project := res == resolveProject
+	src := ""
+	if h := s.keyHole(e); h != nil {
+		src = h.draw(r)
+	}
+	if s.pools.dry {
+		key, source := src, src
+		if project {
+			if key == "" || s.spans[key] == 0 {
+				key = s.project(r)
+			}
+			source = key
+		} else {
+			source = cmp.Or(src, s.sourceKey(r))
+			key, _, _ = s.replicaKey(source, r)
+		}
+		slug := "slug-" + strconv.Itoa(1+r.IntN(50))
+		vals := map[string]string{"key": key, "slug": slug}
+		srcs := map[string]string{"key": source, "slug": slug}
+		if withNumber {
+			vals["number"], srcs["number"] = "1", "1"
+		}
+		return vals, srcs, 0, key
+	}
+	remapped := 0
+	docs := s.pools.docs[src]
+	if len(docs) == 0 {
+		pool := s.pools.docIssues
+		if project {
+			pool = s.pools.docProjects
+		}
+		if len(pool) > 0 {
+			src = pool[r.IntN(len(pool))]
+			docs = s.pools.docs[src]
+		}
+		remapped++
+	}
+	if len(docs) == 0 {
+		return nil, nil, 0, ""
+	}
+	doc := docs[r.IntN(len(docs))]
+	key := src
+	if project {
+		if s.spans[src] == 0 {
+			key = s.project(r)
+			remapped++
+		}
+	} else {
+		key, _, _ = s.replicaKey(src, r)
+	}
+	vals := map[string]string{"key": key, "slug": doc.slug}
+	srcs := map[string]string{"key": src, "slug": doc.slug}
+	if withNumber {
+		num := "1"
+		if len(doc.versions) > 0 {
+			num = doc.versions[r.IntN(len(doc.versions))]
+		}
+		vals["number"], srcs["number"] = num, num
+	}
+	return vals, srcs, remapped, key
+}
+
+// correlatePhase draws a handoff phase of the issue e's key spread names, redrawing a key the copy
+// holds no handoff of from the issues that hold one (remapped).
+func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	src := ""
+	if h := s.keyHole(e); h != nil {
+		src = h.draw(r)
+	}
+	if s.pools.dry {
+		source := cmp.Or(src, s.sourceKey(r))
+		key, _, _ := s.replicaKey(source, r)
+		phase := "phase-" + strconv.Itoa(1+r.IntN(4))
+		return map[string]string{"key": key, "phase": phase}, map[string]string{"key": source, "phase": phase}, 0, key
+	}
+	remapped := 0
+	phases := s.pools.phases[src]
+	if len(phases) == 0 {
+		if len(s.pools.phaseIssues) > 0 {
+			src = s.pools.phaseIssues[r.IntN(len(s.pools.phaseIssues))]
+			phases = s.pools.phases[src]
+		}
+		remapped++
+	}
+	if len(phases) == 0 {
+		return nil, nil, 0, ""
+	}
+	key, _, _ := s.replicaKey(src, r)
+	phase := phases[r.IntN(len(phases))]
+	return map[string]string{"key": key, "phase": phase}, map[string]string{"key": src, "phase": phase}, remapped, key
+}
+
+// drawRepo draws a repository the copy holds as owner and repo; a made-up one in a dry plan or an
+// empty pool.
+func (s *mixSetup) drawRepo(r *rand.Rand) (owner, repo string) {
+	if !s.pools.dry && len(s.pools.repos) > 0 {
+		p := s.pools.repos[r.IntN(len(s.pools.repos))]
+		return p[0], p[1]
+	}
+	return "owner-" + strconv.Itoa(1+r.IntN(4)), "repo-" + strconv.Itoa(1+r.IntN(20))
+}
+
+// drawBlock draws an artifact and one of its block ids the copy holds; a made-up pair otherwise.
+func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
+	if !s.pools.dry && len(s.pools.blockPairs) > 0 {
+		p := s.pools.blockPairs[r.IntN(len(s.pools.blockPairs))]
+		return p[0], p[1]
+	}
+	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), fmt.Sprintf("b%d", 1+r.IntN(50))
+}
+
+// drawVersion draws an artifact and one of its version numbers the copy holds; a made-up pair
+// otherwise.
+func (s *mixSetup) drawVersion(r *rand.Rand) (id, number string) {
+	if !s.pools.dry && len(s.pools.versionPairs) > 0 {
+		p := s.pools.versionPairs[r.IntN(len(s.pools.versionPairs))]
+		return p[0], p[1]
+	}
+	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), strconv.Itoa(1 + r.IntN(5))
 }
 
 // mixRequest is one request the replay sends.
@@ -1127,7 +1313,8 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
-	issueKey := ""
+	cvals, csrcs, crem, issueKey := d.correlate(r, e)
+	req.remapped += crem
 	for _, seg := range strings.Split(strings.TrimPrefix(e.Route, "/"), "/") {
 		b.WriteByte('/')
 		if !strings.HasPrefix(seg, "{") {
@@ -1146,6 +1333,13 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			req.sources = append(req.sources, id)
 			b.WriteString(id)
 			continue
+		}
+		if cvals != nil {
+			if v, ok := cvals[h.hole]; ok {
+				req.sources = append(req.sources, csrcs[h.hole])
+				b.WriteString(url.PathEscape(v))
+				continue
+			}
 		}
 		src := h.draw(r)
 		req.sources = append(req.sources, src)

@@ -139,7 +139,7 @@ const mixPoolLimit = 50000
 
 // loadMixPools reads the pools of s from the copy's database at pgURL.
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
-	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}}
+	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{}}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
@@ -185,7 +185,136 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			}
 		}
 	}
+	// The documents, handoffs, blocks, versions and repositories the slug, phase, block, version
+	// and github routes name, so each path points at an item the copy holds (correlate).
+	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
+	if err := loadMixDocs(ctx, conn, &p, issueDocKeys, false); err != nil {
+		return p, fmt.Errorf("mix pools: issue documents: %w", err)
+	}
+	if err := loadMixDocs(ctx, conn, &p, projectDocKeys, true); err != nil {
+		return p, fmt.Errorf("mix pools: project documents: %w", err)
+	}
+	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
+		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
+	}
+	if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
+		return p, fmt.Errorf("mix pools: document blocks: %w", err)
+	}
+	if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
+		return p, fmt.Errorf("mix pools: document versions: %w", err)
+	}
+	repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
+	if err != nil {
+		return p, fmt.Errorf("mix pools: repositories: %w", err)
+	}
+	for _, rp := range repoStrs {
+		if owner, name, ok := strings.Cut(rp, "/"); ok && owner != "" && name != "" {
+			p.repos = append(p.repos, [2]string{owner, name})
+		}
+	}
 	return p, nil
+}
+
+// mixDocPairLimit bounds the (artifact, block), (artifact, version) and repository rows read.
+const mixDocPairLimit = 20000
+
+// docRouteKeys are the top {key} values of the mix's slug, phase, project-document and github
+// routes, by owner kind, so loadMixPools reads those owners' documents and handoffs.
+func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string) {
+	for i := range routes {
+		rt := &routes[i]
+		holes := routeHoles(rt.Route)
+		slug := slices.Contains(holes, "slug")
+		phase := slices.Contains(holes, "phase")
+		if !slug && !phase {
+			continue
+		}
+		res, _ := holeResolver(rt.Route, "key")
+		for _, k := range rt.Keys {
+			if k.Hole != "key" {
+				continue
+			}
+			for _, kw := range k.Top {
+				switch {
+				case phase:
+					phaseKeys = append(phaseKeys, kw.Key)
+				case res == resolveProject:
+					projectKeys = append(projectKeys, kw.Key)
+				default:
+					issueKeys = append(issueKeys, kw.Key)
+				}
+			}
+		}
+	}
+	return
+}
+
+// loadMixDocs reads the documents (their slug and version numbers) of the owners keys names: an
+// issue by issue_key, or a project by project_key with no issue.
+func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string, project bool) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	owner, cond := "issue_key", "a.issue_key = any($1)"
+	if project {
+		owner, cond = "project_key", "a.project_key = any($1) and a.issue_key is null"
+	}
+	rows, err := conn.Query(ctx, `select a.`+owner+`, a.slug,
+		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
+		from public.artifacts a left join public.artifact_versions av on av.artifact_id = a.id
+		where a.kind = 'doc' and `+cond+`
+		group by a.id, a.`+owner+`, a.slug`, keys)
+	if err != nil {
+		return err
+	}
+	var own, slug string
+	var versions []string
+	_, err = pgx.ForEachRow(rows, []any{&own, &slug, &versions}, func() error {
+		if _, ok := p.docs[own]; !ok {
+			if project {
+				p.docProjects = append(p.docProjects, own)
+			} else {
+				p.docIssues = append(p.docIssues, own)
+			}
+		}
+		p.docs[own] = append(p.docs[own], mixDoc{slug: slug, versions: slices.Clone(versions)})
+		return nil
+	})
+	return err
+}
+
+// loadMixPhases reads each issue's handoff phases.
+func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := conn.Query(ctx, `select issue_key, array_agg(distinct phase) from public.handoffs where issue_key = any($1) group by issue_key`, keys)
+	if err != nil {
+		return err
+	}
+	var key string
+	var phases []string
+	_, err = pgx.ForEachRow(rows, []any{&key, &phases}, func() error {
+		p.phases[key] = slices.Clone(phases)
+		p.phaseIssues = append(p.phaseIssues, key)
+		return nil
+	})
+	return err
+}
+
+// loadMixPairs reads q's two text columns into pairs, bounded by mixDocPairLimit.
+func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
+	rows, err := conn.Query(ctx, q, mixDocPairLimit)
+	if err != nil {
+		return nil, err
+	}
+	var a, b string
+	var out [][2]string
+	_, err = pgx.ForEachRow(rows, []any{&a, &b}, func() error {
+		out = append(out, [2]string{a, b})
+		return nil
+	})
+	return out, err
 }
 
 // issueReadDraw is the issue read's key hole as the setup plans it, nil without one.

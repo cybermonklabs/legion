@@ -790,3 +790,136 @@ func TestRemappedKeysAreDrawnByIssueSize(t *testing.T) {
 		}
 	}
 }
+
+// TestCorrelatedHolesNameItemsTheCopyHolds builds a server at the head on storetest.Open with a
+// few issues, documents, versions, handoffs, blocks and a repository, then draws the slug, phase,
+// block, version and github routes against pools read from that copy (loadMixPools) and checks
+// that every drawn path names an item the copy holds, rather than a redacted placeholder.
+func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
+	titles := []string{"Harbor bridge telemetry", "Lunar vineyard cascade", "Quartz lantern ledger", "Velvet turbine almanac", "Cobalt meadow beacon"}
+	var issueKeys []string
+	for i, title := range titles {
+		created := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":%q,"spec":"# Spec %d\n\nText.\n"}`, title, i))
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(created, &issue); err != nil {
+			t.Fatal(err)
+		}
+		issueKeys = append(issueKeys, issue.Key)
+	}
+	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"charter.md","content":"# Charter\n\nProject text.\n"}`)
+	// A primary artifact to hang a block on, and handoffs and a repository the copy holds.
+	var primaryID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issueKeys[0]).Scan(&primaryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, 'b1', 1, 'one'), ($1, 'b2', 1, 'two')`, primaryID); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range issueKeys[:3] {
+		if _, err := database.Pool.Exec(ctx, `insert into handoffs (issue_key, phase, version, body, author) values ($1, 'planner', 1, '{}', '{}'), ($1, 'implementer', 1, '{}', '{}')`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into spec_sources (project_key, repo, branch, created_by) values ('ACME', 'octo/dispatch', 'main', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+
+	keySpread := func(keys []string) []mixKeySpread {
+		top := make([]mixKeyWeight, len(keys))
+		for i, k := range keys {
+			top[i] = mixKeyWeight{Key: k, Weight: 1 / float64(len(keys))}
+		}
+		return []mixKeySpread{{Hole: "key", Top: top, Distinct: len(keys), RestWeight: 0}}
+	}
+	route := func(method, r string, keys []mixKeySpread) mixRoute {
+		return mixRoute{Method: method, Route: r, Family: familyOther, Kind: kindRead, RequestsPerDay: 1000, Basis: mixBasisExact,
+			Statuses: map[string]float64{"2xx": 1000}, CallerKinds: map[string]float64{"session": 1000}, AnswerBytes: mixBytes{P50: 100, P95: 1000}, Keys: keys}
+	}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{
+		route("GET", "/api/v1/issues/{key}/artifacts/{slug}", keySpread(issueKeys)),
+		route("GET", "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", keySpread(issueKeys)),
+		route("GET", "/api/v1/projects/{key}/artifacts/{slug}", keySpread([]string{"ACME"})),
+		route("GET", "/api/v1/issues/{key}/handoffs/{phase}/latest", keySpread(issueKeys[:3])),
+		route("GET", "/api/v1/artifacts/{id}/blocks/{block_id}", nil),
+		route("GET", "/api/v1/github/app-installation/{owner}/{repo}", nil),
+		route("GET", "/api/v2/artifacts/{id}/versions/{number}", nil),
+	}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 1000}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}
+	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools, err := loadMixPools(ctx, isolatedTestDatabaseURL(t, ctx, database), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = planMixSetup(o, doc, "", rec, "", pools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int {
+		var n int
+		if err := database.Pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	seg := func(path string, i int) string {
+		parts := strings.Split(strings.SplitN(path, "?", 2)[0], "/")
+		if i >= len(parts) {
+			t.Fatalf("path %s has no segment %d", path, i)
+		}
+		return parts[i]
+	}
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(3, 9))
+	seen := map[string]int{}
+	for range 4000 {
+		req := d.draw(r)
+		p, name := req.path, req.entry.Route
+		seen[name]++
+		switch name {
+		case "/api/v1/issues/{key}/artifacts/{slug}":
+			if count(`select count(*) from artifacts where issue_key = $1 and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("issue document path %s names no held document", p)
+			}
+		case "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}":
+			if count(`select count(*) from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key = $1 and a.slug = $2 and av.number = $3`, seg(p, 4), seg(p, 6), seg(p, 8)) == 0 {
+				t.Fatalf("issue version path %s names no held version", p)
+			}
+		case "/api/v1/projects/{key}/artifacts/{slug}":
+			if count(`select count(*) from artifacts where project_key = $1 and issue_key is null and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("project document path %s names no held document", p)
+			}
+		case "/api/v1/issues/{key}/handoffs/{phase}/latest":
+			if count(`select count(*) from handoffs where issue_key = $1 and phase = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("handoff path %s names no held handoff", p)
+			}
+		case "/api/v1/artifacts/{id}/blocks/{block_id}":
+			if count(`select count(*) from document_block_texts where artifact_id = $1 and block_id = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("block path %s names no held block", p)
+			}
+		case "/api/v1/github/app-installation/{owner}/{repo}":
+			if count(`select count(*) from spec_sources where repo = $1`, seg(p, 5)+"/"+seg(p, 6)) == 0 {
+				t.Fatalf("github path %s names no held repository", p)
+			}
+		case "/api/v2/artifacts/{id}/versions/{number}":
+			if count(`select count(*) from artifact_versions where artifact_id = $1 and number = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("version path %s names no held version", p)
+			}
+		}
+	}
+	for _, rt := range doc.Routes {
+		if seen[rt.Route] == 0 {
+			t.Errorf("the draw never sent %s", rt.Route)
+		}
+	}
+}
