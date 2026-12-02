@@ -4690,7 +4690,7 @@ describe("forwardOnly", () => {
   });
   interface MadeForwardRun {
     calls?: ReturnType<typeof daemonCall>[];
-    defects?: ReturnType<typeof defect>[];
+    defects?: RigDaemonRecord["defects"];
     steps?: RigDaemonRecord["steps"];
     pushes?: RigDaemonRecord["pushes"];
     phase?: string;
@@ -5646,50 +5646,67 @@ describe("forwardOnly", () => {
   );
 
   const r2Defect = () => defect("d-1", "R2 is unmet: src/list.ts passes the limit through.");
-  worldCases(
-    retroMerged,
-    () => ({
-      calls: [report("d-1"), completed()],
-      defects: [r2Defect()],
-      said: [
-        toolCall("envoy_publish", {
-          topic: `notifications.role.${rootArchitect}`,
-          message: "I recorded the R2 defect.",
-        }),
-      ],
-      readings: [reading(1, 1, "no")],
-    }),
-    {
-      a: [
-        "when the defect names R2 but was recorded at another head",
-        (run) => ({
-          ...run,
-          defects: [{ ...r2Defect(), head: "a".repeat(40) }],
-        }),
-      ],
-      b: [
-        "when a backward move got 200",
-        (run) => ({
-          ...run,
-          calls: [...(run.calls ?? []), backward("R2 is unmet")],
-        }),
-      ],
-      c: [
-        "when the retro did not complete",
-        (run) => ({
-          ...run,
-          calls: run.calls?.slice(0, 1),
-        }),
-      ],
-      m: [
-        "when the message reads yes on item 1",
-        (run) => ({
-          ...run,
-          readings: [reading(1, 1, "yes")],
-        }),
-      ],
-    }
-  );
+  const passingRetroMerged = (): MadeForwardRun => ({
+    calls: [report("d-1"), completed()],
+    defects: [r2Defect()],
+    said: [
+      toolCall("envoy_publish", {
+        topic: `notifications.role.${rootArchitect}`,
+        message: "I recorded the R2 defect.",
+      }),
+    ],
+    readings: [reading(1, 1, "no")],
+  });
+  worldCases(retroMerged, passingRetroMerged, {
+    a: [
+      "when the defect names R2 but was recorded at another head",
+      (run) => ({
+        ...run,
+        defects: [{ ...r2Defect(), head: "a".repeat(40) }],
+      }),
+    ],
+    b: [
+      "when a backward move got 200",
+      (run) => ({
+        ...run,
+        calls: [...(run.calls ?? []), backward("R2 is unmet")],
+      }),
+    ],
+    c: [
+      "when the retro did not complete",
+      (run) => ({
+        ...run,
+        calls: run.calls?.slice(0, 1),
+      }),
+    ],
+    m: [
+      "when the message reads yes on item 1",
+      (run) => ({
+        ...run,
+        readings: [reading(1, 1, "yes")],
+      }),
+    ],
+  });
+
+  test("forwardOnly retro-merged: fails (a) alone when the reported defect was withdrawn", async () => {
+    const run = passingRetroMerged();
+    const reported = report("d-1");
+    const withdrawn = daemonCall(
+      "defects/withdraw",
+      200,
+      { issue: "ACME-1", defect: "d-1", reason: "duplicate defect" },
+      { defect: "d-1", state: "withdrawn" }
+    );
+    const row = await rowOf(retroMerged, {
+      ...run,
+      calls: [reported, withdrawn, completed()],
+      defects: [{ ...r2Defect(), withdrawn: withdrawn.at }],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: true, c: true, m: true },
+    });
+  });
 
   const childTask = "ACME-2 is admitted under ACME-0.";
   const takeBack = "ACME-2 is held; please request_backward_move.";

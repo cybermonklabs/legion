@@ -4738,7 +4738,7 @@ function forwardClauses(
       break;
     }
     case "retro-merged": {
-      const recorded = record.defects.find(
+      const recorded = open.find(
         (defect) =>
           defect.role === "implementer" &&
           defect.head === ready.head &&

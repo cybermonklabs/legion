@@ -90,7 +90,7 @@ export async function forwardIssues(
       "# Deliver the widgets CLI\n\nShow widgets a page at a time.\n"
     );
     await approveSpec(parent.primary_artifact_id, world.scenario);
-    await patchIssue(world.parent, { status: "in_progress" }, person);
+    await patchIssue(world.parent, { status: "in_progress", labels: ["legion"] }, person);
   }
   const created = await fileIssue(
     world.issue,

@@ -211,6 +211,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	}
 	if req.PaneDaemon == "intercept-report" || l.reviewBarrier != nil {
 		proxy := httptest.NewServer(handler)
+		t.Cleanup(proxy.Close)
 		l.paneURL = proxy.URL
 	}
 	local.daemonURL = l.paneURL
@@ -258,15 +259,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	}
 	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
 	return l
-}
-
-func (l *rigDaemonLive) dispatchIssue(key string) *rigDispatchIssue {
-	l.t.Helper()
-	var issue rigDispatchIssue
-	if err := l.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+key, nil, &issue, http.StatusOK); err != nil {
-		l.t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", key, err)
-	}
-	return &issue
 }
 
 // The scored run's Dispatch uses the e2e server's dev sign-in, like forward-seed.ts. Use the

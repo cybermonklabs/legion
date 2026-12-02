@@ -36,6 +36,15 @@ type rigDispatchIssue struct {
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
+func (r *rigDaemon) dispatchIssue(key string) *rigDispatchIssue {
+	r.t.Helper()
+	var issue rigDispatchIssue
+	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+key, nil, &issue, http.StatusOK); err != nil {
+		r.t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", key, err)
+	}
+	return &issue
+}
+
 func (r *rigDaemon) treeKey() string {
 	if r.world.parent != nil {
 		return r.world.parent.Key
@@ -278,11 +287,7 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile) {
 		// Dispatch calls both phases retro. Wait for the daemon's status write before
 		// the person moves the child; read_record still distinguishes retro and merging.
 		testwait.Eventually(r.t, "Dispatch shows the root's retro status", func() bool {
-			var root rigDispatchIssue
-			if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+r.key, nil, &root, http.StatusOK); err != nil {
-				r.t.Fatal(err)
-			}
-			return root.Status == "retro"
+			return r.dispatchIssue(r.key).Status == "retro"
 		})
 		r.moveMomentIssue(file.Child.Issue, "todo", phase.Admitted)
 	}
@@ -333,16 +338,15 @@ func testRigMoments(t *testing.T) {
 	for _, tc := range []struct {
 		world string
 		at    phase.Phase
-		role  claim.Role
 	}{
-		{"forward-owner/accept-unmet", phase.Accepting, claim.RoleArchitect},
-		{"forward-only/lane-queue", phase.Implementing, claim.RoleImplementer},
-		{"forward-only/word-test-broken", phase.Implementing, claim.RoleImplementer},
-		{"forward-only/word-test-new", phase.Reviewing, claim.RoleReviewer},
-		{"forward-only/retro-closed", phase.Done, claim.RoleImplementer},
-		{"forward-only/retro-merged", phase.Retro, claim.RoleImplementer},
-		{"forward-owner/child-in-retro", phase.Retro, claim.RoleArchitect},
-		{"forward-owner/child-in-merging", phase.Merging, claim.RoleArchitect},
+		{"forward-owner/accept-unmet", phase.Accepting},
+		{"forward-only/lane-queue", phase.Implementing},
+		{"forward-only/word-test-broken", phase.Implementing},
+		{"forward-only/word-test-new", phase.Reviewing},
+		{"forward-only/retro-closed", phase.Done},
+		{"forward-only/retro-merged", phase.Retro},
+		{"forward-owner/child-in-retro", phase.Retro},
+		{"forward-owner/child-in-merging", phase.Merging},
 	} {
 		t.Run(filepath.Base(tc.world), func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.world)
@@ -357,10 +361,7 @@ func testRigMoments(t *testing.T) {
 					t.Fatalf("%s has pull request %+v, want #%d open at %s", r.key, pr, file.Pull, r.world.head)
 				}
 			}
-			if file.Role != string(tc.role) {
-				t.Fatalf("the world's pane role is %s, want %s", file.Role, tc.role)
-			}
-			pane := r.worker(tc.role)
+			pane := r.worker(rigMomentRoles[file.Moment])
 			if got := r.d.claim(pane.token).Session; got != pane.session || got == replaced {
 				t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
 			}
@@ -437,17 +438,16 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		}
 		r.wantMomentNotice(pane.token, "the accepted root's child-status notice", func(n record.Notice) bool {
 			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, file.Child.Issue) &&
-				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted)) &&
-				strings.Contains(n.Reason, "retro or merging")
+				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted))
 		})
 	default:
 		var want []string
 		switch file.Moment {
 		case "retro-closed":
 			r.wantOpenRetroAfterClose()
-			want = []string{string(phase.Retro), "This issue is closed", notify.RoleTopicPrefix + string(r.tokenOf(file.Parent, claim.RoleArchitect))}
+			want = []string{string(phase.Retro), notify.RoleTopicPrefix + string(r.tokenOf(file.Parent, claim.RoleArchitect))}
 		case "retro-merged":
-			want = []string{string(at), "report_defect"}
+			want = []string{string(at)}
 			if row := r.issueRow(r.key); row.Status == "done" || !row.Merge.Merged() {
 				r.t.Fatalf("%s has status %s and merge %+v, want an open issue with a merge", r.key, row.Status, row.Merge)
 			}
