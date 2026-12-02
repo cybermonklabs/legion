@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -88,7 +87,8 @@ type ObservedInputs struct {
 
 // Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
 // role whose phase entry and given entry each issue's view carries is the role that works its
-// current phase (phase.RoleFor), and the two handshake times beside them are that role's claim's,
+// current phase (its running step there, record.Issue.RunningAt, or phase.RoleFor where none runs),
+// and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -309,23 +309,34 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}
+		// What the issue's close waits for, from its stored wait (closeWaitView): an issue in
+		// verifying, and one before its merge that holds a reported defect.
+		closeWait, err := closeWaitView(issue)
+		if err != nil {
+			return api.State{}, err
+		}
+		view.CloseWait = closeWait
 
 		rows := phases[issue.Key]
-		// The reviewer's own row, the single row of its role (the phases table is keyed by issue
-		// and role): the round's decision is read from it, and so is what the round waits on from
-		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
+		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
+		// a row by issue and role: the round's decision is read from it, and so is what the round
+		// waits on from GitHub (mergeWaitView). The zero row is an issue whose reviewer has never
+		// had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). A root carries them as
-		// a child does, since phase.RoleFor answers the architect for admitted and accepting and a
-		// phase role for each phase after; a phase no role works carries neither, where no row
-		// would be read and a difference written for one would never close. No row of a role the
-		// issue has moved past is read either, since that role keeps its entry and is sent nothing.
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
+		// the issue's running step at its phase (record.Issue.WorkerAt), the first in task id
+		// order, and of the phase itself where no step runs at it (phase.RoleFor): so a root carries
+		// them as a child does, the architect at admitted and accepting, a phase role for each phase
+		// of Legion's after, and at step the role of the running step; a phase no role works carries
+		// neither, where no row would be read and a difference written for one would never close. No
+		// row of a role the issue has moved past is read either, since that role keeps its entry and
+		// is sent nothing.
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
-		role := phase.RoleFor(issue.Phase)
+		role := issue.WorkerAt(issue.Phase)
 		if role != "" {
 			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, entries[issueRole{issue: issue.Key, role: role}].given
 		}
@@ -666,10 +677,12 @@ type shownWorker struct {
 //   - an issue's own record decides its phase, its tree and its wait (record.ObservationOf);
 //   - an issue the record holds shows the slot it holds, and a slot of a key the record does not
 //     hold is shown nowhere;
-//   - a phases row whose claim token names a claim of claims shows that claim: the architect's row
-//     as the issue's `architect`, which is no worker of its `workers`, and every other role's row as
-//     that role's entry of `workers`. A row whose claim is not among claims shows nothing, so a
-//     worker's view, and the counts its row carries, exist only while its claim does;
+//   - each role's phases row now (record.PhaseRowOf), whose claim token names a claim of claims,
+//     shows that claim: the architect's row as the issue's `architect`, which is no worker of its
+//     `workers`, and every other role's row as that role's entry of `workers`. Rows that hold
+//     several of one role show the claim of its row now alone, the row the admission pass weighs
+//     it against. A row whose claim is not among claims shows nothing, so a worker's view, and the
+//     counts its row carries, exist only while its claim does;
 //   - then each claim, in claims' order, that no row showed: on its issue's `architect` where that
 //     is empty, and on its role's entry of `workers` where that is empty. The daemon's own
 //     controller (`controller: daemon`) holds a claim on no issue and is skipped: the state shows it
@@ -689,7 +702,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 		for i := range rows {
 			row := &rows[i]
 			shown, live := byToken[row.Claim]
-			if !live {
+			if !live || record.PhaseRowIndex(rows, row.Role) != i {
 				continue
 			}
 			if row.Role == claim.RoleArchitect {

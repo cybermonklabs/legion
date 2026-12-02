@@ -56,7 +56,7 @@ type listenerDeliveryHandlerConfig struct {
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
-	// startRoleForward(client). The forward counts as delivered once the stream acknowledges
+	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
 	// storing it, which is what its wait returns the acknowledgement for: the sequence of the copy
 	// the stream holds under msgID, and Duplicate where an earlier forward stored it. The wait's
 	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
@@ -128,9 +128,9 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
 	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
-	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each: every copy from
-	// where the sweep's last completed pass left off to the stream's end, so a reading that climbs
-	// by many each pass says that pass walked far behind the stream's end.
+	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each. Each walk reads
+	// from where the last completed pass left off through the newest kept copy at walk start.
+	// A large increase each pass means the walk starts far behind the newest kept copy.
 	roleKeptSweepWalked *metrics.Counter
 	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
 	// because a lane the sweep cannot say is finished holds it there
@@ -205,6 +205,8 @@ type listenerDeliveryHandlerConfig struct {
 	// legionHandoffGiveUpWindow (handoffWindow), the bound main.go and the tests' delivery harness
 	// (newListenerDeliveryHarnessOn) set.
 	handoffGiveUpWindow time.Duration
+	// handoffGiveUpClock sets the clock for that window. Nil uses the real clock.
+	handoffGiveUpClock clock.Timeouts
 	// now is the listener's clock, which a kept copy's age and the end of its hour are measured
 	// by, against the time the stream stored the copy: the keep's answer (storeKeptRoleCopy), the
 	// handovers the claim route, the keep and a registration that makes a holder live again
@@ -663,7 +665,7 @@ type roleLaneClaims struct {
 
 // RoleClaim reads role's claim within ctx and roleHolderReadTimeout, whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := withRoleHolderReadBound(ctx, c.clock)
+	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, roleHolderReadTimeout)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
