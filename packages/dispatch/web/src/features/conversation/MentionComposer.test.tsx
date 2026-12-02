@@ -41,6 +41,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -1639,6 +1640,56 @@ test("opening the picker refetches the live agents", async () => {
     await user.paste("@");
     await screen.findByTestId("ref-picker");
     await waitFor(() => expect(listAgents).toHaveBeenCalled());
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+// A session's last activity is a relative `<Timestamp>`, as every other surface shows a time,
+// with the exact time on its `title`.
+test("the mention picker shows a session's last activity as a relative timestamp", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const { view } = renderComposer({ agents: [planner] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@");
+    const option = await screen.findByRole("option", { name: /^Planner\b/ });
+    const seen = new Date(planner.last_seen);
+    const shown = option.querySelector("time");
+    expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
+    expect(shown?.getAttribute("title")).toBe(seen.toLocaleString());
+    expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
+    expect(option.textContent).toContain("/workspaces/planner");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+// The folder stays in the text the filter reads once the detail line splits the time out of it:
+// typing a session's directory still finds that session and nothing else.
+test("typing a session's folder finds it in the mention picker", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
+  const { view } = renderComposer({ agents: [planner, worker] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@/workspaces/worker");
+    await settleRefPickerSearch();
+    const picker = await screen.findByTestId("ref-picker");
+    await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(1));
+    const [row] = within(picker).getAllByRole("option");
+    expect(row?.textContent).toContain("Worker");
+    expect(row?.textContent).toContain("/workspaces/worker");
+    expect(row?.querySelector("time")?.getAttribute("datetime")).toBe(
+      new Date(worker.last_seen).toISOString()
+    );
   } finally {
     view.unmount();
     listAgents.mockRestore();

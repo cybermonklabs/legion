@@ -10,6 +10,7 @@ import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixt
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
@@ -171,6 +172,33 @@ describe("New thread (R10, R11, R15)", () => {
         PLANNER_ROLE,
         PLANNER_SESSION,
       ]);
+    } finally {
+      at.done();
+    }
+  });
+
+  // A live party's last activity is the relative `<Timestamp>` the `@` picker draws after its
+  // folder, never lost from the line once the folder alone is its detail. The issue page carries
+  // no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
+  test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
+    const at = drawWithParties();
+    const seen = new Date(Date.now() - 5 * 60_000);
+    at.agents.mockResolvedValue([plannerAgent({ last_seen: seen.getTime() })]);
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      for (const target of [PLANNER_ROLE, PLANNER_SESSION]) {
+        const shown = option(target)?.querySelector("time");
+        expect(shown?.getAttribute("datetime"), `${target} shows no last activity`).toBe(
+          seen.toISOString()
+        );
+        expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
+        expect(shown, "the issue page carries a title").not.toHaveAttribute("title");
+        expect(option(target)?.textContent).toContain(
+          `/workspaces/planner · ${relativeTimeLabel(seen, Date.now())}`
+        );
+      }
+      expect(option(STOPPED_ROLE)?.querySelector("time"), "a stopped role shows a time").toBeNull();
     } finally {
       at.done();
     }
