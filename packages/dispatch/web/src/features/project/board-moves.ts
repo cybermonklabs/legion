@@ -64,9 +64,9 @@ function liveOnTheLine(key: string): (write: Write) => boolean {
 }
 
 /** Which issues the list draws where a move of this board still not done put them: those with a
- *  board move out (`boardMovesOf`'s `moving`) - its PATCH or its place, its chosen change after
- *  its question closed, or its dry run or its question - whose list entry keeps the rank the
- *  issue stood at until that move's answer comes (`withAnsweredRank`). Sorting one by that rank
+ *  board move out (`boardMovesOf`'s `moving`) - its PATCH or its place, a late place's included,
+ *  or its dry run or its question - whose list entry keeps the rank the issue stood at until that
+ *  move's answer comes (`withAnsweredRank`). Sorting one by that rank
  *  would draw the reader's drop undone, so `inRankOrder` leaves it where it is drawn. Any other
  *  write of an issue - a priority pick, a field, a status written on the issue page - draws it
  *  nowhere it does not stand, so the issue is drawn in Dispatch's order. */
@@ -318,6 +318,8 @@ export function useBoardMoves(
   // move is no longer the one signed in, as every turn of that scope is (`check`).
   const patch = useKeyedWrite({
     ...write,
+    // Its method, so a render that names the method of a stopped press builds no request.
+    method: "PATCH",
     request: ({ input, key, login }: ScopedMoveVariables) => {
       if (signedInLogin(queryClient) !== login) throw new PressedByAnother();
       return issuePatchRequest(key, input);
@@ -352,9 +354,10 @@ export function useBoardMoves(
   // It carries the board's move key, so a read of the list that starts meanwhile waits for it,
   // as it waits for a PATCH. A turn runs only while the person who pressed its move is the one
   // signed in, as a plain move's PATCH does (`patch`): where that person's session lapsed and
-  // someone else signed in in this tab before the turn came, it runs nothing. Every write of the person who pressed it was dropped at that
-  // sign-in (`Writes`), so the move is not kept, and nothing of it - no dry run, no status, no
-  // place, no word of it - goes out or shows under the other person's login.
+  // someone else signed in in this tab before the turn came, it runs nothing. Every write of the
+  // person who pressed it was dropped at that sign-in (`Writes`), so the move is not kept, and
+  // nothing of it - no dry run, no status, no place, no word of it - goes out or shows under the
+  // other person's login.
   const check = useMutation({
     mutationKey: boardMoveMutationKey(project),
     mutationFn: async ({ login, run }: ScopeTurn) => {
@@ -406,10 +409,10 @@ export function useBoardMoves(
    *  list (`gone`, `planDrop`), the board's list was gone, taken out by the end of the person's
    *  session while the place waited its turn (`app.tsx`'s `removeQueries`) or not read at a late
    *  place's landing (`unlisted`), or both cards its drop fell between had left the cell
-   *  (`unanchored`, `insertionIndexAt`). It still goes, as a place
-   *  of its own that is refused before anything goes out (`unplanned`, `placeAttempt`), so the
-   *  board says it was not kept while it is drawn and the shell's Pending changes says it once the
-   *  board has gone, with Discard and no Retry, since it records no standing (`at` is `null`,
+   *  (`unanchored`, `insertionIndexAt`). It still goes, as a place of its own that is refused
+   *  before anything goes out (`unplanned`, `placeAttempt`), so the board says it was not kept
+   *  while it is drawn and the shell's Pending changes says it once the board has gone, with
+   *  Discard and no Retry, since it records no standing (`at` is `null`,
    *  `boardPlaceWrite`'s `retries`). No place ends with nothing said. */
   const placeUnplanned = useCallback(
     async (key: string, why: UnplannedWhy) => {
@@ -607,15 +610,8 @@ export function useBoardMoves(
         const held = new QueryObserver(queryClient, { ...listQuery, enabled: false }).subscribe(
           () => {}
         );
-        // The move is not done while its chosen change is out, after the question closed: the
-        // card is drawn where the reader dropped it, which its list entry does not hold, so
-        // another card's landing leaves it there (`heldByMoves`). At the landing it is done until
-        // the place's own turn: that draw puts the card where Dispatch holds it.
-        const moves = boardMovesOf(queryClient);
-        const waiting = moves.isNewest(key, plan) ? moves.begin(key, plan).end : () => {};
         void end.landing
           .then(async (landing) => {
-            waiting();
             if (landing.kind === "refused") {
               setError(landing.reason);
               return;
@@ -656,7 +652,10 @@ export function useBoardMoves(
               login,
               run: async () => {
                 if (!newest()) return;
-                // Its place is out until it is answered, drawn where the reader dropped the card.
+                // Its place is out until it is answered, drawn where the reader dropped the card,
+                // at a rank the card's list entry does not hold: the move is not done until then,
+                // so another card's landing leaves it there (`heldByMoves`). Before this turn
+                // nothing of the drop is drawn: the card stands where Dispatch holds it.
                 const turn = boardMovesOf(queryClient).begin(key, plan);
                 try {
                   await placeAfterChange(key, plan, landing.answer, send, onPlaced);
@@ -666,10 +665,7 @@ export function useBoardMoves(
               },
             });
           })
-          .finally(() => {
-            waiting();
-            held();
-          });
+          .finally(held);
       }
     },
     [inScope, labels, placeAfterChange, placeUnplanned, project, queryClient, queryKey, sendPlace]

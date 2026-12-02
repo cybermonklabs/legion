@@ -33,10 +33,10 @@ export interface CardMoves {
   ) => { readonly earlier: boolean; readonly end: () => void };
   /** Whether `plan` is the newest move of the card `key` still: no move of it began since. */
   readonly isNewest: (key: string, plan: MovePlan) => boolean;
-  /** Whether a move of the card `key` is not done yet: its PATCH or its place still out, its
-   *  chosen change still out after its question closed, or its dry run or its question still
-   *  open. Once it draws the move, the board draws such a card where the move put it, at a rank
-   *  its list entry does not hold until the move's answer comes (`withAnsweredRank`). */
+  /** Whether a move of the card `key` is not done yet: its PATCH or its place still out, a late
+   *  place's included, or its dry run or its question still open. Once it draws the move, the
+   *  board draws such a card where the move put it, at a rank its list entry does not hold until
+   *  the move's answer comes (`withAnsweredRank`). */
   readonly moving: (key: string) => boolean;
 }
 
@@ -47,7 +47,9 @@ const cardMoves = new WeakMap<QueryClient, CardMoves>();
  * client, so a board left and opened again reads the moves the board before it made. Each call of
  * `moveCard` and `moveCardToLane` that moves the card begins one (`commit`); a call that leaves
  * the card where it is begins none, so it neither stops a place still to come nor counts as a
- * move out. Two things are kept of each card:
+ * move out. A late place begins one more for its own turn, and only while its plan is still the
+ * card's newest, so it changes no newest plan (`placeOnceChanged`). Two things are kept of each
+ * card:
  * - The plan of its newest move. A chosen change that lands after its question closed places the
  *   card only while its move is still the newest (`placeOnceChanged`): a later move of the card
  *   waits on the issue's line behind the change and goes before that place, which would overwrite

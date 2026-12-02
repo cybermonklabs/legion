@@ -89,7 +89,10 @@ export type KeyedWriteMade<TData, TVariables> =
     }
   | {
       readonly write?: undefined;
-      readonly method?: undefined;
+      /** The method of every request `request` makes, where it is one: a render that names the
+       *  method of a stopped press reads it, rather than building that press's request again,
+       *  which a request that can refuse at its turn would throw. */
+      readonly method?: WriteMethod;
       readonly target: (variables: TVariables) => string | undefined;
       readonly request: (variables: TVariables) => WriteRequest<TData>;
     };
@@ -373,7 +376,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   /** The method of the request a press of `variables` makes. */
   const methodOf = (variables: TVariables): WriteMethod =>
     write === undefined
-      ? request(variables).method
+      ? (method ?? request(variables).method)
       : typeof method === "function"
         ? method(variables)
         : method;
