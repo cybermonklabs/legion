@@ -373,8 +373,6 @@ func TestManifestMatchesTheSandboxCRD(t *testing.T) {
 	}
 }
 
-// What the operator adds to a pod is sent in fields the CRD declares, so the API server keeps every
-// one of them.
 func TestTheOperatorsPodIsSentInFieldsTheSandboxCRDDeclares(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -559,8 +557,8 @@ func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	}
 }
 
-// The init containers run where the provisioning Secret is mounted, or on the issue volume every
-// agent of the issue can write, so nothing either executes may come from the issue volume.
+// workspace-init runs where the provisioning Secret is mounted and on the issue volume every agent
+// of the issue can write, so nothing it executes may come from the issue volume.
 func TestTheInitContainersPathNamesNoIssueVolumeDirectory(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -656,9 +654,9 @@ func TestIssuePodHasOneWorkspaceInitAndNoFeedMount(t *testing.T) {
 // jj keeps a repository's `--repo` configuration under $XDG_CONFIG_HOME, so what workspace-init
 // sets there reaches the agent's jj only when both containers have one config home, on a volume
 // both mount. It is in memory, so every pod's starts empty and nothing an agent wrote reaches
-// workspace-init's jj. The setup containers keep the image's home directory cache, data and state
-// homes, so nothing of the issue's scratch reaches a container that holds the provisioning token
-// or provisions the issue's clone.
+// workspace-init's jj. workspace-init keeps the image's home directory cache, data and state homes,
+// so nothing of the issue's scratch reaches the container that holds the provisioning token and
+// provisions the issue's clone.
 func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -887,12 +885,12 @@ func mustRead(t *testing.T, path string) []byte {
 // The roles of one issue pod share the pod's network namespace, and Oh My Pi's browser broker lock
 // is an abstract unix socket named from the lock path under its state root: one state root would
 // make it one name across every role of the pod, the first role's lock blocking every other role's
-// broker. The value is on the issue's volume, deliberately: Oh My Pi's logs, Chromium's profiles
-// and the installed plugin generation are charged to neither the pod's memory nor the pod's
-// ephemeral storage, and they outlive a restart of the pod's launcher container. A state home
-// reached through a sub-path mount, or one overlapping the workspace or uv's directories, is a
-// directory whose contents are no longer the role's alone, and the broker-lock reasoning quietly
-// stops holding.
+// broker. Each role's XDG_STATE_HOME is on the issue's volume, deliberately: Oh My Pi's logs,
+// Chromium's profiles and the installed plugin generation are charged to neither the pod's memory
+// nor the pod's ephemeral storage, and they outlive a restart of the pod's launcher container. A
+// state home reached through a sub-path mount, or one overlapping the workspace or uv's
+// directories, is a directory whose contents are no longer the role's alone, and the broker-lock
+// reasoning quietly stops holding.
 func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -990,12 +988,12 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
-// The runtime names the path and the pod's launcher writes it, so a constant of the installer's is
-// what keeps the two from drifting into a role told a check nothing ever put there: every write
-// path of that role refuses when the file is not there. It is under the scratch because that is
-// the place of the pod's disk every role is told the same of and nothing outlives the pod: a check
-// that publishes as often as this one is never kept past its pod. The controller's pod is in the
-// cases too: it writes to GitHub as a role does.
+// The runtime names PUBLIC_LEAK_CHECK at leakguard.InstalledCheck and the pod's launcher writes the
+// check there, so a constant of the installer's is what keeps the two from drifting into a role
+// told a check nothing ever put there: every write path of that role refuses when the file is not
+// there. It is under the scratch because that is the place of the pod's disk every role is told the
+// same of: a check that publishes as often as this one is installed per pod. The controller's pod
+// is in the cases too: it writes to GitHub as a role does.
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1035,7 +1033,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 	}
 	// The runtime names these four on the issue's volume for a reason of their own:
 	// LEGION_WORKSPACE is the issue's checkout, which workspace-init provisions before the pod's
-	// launcher container starts; uv makes its own two, which the tree's pods share by design; and
+	// launcher container starts; uv makes its own two, which the issue's roles share by design; and
 	// PUBLIC_LEAK_CHECK is no directory but a file the pod's launcher installs there. A fifth
 	// exemption has to be argued for rather than slipped in.
 	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
@@ -1321,10 +1319,10 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// A name added to the environment and in neither runtimeOwned nor composed is one a spec could
-// override; a name left in one of them that the environment no longer sets is one a spec is
-// refused for nothing. The sets are kept apart by what an operator may do with a name, not by who
-// writes the value the container carries.
+// A name added to the environment and not in specOwned is one a spec could override; a name left in
+// specOwned that the environment no longer sets is one a spec is refused for nothing. runtimeOwned
+// and composed are kept apart by what an operator may do with a name, not by who writes the value
+// the container carries.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for name, agentSecrets := range map[string]*AgentSecrets{
@@ -1624,7 +1622,8 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if !strings.Contains(joined, strings.Join(want, "\x00")) || strings.Index(joined, "--agent-secrets-key-dir") > strings.Index(joined, "\x00--\x00") {
 				t.Fatalf("shim command %v, want the three flags before --", worker.Command)
 			}
-			// The probe pod carries none of it: it runs no shim and enrolls nothing.
+			// The probe pod carries no agent-secrets token or key volume: it runs no shim and
+			// enrolls nothing.
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
 				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, agentSecretsKeyVolume) {
@@ -2166,9 +2165,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 	block := testMicroVM()
 	dedicated := corev1.Toleration{Key: "example.com/dedicated", Operator: corev1.TolerationOpEqual, Value: "builds", Effect: corev1.TaintEffectNoSchedule}
 	for name, operator := range map[string]struct {
-		// scheduling is made afresh at each call.
-		scheduling func() Scheduling
-		// selector and tolerations are what a gVisor pod selects and tolerates under it.
+		scheduling  func() Scheduling
 		selector    map[string]string
 		tolerations []corev1.Toleration
 	}{
@@ -2188,8 +2185,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 				return r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
 			}
 			for what, tc := range map[string]struct {
-				pod corev1.PodSpec
-				// class is the ComputeClass a microVM pod runs on, and "" for a gVisor pod.
+				pod   corev1.PodSpec
 				class string
 			}{
 				"a fresh issue pod":                         {podOf(t, gVisor, rootSpec(t)), ""},
@@ -2910,9 +2906,9 @@ func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
 	}
 }
 
-// A microVM launch puts the label on the Sandbox's pod template, where the controller copies a
-// pod's labels from, and so on the pod. This gVisor project's canary list names an issue, which
-// never moves the controller's pod into a microVM.
+// A microVM launch puts the label on the Sandbox's pod template, where the Agent Sandbox controller
+// copies a pod's labels from, and so on the pod. This gVisor project's canary list names an issue,
+// which never moves the controller's pod into a microVM.
 func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
