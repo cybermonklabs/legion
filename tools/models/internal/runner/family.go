@@ -92,9 +92,11 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		return row, nil
 	}
 	var generate checker.Output
+	start := time.Now()
+	ctx, meter := metered(ctx)
 	defer func() {
 		row.Elapsed = checker.Elapsed(generate, checker.Output{Elapsed: row.Elapsed})
-		q.results.Time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed)
+		q.time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed, meter.usage(since(start)))
 	}()
 	fail := func(err error) (report.Row, error) {
 		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
@@ -119,7 +121,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		}
 		return fail(err)
 	}
-	defer os.RemoveAll(tree)
+	defer q.removeTree(tree)
 	root, err := os.OpenRoot(tree)
 	if err != nil {
 		return fail(err)
@@ -165,9 +167,9 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	flags := groupedFlags([]string{"--invariants"}, holds)
-	// An omitted --main makes Quint use the shard file's module name.
-	out, _ := q.capture(ctx, tree, main, "", flags, in.Timeout)
+	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
+	// A shard's own module is the main module of its one run, which transpiles the shard alone.
+	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout, limit)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil
 }

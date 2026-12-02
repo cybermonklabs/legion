@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -104,21 +105,26 @@ func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 // names every secret it puts in the command's environment, the broker AGENT_SECRETS_URL names and
 // the kind of its store, never a value, and it is written before the command runs - a reader of
 // the command's own log sees the source above its first line. The line is quoted wherever that
-// output is, so for every store kind it names no host, account, region or project.
+// output is, so for every store kind it names no host, account, region or project. A broker of
+// this release lists its declared kinds beside its store, and the line names the store alone.
 func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	const prefix = "agent-secrets: GRANT_ME from the broker AGENT_SECRETS_URL names"
+	withKinds := func(settings Settings) *Settings {
+		settings.Kinds = fakeSettingsKinds
+		return &settings
+	}
 	for _, row := range []struct {
 		name     string
 		settings *Settings // nil: a broker too old to serve GET /v1/settings
 		line     string
 	}{
-		{"gcp", &fakeSettings, prefix + " (GCP Secret Manager)\n"},
-		{"aws", &Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
+		{"gcp", withKinds(fakeSettings), prefix + " (GCP Secret Manager)\n"},
+		{"aws", withKinds(Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}), prefix + " (AWS Secrets Manager)\n"},
 		{"a broker from before the store field", &Settings{Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
-		{"a store this release does not know", &Settings{Store: "vault"}, prefix + " (vault)\n"},
+		{"a store this release does not know", withKinds(Settings{Store: "vault"}), prefix + " (vault)\n"},
 		{"no settings route", nil, prefix + "\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -642,6 +648,7 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 	dial := func(errno syscall.Errno) error {
 		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
 	}
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, row := range []struct {
 		name    string
 		err     error
@@ -656,6 +663,8 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 		{"host unreachable", dial(syscall.EHOSTUNREACH), "nothing answered at secrets.internal.example: no connection could be made", answered},
 		{"any other dial failure", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("socket: too many open files")}, "no connection could be made", answered},
 		{"timed out", context.DeadlineExceeded, "did not answer in time", answered},
+		{"read timed out", readTimeout, "did not answer in time", answered},
+		{"read timed out wrapped by the transport's read loop", fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout), "did not answer in time", answered},
 		{"an HTTP answer to HTTPS", tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}, answered, ""},
 		{"an HTTP answer to HTTPS, as net/http reports it", http.ErrSchemeMismatch, answered, ""},
 		{"an untrusted certificate", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, answered, ""},
