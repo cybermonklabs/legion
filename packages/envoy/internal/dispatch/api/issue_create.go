@@ -648,8 +648,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
-	event, err := s.queueStampedEvent(ledger, issueOwner(key).event("issue.created", actor, payload), "artifact", artifactID)
-	if err != nil {
+	created := issueOwner(key).event("issue.created", actor, payload)
+	var event model.Event
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		appended := func(written model.Event) { event = written }
+		var err error
+		if ledger.PendingIssue(*created.IssueKey) {
+			err = s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, appended)
+		} else {
+			err = s.deps.Events.QueueAppend(b, created, appended)
+		}
+		if err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", artifactID)
+		return nil
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -688,7 +702,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), event)
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}

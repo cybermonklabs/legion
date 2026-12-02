@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -242,7 +243,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	// The new priority takes the last place of the one order. RankAt with neither neighbour
 	// named answers the key after the last one, under the allocation lock it takes first, so two
 	// creates at once write two keys rather than one (prioritystore.RankAt).
-	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
+	order, err := prioritystore.RankAt(r.Context(), tx, nil, id, "", "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -446,6 +447,14 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	at := time.Now().UTC()
+	var heldRank rankorder.Held
+	if input.Rank != nil {
+		heldRank, err = rankorder.Lock(r.Context(), tx, rankorder.PriorityList())
+		if err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("lock priority rank allocation: %w", err))
+			return
+		}
+	}
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
 		if err != nil {
@@ -462,7 +471,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	if input.Rank != nil {
-		if _, err := prioritystore.Move(r.Context(), tx, id, before, after, actor, at); err != nil {
+		if _, err := prioritystore.Move(r.Context(), tx, heldRank, id, before, after, actor, at); err != nil {
 			s.refusePriorityWrite(w, r, id, err)
 			return
 		}

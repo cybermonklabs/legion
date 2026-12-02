@@ -12,17 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
-// RankAt answers the order key one priority takes between two of its neighbours, and takes the
-// allocation lock first so two moves cannot allocate the same key. Before names the priority
-// this one lands above; after names the one it lands below. An empty neighbour is omitted;
-// naming neither puts the priority last.
-//
-// The id is left out of its own neighbourhood. It need not exist yet: a caller about to create
-// a priority passes the id it is about to write.
-func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
-	held, err := rankorder.Lock(ctx, tx, rankorder.PriorityList())
-	if err != nil {
-		return "", fmt.Errorf("lock priority rank allocation: %w", err)
+// RankAt allocates a key between the named neighbours, or at the end when neither is named.
+// A create passes nil for held so RankAt takes the rank lock; a move passes the lock it already holds.
+func RankAt(ctx context.Context, tx pgx.Tx, held *rankorder.Held, id, before, after string) (string, error) {
+	if held == nil {
+		lock, err := rankorder.Lock(ctx, tx, rankorder.PriorityList())
+		if err != nil {
+			return "", fmt.Errorf("lock priority rank allocation: %w", err)
+		}
+		held = &lock
 	}
 	var place rankorder.Place
 	if before != "" {
@@ -31,7 +29,7 @@ func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, e
 	if after != "" {
 		place.After = &after
 	}
-	key, err := rankorder.Allocate(ctx, tx, held, id, place)
+	key, err := rankorder.Allocate(ctx, tx, *held, id, place)
 	if err == nil {
 		return key, nil
 	}
@@ -52,12 +50,10 @@ func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, e
 	return "", err
 }
 
-// Move writes one priority's order: the key RankAt answers for the neighbours named, onto the
-// node row and into the log, in the caller's one transaction. It answers the key it wrote, which
-// is what the route hands back. An id the store does not hold is ErrNoPriority, and a neighbour
-// it does not hold is ErrRankNeighbor.
-func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.Actor, at time.Time) (string, error) {
-	key, err := RankAt(ctx, tx, id, before, after)
+// Move allocates a key under the rank lock the caller already holds, writes it to the node
+// and the log, and returns it. A missing id is ErrNoPriority and a bad neighbour is ErrRankNeighbor.
+func Move(ctx context.Context, tx pgx.Tx, held rankorder.Held, id, before, after string, actor model.Actor, at time.Time) (string, error) {
+	key, err := RankAt(ctx, tx, &held, id, before, after)
 	if err != nil {
 		return "", err
 	}

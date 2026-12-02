@@ -177,12 +177,25 @@ func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended fu
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
 }
 
+// QueueAppendForNewIssue appends to an issue inserted in this transaction. Its project is
+// already known, and no other transaction can write the issue before this one commits.
+func (b *Broker) QueueAppendForNewIssue(batch *store.WriteBatch, e model.Event, project string, appended func(model.Event)) error {
+	if e.IssueKey == nil {
+		return fmt.Errorf("event on a new issue requires an issue owner")
+	}
+	return b.queueAppend(batch, e, nil, project, appended)
+}
+
 // QueueAppendWithLogins is QueueAppend for an event whose payload names thread_logins: the insert
 // itself reads them (logins) and writes them into the payload it stores, so they are what the
 // transaction's earlier statements, and the user_threads triggers those fired, left - what the
 // writer would read after its write - with no read in Go between the write and the event. The
 // appended event carries them too. A nil logins is QueueAppend.
 func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event)) error {
+	return b.queueAppend(batch, e, logins, "", appended)
+}
+
+func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Logins, newIssueProject string, appended func(model.Event)) error {
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
@@ -211,7 +224,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 	}
 	event := &e
-	lockEventOwner(batch, event)
+	lockEventOwner(batch, event, newIssueProject)
 	// One statement takes the next sequence from the owner row and advances the row to the event
 	// it inserted. Every statement of a data-modifying CTE reads one snapshot, so the insert reads
 	// last_seq as the statements before it left it, and the owner's update writes the very
@@ -429,10 +442,14 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 // Every branch also takes the transaction's id (pg_current_xact_id, scanned and discarded) in a
 // statement queued before the insert draws an event id: the writer invariant Append documents.
 // Inside a savepoint pg_current_xact_id assigns and returns the top-level transaction's id, which
-// is the one snapshots list. An ownerless event has no lock and no row and takes only the id.
-func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
+// is the one snapshots list. An ownerless event or one on an issue inserted in this transaction
+// takes only the id. Before commit there is no other writer of that issue to order against.
+func lockEventOwner(batch *store.WriteBatch, e *model.Event, newIssueProject string) {
+	if newIssueProject != "" {
+		e.Project = newIssueProject
+	}
 	owner, ok := eventOwnerLock(*e)
-	if !ok {
+	if !ok || newIssueProject != "" {
 		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
 		return
 	}

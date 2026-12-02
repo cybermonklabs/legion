@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -332,6 +333,10 @@ const rankAllocatorPackage = rankModule + "internal/dispatch/store/rankorder"
 // executable source. It does not import rankorder, so it can report missing callers on the base.
 func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 	writers, calls := rankWriterGraph(t)
+	foundWriters := make(map[string]bool, len(writers))
+	for writer := range writers {
+		foundWriters[path.Base(writer.pkg)+"."+writer.name] = true
+	}
 	coveredWriters, coveredRoutes := map[string]bool{}, map[string]bool{}
 	for _, row := range rankOrderRows() {
 		coveredRoutes[row.route] = true
@@ -340,23 +345,23 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 		}
 	}
 	for _, writer := range slices.Sorted(maps.Keys(coveredWriters)) {
-		if !writers[writer] {
+		if !foundWriters[writer] {
 			t.Errorf("%s: no such caller of rankorder.Lock or rankorder.Allocate", writer)
 		}
 	}
-	for _, writer := range slices.Sorted(maps.Keys(writers)) {
+	for _, writer := range slices.Sorted(maps.Keys(foundWriters)) {
 		if !coveredWriters[writer] {
 			t.Errorf("%s calls the rank allocator but has no lock-order row", writer)
 		}
 	}
 
 	type mountedRankRoute struct {
-		handler  string
+		handler  rankCallable
 		requests []any
 	}
 	routes := map[string]mountedRankRoute{}
 	for _, declared := range routeRegistry {
-		routes[declared.Method+" "+declared.Pattern] = mountedRankRoute{handlerName(declared.Handler), []any{declared.Shape.Request}}
+		routes[declared.Method+" "+declared.Pattern] = mountedRankRoute{rankRouteHandler(declared.Handler), []any{declared.Shape.Request}}
 	}
 	for _, mounted := range (&server{}).routes() {
 		if !mounted.columns { // routeDecl is covered above using its original handler.
@@ -366,7 +371,7 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 		for _, arm := range mounted.Body.Arms {
 			requests = append(requests, arm)
 		}
-		routes[mounted.Method+" "+mounted.Pattern] = mountedRankRoute{handlerName(mounted.Handler), requests}
+		routes[mounted.Method+" "+mounted.Pattern] = mountedRankRoute{rankRouteHandler(mounted.Handler), requests}
 	}
 	rankless := map[string]string{
 		"POST /api/v1/issues/{key}/status-change": "The status-change plan sets status and parent, never rank.",
@@ -381,7 +386,7 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 			}
 			continue
 		}
-		if !coveredRoutes[route] && reachesRankWriter("api."+mounted.handler, calls, writers, map[string]bool{}) {
+		if !coveredRoutes[route] && reachesRankWriter(mounted.handler, calls, writers, map[rankCallable]bool{}) {
 			t.Errorf("%s reaches a rank writer but has neither a lock-order row nor a rankless entry", route)
 		}
 	}
@@ -405,20 +410,36 @@ func requestNamesRank(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	return found
 }
 
-func reachesRankWriter(fn string, calls map[string][]string, writers, seen map[string]bool) bool {
+type rankCallable struct {
+	pkg, name string
+	method    bool
+}
+
+func rankRouteHandler(handler any) rankCallable {
+	full := runtime.FuncForPC(reflect.ValueOf(handler).Pointer()).Name()
+	i := strings.LastIndex(full, "/") + 1
+	base, symbol, _ := strings.Cut(full[i:], ".")
+	_, method, isMethod := strings.Cut(symbol, ".")
+	if isMethod {
+		symbol = method
+	}
+	return rankCallable{full[:i] + base, strings.TrimSuffix(symbol, "-fm"), isMethod}
+}
+
+func reachesRankWriter(fn rankCallable, calls map[rankCallable][]rankCallable, writers, seen map[rankCallable]bool) bool {
 	if seen[fn] {
 		return false
 	}
 	seen[fn] = true
-	return writers[fn] || slices.ContainsFunc(calls[fn], func(callee string) bool {
+	return writers[fn] || slices.ContainsFunc(calls[fn], func(callee rankCallable) bool {
 		return reachesRankWriter(callee, calls, writers, seen)
 	})
 }
 
-func rankWriterGraph(t *testing.T) (map[string]bool, map[string][]string) {
+func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]rankCallable) {
 	t.Helper()
 	root := filepath.Join("..", "..", "..") // Test binaries run in the package directory.
-	writers, calls := map[string]bool{}, map[string][]string{}
+	writers, calls := map[rankCallable]bool{}, map[rankCallable][]rankCallable{}
 	files := token.NewFileSet()
 	err := filepath.WalkDir(root, func(filename string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -433,7 +454,9 @@ func rankWriterGraph(t *testing.T) (map[string]bool, map[string][]string) {
 		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
 			return nil
 		}
-		parsed, err := parser.ParseFile(files, filename, nil, parser.SkipObjectResolution)
+		// Resolve identifiers within each file so a local call is not mistaken for a
+		// declaration with the same name elsewhere in the package.
+		parsed, err := parser.ParseFile(files, filename, nil, 0)
 		if err != nil {
 			return err
 		}
@@ -459,34 +482,38 @@ func rankWriterGraph(t *testing.T) (map[string]bool, map[string][]string) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			name := path.Base(pkg) + "." + fn.Name.Name
+			caller := rankCallable{pkg, fn.Name.Name, fn.Recv != nil}
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
-				callee := ""
+				callee := rankCallable{pkg: pkg}
 				switch f := call.Fun.(type) {
 				case *ast.Ident:
-					callee = f.Name
-					if pkg != rankAllocatorPackage && imports["."] == rankAllocatorPackage && (callee == "Lock" || callee == "Allocate") {
-						writers[name] = true
-					}
-				case *ast.SelectorExpr:
-					callee = f.Sel.Name
-					if x, ok := f.X.(*ast.Ident); ok && imports[x.Name] != "" {
-						imported := imports[x.Name]
-						if pkg != rankAllocatorPackage && imported == rankAllocatorPackage && (callee == "Lock" || callee == "Allocate") {
-							writers[name] = true
-						}
-						if strings.HasPrefix(imported, rankModule) {
-							calls[name] = append(calls[name], path.Base(imported)+"."+callee)
-						}
+					if f.Obj != nil && f.Obj.Kind != ast.Fun {
 						return true
 					}
+					callee.name = f.Name
+					if f.Obj == nil && imports["."] == rankAllocatorPackage && (f.Name == "Lock" || f.Name == "Allocate") {
+						callee.pkg = rankAllocatorPackage
+					}
+				case *ast.SelectorExpr:
+					callee.name = f.Sel.Name
+					if x, ok := f.X.(*ast.Ident); ok && x.Obj == nil && imports[x.Name] != "" {
+						callee.pkg = imports[x.Name]
+					} else {
+						callee.method = true
+					}
+				default:
+					return true
 				}
-				if callee != "" {
-					calls[name] = append(calls[name], path.Base(pkg)+"."+callee)
+				if pkg != rankAllocatorPackage && callee.pkg == rankAllocatorPackage && !callee.method &&
+					(callee.name == "Lock" || callee.name == "Allocate") {
+					writers[caller] = true
+				}
+				if strings.HasPrefix(callee.pkg, rankModule) {
+					calls[caller] = append(calls[caller], callee)
 				}
 				return true
 			})
