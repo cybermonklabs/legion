@@ -1547,10 +1547,41 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
                      f"nothing skips them there; name that package's step here, or move the -skip to the step "
                      f"that runs them")
 # The formal-models manifest's daemon replay tests need Quint rather than the daemon-go runner.
-# Both daemon lanes skip them by name, including when the package moves between those lanes.
-MODEL_REPLAY_TESTS = []
+# Both daemon lanes skip them by name, including when the package moves between those lanes. The
+# names come from the manifest's go_tests, so the skips cannot drift from what formal-models runs.
 MODEL_REPLAY_NAME = r"Test[A-Z][A-Za-z0-9]*ModelAgreesWithTheCode"
 MODELS_MANIFEST = "tests/models/manifest.json"
+
+
+def model_replay_tests():
+    """The daemon replay tests the formal-models manifest selects by an exact `^Test…$` pattern,
+    each held to a property that refers to it and to a declaration the formal-models linux/arm64
+    build compiles."""
+    packages = {}
+    for model in targets(MODELS_MANIFEST, "models"):
+        for test in model.get("go_tests", []):
+            if test["module"] != DAEMON:
+                continue
+            match = re.fullmatch(rf"\^({MODEL_REPLAY_NAME})\$", test["run"])
+            if match is None:
+                continue
+            name = match.group(1)
+            if name in packages:
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} more than once")
+            if not any(prop.get("go_test") == test["name"] for prop in model["properties"]):
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} without a property referring to {test['name']}")
+            packages[name] = (Path(DAEMON) / test["package"]).as_posix()
+    for package in sorted(set(packages.values())):
+        expected = {name for name, directory in packages.items() if directory == package}
+        files = declared_tests(DAEMON, [package], expected, (ARM64,))
+        missing = expected.difference(name for tests in files.values() for name in tests)
+        if missing:
+            raise ValueError(f"{MODELS_MANIFEST} selects {', '.join(sorted(missing))}, which no file of "
+                             f"{package} declares in the formal-models linux/arm64 build")
+    return sorted(packages)
+
+
+MODEL_REPLAY_TESTS = model_replay_tests()
 
 
 def daemon_test_scripts(replays):
@@ -1613,44 +1644,6 @@ def hold_supervise_table_tests():
 
 
 hold_supervise_table_tests()
-
-
-def hold_model_replay_tests(names):
-    """Hold the daemon-go skips to exact formal-models selectors and to compiled declarations."""
-    patterns = {f"^{name}$": name for name in names}
-    if len(patterns) != len(names) or any(not re.fullmatch(MODEL_REPLAY_NAME, name) for name in names):
-        raise ValueError("MODEL_REPLAY_TESTS must contain unique Test<Model>ModelAgreesWithTheCode names")
-    packages = {}
-    for model in targets(MODELS_MANIFEST, "models"):
-        for test in model.get("go_tests", []):
-            if test["module"] != DAEMON:
-                continue
-            pattern = test["run"]
-            if not re.fullmatch(rf"\^{MODEL_REPLAY_NAME}\$", pattern):
-                continue
-            name = patterns.get(pattern)
-            if name is None:
-                raise ValueError(f"{MODELS_MANIFEST} selects {pattern}, which daemon-go does not skip: "
-                                 "add the name to MODEL_REPLAY_TESTS")
-            if name in packages:
-                raise ValueError(f"{MODELS_MANIFEST} selects {name} more than once")
-            if not any(prop.get("go_test") == test["name"] for prop in model["properties"]):
-                raise ValueError(f"{MODELS_MANIFEST} selects {name} without a property referring to {test['name']}")
-            packages[name] = (Path(DAEMON) / test["package"]).as_posix()
-    for name in names:
-        if name not in packages:
-            raise ValueError(f"MODEL_REPLAY_TESTS names {name}, which {MODELS_MANIFEST} does not select: "
-                             f"add a daemon Go check with run: ^{name}$")
-    for package in sorted(set(packages.values())):
-        expected = {name for name, directory in packages.items() if directory == package}
-        files = declared_tests(DAEMON, [package], expected, (ARM64,))
-        missing = expected.difference(name for tests in files.values() for name in tests)
-        if missing:
-            raise ValueError(f"MODEL_REPLAY_TESTS names {', '.join(sorted(missing))}, which no file of "
-                             f"{package} declares in the formal-models linux/arm64 build")
-
-
-hold_model_replay_tests(MODEL_REPLAY_TESTS)
 
 
 # ---------------------------------------------------------------- the envoy race lane

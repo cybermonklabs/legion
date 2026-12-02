@@ -201,11 +201,11 @@ def daemon_model_replay(root, scenario):
     from_root(root)
     name = "TestFixtureModelAgreesWithTheCode"
     try:
-        reads.hold_model_replay_tests([] if scenario == "unlisted" else [name])
+        names = reads.model_replay_tests()
     except ValueError as refusal:
         return f"RAISED: {refusal}"
     plain, race = (words[words.index("-skip") + 1]
-                   for words in map(shlex.split, reads.daemon_test_scripts([name])))
+                   for words in map(shlex.split, reads.daemon_test_scripts(names)))
     commands = [command for entry in expansion["model_steps"](path, job, step, script)
                 for command in expansion["commands_of"](entry) if entry.workdir == reads.DAEMON]
     run, = [command.run for command in commands if command.packages == ["./checks"]]
@@ -6282,7 +6282,7 @@ for variant in with-code without-code; do
   fi
 done
 
-echo "case: a daemon replay is skipped by daemon-go and selected by its formal-models manifest"
+echo "case: a daemon replay its formal-models manifest selects is skipped by daemon-go and run by formal-models"
 replays="$work/daemon-replay"
 mkdir -p "$replays/packages/daemon/checks" "$replays/tests/models"
 printf 'module example.com/daemon\n\ngo 1.18\n' > "$replays/packages/daemon/go.mod"
@@ -6294,8 +6294,11 @@ printf 'package checks\nimport "testing"\nfunc TestFixtureModelAgreesWithTheCode
 out=$(ask daemon_model_replay "$replays" listed)
 check "only formal-models runs the listed replay and no pattern matches the similar name" \
   "$(is "$out" 'plain=True race=True formal-models=True control=False')"
-out=$(ask daemon_model_replay "$replays" unlisted)
-check "the manifest cannot select an unlisted daemon replay" "$(contains "$out" '^RAISED: .*daemon-go does not skip')"
+replace "$replays/tests/models/manifest.json" '"run":"^TestFixtureModelAgreesWithTheCode$"' '"run":"^(TestFixtureModelAgreesWithTheCode)$"'
+out=$(ask daemon_model_replay "$replays" inexact)
+check "a run that is no exact ^Test…ModelAgreesWithTheCode$ pattern is no daemon replay, so daemon-go runs it" \
+  "$(is "$out" 'plain=False race=False formal-models=True control=False')"
+replace "$replays/tests/models/manifest.json" '"run":"^(TestFixtureModelAgreesWithTheCode)$"' '"run":"^TestFixtureModelAgreesWithTheCode$"'
 replace "$replays/tests/models/manifest.json" '"properties":[{"go_test":"replay"}]' '"properties":[]'
 out=$(ask daemon_model_replay "$replays" unreferenced)
 check "a listed replay must serve a model property" "$(contains "$out" '^RAISED: .*without a property referring to replay')"
