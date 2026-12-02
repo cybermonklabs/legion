@@ -1887,15 +1887,44 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) error {
-	pulls, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
+	_, _, err := a.FreshPullRequestHead(ctx, pool, client, broker, repoFull, number, now)
+	return err
+}
+
+// FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was stored.
+type FreshHead struct {
+	PullRequestHead
+	// HeadRepository is the repository GitHub names for the head branch, "" where it names none (a deleted fork).
+	HeadRepository string
+}
+
+// FreshPullRequestHead reads and stores a pull request with the App's read token.
+// If it only stamps an existing row, it returns no head and false.
+// It returns rate limits as *githubapp.RateLimitError.
+func (a *Attributor) FreshPullRequestHead(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull string, number int, now time.Time,
+) (FreshHead, bool, error) {
+	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
 	if stamp {
-		return errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
+		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		return err
+		if limited, ok := githubapp.AsRateLimit(err); ok {
+			return FreshHead{}, false, limited
+		}
+		return FreshHead{}, false, err
 	}
-	_, err = StoreCommitPulls(ctx, pool, broker, pulls)
-	return err
+	pulls := CommitPulls{Heads: []PullRequestHead{read.head}, storedUnder: repoFull}
+	if _, err := StoreCommitPulls(ctx, pool, broker, pulls); err != nil {
+		return FreshHead{}, false, err
+	}
+	return FreshHead{PullRequestHead: read.head, HeadRepository: read.headRepo}, true, nil
+}
+
+type headRead struct {
+	head     PullRequestHead
+	headRepo string
 }
 
 // readPullRequestHead is the shared GitHub read of a refresh. stamp means that the caller
@@ -1903,31 +1932,34 @@ func (a *Attributor) RefreshPullRequestHead(
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client,
 	repoFull string, number int, now time.Time,
-) (CommitPulls, bool, error) {
+) (headRead, bool, error) {
 	canonical := a.canonical(repoFull)
 	owner, repo, err := refs.SplitGitHubRepo(canonical)
 	if err != nil {
-		return CommitPulls{}, true, err
+		return headRead{}, true, err
 	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
-			return CommitPulls{}, true, nil
+			return headRead{}, true, nil
 		}
-		return CommitPulls{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", canonical, number, err)
+		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", canonical, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-			return CommitPulls{}, true, nil
+			return headRead{}, true, nil
 		}
-		return CommitPulls{}, false, err
+		return headRead{}, false, err
 	}
 	attributed, err := a.attributePayload(ctx, pool, client, token, canonical, payload)
 	if err != nil {
-		return CommitPulls{}, false, err
+		return headRead{}, false, err
 	}
-	return CommitPulls{Heads: []PullRequestHead{headRow(canonical, payload, attributed, &now)}, storedUnder: repoFull}, false, nil
+	return headRead{
+		head:     headRow(canonical, payload, attributed, &now),
+		headRepo: headRepositoryOf(payload),
+	}, false, nil
 }
 
 // ReadPullRequestHead reads exactly what RefreshPullRequestHead reads, but writes nothing.
@@ -1936,9 +1968,12 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	pulls, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
 	if !stamp {
-		return pulls, err
+		if err != nil {
+			return CommitPulls{}, err
+		}
+		return CommitPulls{Heads: []PullRequestHead{read.head}, storedUnder: repoFull}, nil
 	}
 	// Stamp the row the writer would now see, including this request's earlier answers.
 	// No attribution, merge metadata or branch fact is replaced by a stale physical row.
