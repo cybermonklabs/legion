@@ -3,7 +3,7 @@
 --
 -- An agent_message row (record.AgentMessage) is for giving such an agent what the answer loop does
 -- not answer for it: waking the claim and delivering the message once the woken session holds its
--- role (20261201150005_released_agent_messages). It runs on the role-message lane, a project's
+-- role (20261202073005_released_agent_messages). It runs on the role-message lane, a project's
 -- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds).
 --
 -- The outbox's kind check is one list, so it is rewritten whole naming every kind: the list of

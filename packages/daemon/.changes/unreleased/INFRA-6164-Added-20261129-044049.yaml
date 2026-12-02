@@ -7,10 +7,10 @@ body: |-
   The loader refuses a routes file it cannot read or parse, a block that names providers and no `routes_file`, and a provider key the routes file does not name.
   It warns, and leaves the loop off, when the block names no provider, names no conversation store under `runtime: kubernetes`, or stands beside `dispatch_token_broker: true`.
   The loader also reads and checks `runtime.tmux.session_store` (`files` or `postgres`) and `runtime.tmux.session_dsn_file`.
-  Migrations 20261201150000 to 20261201150007 add the answer records, and 20261202074000 adds `agent_message` to the 40-kind outbox check from 20261201223438.
+  Migrations 20261202073000 to 20261202073007 add the answer records, and 20261202074000 adds `agent_message` to the 40-kind outbox check from 20261201223438.
   A rollback below 20261202074000 deletes queued `agent_message` rows, restores 20261201223438's kind check, and deletes 20261202074000's version row.
   To go further back, follow the Kubernetes guide: first run the ways back for 20261201223438 and 20261201223437 as needed. Before rolling back past 20261129041016 or 20261126164240, follow "Rolling back or recovering controller publication" to delete queued `project_controller_publish` rows, drop their partial unique index, and delete 20261201022639's version row.
-  Migration 20261201150006 adds `claims.cyber_policy_sessions`, the sessions of a claim whose content OpenAI refused under its cyber policy.
+  Migration 20261202073006 adds `claims.cyber_policy_sessions`, the sessions of a claim whose content OpenAI refused under its cyber policy.
   On upgrade it fills the column from each claim's abandoned session where the release before left that session behind after such a refusal.
   New code that nothing calls yet: the Dispatch reply methods (`internal/dispatch/replies.go`), the agent registry writer (`internal/registrywrite`), the record of each agent's conversations and its mirror to the Envoy listener's agent registry (`internal/agenthistory`), `notify.Send`, and the tmux runtime's resume of an Oh My Pi session from a Postgres session table.
   `notify.Send` removes credentials in the listener URL from its errors and counts a 408 or 429 answer as an outage.

@@ -1100,7 +1100,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
 // 20261123212127 reads claims.last_start_failure (20261029121000), 20261126164240 fills
 // run_retros from step_starts (20261117004117) and phases.step_task (20261117034837), and the
-// cyber-policy sessions' 20261201150006 backfills from claims.abandoned_session (20261029121200)
+// cyber-policy sessions' 20261202073006 backfills from claims.abandoned_session (20261029121200)
 // too: applied before those versions, it fails on the missing column or table. So does one that
 // changes a table a version of the list creates, as the givers of a plan version (20261124033010)
 // and the parent of a plan task (20261124022547) add a column to 20261117034837's issue_plans and
@@ -1117,7 +1117,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261118073048 and 20261122212816): none writes outbox_kind_check, and each changes only tables
 // and columns that versions outside the list create (issues, claims, pending_task_deliveries,
 // parked_decisions, phases.entry_verbatim and readmitted_approvals). Nor are the answer loop's
-// other seven, 20261201150000 through 20261201150005 and 20261201150007: none writes
+// other seven, 20261202073000 through 20261202073005 and 20261202073007: none writes
 // outbox_kind_check, and each creates or changes only the answer loop's own tables
 // (answer_tool_calls, agent_conversations, answer_questions and answer_spend), which no version
 // of the list touches. The project pause's 20261115194357 is in it as well, though it rewrites
@@ -1145,7 +1145,7 @@ var thisRelease = map[int]bool{
 	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
 	// missing table.
 	20261130141611: true,
-	20261201150006: true, 20261201223437: true, 20261201223438: true, 20261202074000: true,
+	20261201223437: true, 20261201223438: true, 20261202073006: true, 20261202074000: true,
 }
 
 const idleRelease = 20261101222956

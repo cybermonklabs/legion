@@ -1,4 +1,4 @@
--- 20261201150000_answer_tool_calls.up.sql — every gh call the daemon's answer loop runs for a
+-- 20261202073000_answer_tool_calls.up.sql — every gh call the daemon's answer loop runs for a
 -- stopped agent.
 --
 -- A row is written before the call runs and finished after (store.StartAnswerToolCall and

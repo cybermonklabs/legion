@@ -696,15 +696,15 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // by 20261201223438, including the three close-wait kinds, project_controller_publish,
 // retro_bound and the three state kinds. It also holds a claim whose retry forgot the session
 // OpenAI refused for cyber policy, which the claim still names as its abandoned session.
-// The upgrade applies the eight missing migrations below main's newest (20261201150000 through
-// 20261201150007) and the one above it (20261202074000). 20261201150006 backfills
+// The upgrade applies the nine missing migrations, each above main's newest: 20261202073000
+// through 20261202073007, then 20261202074000. 20261202073006 backfills
 // claims.cyber_policy_sessions and 20261202074000 rewrites the check over the queued rows.
 // After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
 // records the refused session among its cyber-policy sessions.
 //
 // The negative controls: 20261202074000's list without a kind main admits fails the upgrade on
 // the queued row of that kind (SQLSTATE 23514); without agent_message it refuses the row queued
-// after the upgrade; and 20261201150006 without its update leaves the claim with no session.
+// after the upgrade; and 20261202073006 without its update leaves the claim with no session.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -717,8 +717,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 		name:   "main at 2ab07ff2",
 		newest: mergedNewWorkVersion,
 		lacks: []int{
-			20261201150000, 20261201150001, 20261201150002, 20261201150003,
-			20261201150004, 20261201150005, 20261201150006, 20261201150007,
+			20261202073000, 20261202073001, 20261202073002, 20261202073003,
+			20261202073004, 20261202073005, 20261202073006, 20261202073007,
 		},
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)
