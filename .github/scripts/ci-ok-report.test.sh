@@ -185,12 +185,13 @@ annotations() {
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
 }
 
-# run_report <changes> <event> <job status> [<workflow>]: sets out and status. The group's base is
-# base123 on the queue's main, unless the case sets base_sha or base_ref.
+# run_report <changes> <event> <job status> [<workflow>]: sets out and status. The reporting job is
+# typecheck unless the case sets job. The group's base is base123 on the queue's main, unless the
+# case sets base_sha or base_ref.
 run_report() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=typecheck CHANGES=$1 \
+    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=${job-typecheck} CHANGES=$1 \
     EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} \
     BASE_REF=${base_ref-refs/heads/main} CI_OK_WORKFLOW=${4:-$work/ci.yaml} \
     "$script_dir/ci-ok-report.sh" 2>&1)
@@ -365,6 +366,54 @@ check "says the runner was shut down and what was read" \
   "$(contains "$out" "^typecheck ended failure on this merge-group run only because its runner was shut down: its check run carries the runner's .has received a shutdown signal. annotation and exit code 143")"
 check "leaves this run's verdict to the ci-ok job" \
   "$(contains "$out" 'the ci-ok job posts this run.s verdict at the end of the run, where that job reads as cancelled')"
+
+# A job whose `name:` is not its id, as ci.yaml's kind-image job (`kind / image`) and the kind
+# job's legs (`kind / <leg>`) are: its check runs are the names ci.yaml gives it.
+cat > "$work/kind.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    if: ${{ !github.event.pull_request.draft }}
+  lint:
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
+  kind-image:
+    name: kind / image
+    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+  kind:
+    name: kind / ${{ matrix.leg }}
+    if: ${{ !cancelled() && needs.kind-image.result == 'success' && needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    strategy:
+      matrix:
+        leg: [runtime-root, tree-stage4b]
+  ci-ok:
+    if: ${{ always() }}
+YAML
+kind_selects='{"result": "success", "outputs": {"kind": "true"}}'
+
+echo "case: a merge_group run whose kind-image job, named kind / image, had its runner shut down"
+jobs 'kind / image=in_progress' lint=in_progress
+annotations 'kind / image' \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+job=kind-image run_report "$kind_selects" merge_group failure "$work/kind.yaml"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "reads the kind / image check run as that job's and says its runner was shut down" \
+  "$(contains "$out" "^kind-image ended failure on this merge-group run only because its runner was shut down")"
+
+echo "case: a merge_group run whose kind leg failed while the kind / image check run carries a shutdown"
+# `kind / image` begins with `kind / `, but it is the kind-image job's check run, not a leg of
+# kind: its annotations say nothing of the leg's failure, which stands.
+jobs 'kind / image=completed/success' 'kind / runtime-root=in_progress' 'kind / tree-stage4b=in_progress' lint=in_progress
+annotations 'kind / image' \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+job=kind run_report "$kind_selects" merge_group failure "$work/kind.yaml"
+check "exits 0" "$(is "$status" 0)"
+check "posts the failing check run at once" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'only because its runner was shut down')" false)"
 
 echo "case: a merge_group run whose changes failed only on a runner shutdown"
 # `changes` is the job that reaches this step in practice: the steps after a kill are skipped,

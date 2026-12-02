@@ -71,12 +71,8 @@
 # completed stands at its conclusion, a called workflow's jobs (`<job> / <its job>`) together, one
 # still queued or running at that status (`queued`, `in_progress`), and one the route does not
 # list at all as `unlisted`. The route lists each check run by the name ci.yaml gives its job, so
-# a check run is the job's whose name it carries (owned): for a job with no `name:`, its id, or
-# `<id> / ` and a called workflow's job; for a job with one, that name, which, where it embeds
-# `${{ matrix.<key> }}`, is each name the matrix's values of that key give it (`kind / <leg>`),
-# and, where it is another expression, each quoted literal of it, beside the text as written,
-# which GitHub gives a job its `if:` skipped. So the kind-image job's `kind / image` is its own
-# and not the kind job's, whose legs are `kind / <leg>`. The reporting job is the one exception:
+# a check run is the job's whose name it carries, as `.github/scripts/ci-ok.jq#check_run_names` reads
+# those names off ci.yaml's jobs. The reporting job is the one exception:
 # the route shows it `in_progress`, because this step is still running, so its own JOB_STATUS
 # stands for it. Nothing but a success is a success there, so ci-ok.sh's verdict is failure,
 # which is right: a selected job that did not succeed fails ci-ok, and the group this run tests
@@ -248,25 +244,12 @@ if ! defined=$(yq -o=json '.jobs // {}' "$workflow") || ! jq -e 'type == "object
 fi
 
 read -r -d '' program <<'JQ' || true
-# owned($job): the check-run names the route lists for that job of ci.yaml ($defined), as the
-# header says: {names, prefix}, prefix being `<id> / ` for a job with no `name:`, else null.
-def owned($job):
-  ($defined[$job] // {}) as $def
-  | ($def.name // null) as $name
-  | if $name == null then {names: [$job], prefix: ($job + " / ")}
-    elif ($name | type) != "string" or ($name | contains("${{") | not) then {names: [$name | tostring], prefix: null}
-    else
-      ([$name | capture("^(?<pre>[^$]*)[$][{][{] *matrix[.](?<key>[A-Za-z0-9_-]+) *[}][}](?<post>[^$]*)$")] | first) as $leg
-      | ($def.strategy.matrix // {}) as $matrix
-      | {names: ([$name] + if $leg == null then [$name | scan("'([^']*)'") | .[0]]
-                           else [(($matrix[$leg.key] // []) | if type == "array" then .[] else empty end),
-                                 (($matrix.include // [])[] | .[$leg.key] // empty)
-                                 | "\($leg.pre)\(.)\($leg.post)"] end),
-         prefix: null}
-    end;
+include "ci-ok";
+# mine($job): the route's jobs that are that job of ci.yaml's ($defined), by the check-run names
+# ci-ok.jq's check_run_names gives it.
 def mine($job):
-  owned($job) as $own
-  | [$jobs[] | select(.name as $n | ($own.names | any(. == $n)) or ($own.prefix != null and ($n | startswith($own.prefix))))];
+  check_run_names($defined; $job) as $own
+  | [$jobs[] | select(is_check_run_of($own; .name))];
 def ended($job):
   mine($job) as $mine
   | if ($mine | length) > 0 and all($mine[]; .status == "completed") then
@@ -284,7 +267,7 @@ JQ
 if jobs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}'); then
-  needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
+  needs=$(jq -L "$script_dir" -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
     --argjson map "$selected_by" --argjson always "$always_run" --argjson defined "$defined" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"

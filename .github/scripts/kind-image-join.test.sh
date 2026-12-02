@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `kind-image-join.sh`: five parts and their sum join into the archive they were split
-# from, and a missing part, a sixth part, a changed byte and a missing sum each fail, naming the
-# part or the file, with no archive left behind. The parts are cut from a fixture archive by the
+# from, and a missing part, a sixth part, a changed byte, a missing sum, a sum file that holds no
+# sum and one that names another file each fail, naming the part or the file, with no archive left
+# behind. The parts are cut from a fixture archive by the
 # same `split` the image job runs (.github/actions/kind/image), so what is joined is what a leg
 # downloads. The archive is the numbers 1 to 30000, one a line, so the changed byte is known to
 # change.
@@ -86,5 +87,30 @@ joined "$work/nosum"
 check "exits non-zero" "$(is "$rc" 1)"
 check "names the file" "$(contains "$err" 'worker-image.tar.sha256 is missing')"
 check "leaves no archive" "$(is "$([ -e "$work/nosum/worker-image.tar" ] && echo yes || echo no)" no)"
+
+echo
+echo "case: a sum file that names another file, whose own sum is right, with two parts swapped"
+# sha256sum --check would hash the file the sum file names and pass: the archive's own sum is
+# what the join must compare.
+stage "$work/decoy"
+(
+  cd "$work/decoy"
+  printf 'decoy\n' >decoy
+  sha256sum decoy >worker-image.tar.sha256
+  mv worker-image.tar.part-1 swap && mv worker-image.tar.part-2 worker-image.tar.part-1 && mv swap worker-image.tar.part-2
+)
+joined "$work/decoy"
+check "exits non-zero" "$(is "$rc" 1)"
+check "names the sum" "$(contains "$err" 'does not match worker-image.tar.sha256')"
+check "deletes the archive it joined" "$(is "$([ -e "$work/decoy/worker-image.tar" ] && echo yes || echo no)" no)"
+
+echo
+echo "case: a sum file that holds no sum"
+stage "$work/nodigest"
+echo "not a sum" >"$work/nodigest/worker-image.tar.sha256"
+joined "$work/nodigest"
+check "exits non-zero" "$(is "$rc" 1)"
+check "names the file" "$(contains "$err" 'worker-image.tar.sha256 holds no sha256')"
+check "joins nothing" "$(is "$(find "$work/nodigest" -name 'worker-image.tar.part-*' | wc -l)" 5)"
 
 summary "kind-image-join.sh"

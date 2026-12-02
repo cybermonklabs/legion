@@ -83,6 +83,9 @@
 #                      github.sha, which is the expression ci.yaml's ci-ok job and the
 #                      ci-ok-report action both already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
+#   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script,
+#                      whose jobs' `name:`s say which of those check runs are a job's
+#                      (runner-shutdown.sh).
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
 # A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
 # make of its result), and so does a job either of them names that is absent from NEEDS. It

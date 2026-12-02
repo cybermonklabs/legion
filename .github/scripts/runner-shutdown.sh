@@ -49,9 +49,9 @@
 # Which check runs are this run's. The commit carries every workflow's, so the run id is what
 # narrows them: a job's check run has `details_url` `<server>/<repo>/actions/runs/<run id>/job/
 # <job id>`, and this script keeps those whose `details_url` holds `/actions/runs/{GITHUB_RUN_ID}
-# /job/`. Within them a job is every check run whose name is the job's id in ci.yaml or starts
-# with `<job> / `, which is how ci-ok-report.sh's read of the jobs route takes a called
-# workflow's jobs too.
+# /job/`. Within them a job is every check run whose name is one ci.yaml gives that job, as
+# `.github/scripts/ci-ok.jq#check_run_names` reads it off the workflow file's jobs, the one reading
+# ci-ok-report.sh takes a job's results from the jobs route by.
 #
 # A job with no check run of this run on that commit — a job GitHub has not started, a name no
 # check run carries — is read as no kill at all, and so is a job whose check runs carry no
@@ -99,6 +99,8 @@
 #   HEAD_SHA           the commit this run's check runs are on: a pull request's head or
 #                      github.sha, the expression both callers' steps already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run whose check runs are read.
+#   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script,
+#                      whose jobs' `name:`s say which check runs are a job's.
 #   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
 # runner_shutdown_kills <job>...: prints those of the named jobs this run's data shows a runner
@@ -118,8 +120,11 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
 # This run's check runs, read on the first question and kept for the rest of the shell that
-# asks: a caller's `$(…)` is a subshell of its own, so what it keeps dies with that call.
+# asks: a caller's `$(…)` is a subshell of its own, so what it keeps dies with that call. The
+# workflow file's jobs are kept the same way.
 _runner_shutdown_check_runs=
+_runner_shutdown_jobs=
+_runner_shutdown_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The words a job that only restates other jobs' result writes in its error, which marks its check
 # run as no failure of its own (the header says why). The jobs that write it, and ci-ok.test.sh's
@@ -178,9 +183,18 @@ runner_shutdown_kills() {
     _runner_shutdown_check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
       'map(select((.details_url // "") | contains($run)))' <<<"$_runner_shutdown_check_runs")
   fi
+  if [ -z "$_runner_shutdown_jobs" ]; then
+    local workflow=${CI_OK_WORKFLOW:-$_runner_shutdown_dir/../workflows/ci.yaml}
+    if ! _runner_shutdown_jobs=$(yq -o=json '.jobs // {}' "$workflow") \
+      || ! jq -e 'type == "object"' <<<"$_runner_shutdown_jobs" >/dev/null 2>&1; then
+      _runner_shutdown_jobs=
+      echo "::warning::runner-shutdown.sh cannot read the jobs of $workflow, so it cannot tell which check runs are a job's; every failure stands as a failure" >&2
+      return 1
+    fi
+  fi
   for job in "$@"; do
-    urls=$(jq -r --arg job "$job" \
-      '.[] | select(.name == $job or (.name | startswith($job + " / "))) | .url' \
+    urls=$(jq -L "$_runner_shutdown_dir" -r --arg job "$job" --argjson defined "$_runner_shutdown_jobs" \
+      'include "ci-ok"; check_run_names($defined; $job) as $own | .[] | select(is_check_run_of($own; .name)) | .url' \
       <<<"$_runner_shutdown_check_runs")
     [ -n "$urls" ] || continue
     shutdown=false

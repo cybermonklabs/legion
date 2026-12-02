@@ -54,3 +54,32 @@ def selection($job; $map; $out; $pr; $event):
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only then " on a \($event)" else "" end)"}
     end;
+
+# `check_run_names` is which check runs on a run's commit are one job's, as GitHub names a check
+# run after the job's `name:`: {names, prefix}. $defined is the `jobs` mapping of the workflow file
+# (yq -o=json '.jobs'), $job a job's id. A job with no `name:`, or one $defined does not hold, is
+# its id, and `<id> / ` begins each check run of a workflow it calls (prefix). A job with a literal
+# `name:` is that name. One whose `name:` embeds `${{ matrix.<key> }}` is each name the matrix's
+# values of that key give it (`kind / <leg>`), and one whose `name:` is another expression is each
+# quoted literal of it, beside the text as written, which GitHub gives a job its `if:` skipped.
+# ci-ok-report.sh reads a job's results from the jobs route by it, and runner-shutdown.sh a job's
+# annotations from its check runs, so the kind-image job's `kind / image` is its own and not the
+# kind job's, whose check runs are `kind / <leg>`.
+def check_run_names($defined; $job):
+  ($defined[$job] // {}) as $def
+  | ($def.name // null) as $name
+  | if $name == null then {names: [$job], prefix: ($job + " / ")}
+    elif ($name | type) != "string" or ($name | contains("${{") | not) then {names: [$name | tostring], prefix: null}
+    else
+      ([$name | capture("^(?<pre>[^$]*)[$][{][{] *matrix[.](?<key>[A-Za-z0-9_-]+) *[}][}](?<post>[^$]*)$")] | first) as $leg
+      | ($def.strategy.matrix // {}) as $matrix
+      | {names: ([$name] + if $leg == null then [$name | scan("'([^']*)'") | .[0]]
+                           else [(($matrix[$leg.key] // []) | if type == "array" then .[] else empty end),
+                                 (($matrix.include // [])[] | .[$leg.key] // empty)
+                                 | "\($leg.pre)\(.)\($leg.post)"] end),
+         prefix: null}
+    end;
+
+# `is_check_run_of` is whether a check run named $name is one of $own's (check_run_names).
+def is_check_run_of($own; $name):
+  ($own.names | any(. == $name)) or ($own.prefix != null and ($name | startswith($own.prefix)));

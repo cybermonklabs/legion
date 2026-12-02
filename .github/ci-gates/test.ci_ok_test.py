@@ -8,5 +8,6 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it for its bounded gh reads"),
     (".github/workflows/*.yaml",
      "its restating-steps case reads every workflow for a step named `Pass only when every leg passed`, "
-     "which must write the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds"),
+     "which must write the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds, and "
+     "`.github/scripts/runner-shutdown.sh#CI_OK_WORKFLOW` reads ci.yaml's jobs for the names of each job's check runs"),
 ])
