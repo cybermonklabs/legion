@@ -739,7 +739,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
-		RoundNamed: request.RoundNamed}
+		RoundNamed: request.RoundNamed, Origin: request.Origin}
 	if takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract) {
 		return m.queueTake(ctx, request, d)
 	}
@@ -838,15 +838,47 @@ func (m *Machine) queueTake(ctx context.Context, request RequestDeliver, d Deliv
 	return nil
 }
 
-// offerOrSend dispatches by the row's durable marker, not by the current worker's contract.
+// offerOrSend uses the pending row's marker. An unnumbered row gets one only
+// when nothing in the push protocol can still answer for that row.
 func (m *Machine) offerOrSend(ctx context.Context) error {
-	if p := m.claim.Pending; p != nil && p.Number != 0 {
-		return m.offer(ctx, false)
+	if p := m.claim.Pending; p != nil {
+		if p.Number != 0 {
+			return m.offer(ctx, false)
+		}
+		if m.send == nil && !m.awaitsResult() && takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract) {
+			return m.numberAtOffer(ctx, p)
+		}
 	}
-	if m.claim.Pending == nil {
-		m.deleteAgain(ctx)
-	}
+	m.deleteAgain(ctx)
 	return m.sendPending(ctx)
+}
+
+func (m *Machine) numberAtOffer(ctx context.Context, p *Delivery) error {
+	d := *p
+	d.Number = m.claim.TaskWritten + 1
+	if d.Origin == "" {
+		d.Origin = originOf(RequestDeliver{Phase: d.Phase, NewsOnly: d.NewsOnly})
+	}
+	stored := m.stored()
+	stored.TaskWritten = d.Number
+	written := m.putClaimAndDelivery(ctx, stored, d)
+	m.recorded(ctx, written)
+	if err := m.writeFailed("PutClaimAndDelivery", written); err != nil {
+		return err
+	}
+	revision, put := m.putValue(ctx, d, TaskValueQueued)
+	*p = d
+	m.claim.TaskWritten, m.askFirst = d.Number, false
+	m.wroteCarried()
+	m.armReconnectForTask()
+	if !put {
+		return nil // Do not retry a bucket write twice in this decision.
+	}
+	m.claim.TaskWrittenRevision = revision
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	return m.offer(ctx, false)
 }
 
 // refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one: the
@@ -1304,6 +1336,8 @@ type taskDrop int
 
 const (
 	keepsTask taskDrop = iota
+	// lookReadFailed identifies the source of an error, not a decision to drop.
+	lookReadFailed
 	// dropUpdateAsk is an older daemon's ask of an update round, whichever round it names, which
 	// is never the claim's to send; its issue's phase is not asked about.
 	dropUpdateAsk
@@ -1344,7 +1378,7 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 		return dropPhaseLeft, nil
 	}
 	if holds, err = m.lookHolds(ctx, p); err != nil {
-		return keepsTask, err
+		return lookReadFailed, err
 	}
 	if !holds {
 		return dropLookEnded, nil

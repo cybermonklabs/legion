@@ -151,6 +151,14 @@ const (
 	HoldInTurn = "in-turn"
 	// HoldNotReady is a claim whose agent has not said it is ready.
 	HoldNotReady = "not-ready"
+	// HoldDeliveryWaits is a delivery the daemon holds outside the claim's record.
+	HoldDeliveryWaits = "delivery-waits"
+	// HoldReviewHead waits for a reviewer launched at the record's current head.
+	HoldReviewHead = "review-head"
+	// HoldAdoptionBackground waits for the issue's background activity to settle.
+	HoldAdoptionBackground = "adoption-background"
+	// HoldLook waits for the record to answer whether the production check look still holds.
+	HoldLook = "look"
 )
 
 // TakeAnswer is a take's answer: its outcome, the text an accepted take runs, and the hold a
@@ -353,6 +361,14 @@ func (m *Machine) answerAs(take RequestTake, answer TakeAnswer, repeat bool) {
 // refuseTake answers a take refused by hold, recording the refusal at the take's revision.
 func (m *Machine) refuseTake(ctx context.Context, take RequestTake, hold string) error {
 	if m.claim.recordTake(take, TakeRefused) {
+		// These holds can end at the ready of a replacement process. Its
+		// registration clears the old worker's refusal, not the owed offer.
+		switch hold {
+		case HoldLaunchWaits, HoldStalePlugin, HoldDeliveryWaits, HoldReviewHead:
+			if m.claim.sawLatestWrite() {
+				m.valueUnwritten = true
+			}
+		}
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
@@ -796,27 +812,50 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 	if hold := m.claimHold(); hold != "" {
 		return hold, false, nil
 	}
-	if !owed {
-		dropped, err = m.dropUnowed(ctx)
-		if err != nil {
-			return "", dropped, err
-		}
+	p := m.claim.Pending
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
+		return HoldDeliveryWaits, false, nil
 	}
-	if dropped {
-		return "", true, m.queueRelaunch(ctx)
+	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits",
+			"task", p.Number, "delivery", p.ID, "error", err)
+		return HoldReviewHead, false, nil
+	} else if !holds {
+		return HoldReviewHead, false, nil
+	}
+	if !owed {
+		drop, err := m.pendingDrop(ctx, *p)
+		if drop == lookReadFailed {
+			m.log.Warn("supervise: the record did not answer whether the production check look still holds; the task waits",
+				"task", p.Number, "delivery", p.ID, "error", err)
+			return HoldLook, false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if drop != keepsTask {
+			if err := m.dropUnowedTake(ctx, p, drop); err != nil {
+				return "", true, err
+			}
+			return "", true, m.queueRelaunch(ctx)
+		}
 	}
 	// A task that carries news of the approved design is rendered again from the record here,
 	// where the take is decided, and one queued for its news alone that has nothing left to say is
 	// dropped (currentNews): what the accepted take's text carries is what the record owes now, and
 	// that is the copy the accept writes (Delivery.Carried).
-	says, err := m.currentTakeNews(ctx)
+	current, err := m.currentTaskText(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	says, err := m.currentTakeNews(ctx, current)
 	if err != nil {
 		return "", false, err
 	}
 	if !says {
 		return "", true, m.queueRelaunch(ctx)
 	}
-	p := m.claim.Pending
+	p = m.claim.Pending
 	// Nothing is taken by a process under a session its claim does not hold (holdRecorded, plan
 	// E's t-e-54): a claim the boot could not suspend, its stop refused, keeps its live process, and
 	// a task it took would put that process to work under another claim's session, or one no claim
@@ -872,14 +911,9 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 		return HoldIssueInTurn, false, nil
 	}
 	if m.adopts(*p) {
-		asked, merging, err := m.mergeForwardOwed(ctx)
-		if err != nil {
-			return "", false, err
-		}
-		if merging {
-			m.log.Info("supervise: a merge forward of this issue is owed and has not landed; the phase task waits rather than adopt the working copy the merge writes",
-				"task", p.Number, "issue", m.claim.Issue, "asked", asked)
-			return HoldInTurn, false, nil
+		hold, err := m.takeAdoptionHold(ctx, p)
+		if err != nil || hold != "" {
+			return hold, false, err
 		}
 	}
 	if err := m.currentWorkingCopy(ctx); err != nil {
@@ -888,46 +922,80 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 	return "", false, nil
 }
 
-// dropUnowed drops the pending task, which no take has been accepted for, where the record no
-// longer owes it, and reports whether it did: an ask of an update round that an older daemon
-// queued as a task, the daemon's own delivery of a relaunch's record whose record no longer
-// tells, and a task whose issue has left the phase it was queued for (phaseHolds, a read of the
-// issue's record in a transaction of its own). The task is retired and its value deleted
-// (dropPending), under the line that says which of the three it was. Every place that asks it
-// gets the record's one answer: a take or a hold's end (takeable), once no hold of the claim's
-// stands, which then gives the claim the daemon's own delivery of a record that still tells
-// (queueRelaunch); a newer task that arrives behind the task (queue), whatever holds stand and
-// before any other case of a held task, which then takes its place and carries that sentence
-// itself, and where nothing was dropped hands that answer to the hold's end its refusal makes
-// (offer), so that decision asks the record once; and an operator's task over a launch the pacing
-// parked above the claim's process (runParkedLaunchNow), which asks before the row's queue does,
-// so that the launch runs for the operator's task where queue would drop the task it arrived
-// behind. A read of the record that fails drops nothing.
+// takeAdoptionHold checks the activity report and the worker's own turn before
+// the take can adopt. Only a live connection can answer the extra turn probe;
+// an HTTP take can reach a claim while its shim is reconnecting.
+func (m *Machine) takeAdoptionHold(ctx context.Context, p *Delivery) (string, error) {
+	asked, merging, err := m.mergeForwardOwed(ctx)
+	if err != nil {
+		return "", err
+	}
+	if merging {
+		m.log.Info("supervise: a merge forward of this issue is owed and has not landed; the phase task waits rather than adopt the working copy the merge writes",
+			"task", p.Number, "issue", m.claim.Issue, "asked", asked)
+		return HoldInTurn, nil
+	}
+	activity, err := m.issueBackgroundWork(ctx)
+	if err != nil {
+		return "", err
+	}
+	if activity.Holder != "" {
+		return HoldAdoptionBackground, m.noteAdoptionBackgroundHold(ctx, *p, activity)
+	}
+	m.adoptionBackgroundHold = adoptionBackgroundHold{}
+	m.disarm(TimerAdoptionRetry)
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		if streaming, _ := m.streaming(ctx, conn); streaming {
+			m.log.Info("supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it",
+				"task", p.Number, "delivery", p.ID)
+			m.claim.State, m.askFirst, m.admittedByAnswer = StateWorking, false, true
+			return HoldInTurn, m.startOfTurn(ctx)
+		}
+	}
+	if m.adoptionHeldByTurn(p.ID) {
+		return HoldIssueInTurn, nil
+	}
+	return "", nil
+}
+
+// dropUnowed is the queue and parked launch's drop check. They ask the same
+// record fences as takeable, even while a claim hold prevents taking.
 func (m *Machine) dropUnowed(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if p == nil {
 		return false, nil
 	}
-	round, asks := updateRoundOf(p.ID)
-	spent := p.Relaunch() && !m.claim.EndedWork.Tells()
-	if !asks && !spent {
-		if holds, err := m.phaseHolds(ctx, *p); err != nil || holds {
-			return false, err
-		}
+	drop, err := m.pendingDrop(ctx, *p)
+	if err != nil || drop == keepsTask {
+		return false, err
 	}
-	switch {
-	case asks:
+	return true, m.dropUnowedTake(ctx, p, drop)
+}
+
+func (m *Machine) dropUnowedTake(ctx context.Context, p *Delivery, drop taskDrop) error {
+	switch drop {
+	case dropUpdateAsk:
+		round, _ := updateRoundOf(p.ID)
 		m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never taken",
 			"task", p.Number, "delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
-	case spent:
+	case dropSpentRelaunch:
 		m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than taken",
 			"task", p.Number, "delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation,
 			"toldBy", m.claim.EndedWork.ToldBy)
-	default:
+	case dropLookEnded:
+		m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than taken",
+			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
+	case dropRetroWakeTaken:
+		m.log.Info("supervise: the tree takes this retro's wake no more; it is dropped rather than taken",
+			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue)
+	case dropRetroClosed:
+		m.log.Info("supervise: this task's retro is no longer open; it is dropped rather than taken",
+			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
+	case dropPhaseLeft:
 		m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than taken",
 			"task", p.Number, "delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
 	}
-	return true, m.dropTakePending(ctx, valueDeletedDropped)
+	return m.dropTakePending(ctx, valueDeletedDropped)
 }
 
 // claimHold is the hold the claim's own state puts on a take of its pending task, "" for none:
@@ -999,12 +1067,18 @@ func (m *Machine) adoptTake(ctx context.Context, a adoption) error {
 }
 
 // currentTakeNews renders the text for a take without changing its delivery ID.
-func (m *Machine) currentTakeNews(ctx context.Context) (bool, error) {
+func (m *Machine) currentTakeNews(ctx context.Context, d Delivery) (bool, error) {
 	p := m.claim.Pending
-	if m.deps.DesignNews == nil || len(p.News) == 0 || len(p.Resume) > 0 {
+	if m.deps.DesignNews == nil || len(d.News) == 0 || len(d.Resume) > 0 {
+		if d.NewsOnly && d.Task == "" {
+			return false, m.dropTakePending(ctx, valueDeletedDropped)
+		}
+		if d.Task != p.Task || !bytes.Equal(d.News, p.News) {
+			return true, m.rewritePending(ctx, p.ID, d.Task, p.Kept, d.News)
+		}
 		return true, nil
 	}
-	task, news, err := m.deps.DesignNews(ctx, m.claim, *p)
+	task, news, err := m.deps.DesignNews(ctx, m.claim, d)
 	if err != nil {
 		return false, fmt.Errorf("read what the news task held for %s says now: %w", m.claim.Token, err)
 	}

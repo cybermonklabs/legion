@@ -1390,7 +1390,7 @@ func fillTable(t *builder) {
 	t.ignore(onTaskSeen, notRegistered, unregistered...)
 	t.ignore(onTaskSeen, noProcess, gone...)
 
-	t.row(onTake, "answer the worker's take from the record", take, nil, prompted...)
+	t.row(onTake, "answer the worker's take from the record", take, []ClaimState{StateWorking}, prompted...)
 	t.row(onTake, "refuse a take in a turn unless the restored claim was waiting for the turn's end", takeInTurn,
 		[]ClaimState{StateIdle}, StateWorking)
 	t.row(onTake, "refuse a take before the worker is ready", takeNotReady, nil, StateLaunching, StateShimConnected, StateRegistered)
@@ -3515,9 +3515,21 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
+	var converted uint64
 	if p := m.claim.Pending; (p != nil && p.Number != 0) || (p == nil && m.claim.TaskWritten != 0) {
 		m.claim.TaskSeenRevision, m.claim.TaskTakeState = TaskRevision{}, ""
 		m.seenFromStore = false
+		if p != nil && !takesTasks(r.PluginContract, m.deps.TaskTakeContract) {
+			converted = p.Number
+			if p.awaitsStart() {
+				m.giveBackTake(&m.claim, p)
+			}
+			p.Number, p.ConfirmedAt, p.TakenText, p.TurnStarted, p.TakeTold = 0, time.Time{}, "", false, Sentences{}
+			p.credit(nil)
+			m.carryTakeBack(true)
+			m.rewrite, m.valueUnwritten = valueRewrite{}, false
+			m.valueUndeleted = valueDelete{number: converted, cause: valueDeletedDropped}
+		}
 	}
 	if r.PluginContract == m.deps.PluginContract {
 		m.claim.PluginRelaunchFor = 0
@@ -3527,6 +3539,9 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
 		return err
+	}
+	if converted != 0 {
+		m.deleteAgain(ctx)
 	}
 	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
 	// refusal returns before the enrollment a current registration gets.
