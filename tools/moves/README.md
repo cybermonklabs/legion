@@ -82,6 +82,7 @@ A map `main` has merged is never edited: fix one with a new move.
 ## Take `main` forward in a move
 
 An ordinary merge of `main` into the move leaves `main`'s new files under the old path and its new callers on the old import path.
+The command refuses to refresh a branch that contains changes other than the map and the files it produces.
 Apply the map again to `main`'s new tree instead:
 
 ```bash

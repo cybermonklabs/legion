@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
@@ -43,7 +44,12 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	if target != head {
 		loaded := manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + id}
 		if err := check.CheckRegenerates(ctx, r, head, target, loaded); err != nil {
-			return fmt.Errorf("cannot refresh a move whose head does not match its map: %w", err)
+			return &refuse.Refusal{
+				Kind:    "unverified-move-head",
+				Subject: id,
+				Reason:  err.Error(),
+				Next:    "make sure the branch contains only the move and its map before applying it onto a new base",
+			}
 		}
 	}
 	tree, err := transform.Apply(ctx, r, target+"^{tree}", m)

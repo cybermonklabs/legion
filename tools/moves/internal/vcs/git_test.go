@@ -206,6 +206,12 @@ func TestGitAdapter(t *testing.T) {
 		if _, err := testrepo.Try(h.dir, "git", "commit", "-q", "--no-edit"); err == nil {
 			t.Fatal("git commit succeeded with the conflict unresolved")
 		}
+		for i := range c.Stages {
+			c.Stages[i].Path = "line\nbreak.txt"
+		}
+		if next := co.Next(vcs.Conflicted, c); strings.Contains(next, "\n") {
+			t.Fatalf("conflict guidance prints a raw path: %q", next)
+		}
 	})
 
 	t.Run("WriteTree puts a tree in the index and work tree, uncommitted", func(t *testing.T) {

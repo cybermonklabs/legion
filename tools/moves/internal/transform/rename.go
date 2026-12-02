@@ -240,8 +240,8 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		slices.Sort(clashes)
 		clashes = slices.Compact(clashes)
 		first := clashes[0]
-		for i, path := range clashes {
-			clashes[i] = strconv.Quote(path)
+		for i, p := range clashes {
+			clashes[i] = strconv.Quote(p)
 		}
 		return "", &refuse.Refusal{
 			Kind:    "occupied-destination",
