@@ -105,13 +105,14 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
+	stored, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	canonical := stored.Markdown
 	if canonical != "## Database\n\nUse SQLite\n" {
 		t.Fatalf("canonical = %q", canonical)
 	}

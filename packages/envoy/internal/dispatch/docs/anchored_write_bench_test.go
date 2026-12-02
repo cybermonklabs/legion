@@ -174,14 +174,14 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 		`).Scan(&fixture.artifactID); err != nil {
 			return err
 		}
-		canonical, err := service.SeedText(ctx, fixture.artifactID, markdown, anchoredWriteActor)
+		stored, err := service.SeedText(ctx, fixture.artifactID, markdown, anchoredWriteActor)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, fixture.artifactID, canonical)
+		`, fixture.artifactID, stored.Markdown)
 		return err
 	})
 	for index := range anchors {

@@ -61,8 +61,10 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // source's first server bytes the server's (origin), with the count and the parser context it
 // kept, or the refusal of markdown nested past either of parseSource's bounds, before anything else
 // refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
-// past a bound is no refusal there (nestingRefusal).
+// past a bound is no refusal there (nestingRefusal). It is the one goldmark read of markdown in
+// the package, so it is where the process's count of them is raised (MarkdownReads).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
+	markdownReads.Add(1)
 	pc, count := readContext(unclosedFrontmatter, budget, server, reader.display)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err

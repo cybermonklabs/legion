@@ -117,11 +117,11 @@ func replaceDocumentText(database *store.Store, documentService docs.API, artifa
 	}
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
-	canonical, err := documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
+	stored, err := documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
 	if err != nil {
 		return "", err
 	}
-	return canonical, ledger.Commit(ctx)
+	return stored.Markdown, ledger.Commit(ctx)
 }
 
 func sessionRequest(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
@@ -1586,11 +1586,11 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)
 	}
-	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded, []model.Actor{alice}, nil)
+	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded.Markdown, []model.Actor{alice}, nil)
 	if err != nil {
 		t.Fatalf("write the upload version: %v", err)
 	}
-	ledger.WroteVersion(issue.PrimaryArtifactID, uploadVersion, uploaded)
+	ledger.WroteVersion(issue.PrimaryArtifactID, uploadVersion, uploaded.Markdown)
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit upload transaction: %v", err)
 	}
